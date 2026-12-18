@@ -17,7 +17,7 @@
   "test-sources": [ "test/**" ],
   // C sources if the project also compiles C sources
   // relative to the project file.
-  // "c-sources": [ "csource/**" ],
+  "c-sources": [ "csource/**" ],
   // Include directories for C sources relative to the project file.
   // "c-include-dirs": [ "csource/include" ],
   // Build location, relative to project file.

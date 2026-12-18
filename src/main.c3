@@ -1,8 +1,118 @@
 module zz;
-import std::io;
+import std;
 
-fn int main(String[] args)
+const int WIDTH = 900;
+const int HEIGHT = 600;
+
+
+
+fn void draw_text(
+        char[] fb, int fb_w, int fb_h,
+        Font* font, String text,
+        int x, int y, float pixel_size,
+        char[3] rgb
+    )
+    {
+        float scale = stbtt_scale_for_pixel_height(&font.info, pixel_size);
+        CInt ascent, descent, line_gap;
+        stbtt_get_font_vmetrics(&font.info, &ascent, &descent, &line_gap);
+
+        int baseline = y + (int)((float)ascent * scale);
+        int cursor_x = x;
+
+        for (sz i = 0; i < text.len; i++)
+        {
+            CInt cp = (CInt)text[i];
+
+            CInt advance, lsb;
+            stbtt_get_codepoint_hmetrics(&font.info, cp, &advance, &lsb);
+
+            CInt x0, y0, x1, y1;
+            stbtt_get_codepoint_bitmap_box(&font.info, cp, scale, scale, &x0, &y0, &x1, &y1);
+
+            int bw = x1 - x0;
+            int bh = y1 - y0;
+
+            if (bw > 0 && bh > 0) @pool()
+            {
+                char[] glyph = mem::temp_array(char, (sz)bw * bh);
+                stbtt_make_codepoint_bitmap(&font.info, glyph.ptr, bw, bh, bw, scale, scale, cp);
+
+                for (int gy = 0; gy < bh; gy++)
+                {
+                    int dy = baseline + y0 + gy;
+                    if (dy < 0 || dy >= fb_h) continue;
+
+                    for (int gx = 0; gx < bw; gx++)
+                    {
+                        int dx = cursor_x + x0 + gx;
+                        if (dx < 0 || dx >= fb_w) continue;
+
+                        uint alpha = glyph[(sz)gy * bw + gx];
+                        if (alpha == 0) continue;
+
+                        sz idx = ((sz)dy * fb_w + dx) * 4;
+                        uint inv = 255 - alpha;
+                        fb[idx + 0] = (char)((rgb[0] * alpha + fb[idx + 0] * inv) / 255);
+                        fb[idx + 1] = (char)((rgb[1] * alpha + fb[idx + 1] * inv) / 255);
+                        fb[idx + 2] = (char)((rgb[2] * alpha + fb[idx + 2] * inv) / 255);
+                        fb[idx + 3] = 255;
+                    }
+                }
+            };
+
+            cursor_x += (int)((float)advance * scale);
+            if (i + 1 < text.len)
+            {
+                cursor_x += (int)((float)stbtt_get_codepoint_kern_advance(&font.info, cp, (CInt)text[i + 1])
+                * scale);
+            }
+        }
+    }
+
+fn void main()
 {
-	io::printn("Hello, World!");
-	return 0;
+    gfx::init("Hello")!!;
+    defer gfx::finalize();
+    GfxWindow* win = gfx::create_window("Hello", 200, 200, 900, 600)!!;
+    defer win.destroy();
+
+    char[] pixels = mem::new_array(char, (sz)WIDTH * HEIGHT *4);
+    defer free(pixels);
+
+    for (sz i = 0; i < (sz)WIDTH * HEIGHT; i++)
+    {
+        pixels[i * 4 + 0] = 30;
+        pixels[i * 4 + 1] = 30;
+        pixels[i * 4 + 2] = 36;
+        pixels[i * 4 + 3] = 255;
+    }
+
+    Font font = load_font("/home/sudhanv/.local/share/fonts/sfmono/LigaSFMonoNerdFont-Regular.otf")!!; // adjust to a .ttf on your machine
+    defer font.free();
+
+    draw_text(pixels, WIDTH, HEIGHT, &font, "Hello from C3 + stb_truetype!", 40, 60, 48.0f, { 240, 240, 245
+    });
+
+    GfxSurface* surf = gfx::create_surface(pixels.ptr, WIDTH, HEIGHT, RGBA8, win)!!;
+    defer surf.destroy();
+
+    while (!win.should_close())
+    {
+        win.blit_surface(surf);
+    
+        if (try e = gfx::wait(gfx::WAIT_FOREVER))
+        {
+            switch (e.type)
+            {
+                case WINDOW_CLOSE: 
+                    return;
+                case KEY_PRESSED:
+                    if (e.key.value == ESCAPE) return;
+                    if (e.key.value == F) win.set_fullscreen(!win.is_fullscreen());
+                default:
+                    break;
+            }
+        }
+    }
 }
