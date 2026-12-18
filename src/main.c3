@@ -84,13 +84,7 @@ fn void main()
     DString text_buf = dstring::new(mem);
     defer text_buf.free();
 
-    for (sz i = 0; i < (sz)WIDTH * HEIGHT; i++)
-    {
-        pixels[i * 4 + 0] = 30;
-        pixels[i * 4 + 1] = 30;
-        pixels[i * 4 + 2] = 36;
-        pixels[i * 4 + 3] = 255;
-    }
+
 
     Font font = load_font("/home/sudhanv/.local/share/fonts/sfmono/LigaSFMonoNerdFont-Regular.otf")!!; // adjust to a .ttf on your machine
     defer font.free();
@@ -100,6 +94,15 @@ fn void main()
 
     while (!win.should_close())
     {
+
+        for (sz i = 0; i < (sz)WIDTH * HEIGHT; i++)
+    {
+        pixels[i * 4 + 0] = 30;
+        pixels[i * 4 + 1] = 30;
+        pixels[i * 4 + 2] = 36;
+        pixels[i * 4 + 3] = 255;
+    }
+    
         draw_text(pixels, WIDTH, HEIGHT, &font, text_buf.str_view(), 30, 30, 28.0f, { 240, 240, 245});
         win.blit_surface(surf);
     
@@ -110,9 +113,11 @@ fn void main()
                 case WINDOW_CLOSE: 
                     return;
                 case KEY_CHAR:
-                    text_buf.append(e.key_char.value);
+                    if (e.key_char.value >=32 && e.key_char.value != 127) {
+                        text_buf.append(e.key_char.value); }
                 case KEY_PRESSED:
                     if (e.key.value == ESCAPE) return;
+                    if (e.key.value == BACK_SPACE) text_buf.delete(text_buf.len() - 1);
                 default:
                     break;
             }
