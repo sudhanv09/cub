@@ -1,5 +1,6 @@
 module zz;
 import std;
+import std::core::dstring;
 
 const int WIDTH = 900;
 const int HEIGHT = 600;
@@ -80,6 +81,9 @@ fn void main()
     char[] pixels = mem::new_array(char, (sz)WIDTH * HEIGHT *4);
     defer free(pixels);
 
+    DString text_buf = dstring::new(mem);
+    defer text_buf.free();
+
     for (sz i = 0; i < (sz)WIDTH * HEIGHT; i++)
     {
         pixels[i * 4 + 0] = 30;
@@ -91,14 +95,12 @@ fn void main()
     Font font = load_font("/home/sudhanv/.local/share/fonts/sfmono/LigaSFMonoNerdFont-Regular.otf")!!; // adjust to a .ttf on your machine
     defer font.free();
 
-    draw_text(pixels, WIDTH, HEIGHT, &font, "Hello from C3 + stb_truetype!", 40, 60, 48.0f, { 240, 240, 245
-    });
-
     GfxSurface* surf = gfx::create_surface(pixels.ptr, WIDTH, HEIGHT, RGBA8, win)!!;
     defer surf.destroy();
 
     while (!win.should_close())
     {
+        draw_text(pixels, WIDTH, HEIGHT, &font, text_buf.str_view(), 30, 30, 28.0f, { 240, 240, 245});
         win.blit_surface(surf);
     
         if (try e = gfx::wait(gfx::WAIT_FOREVER))
@@ -107,9 +109,10 @@ fn void main()
             {
                 case WINDOW_CLOSE: 
                     return;
+                case KEY_CHAR:
+                    text_buf.append(e.key_char.value);
                 case KEY_PRESSED:
                     if (e.key.value == ESCAPE) return;
-                    if (e.key.value == F) win.set_fullscreen(!win.is_fullscreen());
                 default:
                     break;
             }
