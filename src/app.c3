@@ -7,7 +7,7 @@ const int WINDOW_H = 600;
 // Headless run for tests and scripts: creates and closes its own Lua state
 // (and headless UI), loads lua/main.lua, then runs `script` with `args` as
 // cub_args. Returns 0 on success, 1 on any error (reported on stderr).
-fn int lua_run_batch(String script, String[] args)
+fn int lua_run_batch(String script, String[] args, bool jit = true)
 {
   sys_reset(true, null);
   defer sys_reset(false, null); // frees the in-memory clipboard between runs
@@ -16,7 +16,7 @@ fn int lua_run_batch(String script, String[] args)
 
   LuaRt rt;
   defer rt.close();
-  if (!rt.init(args)) return 1;
+  if (!rt.init(args, jit)) return 1;
   return rt.run_file(script) ? 0 : 1;
 }
 

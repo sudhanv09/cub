@@ -12,7 +12,7 @@ fn void test_lua_scripts() @test
     foreach (f : files)
     {
       String name = (String)f;
-      int code = lua_run_batch(name, {});
+      int code = lua_run_batch(name, {}, jit: false); // see LuaRt.init
       assert(code == 0, "lua test failed: %s", name);
     }
   };

@@ -43,6 +43,9 @@ extern fn void lua_rawseti(LuaState* l, int idx, int n);
 extern fn void lua_rawgeti(LuaState* l, int idx, int n);
 extern fn int luaL_ref(LuaState* l, int t);
 extern fn void luaL_unref(LuaState* l, int t, int ref);
+extern fn int luaJIT_setmode(LuaState* l, int idx, int mode);
+
+const int LUAJIT_MODE_ENGINE_OFF = 0; // LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF
 
 // Macros from lua.h.
 macro void lua_pop(LuaState* l, int n) => lua_settop(l, -n - 1);
@@ -61,7 +64,9 @@ struct LuaRt
 // Creates the state, registers the embedded modules, sets `cub_args`, requires
 // "main" and binds cub_dispatch. Returns false after reporting the error; the
 // state stays open (and usable for run_file) so the caller must still close().
-fn bool LuaRt.init(&self, String[] args)
+// jit = false runs the interpreter only: the C3 test runner's tracking allocator
+// captures a backtrace on every allocation and cannot unwind through JIT frames.
+fn bool LuaRt.init(&self, String[] args, bool jit = true)
 {
   self.dispatch_ref = LUA_NOREF;
   self.traceback_ref = LUA_NOREF;
@@ -72,6 +77,7 @@ fn bool LuaRt.init(&self, String[] args)
     return false;
   }
   luaL_openlibs(self.l);
+  if (!jit) luaJIT_setmode(self.l, 0, LUAJIT_MODE_ENGINE_OFF);
 
   lua_getglobal(self.l, "debug");
   lua_getfield(self.l, -1, "traceback");
