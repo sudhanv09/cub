@@ -16,6 +16,64 @@ struct Selection
   sz end;
 }
 
+enum EditKind : char
+{
+  INSERT,
+  DELETE,
+}
+
+struct EditOp
+{
+  EditKind kind;
+  sz pos;
+  char[] bytes;
+  sz point_before;
+  sz point_after;
+  uint group_id;
+}
+
+struct EditStack
+{
+  EditOp[] items;
+  sz len;
+}
+
+fn void EditStack.push(&self, EditOp op)
+{
+  if (self.len == self.items.len)
+  {
+    sz new_cap    = self.items.len == 0 ? 16 : self.items.len * 2;
+    EditOp[] next = mem::new_array(EditOp, new_cap);
+    if (self.len > 0) mem::copy(next.ptr, self.items.ptr, self.len * EditOp::size);
+    if (self.items.len > 0) free(self.items);
+    self.items = next;
+  }
+  self.items[self.len] = op;
+  self.len += 1;
+}
+
+fn EditOp EditStack.pop(&self)
+{
+  self.len -= 1;
+  return self.items[self.len];
+}
+
+fn void EditStack.clear_ops(&self)
+{
+  for (sz i = 0; i < self.len; i++)
+  {
+    if (self.items[i].bytes.len > 0) free(self.items[i].bytes);
+  }
+  self.len = 0;
+}
+
+fn void EditStack.free(&self)
+{
+  self.clear_ops();
+  if (self.items.len > 0) free(self.items);
+  *self = {};
+}
+
 struct Buffer
 {
   TextBuf text;
@@ -25,13 +83,131 @@ struct Buffer
   sz preferred_col;
   bool has_mark;
   sz mark;
+
+  EditStack undo_stack;
+  EditStack redo_stack;
+  sz saved_undo_len;
+  uint next_group;
+  bool break_undo_group;
 }
 
 fn void Buffer.free(&self)
 {
   self.text.free();
   if (self.path.len > 0) free(self.path);
+  self.undo_stack.free();
+  self.redo_stack.free();
   *self = {};
+}
+
+fn bool is_undo_ws(char c) @inline
+{
+  return c == ' ' || c == '\n' || c == '\t';
+}
+
+fn void Buffer.record_op(&self, EditKind kind, sz pos, char[] bytes, sz point_before, sz point_after, bool join_prev = false)
+{
+  if (bytes.len == 0) return;
+
+  if (self.redo_stack.len > 0)
+  {
+    if (self.undo_stack.len < self.saved_undo_len) self.saved_undo_len = sz::max;
+    self.redo_stack.clear_ops();
+  }
+
+  uint gid = 0;
+  if (join_prev && self.undo_stack.len > 0)
+  {
+    gid = self.undo_stack.items[self.undo_stack.len - 1].group_id;
+  }
+  else if (!self.break_undo_group && self.undo_stack.len > 0 && kind == INSERT && bytes.len == 1)
+  {
+    EditOp prev = self.undo_stack.items[self.undo_stack.len - 1];
+    if (prev.kind == INSERT && prev.pos + prev.bytes.len == pos && prev.bytes.len > 0 && bytes[0] != '\n' && is_undo_ws(
+      prev.bytes[prev.bytes.len - 1]
+    ) == is_undo_ws(bytes[0]))
+    {
+      gid = prev.group_id;
+    }
+    else
+    {
+      self.next_group += 1;
+      gid = self.next_group;
+    }
+  }
+  else
+  {
+    self.next_group += 1;
+    gid = self.next_group;
+  }
+  self.break_undo_group = false;
+
+  char[] owned = mem::new_array(char, bytes.len);
+  mem::copy(owned.ptr, bytes.ptr, bytes.len);
+  self.undo_stack.push(
+    {
+      .kind = kind,
+      .pos = pos,
+      .bytes = owned,
+      .point_before = point_before,
+      .point_after = point_after,
+      .group_id = gid,
+    }
+  );
+}
+
+fn bool Buffer.undo(&self)
+{
+  if (self.undo_stack.len == 0) return false;
+
+  uint gid = self.undo_stack.items[self.undo_stack.len - 1].group_id;
+  while (self.undo_stack.len > 0 && self.undo_stack.items[self.undo_stack.len - 1].group_id == gid)
+  {
+    EditOp op = self.undo_stack.pop();
+    if (op.kind == INSERT)
+    {
+      self.text.delete(op.pos, op.pos + op.bytes.len);
+    }
+    else
+    {
+      self.text.insert_bytes(op.pos, op.bytes);
+    }
+    self.point = op.point_before;
+    self.redo_stack.push(op);
+  }
+
+  self.has_mark = false;
+  self.break_undo_group = true;
+  self.dirty = self.undo_stack.len != self.saved_undo_len;
+  self.sync_preferred_col();
+  return true;
+}
+
+fn bool Buffer.redo(&self)
+{
+  if (self.redo_stack.len == 0) return false;
+
+  uint gid = self.redo_stack.items[self.redo_stack.len - 1].group_id;
+  while (self.redo_stack.len > 0 && self.redo_stack.items[self.redo_stack.len - 1].group_id == gid)
+  {
+    EditOp op = self.redo_stack.pop();
+    if (op.kind == INSERT)
+    {
+      self.text.insert_bytes(op.pos, op.bytes);
+    }
+    else
+    {
+      self.text.delete(op.pos, op.pos + op.bytes.len);
+    }
+    self.point = op.point_after;
+    self.undo_stack.push(op);
+  }
+
+  self.has_mark = false;
+  self.break_undo_group = true;
+  self.dirty = self.undo_stack.len != self.saved_undo_len;
+  self.sync_preferred_col();
+  return true;
 }
 
 fn void? Buffer.load_file(&self, String path)
@@ -47,6 +223,10 @@ fn void? Buffer.load_file(&self, String path)
   self.preferred_col = 0;
   self.has_mark = false;
   self.mark = 0;
+  self.undo_stack.clear_ops();
+  self.redo_stack.clear_ops();
+  self.saved_undo_len = 0;
+  self.break_undo_group = true;
 }
 
 fn String parent_dir_of(String path)
@@ -135,6 +315,8 @@ fn void? Buffer.save(&self)
   if (self.path.len == 0) return io::FILE_NOT_FOUND~;
   self.write_to_path(self.path)!;
   self.dirty = false;
+  self.saved_undo_len = self.undo_stack.len;
+  self.break_undo_group = true;
 }
 
 fn void? Buffer.save_as(&self, String new_path)
@@ -146,6 +328,8 @@ fn void? Buffer.save_as(&self, String new_path)
   if (self.path.len > 0) free(self.path);
   self.path = owned;
   self.dirty = false;
+  self.saved_undo_len = self.undo_stack.len;
+  self.break_undo_group = true;
 }
 
 fn void Buffer.sync_preferred_col(&self)
@@ -186,10 +370,15 @@ fn bool Buffer.delete_selection(&self)
     self.has_mark = false;
     return false;
   }
+  sz point_before = self.point;
+  char[] removed  = self.text.slice_alloc(sel.start, sel.end);
+  defer if (removed.len > 0) free(removed);
+
   self.text.delete(sel.start, sel.end);
   self.point = sel.start;
   self.has_mark = false;
   self.dirty = true;
+  self.record_op(DELETE, sel.start, removed, point_before, self.point);
   self.sync_preferred_col();
   return true;
 }
@@ -219,10 +408,12 @@ fn char[] Buffer.cut_selection(&self)
 fn void Buffer.insert_bytes(&self, char[] bytes)
 {
   if (bytes.len == 0) return;
-  self.delete_selection();
+  bool replaced   = self.delete_selection();
+  sz point_before = self.point;
   self.text.insert_bytes(self.point, bytes);
   self.point += bytes.len;
   self.dirty = true;
+  self.record_op(INSERT, point_before, bytes, point_before, self.point, join_prev: replaced);
   self.sync_preferred_col();
 }
 
@@ -248,6 +439,7 @@ fn bool Buffer.find_next(&self, String query, sz from_pos)
 
 fn void Buffer.prepare_move(&self, bool extend)
 {
+  self.break_undo_group = true;
   if (extend)
   {
     if (!self.has_mark)
@@ -264,11 +456,8 @@ fn void Buffer.prepare_move(&self, bool extend)
 
 fn void Buffer.insert_char(&self, char c)
 {
-  self.delete_selection();
-  self.text.insert_char(self.point, c);
-  self.point += 1;
-  self.dirty = true;
-  self.sync_preferred_col();
+  char[1] buf = { c };
+  self.insert_bytes(buf[:1]);
 }
 
 fn void Buffer.append_char(&self, char c)
@@ -280,9 +469,15 @@ fn void Buffer.backspace(&self)
 {
   if (self.delete_selection()) return;
   if (self.point == 0) return;
-  self.text.delete(self.point - 1, self.point);
+  sz point_before = self.point;
+  sz del_pos      = self.point - 1;
+  char[] removed  = self.text.slice_alloc(del_pos, self.point);
+  defer if (removed.len > 0) free(removed);
+
+  self.text.delete(del_pos, self.point);
   self.point -= 1;
   self.dirty = true;
+  self.record_op(DELETE, del_pos, removed, point_before, self.point);
   self.sync_preferred_col();
 }
 
@@ -290,8 +485,13 @@ fn void Buffer.delete_forward(&self)
 {
   if (self.delete_selection()) return;
   if (self.point >= self.text.len()) return;
+  sz point_before = self.point;
+  char[] removed  = self.text.slice_alloc(self.point, self.point + 1);
+  defer if (removed.len > 0) free(removed);
+
   self.text.delete(self.point, self.point + 1);
   self.dirty = true;
+  self.record_op(DELETE, point_before, removed, point_before, self.point);
   self.sync_preferred_col();
 }
 

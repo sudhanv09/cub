@@ -249,3 +249,59 @@ fn void test_atomic_save_preserves_mode_and_symlink() @test => @pool()
   verify.load_file(target)!!;
   assert_buf_matches(&verify.text, "#!/bin/sh\necho new\n");
 }
+
+fn void test_buffer_undo_redo_grouping_and_dirty() @test
+{
+  String tmp_path = "build/__cub_undo_test__.txt";
+  defer (void)file::delete(tmp_path);
+
+  Buffer buf;
+  defer buf.free();
+  buf.path = tmp_path.copy(mem);
+
+  String typed = "hello world";
+  for (sz i = 0; i < typed.len; i++) buf.insert_char(typed[i]);
+  assert_buf_matches(&buf.text, "hello world");
+  assert(buf.dirty);
+
+  // Save at "hello world".
+  buf.save()!!;
+  assert(!buf.dirty);
+
+  // Undo groups words and whitespace cleanly.
+  assert(buf.undo());
+  assert_buf_matches(&buf.text, "hello ");
+  assert(buf.dirty);
+
+  assert(buf.undo());
+  assert_buf_matches(&buf.text, "hello");
+
+  assert(buf.undo());
+  assert_buf_matches(&buf.text, "");
+  assert(!buf.undo());
+
+  // Redo restores all three groups and clears dirty at the saved point.
+  assert(buf.redo());
+  assert_buf_matches(&buf.text, "hello");
+  assert(buf.redo());
+  assert_buf_matches(&buf.text, "hello ");
+  assert(buf.redo());
+  assert_buf_matches(&buf.text, "hello world");
+  assert(!buf.dirty);
+  assert(!buf.redo());
+
+  // Replacing a selection undoes in one step and branches off redo.
+  buf.undo(); // "hello "
+  buf.insert_bytes("cub");
+  assert(!buf.redo());
+  assert_buf_matches(&buf.text, "hello cub");
+
+  buf.move_left(true);
+  buf.move_left(true);
+  buf.insert_char('X');
+  assert_buf_matches(&buf.text, "hello cX");
+
+  assert(buf.undo());
+  assert_buf_matches(&buf.text, "hello cub");
+  assert(buf.point == 7);
+}

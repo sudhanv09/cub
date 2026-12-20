@@ -256,6 +256,21 @@ fn bool Editor.handle_event(&self, GfxEvent* e, sz visible_lines)
         {
           self.buf.select_all();
         }
+        else if (e.key.value == Z)
+        {
+          if (e.key.mod.shift)
+          {
+            self.set_echo(self.buf.redo() ? "Redo" : "Nothing to redo");
+          }
+          else
+          {
+            self.set_echo(self.buf.undo() ? "Undo" : "Nothing to undo");
+          }
+        }
+        else if (e.key.value == Y)
+        {
+          self.set_echo(self.buf.redo() ? "Redo" : "Nothing to redo");
+        }
         else if (e.key.value == C)
         {
           char[] copied = self.buf.copy_selection();
