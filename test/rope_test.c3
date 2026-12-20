@@ -40,7 +40,7 @@ fn CheckResult check_node(Node* node, bool is_root)
     {
       assert(node.len > 0, "non-root leaf must not be empty");
     }
-    TextSummary expected = summary_of(node.data[:node.len]);
+    TextSummary expected = summary_of(as_leaf(node).data[:node.len]);
     assert(node.summary.bytes == expected.bytes, "leaf byte summary mismatch");
     assert(node.summary.lines == expected.lines, "leaf line summary mismatch");
     return { .summary = expected, .depth = 1 };
@@ -57,7 +57,7 @@ fn CheckResult check_node(Node* node, bool is_root)
   sz expected_depth = 0;
   for (sz i = 0; i < node.len; i++)
   {
-    Node* child = node.children[i];
+    Node* child = as_internal(node).children[i];
     assert(child != null, "internal node has null child");
     assert(child.summary.bytes > 0, "internal node has empty child");
 

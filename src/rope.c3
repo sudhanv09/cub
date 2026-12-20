@@ -27,11 +27,18 @@ struct Node
   NodeKind kind;
   TextSummary summary;
   sz len;
-  union
-  {
-    char[MAX_LEAF_BYTES] data;
-    Node*[MAX_CHILDREN] children;
-  }
+}
+
+struct LeafNode
+{
+  inline Node header;
+  char[MAX_LEAF_BYTES] data;
+}
+
+struct InternalNode
+{
+  inline Node header;
+  Node*[MAX_CHILDREN] children;
 }
 
 struct TextBuf
@@ -39,6 +46,8 @@ struct TextBuf
   Node* root;
 }
 
+fn LeafNode* as_leaf(Node* n) @inline => (LeafNode*)n;
+fn InternalNode* as_internal(Node* n) @inline => (InternalNode*)n;
 
 fn TextSummary summary_of(char[] chars)
 {
@@ -46,41 +55,50 @@ fn TextSummary summary_of(char[] chars)
   sum.bytes = chars.len;
   foreach (val : chars)
   {
-    if (val == '\n')
-    {
-      sum.lines += 1;
-    }
+    if (val == '\n') sum.lines += 1;
   }
   return sum;
 }
 
+fn sz count_newlines_slice(char[] chars)
+{
+  sz count = 0;
+  foreach (val : chars)
+  {
+    if (val == '\n') count += 1;
+  }
+  return count;
+}
+
 fn Node* new_internal()
 {
-  Node* n = mem::new(Node);
+  InternalNode* n = mem::new(InternalNode);
   n.kind = INTERNAL;
-  return n;
+  return (Node*)n;
 }
 
 fn Node* new_leaf()
 {
-  Node* n = mem::new(Node);
+  LeafNode* n = mem::new(LeafNode);
   n.kind = LEAF;
-  return n;
+  return (Node*)n;
 }
 
 fn void Node.recompute(&self)
 {
   if (self.kind == LEAF)
   {
-    self.summary = summary_of(self.data[:self.len]);
+    LeafNode* leaf = as_leaf(self);
+    self.summary = summary_of(leaf.data[:leaf.len]);
     return;
   }
 
-  TextSummary sum = {};
-  for (sz i = 0; i < self.len; i++)
+  InternalNode* inner = as_internal(self);
+  TextSummary sum     = {};
+  for (sz i = 0; i < inner.len; i++)
   {
-    sum.bytes += self.children[i].summary.bytes;
-    sum.lines += self.children[i].summary.lines;
+    sum.bytes += inner.children[i].summary.bytes;
+    sum.lines += inner.children[i].summary.lines;
   }
   self.summary = sum;
 }
@@ -89,49 +107,51 @@ fn Node* insert_node(Node* node, sz offset, char[] chars)
 {
   if (node.kind == LEAF)
   {
-    if (node.len + chars.len <= MAX_LEAF_BYTES)
+    LeafNode* leaf = as_leaf(node);
+    if (leaf.len + chars.len <= MAX_LEAF_BYTES)
     {
-      for (sz i = node.len; i > offset; i--)
+      for (sz i = leaf.len; i > offset; i--)
       {
-        node.data[i + chars.len - 1] = node.data[i - 1];
+        leaf.data[i + chars.len - 1] = leaf.data[i - 1];
       }
-      mem::copy(&node.data[offset], chars.ptr, chars.len);
-      node.len += chars.len;
+      mem::copy(&leaf.data[offset], chars.ptr, chars.len);
+      leaf.len += chars.len;
       node.recompute();
       return null;
     }
 
     // Leaf overflows: combine into a temp buffer and split in half.
     char[MAX_LEAF_BYTES* 2] tmp;
-    sz tail_len = node.len - offset;
-    sz total    = node.len + chars.len;
+    sz tail_len = leaf.len - offset;
+    sz total    = leaf.len + chars.len;
 
-    if (offset > 0) mem::copy(&tmp[0], &node.data[0], offset);
+    if (offset > 0) mem::copy(&tmp[0], &leaf.data[0], offset);
     mem::copy(&tmp[offset], chars.ptr, chars.len);
-    if (tail_len > 0) mem::copy(&tmp[offset + chars.len], &node.data[offset], tail_len);
+    if (tail_len > 0) mem::copy(&tmp[offset + chars.len], &leaf.data[offset], tail_len);
 
     sz mid       = total / 2;
     sz right_len = total - mid;
 
-    mem::copy(&node.data[0], &tmp[0], mid);
-    node.len = mid;
+    mem::copy(&leaf.data[0], &tmp[0], mid);
+    leaf.len = mid;
     node.recompute();
 
-    Node* right = new_leaf();
+    LeafNode* right = as_leaf(new_leaf());
     mem::copy(&right.data[0], &tmp[mid], right_len);
     right.len = right_len;
-    right.recompute();
-    return right;
+    right.header.recompute();
+    return (Node*)right;
   }
 
-  sz i = 0;
-  while (i + 1 < node.len && offset >= node.children[i].summary.bytes)
+  InternalNode* inner = as_internal(node);
+  sz i                = 0;
+  while (i + 1 < inner.len && offset >= inner.children[i].summary.bytes)
   {
-    offset -= node.children[i].summary.bytes;
+    offset -= inner.children[i].summary.bytes;
     i += 1;
   }
 
-  Node* right = insert_node(node.children[i], offset, chars);
+  Node* right = insert_node(inner.children[i], offset, chars);
   if (right == null)
   {
     node.recompute();
@@ -139,29 +159,29 @@ fn Node* insert_node(Node* node, sz offset, char[] chars)
   }
 
   sz insert_idx = i + 1;
-  if (node.len < MAX_CHILDREN)
+  if (inner.len < MAX_CHILDREN)
   {
-    for (sz j = node.len; j > insert_idx; j--)
+    for (sz j = inner.len; j > insert_idx; j--)
     {
-      node.children[j] = node.children[j - 1];
+      inner.children[j] = inner.children[j - 1];
     }
-    node.children[insert_idx] = right;
-    node.len += 1;
+    inner.children[insert_idx] = right;
+    inner.len += 1;
     node.recompute();
     return null;
   }
 
   // Internal node overflows: combine children + right and split in half.
   Node*[MAX_CHILDREN + 1] tmp;
-  sz total = node.len + 1;
+  sz total = inner.len + 1;
   for (sz j = 0; j < insert_idx; j++)
   {
-    tmp[j] = node.children[j];
+    tmp[j] = inner.children[j];
   }
   tmp[insert_idx] = right;
-  for (sz j = insert_idx; j < node.len; j++)
+  for (sz j = insert_idx; j < inner.len; j++)
   {
-    tmp[j + 1] = node.children[j];
+    tmp[j + 1] = inner.children[j];
   }
 
   sz mid       = total / 2;
@@ -169,28 +189,29 @@ fn Node* insert_node(Node* node, sz offset, char[] chars)
 
   for (sz j = 0; j < mid; j++)
   {
-    node.children[j] = tmp[j];
+    inner.children[j] = tmp[j];
   }
-  node.len = mid;
+  inner.len = mid;
   node.recompute();
 
-  Node* split_right = new_internal();
+  InternalNode* split_right = as_internal(new_internal());
   for (sz j = 0; j < right_len; j++)
   {
     split_right.children[j] = tmp[mid + j];
   }
   split_right.len = right_len;
-  split_right.recompute();
-  return split_right;
+  split_right.header.recompute();
+  return (Node*)split_right;
 }
 
 fn void Node.free_recursive(&self)
 {
   if (self.kind == INTERNAL)
   {
-    for (sz i = 0; i < self.len; i++)
+    InternalNode* inner = as_internal(self);
+    for (sz i = 0; i < inner.len; i++)
     {
-      self.children[i].free_recursive();
+      inner.children[i].free_recursive();
     }
   }
   free(self);
@@ -227,10 +248,11 @@ fn sz TextBuf.line_to_byte(&self, sz target_line)
 
   while (cur.kind == INTERNAL)
   {
-    bool found = false;
-    for (sz i = 0; i < cur.len; i++)
+    InternalNode* inner = as_internal(cur);
+    bool found          = false;
+    for (sz i = 0; i < inner.len; i++)
     {
-      Node* child = cur.children[i];
+      Node* child = inner.children[i];
       if (child.summary.lines >= remaining)
       {
         cur = child;
@@ -243,9 +265,10 @@ fn sz TextBuf.line_to_byte(&self, sz target_line)
     if (!found) return self.root.summary.bytes;
   }
 
-  for (sz i = 0; i < cur.len; i++)
+  LeafNode* leaf = as_leaf(cur);
+  for (sz i = 0; i < leaf.len; i++)
   {
-    if (cur.data[i] == '\n')
+    if (leaf.data[i] == '\n')
     {
       remaining -= 1;
       if (remaining == 0) return byte_acc + i + 1;
@@ -265,19 +288,21 @@ fn LineCol TextBuf.byte_to_line_col(&self, sz byte_pos)
 
   while (cur.kind == INTERNAL)
   {
-    sz i = 0;
-    while (i + 1 < cur.len && offset >= cur.children[i].summary.bytes)
+    InternalNode* inner = as_internal(cur);
+    sz i                = 0;
+    while (i + 1 < inner.len && offset >= inner.children[i].summary.bytes)
     {
-      offset -= cur.children[i].summary.bytes;
-      line_acc += cur.children[i].summary.lines;
+      offset -= inner.children[i].summary.bytes;
+      line_acc += inner.children[i].summary.lines;
       i += 1;
     }
-    cur = cur.children[i];
+    cur = inner.children[i];
   }
 
+  LeafNode* leaf = as_leaf(cur);
   for (sz i = 0; i < offset; i++)
   {
-    if (cur.data[i] == '\n') line_acc += 1;
+    if (leaf.data[i] == '\n') line_acc += 1;
   }
 
   sz line_start = self.line_to_byte(line_acc);
@@ -299,12 +324,12 @@ fn void TextBuf.insert_bytes(&self, sz byte_pos, char[] text)
     Node* right = insert_node(self.root, byte_pos, text[pos:n]);
     if (right != null)
     {
-      Node* new_root = new_internal();
+      InternalNode* new_root = as_internal(new_internal());
       new_root.children[0] = self.root;
       new_root.children[1] = right;
       new_root.len = 2;
-      new_root.recompute();
-      self.root = new_root;
+      new_root.header.recompute();
+      self.root = (Node*)new_root;
     }
     pos += n;
     byte_pos += n;
@@ -342,21 +367,23 @@ fn void delete_node(Node* node, sz start, sz end)
 {
   if (node.kind == LEAF)
   {
-    sz tail_len = node.len - end;
+    LeafNode* leaf = as_leaf(node);
+    sz tail_len    = leaf.len - end;
     for (sz i = 0; i < tail_len; i++)
     {
-      node.data[start + i] = node.data[end + i];
+      leaf.data[start + i] = leaf.data[end + i];
     }
-    node.len -= (end - start);
+    leaf.len -= (end - start);
     node.recompute();
     return;
   }
 
-  sz cursor = 0;
-  sz write  = 0;
-  for (sz i = 0; i < node.len; i++)
+  InternalNode* inner = as_internal(node);
+  sz cursor           = 0;
+  sz write            = 0;
+  for (sz i = 0; i < inner.len; i++)
   {
-    Node* child    = node.children[i];
+    Node* child    = inner.children[i];
     sz child_len   = child.summary.bytes;
     sz child_start = cursor;
     sz child_end   = cursor + child_len;
@@ -375,11 +402,11 @@ fn void delete_node(Node* node, sz start, sz end)
     }
     else
     {
-      node.children[write] = child;
+      inner.children[write] = child;
       write += 1;
     }
   }
-  node.len = write;
+  inner.len = write;
   node.recompute();
 }
 
@@ -393,7 +420,7 @@ fn void TextBuf.delete(&self, sz start, sz end)
 
   while (self.root.kind == INTERNAL && self.root.len == 1)
   {
-    Node* only = self.root.children[0];
+    Node* only = as_internal(self.root).children[0];
     free(self.root);
     self.root = only;
   }
@@ -428,6 +455,7 @@ fn ChunkIter TextBuf.iter_from(&self, sz byte_pos)
   sz offset = byte_pos;
   while (cur != null)
   {
+    assert(it.depth < MAX_TREE_DEPTH, "tree depth exceeds MAX_TREE_DEPTH");
     if (cur.kind == LEAF)
     {
       it.nodes[it.depth] = cur;
@@ -437,16 +465,17 @@ fn ChunkIter TextBuf.iter_from(&self, sz byte_pos)
       break;
     }
 
-    sz i = 0;
-    while (i + 1 < cur.len && offset >= cur.children[i].summary.bytes)
+    InternalNode* inner = as_internal(cur);
+    sz i                = 0;
+    while (i + 1 < inner.len && offset >= inner.children[i].summary.bytes)
     {
-      offset -= cur.children[i].summary.bytes;
+      offset -= inner.children[i].summary.bytes;
       i += 1;
     }
     it.nodes[it.depth] = cur;
     it.indices[it.depth] = i;
     it.depth += 1;
-    cur = cur.children[i];
+    cur = inner.children[i];
   }
   return it;
 }
@@ -459,25 +488,28 @@ fn char[] ChunkIter.next(&self)
     Node* n = self.nodes[top];
     if (n.kind == LEAF)
     {
+      LeafNode* leaf = as_leaf(n);
       self.depth -= 1;
       sz start = self.first_offset;
       self.first_offset = 0;
-      if (start < n.len) return n.data[start:n.len - start];
+      if (start < leaf.len) return leaf.data[start:leaf.len - start];
       continue;
     }
 
-    sz idx = self.indices[top];
-    if (idx + 1 < n.len)
+    InternalNode* inner = as_internal(n);
+    sz idx              = self.indices[top];
+    if (idx + 1 < inner.len)
     {
       self.indices[top] = idx + 1;
-      Node* cur = n.children[idx + 1];
+      Node* cur = inner.children[idx + 1];
       while (cur != null)
       {
+        assert(self.depth < MAX_TREE_DEPTH, "tree depth exceeds MAX_TREE_DEPTH");
         self.nodes[self.depth] = cur;
         self.indices[self.depth] = 0;
         self.depth += 1;
         if (cur.kind == LEAF) break;
-        cur = cur.children[0];
+        cur = as_internal(cur).children[0];
       }
     }
     else

@@ -6,11 +6,16 @@ import std, cub;
 //   c3c compile -O3 -o build/bench bench/bench.c3 src/rope.c3 src/buffer.c3 \
 //     src/render.c3 src/fonts.c3 src/ui.c3 -z build/stb.o && ./build/bench [font.otf]
 
-struct Rng { ulong s; }
+struct Rng
+{
+  ulong s;
+}
 fn ulong Rng.next(&self)
 {
   ulong x = self.s;
-  x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+  x ^= x << 13;
+  x ^= x >> 7;
+  x ^= x << 17;
   self.s = x;
   return x;
 }
@@ -19,8 +24,8 @@ fn ulong Rng.next(&self)
 fn char[] gen_text(sz bytes, ulong seed)
 {
   char[] out = mem::new_array(char, bytes);
-  Rng r = { seed };
-  sz i = 0;
+  Rng r      = { seed };
+  sz i       = 0;
   while (i < bytes)
   {
     sz line = (sz)(r.next() % 100);
@@ -35,7 +40,14 @@ fn char[] gen_text(sz bytes, ulong seed)
   return out;
 }
 
-struct TreeStats { sz leaves; sz internals; sz leaf_bytes; sz depth; sz single_child; }
+struct TreeStats
+{
+  sz leaves;
+  sz internals;
+  sz leaf_bytes;
+  sz depth;
+  sz single_child;
+}
 
 fn void walk(Node* n, sz d, TreeStats* st)
 {
@@ -48,7 +60,7 @@ fn void walk(Node* n, sz d, TreeStats* st)
   }
   st.internals++;
   if (n.len == 1) st.single_child++;
-  for (sz i = 0; i < n.len; i++) walk(n.children[i], d + 1, st);
+  for (sz i = 0; i < n.len; i++) walk(cub::as_internal(n).children[i], d + 1, st);
 }
 
 fn TreeStats stats(TextBuf* t)
@@ -60,13 +72,20 @@ fn TreeStats stats(TextBuf* t)
 
 fn void print_stats(String label, TextBuf* t)
 {
-  TreeStats st = stats(t);
-  sz nodes = st.leaves + st.internals;
-  double mem_mb = (double)(nodes * Node::size) / (1 << 20);
-  io::printfn("  %-34s leaves=%d internals=%d (1-child=%d) depth=%d fill=%.0f%% tree-mem=%.1fMB (%.1fx text)",
-    label, st.leaves, st.internals, st.single_child, st.depth,
+  TreeStats st   = stats(t);
+  sz total_bytes = st.leaves * LeafNode::size + st.internals * InternalNode::size;
+  double mem_mb  = (double)total_bytes / (1 << 20);
+  io::printfn(
+    "  %-34s leaves=%d internals=%d (1-child=%d) depth=%d fill=%.0f%% tree-mem=%.1fMB (%.1fx text)",
+    label,
+    st.leaves,
+    st.internals,
+    st.single_child,
+    st.depth,
     st.leaves ? 100.0 * (double)st.leaf_bytes / (double)(st.leaves * cub::MAX_LEAF_BYTES) : 0.0,
-    mem_mb, (double)(nodes * Node::size) / (double)max(t.len(), (sz)1));
+    mem_mb,
+    (double)total_bytes / (double)max(t.len(), (sz)1)
+  );
 }
 
 fn double ms(Clock c) => (double)(long)c.to_now() / 1e6;
@@ -154,7 +173,7 @@ fn void bench_editing()
     defer b.free();
     b.text.append_bytes(text);
     b.point = b.text.len() / 2;
-    sz n = 200_000;
+    sz n    = 200_000;
     Clock c = clock::now();
     for (sz i = 0; i < n; i++) b.insert_char((char)('a' + i % 26));
     report("type 200k chars mid-doc", ms(c), n);
@@ -167,8 +186,8 @@ fn void bench_editing()
     Buffer b;
     defer b.free();
     b.text.append_bytes(text);
-    Rng r = { 9 };
-    sz n = 200_000;
+    Rng r   = { 9 };
+    sz n    = 200_000;
     Clock c = clock::now();
     for (sz i = 0; i < n; i++)
     {
@@ -181,7 +200,7 @@ fn void bench_editing()
   {
     Buffer b;
     defer b.free();
-    sz n = 1_000_000;
+    sz n    = 1_000_000;
     Clock c = clock::now();
     for (sz i = 0; i < n; i++) b.insert_char(i % 64 == 63 ? '\n' : 'a');
     report("type 1M chars into empty buffer", ms(c), n);
@@ -214,8 +233,8 @@ fn void bench_queries()
   defer b.free();
   b.text.append_bytes(text);
   sz lines = b.text.line_count();
-  Rng r = { 11 };
-  sz n = 1_000_000;
+  Rng r    = { 11 };
+  sz n     = 1_000_000;
 
   Clock c = clock::now();
   for (sz i = 0; i < n; i++) sink += (ulong)b.text.line_to_byte((sz)(r.next() % (ulong)(long)lines));
@@ -228,7 +247,11 @@ fn void bench_queries()
   b.point = 0;
   c = clock::now();
   sz down = 0;
-  while (b.text.byte_to_line_col(b.point).line + 1 < lines) { b.move_down(); down++; }
+  while (b.text.byte_to_line_col(b.point).line + 1 < lines)
+  {
+    b.move_down();
+    down++;
+  }
   report("move_down through whole doc", ms(c), down);
 
   b.point = 0;
@@ -238,7 +261,11 @@ fn void bench_queries()
 
   c = clock::now();
   sz pages = 0;
-  while (b.text.byte_to_line_col(b.point).line > 0) { b.move_up(30); pages++; }
+  while (b.text.byte_to_line_col(b.point).line > 0)
+  {
+    b.move_up(30);
+    pages++;
+  }
   report("page_up(30) to top", ms(c), pages);
 }
 
@@ -252,9 +279,14 @@ fn void bench_fragmentation()
   t.append_bytes(text);
   print_stats("fresh 10MB", &t);
 
-  Clock c = clock::now();
+  Clock c      = clock::now();
   ChunkIter it = t.iter();
-  while (true) { char[] ch = it.next(); if (!ch.len) break; sink += ch[0]; }
+  while (true)
+  {
+    char[] ch = it.next();
+    if (!ch.len) break;
+    sink += ch[0];
+  }
   double fresh_ms = ms(c);
 
   // Delete 15 of every 16 bytes (like deleting most lines of a log).
@@ -272,10 +304,20 @@ fn void bench_fragmentation()
 
   c = clock::now();
   it = t.iter();
-  while (true) { char[] ch = it.next(); if (!ch.len) break; sink += ch[0]; }
+  while (true)
+  {
+    char[] ch = it.next();
+    if (!ch.len) break;
+    sink += ch[0];
+  }
   double frag_ms = ms(c);
-  io::printfn("  iterate fresh 10MB: %.2f ms; iterate fragmented %.2fMB: %.2f ms (%.1fx slower per byte)",
-    fresh_ms, (double)t.len() / (1 << 20), frag_ms, (frag_ms / (double)t.len()) / (fresh_ms / (double)text.len));
+  io::printfn(
+    "  iterate fresh 10MB: %.2f ms; iterate fragmented %.2fMB: %.2f ms (%.1fx slower per byte)",
+    fresh_ms,
+    (double)t.len() / (1 << 20),
+    frag_ms,
+    (frag_ms / (double)t.len()) / (fresh_ms / (double)text.len)
+  );
 }
 
 fn Renderer make_renderer(String font, int w, int h)
@@ -289,7 +331,7 @@ fn void frame_bench(Renderer* r, Buffer* b, String label, int frames)
 {
   UiConfig ui     = cub::default_ui_config();
   UiLayout layout = cub::compute_ui_layout(&ui, r.fb_w, r.fb_h, r.line_height(ui.font_px), r.char_width(ui.font_px), b.text.line_count());
-  Clock c = clock::now();
+  Clock c         = clock::now();
   for (int i = 0; i < frames; i++) r.clear(ui.bg);
   double clear_ms = ms(c) / frames;
   c = clock::now();
@@ -301,8 +343,7 @@ fn void frame_bench(Renderer* r, Buffer* b, String label, int frames)
     r.draw_echo_line("", false, &ui, &layout);
   }
   double frame_ms = ms(c) / frames;
-  io::printfn("  %-34s %4dx%-4d clear %6.2f ms  clear+draw %7.2f ms/frame (%5.0f fps)",
-    label, r.fb_w, r.fb_h, clear_ms, frame_ms, 1000 / frame_ms);
+  io::printfn("  %-34s %4dx%-4d clear %6.2f ms  clear+draw %7.2f ms/frame (%5.0f fps)", label, r.fb_w, r.fb_h, clear_ms, frame_ms, 1000 / frame_ms);
 }
 
 fn void bench_render(String font)
@@ -339,7 +380,13 @@ fn void bench_render(String font)
 fn void main(String[] args)
 {
   String font = args.len > 1 ? args[1] : "/home/sudhanv/.local/share/fonts/sfmono/LigaSFMonoNerdFont-Regular.otf";
-  io::printfn("Node::size=%d cub::MAX_LEAF_BYTES=%d MAX_CHILDREN=%d", Node::size, cub::MAX_LEAF_BYTES, cub::MAX_CHILDREN);
+  io::printfn(
+    "LeafNode::size=%d InternalNode::size=%d cub::MAX_LEAF_BYTES=%d MAX_CHILDREN=%d",
+    LeafNode::size,
+    InternalNode::size,
+    cub::MAX_LEAF_BYTES,
+    cub::MAX_CHILDREN
+  );
   bench_load();
   bench_io();
   bench_editing();
