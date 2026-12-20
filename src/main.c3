@@ -70,6 +70,14 @@ fn void main(String[] args)
             buf.insert_char((char)e.key_char.value);
           }
         case KEY_PRESSED:
+          if (e.key.mod.control && e.key.value == S)
+          {
+            if (catch err = buf.save())
+            {
+              io::eprintfn("cub: failed to save '%s': %s", buf.path, err);
+            }
+            break;
+          }
           switch (e.key.value)
           {
             case ESCAPE:

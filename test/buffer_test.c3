@@ -80,3 +80,31 @@ fn void test_buffer_cursor_and_editing() @test
   assert_buf_matches(&buf.text, "abcdef\nXi123456");
   assert(buf.point == 8);
 }
+
+fn void test_buffer_save_roundtrip() @test
+{
+  String tmp_path = "build/__cub_save_test__.txt";
+
+  Buffer writer;
+  defer writer.free();
+  writer.path = tmp_path.copy(mem);
+
+  String initial = "line one\nline two that crosses leaf bounds\nline three\n";
+  writer.text.append(initial);
+  writer.dirty = true;
+  writer.save()!!;
+  assert(!writer.dirty);
+  defer (void)file::delete(tmp_path);
+
+  Buffer reader;
+  defer reader.free();
+  reader.load_file(tmp_path)!!;
+  assert(!reader.dirty);
+  assert_buf_matches(&reader.text, initial);
+
+  // Saving an untitled buffer fails cleanly.
+  Buffer untitled;
+  defer untitled.free();
+  if (catch untitled.save()) return;
+  assert(false, "expected saving untitled buffer to fail");
+}

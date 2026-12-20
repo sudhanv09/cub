@@ -32,6 +32,30 @@ fn void? Buffer.load_file(&self, String path)
   self.preferred_col = 0;
 }
 
+fn void? Buffer.save(&self)
+{
+  if (self.path.len == 0) return io::FILE_NOT_FOUND~;
+
+  File f = file::open(self.path, "wb")!;
+  defer (void)f.close();
+
+  ChunkIter it = self.text.iter();
+  while (true)
+  {
+    char[] chunk = it.next();
+    if (chunk.len == 0) break;
+
+    sz written = 0;
+    while (written < chunk.len)
+    {
+      sz n = f.write(chunk[written:chunk.len - written])!;
+      if (n == 0) return io::INCOMPLETE_WRITE~;
+      written += n;
+    }
+  }
+  self.dirty = false;
+}
+
 fn void Buffer.sync_preferred_col(&self)
 {
   LineCol lc = self.text.byte_to_line_col(self.point);
