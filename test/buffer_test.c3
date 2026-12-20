@@ -145,3 +145,31 @@ fn void test_buffer_selection() @test
   buf.move_left(false);
   assert(!buf.selection_range().active);
 }
+
+fn void test_buffer_copy_cut_paste() @test
+{
+  Buffer buf;
+  defer buf.free();
+  buf.text.append("alpha beta gamma delta epsilon");
+
+  // Select across leaf boundaries and copy
+  buf.point = 6;
+  for (int i = 0; i < 18; i++) buf.move_right(true);
+  char[] copied = buf.copy_selection();
+  defer free(copied);
+  assert((String)copied == "beta gamma delta e");
+  assert_buf_matches(&buf.text, "alpha beta gamma delta epsilon");
+
+  // Cut removes selection
+  char[] cut = buf.cut_selection();
+  defer free(cut);
+  assert((String)cut == "beta gamma delta e");
+  assert_buf_matches(&buf.text, "alpha psilon");
+  assert(buf.point == 6);
+
+  // Paste replaces selection
+  buf.move_line_end(true);
+  buf.paste_bytes(cut);
+  assert_buf_matches(&buf.text, "alpha beta gamma delta e");
+  assert(buf.point == 6 + cut.len);
+}

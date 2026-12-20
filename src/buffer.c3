@@ -121,6 +121,30 @@ fn void Buffer.select_all(&self)
   self.sync_preferred_col();
 }
 
+fn char[] Buffer.copy_selection(&self)
+{
+  Selection sel = self.selection_range();
+  if (!sel.active) return {};
+  return self.text.slice_alloc(sel.start, sel.end);
+}
+
+fn char[] Buffer.cut_selection(&self)
+{
+  char[] copied = self.copy_selection();
+  if (copied.len > 0) self.delete_selection();
+  return copied;
+}
+
+fn void Buffer.paste_bytes(&self, char[] bytes)
+{
+  if (bytes.len == 0) return;
+  self.delete_selection();
+  self.text.insert_bytes(self.point, bytes);
+  self.point += bytes.len;
+  self.dirty = true;
+  self.sync_preferred_col();
+}
+
 fn void Buffer.prepare_move(&self, bool extend)
 {
   if (extend)

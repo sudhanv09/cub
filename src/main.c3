@@ -46,6 +46,8 @@ fn void main(String[] args)
 
   sz scroll_line  = 0;
   int line_height = renderer.line_height(FONT_PX);
+  char[] clipboard;
+  defer if (clipboard.len > 0) free(clipboard);
 
   while (!win.should_close())
   {
@@ -83,6 +85,47 @@ fn void main(String[] args)
             else if (e.key.value == A)
             {
               buf.select_all();
+            }
+            else if (e.key.value == C)
+            {
+              char[] copied = buf.copy_selection();
+              if (copied.len > 0)
+              {
+                if (clipboard.len > 0) free(clipboard);
+                clipboard = copied;
+                GfxDataTransfer transfer = { .text = (String)clipboard, .type = TEXT };
+                (void)gfx::write_clipboard(&transfer);
+              }
+            }
+            else if (e.key.value == X)
+            {
+              char[] cut = buf.cut_selection();
+              if (cut.len > 0)
+              {
+                if (clipboard.len > 0) free(clipboard);
+                clipboard = cut;
+                GfxDataTransfer transfer = { .text = (String)clipboard, .type = TEXT };
+                (void)gfx::write_clipboard(&transfer);
+              }
+            }
+            else if (e.key.value == V)
+            {
+              bool pasted = false;
+              @pool()
+              {
+                if (try data = gfx::read_clipboard(tmem, TEXT))
+                {
+                  if (data.text.len > 0)
+                  {
+                    buf.paste_bytes((char[])data.text);
+                    pasted = true;
+                  }
+                }
+              };
+              if (!pasted && clipboard.len > 0)
+              {
+                buf.paste_bytes(clipboard);
+              }
             }
             else if (e.key.value == G)
             {

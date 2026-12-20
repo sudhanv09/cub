@@ -494,3 +494,27 @@ fn char[] ChunkIter.next(&self)
   }
   return {};
 }
+
+fn char[] TextBuf.slice_alloc(&self, sz start, sz end)
+{
+  if (self.root == null) return {};
+  if (end > self.root.summary.bytes) end = self.root.summary.bytes;
+  if (start >= end) return {};
+
+  sz total   = end - start;
+  char[] out = mem::new_array(char, total);
+  sz written = 0;
+
+  ChunkIter it = self.iter_from(start);
+  while (written < total)
+  {
+    char[] chunk = it.next();
+    if (chunk.len == 0) break;
+
+    sz take = total - written;
+    if (take > chunk.len) take = chunk.len;
+    mem::copy(&out[written], chunk.ptr, take);
+    written += take;
+  }
+  return out;
+}
