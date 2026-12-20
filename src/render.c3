@@ -1,6 +1,8 @@
 module cub;
 import std;
 
+const sz TAB_WIDTH = 2;
+
 struct Renderer
 {
   int fb_w;
@@ -21,13 +23,7 @@ fn Renderer? init_renderer(GfxWindow* win, String font_path, int fallback_w, int
   char[] pixels    = mem::new_array(char, (sz)fb_w * fb_h * 4);
   GfxSurface* surf = gfx::create_surface(pixels.ptr, fb_w, fb_h, RGBA8, win)!;
 
-  return {
-    .fb_w = fb_w,
-    .fb_h = fb_h,
-    .pixels = pixels,
-    .surf = surf,
-    .font = font,
-  };
+  return { .fb_w = fb_w, .fb_h = fb_h, .pixels = pixels, .surf = surf, .font = font };
 }
 
 fn void Renderer.free(&self)
@@ -63,7 +59,35 @@ fn void Renderer.clear(&self, char[4] rgba)
   }
 }
 
-fn void Renderer.draw_text(&self, TextBuf* buf, int x, int y, float pixel_size, char[3] rgb)
+fn int Renderer.line_height(&self, float pixel_size)
+{
+  float scale = stbtt_scale_for_pixel_height(&self.font.info, pixel_size);
+  CInt ascent, descent, line_gap;
+  stbtt_get_font_vmetrics(&self.font.info, &ascent, &descent, &line_gap);
+  return (int)((float)(ascent - descent + line_gap) * scale);
+}
+
+fn void Renderer.draw_rect(&self, int x, int y, int w, int h, char[3] rgb)
+{
+  int x0 = x < 0 ? 0 : x;
+  int y0 = y < 0 ? 0 : y;
+  int x1 = x + w > self.fb_w ? self.fb_w : x + w;
+  int y1 = y + h > self.fb_h ? self.fb_h : y + h;
+
+  for (int py = y0; py < y1; py++)
+  {
+    for (int px = x0; px < x1; px++)
+    {
+      sz idx = ((sz)py * self.fb_w + px) * 4;
+      self.pixels[idx + 0] = rgb[0];
+      self.pixels[idx + 1] = rgb[1];
+      self.pixels[idx + 2] = rgb[2];
+      self.pixels[idx + 3] = 255;
+    }
+  }
+}
+
+fn void Renderer.draw_buffer(&self, Buffer* buf, sz scroll_line, int x, int y, float pixel_size, char[3] fg_rgb, char[3] cursor_rgb)
 {
   float scale = stbtt_scale_for_pixel_height(&self.font.info, pixel_size);
   CInt ascent, descent, line_gap;
@@ -75,7 +99,14 @@ fn void Renderer.draw_text(&self, TextBuf* buf, int x, int y, float pixel_size, 
   int cursor_x    =  x;
   CInt prev_cp    = -1;
 
-  ChunkIter it = buf.iter();
+  CInt space_adv, space_lsb;
+  stbtt_get_codepoint_hmetrics(&self.font.info, ' ', &space_adv, &space_lsb);
+  int tab_advance = (int)((float)space_adv * scale) * (int)TAB_WIDTH;
+
+  sz byte_pos       = buf.text.line_to_byte(scroll_line);
+  bool cursor_drawn = false;
+
+  ChunkIter it = buf.text.iter_from(byte_pos);
   while (true)
   {
     char[] text = it.next();
@@ -83,7 +114,15 @@ fn void Renderer.draw_text(&self, TextBuf* buf, int x, int y, float pixel_size, 
 
     for (sz i = 0; i < text.len; i++)
     {
+      if (byte_pos == buf.point)
+      {
+        self.draw_rect(cursor_x, baseline - ascent_px, 2, line_height, cursor_rgb);
+        cursor_drawn = true;
+      }
+
       char ch = text[i];
+      byte_pos += 1;
+
       if (ch == '\r') continue;
       if (ch == '\n')
       {
@@ -91,6 +130,12 @@ fn void Renderer.draw_text(&self, TextBuf* buf, int x, int y, float pixel_size, 
         baseline += line_height;
         prev_cp = -1;
         if (baseline - ascent_px >= self.fb_h) return;
+        continue;
+      }
+      if (ch == '\t')
+      {
+        cursor_x += tab_advance;
+        prev_cp = -1;
         continue;
       }
 
@@ -130,9 +175,9 @@ fn void Renderer.draw_text(&self, TextBuf* buf, int x, int y, float pixel_size, 
 
             sz idx   = ((sz)dy * self.fb_w + dx) * 4;
             uint inv = 255 - alpha;
-            self.pixels[idx + 0] = (char)((rgb[0] * alpha + self.pixels[idx + 0] * inv) / 255);
-            self.pixels[idx + 1] = (char)((rgb[1] * alpha + self.pixels[idx + 1] * inv) / 255);
-            self.pixels[idx + 2] = (char)((rgb[2] * alpha + self.pixels[idx + 2] * inv) / 255);
+            self.pixels[idx + 0] = (char)((fg_rgb[0] * alpha + self.pixels[idx + 0] * inv) / 255);
+            self.pixels[idx + 1] = (char)((fg_rgb[1] * alpha + self.pixels[idx + 1] * inv) / 255);
+            self.pixels[idx + 2] = (char)((fg_rgb[2] * alpha + self.pixels[idx + 2] * inv) / 255);
             self.pixels[idx + 3] = 255;
           }
         }
@@ -141,5 +186,10 @@ fn void Renderer.draw_text(&self, TextBuf* buf, int x, int y, float pixel_size, 
       cursor_x += (int)((float)advance * scale);
       prev_cp = cp;
     }
+  }
+
+  if (!cursor_drawn && byte_pos == buf.point && baseline - ascent_px < self.fb_h)
+  {
+    self.draw_rect(cursor_x, baseline - ascent_px, 2, line_height, cursor_rgb);
   }
 }

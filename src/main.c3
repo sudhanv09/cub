@@ -3,10 +3,22 @@ import std;
 
 const int WIDTH     = 900;
 const int HEIGHT    = 600;
-const float FONT_PX = 28.0f;
+const int PAD_X     = 24;
+const int PAD_Y     = 24;
+const float FONT_PX = 20.0f;
 
-const char[4] BG_COLOR = { 30, 30, 36, 255 };
-const char[3] FG_COLOR = { 240, 240, 245 };
+const char[4] BG_COLOR     = { 30, 30, 36, 255 };
+const char[3] FG_COLOR     = { 240, 240, 245 };
+const char[3] CURSOR_COLOR = { 235, 190, 100 };
+
+fn sz keep_point_visible(Buffer* buf, sz scroll_line, sz visible_lines)
+{
+  if (visible_lines == 0) return scroll_line;
+  LineCol lc = buf.text.byte_to_line_col(buf.point);
+  if (lc.line < scroll_line) return lc.line;
+  if (lc.line >= scroll_line + visible_lines) return lc.line - visible_lines + 1;
+  return scroll_line;
+}
 
 fn void main(String[] args)
 {
@@ -31,11 +43,19 @@ fn void main(String[] args)
   Renderer renderer = init_renderer(win, "/home/sudhanv/.local/share/fonts/sfmono/LigaSFMonoNerdFont-Regular.otf", WIDTH, HEIGHT)!!;
   defer renderer.free();
 
+  sz scroll_line  = 0;
+  int line_height = renderer.line_height(FONT_PX);
+
   while (!win.should_close())
   {
     renderer.sync_size(win);
+
+    int usable_h     = renderer.fb_h - PAD_Y * 2;
+    sz visible_lines = line_height > 0 && usable_h > 0 ? (sz)(usable_h / line_height) : 1;
+    scroll_line = keep_point_visible(&buf, scroll_line, visible_lines);
+
     renderer.clear(BG_COLOR);
-    renderer.draw_text(&buf.text, 30, 30, FONT_PX, FG_COLOR);
+    renderer.draw_buffer(&buf, scroll_line, PAD_X, PAD_Y, FONT_PX, FG_COLOR, CURSOR_COLOR);
     win.blit_surface(renderer.surf);
 
     if (try e = gfx::wait(gfx::WAIT_FOREVER))
@@ -47,12 +67,40 @@ fn void main(String[] args)
         case KEY_CHAR:
           if (e.key_char.value >= 32 && e.key_char.value != 127)
           {
-            buf.append_char((char)e.key_char.value);
+            buf.insert_char((char)e.key_char.value);
           }
         case KEY_PRESSED:
-          if (e.key.value == ESCAPE) return;
-          if (e.key.value == ENTER) buf.append_char('\n');
-          if (e.key.value == BACK_SPACE) buf.backspace();
+          switch (e.key.value)
+          {
+            case ESCAPE:
+              return;
+            case ENTER:
+              buf.insert_char('\n');
+            case TAB:
+              buf.insert_char('\t');
+            case BACK_SPACE:
+              buf.backspace();
+            case DELETE:
+              buf.delete_forward();
+            case LEFT:
+              buf.move_left();
+            case RIGHT:
+              buf.move_right();
+            case UP:
+              buf.move_up();
+            case DOWN:
+              buf.move_down();
+            case HOME:
+              buf.move_line_start();
+            case END:
+              buf.move_line_end();
+            case PAGE_UP:
+              buf.move_up(visible_lines);
+            case PAGE_DOWN:
+              buf.move_down(visible_lines);
+            default:
+              break;
+          }
         default:
           break;
       }
