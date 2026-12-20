@@ -226,6 +226,61 @@ fn void TextBuf.free(&self)
   }
 }
 
+fn void TextBuf.load_bytes(&self, char[] bytes)
+{
+  self.free();
+  if (bytes.len == 0) return;
+
+  sz leaf_count = (bytes.len + MAX_LEAF_BYTES - 1) / MAX_LEAF_BYTES;
+  Node*[] level = mem::new_array(Node*, leaf_count);
+  defer free(level);
+
+  for (sz i = 0; i < leaf_count; i++)
+  {
+    sz start = i * MAX_LEAF_BYTES;
+    sz n     = bytes.len - start;
+    if (n > MAX_LEAF_BYTES) n = MAX_LEAF_BYTES;
+
+    LeafNode* leaf = as_leaf(new_leaf());
+    mem::copy(&leaf.data[0], &bytes[start], n);
+    leaf.len = n;
+    leaf.summary = summary_of(leaf.data[:n]);
+    level[i] = (Node*)leaf;
+  }
+
+  sz count = leaf_count;
+  while (count > 1)
+  {
+    sz write = 0;
+    sz i     = 0;
+    while (i < count)
+    {
+      sz rem  = count - i;
+      sz take = rem > MAX_CHILDREN ? MAX_CHILDREN : rem;
+      // Avoid leaving a trailing 1-child internal node.
+      if (rem == MAX_CHILDREN + 1) take = MAX_CHILDREN - 1;
+
+      InternalNode* inner = as_internal(new_internal());
+      TextSummary sum     = {};
+      for (sz j = 0; j < take; j++)
+      {
+        Node* child = level[i + j];
+        inner.children[j] = child;
+        sum.bytes += child.summary.bytes;
+        sum.lines += child.summary.lines;
+      }
+      inner.len = take;
+      inner.summary = sum;
+      level[write] = (Node*)inner;
+      write += 1;
+      i += take;
+    }
+    count = write;
+  }
+
+  self.root = level[0];
+}
+
 fn sz TextBuf.len(&self)
 {
   if (self.root == null) return 0;

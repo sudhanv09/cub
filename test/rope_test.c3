@@ -436,3 +436,37 @@ fn void test_find_across_leaves() @test
   assert(b.find_next("foo", b.point));
   assert(b.selection_range().start == 0 && b.selection_range().end == 3);
 }
+
+fn void test_bulk_load_bytes() @test
+{
+  TextBuf buf;
+  defer buf.free();
+
+  // Empty load
+  buf.load_bytes({});
+  assert_buf_matches(&buf, "");
+
+  // Exact count forcing the trailing (MAX_CHILDREN + 1) rebalance case.
+  sz target   = (MAX_CHILDREN + 1) * MAX_LEAF_BYTES;
+  char[] data = mem::new_array(char, target);
+  defer free(data);
+  for (sz i = 0; i < target; i++)
+  {
+    data[i] = (i % 13 == 0) ? '\n' : (char)('a' + (i % 26));
+  }
+
+  buf.load_bytes(data);
+  assert_buf_matches(&buf, (String)data);
+
+  // Also test non-aligned larger load.
+  sz big_len = MAX_LEAF_BYTES * MAX_CHILDREN * 3 + 7;
+  char[] big = mem::new_array(char, big_len);
+  defer free(big);
+  for (sz i = 0; i < big_len; i++)
+  {
+    big[i] = (i % 19 == 0) ? '\n' : (char)('A' + (i % 26));
+  }
+
+  buf.load_bytes(big);
+  assert_buf_matches(&buf, (String)big);
+}

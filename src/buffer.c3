@@ -31,10 +31,8 @@ fn void? Buffer.load_file(&self, String path)
   char[] bytes = file::load(mem, path)!;
   defer free(bytes);
 
-  self.text.free();
   if (self.path.len > 0) free(self.path);
-
-  self.text.append_bytes(bytes);
+  self.text.load_bytes(bytes);
   self.path = path.copy(mem);
   self.dirty = false;
   self.point = 0;
