@@ -49,6 +49,48 @@ fn void test_lua_dispatch_error_is_contained() @test
   assert(lua_gettop(rt.l) == 0, "errors must not leak stack slots");
 }
 
+// When startup left no cub_dispatch, Lua cannot quit: the window CLOSE must
+// quit directly or the window could never be closed. Other events are dropped.
+fn void test_lua_close_without_dispatch_quits() @test
+{
+  sys_reset(true, null);
+  ui_open_headless();
+  defer ui_close();
+
+  LuaRt rt;
+  defer rt.close();
+  assert(rt.init({}));
+  assert(rt.run_file("test/lua/no_dispatch.lua"));
+  assert(!rt.bind_dispatch(), "no function to bind");
+
+  CubEvent text = { .kind = CUB_EV_TEXT };
+  assert(!rt.dispatch(&text));
+  assert(!sys_quit_requested(), "ordinary events do nothing");
+
+  CubEvent close = { .kind = CUB_EV_CLOSE };
+  assert(!rt.dispatch(&close));
+  assert(sys_quit_requested());
+  assert(lua_gettop(rt.l) == 0);
+}
+
+// With a working dispatch, CLOSE is Lua's decision: the runtime never quits by itself.
+fn void test_lua_close_with_dispatch_is_left_to_lua() @test
+{
+  sys_reset(true, null);
+  ui_open_headless();
+  defer ui_close();
+
+  LuaRt rt;
+  defer rt.close();
+  assert(rt.init({}));
+  assert(rt.run_file("test/lua/fail_dispatch.lua"));
+  assert(rt.bind_dispatch());
+
+  CubEvent close = { .kind = CUB_EV_CLOSE };
+  assert(!rt.dispatch(&close), "the failing handler reports an error");
+  assert(!sys_quit_requested());
+}
+
 fn void test_quit_and_timer_state() @test
 {
   sys_reset(true, null);
@@ -113,6 +155,10 @@ fn void test_event_normalization() @test
   assert(out.kind == CUB_EV_MOUSE_DOWN && out.button == 3 && out.x == 7 && out.y == 9);
   assert(n.convert(&motion, mouse, 1.0, &out));
   assert(out.kind == CUB_EV_MOUSE_MOVE && out.x == 30 && out.y == 40 && out.button == 3);
+  GfxEvent focus_in = { .type = WINDOW_FOCUS_IN };
+  assert(n.convert(&focus_in, mouse, 1.0, &out) && out.kind == CUB_EV_FOCUS && out.button == 1);
+  assert(n.convert(&motion, mouse, 1.0, &out), "focus-in must not drop a held button");
+  assert(out.kind == CUB_EV_MOUSE_MOVE && out.button == 3);
   GfxEvent focus = { .type = WINDOW_FOCUS_OUT };
   assert(n.convert(&focus, mouse, 1.0, &out) && out.kind == CUB_EV_FOCUS && out.button == 0);
   assert(!n.convert(&motion, mouse, 1.0, &out));
@@ -121,4 +167,43 @@ fn void test_event_normalization() @test
   scroll.delta.vector = { 1.5f, -2.0f };
   assert(n.convert(&scroll, mouse, 1.0, &out));
   assert(out.kind == CUB_EV_SCROLL && out.dx == 1.5f && out.dy == -2.0f && out.x == 7);
+}
+
+// AltGr (right Alt on gfx) is a character-level shifter, not Meta: it must neither
+// report ALT nor suppress the text it produces. Left Alt stays Meta.
+fn void test_event_altgr_is_not_alt() @test
+{
+  EventNorm n;
+  CubEvent out;
+  GfxPoint mouse = { 0, 0 };
+
+  GfxEvent altgr = { .type = KEY_PRESSED };
+  altgr.key.value = ALT_R;
+  assert(!n.convert(&altgr, mouse, 1.0, &out));
+
+  // X11 delivers the character before its key press; gfx also flags the press with mod.alt.
+  GfxEvent ch = { .type = KEY_CHAR };
+  ch.key_char.value = '@';
+  assert(n.convert(&ch, mouse, 1.0, &out), "AltGr must not suppress text");
+  assert(out.kind == CUB_EV_TEXT && out.text_len == 1 && out.text[0] == '@' && out.mods == 0);
+
+  GfxEvent q = { .type = KEY_PRESSED };
+  q.key.value = Q;
+  q.key.mod.alt = true;
+  assert(n.convert(&q, mouse, 1.0, &out));
+  assert(out.kind == CUB_EV_KEY && (out.mods & CUB_MOD_ALT) == 0, "AltGr+q is not M-q");
+
+  GfxEvent altgr_up = { .type = KEY_RELEASED };
+  altgr_up.key.value = ALT_R;
+  assert(!n.convert(&altgr_up, mouse, 1.0, &out));
+
+  GfxEvent alt = { .type = KEY_PRESSED };
+  alt.key.value = ALT_L;
+  assert(!n.convert(&alt, mouse, 1.0, &out));
+  GfxEvent l = { .type = KEY_PRESSED };
+  l.key.value = L;
+  assert(n.convert(&l, mouse, 1.0, &out));
+  assert(out.kind == CUB_EV_KEY && (out.mods & CUB_MOD_ALT) != 0 && out.key[0] == 'l');
+  ch.key_char.value = 'l';
+  assert(!n.convert(&ch, mouse, 1.0, &out), "text typed with left Alt held is dropped");
 }

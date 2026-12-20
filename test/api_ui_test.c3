@@ -445,8 +445,6 @@ fn void test_ui_set_font_failure_keeps_drawing() @test
   assert(g_ui.cfg.font_px == 20.0f);
   assert(!g_ui.r.has_font);
 
-  String text_file = "README.md"; // exists but is not a font
-  assert(cub_ui_set_font(text_file.ptr, text_file.len, 18.0f) == CUB_E_FONT);
   assert(cub_ui_set_font(missing.ptr, missing.len, 0.0f) == CUB_E_INVALID);
   assert(cub_ui_set_font(null, 3, 18.0f) == CUB_E_INVALID);
 

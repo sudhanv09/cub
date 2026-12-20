@@ -372,3 +372,53 @@ fn void test_api_files() @test
   assert(t_rmdir("build/api_text_test_tmp/sub") == 0);
   assert(t_rmdir("build/api_text_test_tmp") == 0);
 }
+
+// Backward find searches doubling windows ending at `from`, overlapping by needle.len - 1.
+// Needles are placed on and around the window edges (including straddling them) and the
+// result must always be the last start before `from`, as a plain scan would give.
+fn void test_api_text_find_backward_window_edges() @test
+{
+  const long LEN = 210_000;
+  const long FROM = 200_000;
+  const long N = 5; // "ab#Cd"
+  // Windows for FROM: [lo1, hi) of 64 KiB, then [lo2, lo1 + N - 1) of 128 KiB, then the rest.
+  long hi = FROM + N - 1;
+  long lo1 = hi - 64 * 1024;
+  long lo2 = lo1 + N - 1 - 128 * 1024;
+  assert(lo2 > 0, "the third window must be reached");
+  long[] cands = {
+    lo1 - 1 - N, lo1 - N, lo1 - N + 1, lo1 - 2, lo1 - 1, lo1, lo1 + 1, // around the first edge
+    lo2 - 1, lo2, lo2 + 1, lo2 + N - 1, 0, 3,                           // second edge / start
+    FROM - N, FROM - 1, FROM, FROM + 1,                                 // around `from`
+  };
+
+  char[] text = mem::new_array(char, LEN);
+  defer free(text);
+  foreach (fold : (bool[]){ false, true })
+  {
+    int flags = CUB_FIND_BACKWARD | (fold ? CUB_FIND_CASE_FOLD : 0);
+    String placed = fold ? "AB#cD" : "ab#Cd";
+    String query = "ab#Cd";
+    // Each candidate alone, then every pair of non-overlapping ones.
+    for (usz i = 0; i < cands.len; i++)
+    {
+      for (usz j = i; j < cands.len; j++)
+      {
+        long p = cands[i];
+        long q = cands[j];
+        if (i != j && p - q < N && q - p < N) continue;
+        mem::set(text.ptr, '.', LEN);
+        mem::copy(&text[p], placed.ptr, N);
+        mem::copy(&text[q], placed.ptr, N);
+        long b = cub_buf_new();
+        defer cub_buf_free(b);
+        assert(cub_buf_insert(b, 0, text.ptr, LEN) == CUB_OK);
+
+        long last = p > q ? p : q;
+        long first = p > q ? q : p;
+        long want = last < FROM ? last : (first < FROM ? first : CUB_E_NOT_FOUND);
+        assert(t_find(b, query, FROM, flags) == want, "last match before from");
+      }
+    }
+  }
+}

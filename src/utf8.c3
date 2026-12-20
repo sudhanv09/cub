@@ -72,15 +72,6 @@ fn uint utf8_next(char[] s, sz* i)
   return got == n ? utf8_decode_seq(s[at:n]) : REPLACEMENT_CHAR;
 }
 
-// Start of the last character in s (s.len when empty), for deleting one character from a prompt.
-fn sz utf8_last_char_start(String s)
-{
-  if (s.len == 0) return 0;
-  sz i = s.len - 1;
-  while (i > 0 && is_utf8_cont(s[i]) && s.len - i < 4) i -= 1;
-  return i;
-}
-
 fn sz encode_utf8(uint cp, char[4]* out)
 {
   if (cp < 0x80)
