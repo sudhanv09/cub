@@ -78,3 +78,17 @@ fn void? write_text_atomic(TextBuf* text, String path) => @pool()
   // Best-effort sync of parent directory so the rename survives power loss.
   (void)cub_fsync_path(dir.zstr_tcopy());
 }
+
+// Directory part of path ("/" for root-level files, "." when there is no slash).
+fn String parent_dir_of(String path)
+{
+  for (sz i = path.len; i > 0; i--)
+  {
+    if (path[i - 1] == '/')
+    {
+      if (i == 1) return "/";
+      return path[:i - 1];
+    }
+  }
+  return ".";
+}

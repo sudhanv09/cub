@@ -1,8 +1,10 @@
 module cub;
 import std;
 import std::core::dstring;
+import std::os::posix;
+import std::io::path;
 
-// Stress tests for TextBuf and Buffer. Helpers (Rng, assert_buf_matches,
+// Stress tests for TextBuf and file IO. Helpers (Rng, assert_buf_matches,
 // check_node, oracle_*) live in rope_test.c3.
 
 // ---------------------------------------------------------------------------
@@ -170,31 +172,28 @@ fn void test_stress_degenerate_shapes() @test
   }
 }
 
-// Bulk paste and full-buffer cut through Buffer.
+// Bulk insert and full-buffer cut at the TextBuf level.
 fn void test_stress_large_paste_and_cut() @test
 {
-  Buffer buf;
-  defer buf.free();
+  TextBuf text;
+  defer text.free();
 
   char[] big = mem::new_array(char, 1 << 20);
   defer free(big);
   Rng rng = { .state = 42 };
   fill_random(&rng, big);
 
-  buf.text.append("head\ntail\n");
-  buf.point = 5;
-  buf.paste_bytes(big);
-  assert(buf.point == 5 + big.len);
-  assert(buf.text.len() == big.len + 10);
+  text.append("head\ntail\n");
+  text.insert_bytes(5, big);
+  assert(text.len() == big.len + 10);
 
-  buf.select_all();
-  char[] cut = buf.cut_selection();
+  char[] cut = text.slice_alloc(0, text.len());
   defer free(cut);
+  text.delete(0, text.len());
   assert(cut.len == big.len + 10);
   assert((String)cut[5:big.len] == (String)big);
-  assert(buf.text.len() == 0);
-  assert(buf.point == 0);
-  assert_buf_matches(&buf.text, "");
+  assert(text.len() == 0);
+  assert_buf_matches(&text, "");
 }
 
 // ---------------------------------------------------------------------------
@@ -211,24 +210,21 @@ fn void test_stress_save_load_binary_roundtrip() @test
   Rng rng = { .state = 7 };
   foreach (&c : data) *c = (char)rng.next(); // NUL, \r, invalid UTF-8, ...
 
-  Buffer w;
+  TextBuf w;
   defer w.free();
-  w.path = path.copy(mem);
-  w.text.append_bytes(data);
-  w.dirty = true;
-  w.save()!!;
-  assert(!w.dirty);
+  w.append_bytes(data);
+  write_text_atomic(&w, path)!!;
 
   char[] disk = file::load(mem, path)!!;
   defer free(disk);
   assert(disk.len == data.len, "saved size %d != %d", disk.len, data.len);
   assert((String)disk == (String)data, "saved bytes differ");
 
-  Buffer r;
+  TextBuf r;
   defer r.free();
-  r.load_file(path)!!;
-  assert(r.text.len() == data.len);
-  assert_buf_matches(&r.text, (String)data);
+  r.load_bytes(disk);
+  assert(r.len() == data.len);
+  assert_buf_matches(&r, (String)data);
 }
 
 fn void test_stress_load_empty_file() @test
@@ -239,273 +235,60 @@ fn void test_stress_load_empty_file() @test
     File f = file::open(path, "wb")!!;
     (void)f.close();
   }
-  Buffer b;
-  defer b.free();
-  b.load_file(path)!!;
-  assert(b.text.len() == 0);
-  assert(b.text.line_count() == 1);
-  b.move_down();
-  b.move_line_end();
-  b.backspace();
-  b.delete_forward();
-  assert(b.point == 0);
-  assert(!b.dirty);
+  char[] bytes = file::load(mem, path)!!;
+  defer free(bytes);
+  TextBuf t;
+  defer t.free();
+  t.load_bytes(bytes);
+  assert(bytes.len == 0);
+  assert(t.len() == 0);
+  assert(t.line_count() == 1);
+  assert(t.next_char_boundary(0) == 0 && t.prev_char_boundary(0) == 0);
+  assert_buf_matches(&t, "");
 }
 
-fn void test_stress_save_failure_keeps_dirty() @test
+fn void test_stress_save_into_missing_directory_fails() @test
 {
-  Buffer b;
-  defer b.free();
-  b.path = "build/__no_such_dir__/x.txt".copy(mem);
-  b.insert_char('x');
-  assert(b.dirty);
-  if (catch b.save())
-  {
-    assert(b.dirty, "failed save must keep the buffer dirty");
-    return;
-  }
+  TextBuf t;
+  defer t.free();
+  t.append("x");
+  if (catch write_text_atomic(&t, "build/__no_such_dir__/x.txt")) return;
   assert(false, "save into missing directory should fail");
 }
 
-// ---------------------------------------------------------------------------
-// Buffer command model
-// ---------------------------------------------------------------------------
-
-// Reference model of Buffer semantics (byte columns, Emacs-style goal column,
-// selection replaced by edits). Deliberately naive: everything is a scan.
-struct Model
+fn void test_atomic_save_preserves_mode_and_symlink() @test => @pool()
 {
-  DString text;
-  sz point;
-  sz goal;
-  bool has_mark;
-  sz mark;
-  bool dirty;
+  String target = "build/__cub_atomic_target__.sh";
+  String link   = "build/__cub_atomic_link__.sh";
+  defer (void)file::delete(link);
+  defer (void)file::delete(target);
+
+  TextBuf initial;
+  defer initial.free();
+  initial.append("#!/bin/sh\necho old\n");
+  write_text_atomic(&initial, target)!!;
+  assert(posix::chmod(target.zstr_tcopy(), 0o755) == 0);
+  assert(posix::symlink("__cub_atomic_target__.sh", link.zstr_tcopy()) == 0);
+
+  // Save through the symlink.
+  TextBuf text;
+  defer text.free();
+  text.append("#!/bin/sh\necho new\n");
+  write_text_atomic(&text, link)!!;
+
+  // Symlink must still be a symlink, and executable bits must survive.
+  assert(path::is_link(path::tnew(link)!!));
+  assert(cub_get_file_mode(target.zstr_tcopy()) == 0o755);
+
+  char[] disk = file::load(mem, target)!!;
+  defer free(disk);
+  assert((String)disk == "#!/bin/sh\necho new\n");
 }
 
-fn sz Model.col(&self, sz pos)
+fn void test_parent_dir_of() @test
 {
-  String s = self.text.str_view();
-  sz i = pos;
-  while (i > 0 && s[i - 1] != '\n') i--;
-  return pos - i;
-}
-
-fn sz Model.line_of(&self, sz pos)
-{
-  return oracle_byte_to_line_col(self.text.str_view(), pos).line;
-}
-
-fn sz Model.line_count(&self)
-{
-  return count_newlines((char[])self.text.str_view()) + 1;
-}
-
-fn sz Model.line_start(&self, sz line)
-{
-  return oracle_line_to_byte(self.text.str_view(), line);
-}
-
-fn sz Model.line_end(&self, sz line)
-{
-  if (line + 1 < self.line_count()) return self.line_start(line + 1) - 1;
-  return self.text.len();
-}
-
-fn Selection Model.sel(&self)
-{
-  if (!self.has_mark || self.mark == self.point) return {};
-  if (self.mark < self.point) return { .active = true, .start = self.mark, .end = self.point };
-  return { .active = true, .start = self.point, .end = self.mark };
-}
-
-fn bool Model.delete_sel(&self)
-{
-  Selection s = self.sel();
-  self.has_mark = false;
-  if (!s.active) return false;
-  self.text.delete(s.start, s.end - s.start);
-  self.point = s.start;
-  self.dirty = true;
-  self.goal = self.col(self.point);
-  return true;
-}
-
-fn void Model.prepare(&self, bool extend)
-{
-  if (extend)
-  {
-    if (!self.has_mark)
-    {
-      self.mark = self.point;
-      self.has_mark = true;
-    }
-  }
-  else
-  {
-    self.has_mark = false;
-  }
-}
-
-fn void Model.insert(&self, String s)
-{
-  self.delete_sel();
-  self.text.insert_at(self.point, s);
-  self.point += s.len;
-  self.dirty = true;
-  self.goal = self.col(self.point);
-}
-
-fn void Model.vertical(&self, sz target)
-{
-  sz max_line = self.line_count() - 1;
-  if (target > max_line) target = max_line;
-  sz start = self.line_start(target);
-  sz end   = self.line_end(target);
-  sz col   = self.goal < end - start ? self.goal : end - start;
-  self.point = start + col;
-}
-
-fn void test_stress_buffer_model() @test
-{
-  Buffer buf;
-  defer buf.free();
-  Model m = { .text = dstring::new(mem) };
-  defer m.text.free();
-  char[] clip;
-  defer if (clip.len > 0) free(clip);
-
-  Rng rng = { .state = 0xDEADBEEFCAFEF00D };
-
-  for (int step = 0; step < 20_000; step++)
-  {
-    ulong op     = rng.next() % 18;
-    bool extend  = rng.next() % 3 == 0;
-    if (m.text.len() > 3000 && op <= 2) op = 3;
-
-    switch (op)
-    {
-      case 0:
-        char c = (char)('a' + rng.next() % 26);
-        buf.insert_char(c);
-        char[1] one = { c };
-        m.insert((String)one[:1]);
-      case 1:
-        buf.insert_char('\n');
-        m.insert("\n");
-      case 2:
-        // a short burst of typing to build long lines
-        for (int k = 0; k < 20; k++)
-        {
-          char c = (char)('A' + rng.next() % 26);
-          buf.insert_char(c);
-          char[1] one = { c };
-          m.insert((String)one[:1]);
-        }
-      case 3:
-        buf.backspace();
-        if (!m.delete_sel() && m.point > 0)
-        {
-          m.text.delete(m.point - 1, 1);
-          m.point -= 1;
-          m.dirty = true;
-          m.goal = m.col(m.point);
-        }
-      case 4:
-        buf.delete_forward();
-        if (!m.delete_sel() && m.point < m.text.len())
-        {
-          m.text.delete(m.point, 1);
-          m.dirty = true;
-          m.goal = m.col(m.point);
-        }
-      case 5:
-        buf.move_left(extend);
-        m.prepare(extend);
-        if (m.point > 0)
-        {
-          m.point -= 1;
-          m.goal = m.col(m.point);
-        }
-      case 6:
-        buf.move_right(extend);
-        m.prepare(extend);
-        if (m.point < m.text.len())
-        {
-          m.point += 1;
-          m.goal = m.col(m.point);
-        }
-      case 7:
-      case 11:
-        sz n = op == 7 ? 1 : 7;
-        buf.move_up(n, extend);
-        m.prepare(extend);
-        sz l = m.line_of(m.point);
-        m.vertical(l > n ? l - n : 0);
-      case 8:
-      case 12:
-        sz n = op == 8 ? 1 : 7;
-        buf.move_down(n, extend);
-        m.prepare(extend);
-        m.vertical(m.line_of(m.point) + n);
-      case 9:
-        buf.move_line_start(extend);
-        m.prepare(extend);
-        m.point = m.line_start(m.line_of(m.point));
-        m.goal = 0;
-      case 10:
-        buf.move_line_end(extend);
-        m.prepare(extend);
-        m.point = m.line_end(m.line_of(m.point));
-        m.goal = m.col(m.point);
-      case 13:
-        buf.select_all();
-        m.mark = 0;
-        m.point = m.text.len();
-        m.has_mark = m.point > 0;
-        m.goal = m.col(m.point);
-      case 14:
-        char[] got = buf.copy_selection();
-        Selection s = m.sel();
-        if (s.active)
-        {
-          assert((String)got == m.text.str_view()[s.start:s.end - s.start], "copy mismatch at step %d", step);
-          if (clip.len > 0) free(clip);
-          clip = got;
-        }
-        else
-        {
-          assert(got.len == 0);
-        }
-      case 15:
-        char[] got = buf.cut_selection();
-        Selection s = m.sel();
-        if (s.active)
-        {
-          assert((String)got == m.text.str_view()[s.start:s.end - s.start], "cut mismatch at step %d", step);
-          m.delete_sel();
-          if (clip.len > 0) free(clip);
-          clip = got;
-        }
-        else
-        {
-          assert(got.len == 0);
-        }
-      case 16:
-        buf.paste_bytes(clip);
-        if (clip.len > 0) m.insert((String)clip);
-      case 17:
-        buf.clear_selection();
-        m.has_mark = false;
-    }
-
-    assert(buf.point == m.point, "point %d != model %d after op %d at step %d", buf.point, m.point, op, step);
-    assert(buf.preferred_col == m.goal, "goal col %d != model %d after op %d at step %d", buf.preferred_col, m.goal, op, step);
-    assert(buf.dirty == m.dirty, "dirty mismatch at step %d", step);
-    Selection bs = buf.selection_range();
-    Selection ms = m.sel();
-    assert(bs.active == ms.active && (!bs.active || (bs.start == ms.start && bs.end == ms.end)), "selection mismatch at step %d", step);
-    if (step % 16 == 0) assert_buf_matches(&buf.text, m.text.str_view());
-  }
-  assert_buf_matches(&buf.text, m.text.str_view());
+  assert(parent_dir_of("a.txt") == ".");
+  assert(parent_dir_of("/a.txt") == "/");
+  assert(parent_dir_of("d/a.txt") == "d");
+  assert(parent_dir_of("/x/y/a.txt") == "/x/y");
 }

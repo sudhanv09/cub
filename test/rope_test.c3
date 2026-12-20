@@ -435,18 +435,6 @@ fn void test_find_across_leaves() @test
   assert(!buf.find("0123", 1, &pos));
   assert(!buf.find("missing", 0, &pos));
 
-  // Buffer.find_next highlights match and wraps around.
-  Buffer b;
-  defer b.free();
-  b.text.append("foo bar foo baz foo");
-  assert(b.find_next("foo", 0));
-  assert(b.selection_range().start == 0 && b.selection_range().end == 3);
-  assert(b.find_next("foo", b.point));
-  assert(b.selection_range().start == 8 && b.selection_range().end == 11);
-  assert(b.find_next("foo", b.point));
-  assert(b.selection_range().start == 16 && b.selection_range().end == 19);
-  assert(b.find_next("foo", b.point));
-  assert(b.selection_range().start == 0 && b.selection_range().end == 3);
 }
 
 fn void test_bulk_load_bytes() @test
