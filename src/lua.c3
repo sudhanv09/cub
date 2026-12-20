@@ -134,9 +134,16 @@ fn bool LuaRt.bind_dispatch(&self)
 
 // One lua_pcall per event: cub_dispatch(lightuserdata(CubEvent*)). Returns
 // false when Lua raised an error (already reported); the caller carries on.
+// Without a dispatch function (startup failed, the error is already reported)
+// no Lua can decide to quit, so a window CLOSE quits directly and the window
+// stays closable; every other event is dropped.
 fn bool LuaRt.dispatch(&self, CubEvent* ev)
 {
-  if (self.l == null || self.dispatch_ref == LUA_NOREF) return false;
+  if (self.l == null || self.dispatch_ref == LUA_NOREF)
+  {
+    if (ev.kind == CUB_EV_CLOSE) cub_sys_quit();
+    return false;
+  }
   lua_rawgeti(self.l, LUA_REGISTRYINDEX, self.dispatch_ref);
   lua_pushlightuserdata(self.l, ev);
   return self.call(1, 0);

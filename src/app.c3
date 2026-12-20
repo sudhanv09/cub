@@ -49,7 +49,8 @@ fn int run_window(String[] args)
   }
   defer ui_close();
 
-  // Startup errors are reported (stderr + echo); the editor keeps running.
+  // Startup errors are reported (stderr + echo line) and the window stays open
+  // showing them; without a Lua dispatch function only CLOSE is handled (it quits).
   LuaRt rt;
   defer rt.close();
   (void)rt.init(args);

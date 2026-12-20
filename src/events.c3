@@ -11,6 +11,8 @@ struct EventNorm
   // One bit per physical modifier key (left and right tracked separately):
   // gfx KEY_CHAR carries no modifier state and on X11 arrives before its
   // KEY_PRESSED, so the state must be tracked from modifier key presses.
+  // Right Alt is AltGr, the level-3 key of international layouts: it is tracked
+  // but is neither Meta nor a reason to drop text, so layouts can type @ { [ \ | ~.
   uint down;
   uint buttons_held; // bit per CUB mouse button (1 << (button - 1))
 }
@@ -20,7 +22,7 @@ const uint MODKEY_SHIFT_R = 1 << 1;
 const uint MODKEY_CTRL_L  = 1 << 2;
 const uint MODKEY_CTRL_R  = 1 << 3;
 const uint MODKEY_ALT_L   = 1 << 4;
-const uint MODKEY_ALT_R   = 1 << 5;
+const uint MODKEY_ALTGR   = 1 << 5; // right Alt
 const uint MODKEY_SUPER_L = 1 << 6;
 const uint MODKEY_SUPER_R = 1 << 7;
 
@@ -33,7 +35,7 @@ fn uint modkey_bit(GfxKey k)
     case CONTROL_L: return MODKEY_CTRL_L;
     case CONTROL_R: return MODKEY_CTRL_R;
     case ALT_L:     return MODKEY_ALT_L;
-    case ALT_R:     return MODKEY_ALT_R;
+    case ALT_R:     return MODKEY_ALTGR;
     case SUPER_L:   return MODKEY_SUPER_L;
     case SUPER_R:   return MODKEY_SUPER_R;
     default:        return 0;
@@ -45,7 +47,7 @@ fn uint EventNorm.mods(&self)
   uint m;
   if (self.down & (MODKEY_SHIFT_L | MODKEY_SHIFT_R)) m |= CUB_MOD_SHIFT;
   if (self.down & (MODKEY_CTRL_L | MODKEY_CTRL_R))   m |= CUB_MOD_CTRL;
-  if (self.down & (MODKEY_ALT_L | MODKEY_ALT_R))     m |= CUB_MOD_ALT;
+  if (self.down & MODKEY_ALT_L)                      m |= CUB_MOD_ALT; // not AltGr
   if (self.down & (MODKEY_SUPER_L | MODKEY_SUPER_R)) m |= CUB_MOD_SUPER;
   return m;
 }
@@ -138,7 +140,6 @@ fn bool EventNorm.convert(&self, GfxEvent* e, GfxPoint mouse, double time_ms, Cu
       out.mods = self.mods();
       if (e.key.mod.shift)   out.mods |= CUB_MOD_SHIFT;
       if (e.key.mod.control) out.mods |= CUB_MOD_CTRL;
-      if (e.key.mod.alt)     out.mods |= CUB_MOD_ALT;
       if (e.key.mod.super)   out.mods |= CUB_MOD_SUPER;
       out.key_len = (int)name.len;
       mem::copy(&out.key, name.ptr, name.len);
@@ -203,9 +204,13 @@ fn bool EventNorm.convert(&self, GfxEvent* e, GfxPoint mouse, double time_ms, Cu
       return true;
     case WINDOW_FOCUS_IN:
     case WINDOW_FOCUS_OUT:
-      // Modifier releases while unfocused are never seen: forget everything.
-      self.down = 0;
-      self.buttons_held = 0;
+      // Modifier and button releases while unfocused are never seen: forget them
+      // on focus loss. Focus-in must keep them (a press can arrive just before it).
+      if (e.type == WINDOW_FOCUS_OUT)
+      {
+        self.down = 0;
+        self.buttons_held = 0;
+      }
       out.kind = CUB_EV_FOCUS;
       out.button = e.type == WINDOW_FOCUS_IN ? 1 : 0;
       return true;

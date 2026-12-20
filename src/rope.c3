@@ -816,9 +816,11 @@ fn bool TextBuf.find(&self, String needle, sz start_pos, sz* out_pos)
 fn char ascii_lower(char c) @inline => (c >= 'A' && c <= 'Z') ? c + 32 : c;
 
 // Search with CUB_FIND_* flags. Forward: first match starting at >= from. Backward: last
-// match starting at < from. CASE_FOLD folds ASCII letters on both sides. One KMP pass over
-// the chunks, so matches may straddle leaf boundaries; backward scans forward from the
-// start of the text up to the last byte a match starting before `from` could end on.
+// match starting at < from. CASE_FOLD folds ASCII letters on both sides. Matches may
+// straddle leaf boundaries. Backward searches windows ending at `from` (plus the
+// needle's tail) that double in size going left, overlapping by needle.len - 1 so no
+// match is split, and stops at the first window with a match: a nearby match costs
+// time proportional to its distance from `from`, not to the size of the text.
 fn bool TextBuf.find_flags(&self, char[] needle, sz from, int flags, sz* out_pos)
 {
   if (needle.len == 0 || self.root == null || from < 0) return false;
@@ -826,19 +828,17 @@ fn bool TextBuf.find_flags(&self, char[] needle, sz from, int flags, sz* out_pos
   bool backward = (flags & CUB_FIND_BACKWARD) != 0;
   bool fold     = (flags & CUB_FIND_CASE_FOLD) != 0;
 
-  sz first = from;   // first byte to scan
-  sz stop  = total;  // scan ends before this byte
   if (backward)
   {
-    first = 0;
-    if (from < total) stop = from + needle.len - 1 < total ? from + needle.len - 1 : total;
     if (from == 0) return false;
   }
   else if (from >= total)
   {
     return false;
   }
-  if (needle.len > stop - first) return false;
+  sz stop = total; // scan ends before this byte
+  if (backward && from < total) stop = from + needle.len - 1 < total ? from + needle.len - 1 : total;
+  if (needle.len > stop - (backward ? 0 : from)) return false;
 
   bool found = false;
   @pool()
@@ -855,30 +855,60 @@ fn bool TextBuf.find_flags(&self, char[] needle, sz from, int flags, sz* out_pos
       lps[i] = prefix;
     }
 
-    sz matched   = 0;
-    sz byte_pos  = first;
-    ChunkIter it = self.iter_from(first);
-    while (byte_pos < stop)
+    if (!backward)
     {
-      char[] chunk = it.next();
-      if (chunk.len == 0) break;
-
-      for (sz i = 0; i < chunk.len && byte_pos < stop; i++)
+      found = self.scan(pat, lps, fold, from, stop, false, out_pos);
+    }
+    else
+    {
+      sz size = BACKWARD_WINDOW;
+      if (size < 2 * needle.len) size = 2 * needle.len;
+      while (true)
       {
-        char ch = fold ? ascii_lower(chunk[i]) : chunk[i];
-        while (matched > 0 && ch != pat[matched]) matched = lps[matched - 1];
-        if (ch == pat[matched]) matched += 1;
-        byte_pos += 1;
-        if (matched == pat.len)
+        sz lo = stop > size ? stop - size : 0;
+        if (self.scan(pat, lps, fold, lo, stop, true, out_pos))
         {
-          sz start = byte_pos - pat.len;
-          *out_pos = start;
           found = true;
-          if (!backward) return true;
-          matched = lps[matched - 1];
+          break;
         }
+        if (lo == 0) break;
+        stop = lo + needle.len - 1; // overlap: a match may straddle `lo`
+        size *= 2;
       }
     }
   };
+  return found;
+}
+
+const sz BACKWARD_WINDOW = 64 * 1024;
+
+// KMP over bytes [first, stop) of the text: the first match (or the last one when
+// `last`), as its start offset in `out_pos`. `pat` is already case-folded when `fold`.
+fn bool TextBuf.scan(&self, char[] pat, sz[] lps, bool fold, sz first, sz stop, bool last, sz* out_pos)
+{
+  bool found   = false;
+  sz matched   = 0;
+  sz byte_pos  = first;
+  ChunkIter it = self.iter_from(first);
+  while (byte_pos < stop)
+  {
+    char[] chunk = it.next();
+    if (chunk.len == 0) break;
+
+    for (sz i = 0; i < chunk.len && byte_pos < stop; i++)
+    {
+      char ch = fold ? ascii_lower(chunk[i]) : chunk[i];
+      while (matched > 0 && ch != pat[matched]) matched = lps[matched - 1];
+      if (ch == pat[matched]) matched += 1;
+      byte_pos += 1;
+      if (matched == pat.len)
+      {
+        *out_pos = byte_pos - pat.len;
+        found = true;
+        if (!last) return true;
+        matched = lps[matched - 1];
+      }
+    }
+  }
   return found;
 }

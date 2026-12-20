@@ -201,18 +201,6 @@ fn int Renderer.kern(&self, CInt prev, CInt cp)
   return (int)((float)stbtt_get_codepoint_kern_advance(&self.font.info, prev, cp) * self.scale);
 }
 
-fn int Renderer.line_height(&self, float pixel_size)
-{
-  self.ensure_glyph_cache(pixel_size);
-  return self.line_h;
-}
-
-fn int Renderer.char_width(&self, float pixel_size)
-{
-  self.ensure_glyph_cache(pixel_size);
-  return self.advance('0');
-}
-
 fn UiLayout Renderer.layout(&self, UiConfig* cfg, sz total_lines)
 {
   self.ensure_glyph_cache(cfg.font_px);

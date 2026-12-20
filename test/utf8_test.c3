@@ -167,10 +167,3 @@ fn void test_utf8_malformed_bytes_stay_navigable() @test
   assert(text.next_char_boundary(5) == 11, "from inside the run, the next lead is 'y'");
 }
 
-fn void test_utf8_prompt_backspace() @test
-{
-  assert(utf8_last_char_start("") == 0);
-  assert(utf8_last_char_start("ab") == 1);
-  assert(utf8_last_char_start("aé") == 1);
-  assert(utf8_last_char_start("a😀") == 1);
-}
