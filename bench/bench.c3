@@ -5,7 +5,7 @@ import std, cub;
 //   cc -O2 -c csource/stb_truetype.c -o build/stb.o
 //   cc -O2 -c csource/cub_fs.c -o build/cub_fs.o
 //   c3c compile -O3 -o build/bench bench/bench.c3 src/rope.c3 src/buffer.c3 src/render.c3 \
-//     src/fonts.c3 src/ui.c3 src/utf8.c3 -z build/stb.o -z build/cub_fs.o && ./build/bench [font.otf]
+//     src/fonts.c3 src/ui.c3 src/utf8.c3 src/api_types.c3 src/api_ui.c3 -z build/stb.o -z build/cub_fs.o && ./build/bench [font.otf]
 
 struct Rng
 {
@@ -321,17 +321,20 @@ fn void bench_fragmentation()
   );
 }
 
+// Offscreen renderer (no window, no surface) with a real font.
 fn Renderer make_renderer(String font, int w, int h)
 {
-  Font f = cub::load_font(font)!!;
-  return { .fb_w = w, .fb_h = h, .pixels = mem::new_array(char, (sz)w * h * 4), .font = f };
+  Renderer r;
+  r.alloc_fb(w, h)!!;
+  r.set_font(cub::load_font(font)!!);
+  return r;
 }
 
-// One full frame as main.c3 draws it: clear, buffer, mode line, echo line.
-fn void frame_bench(Renderer* r, Buffer* b, String label, int frames)
+// One full frame as ui_draw does it: clear, view, mode line, echo line.
+fn void frame_bench(Renderer* r, TextBuf* t, CubViewState* st, String label, int frames)
 {
   UiConfig ui     = cub::default_ui_config();
-  UiLayout layout = cub::compute_ui_layout(&ui, r.fb_w, r.fb_h, r.line_height(ui.font_px), r.char_width(ui.font_px), b.text.line_count());
+  UiLayout layout = r.layout(&ui, t.line_count());
   Clock c         = clock::now();
   for (int i = 0; i < frames; i++) r.clear(ui.bg);
   double clear_ms = ms(c) / frames;
@@ -339,8 +342,8 @@ fn void frame_bench(Renderer* r, Buffer* b, String label, int frames)
   for (int i = 0; i < frames; i++)
   {
     r.clear(ui.bg);
-    r.draw_buffer(b, 0, 0, &ui, &layout);
-    r.draw_mode_line(b, &ui, &layout);
+    r.draw_view(st, t, {}, &ui, &layout);
+    r.draw_mode_line("  [scratch]", "Ln 1, Col 1   lines", &ui, &layout);
     r.draw_echo_line("", false, &ui, &layout);
   }
   double frame_ms = ms(c) / frames;
@@ -349,7 +352,7 @@ fn void frame_bench(Renderer* r, Buffer* b, String label, int frames)
 
 fn void bench_render(String font)
 {
-  io::printn("\n== headless render (Renderer.clear + draw_buffer, no blit) ==");
+  io::printn("\n== headless render (Renderer.clear + draw_view, no blit) ==");
   char[] code = gen_text(1 << 20, 7);
   defer free(code);
   char[] longline = mem::new_array(char, 1 << 20);
@@ -361,20 +364,21 @@ fn void bench_render(String font)
     Renderer r = make_renderer(font, dims[0], dims[1]);
     defer r.free();
 
-    Buffer empty;
-    frame_bench(&r, &empty, "empty buffer", 20);
+    CubViewState st;
+    TextBuf empty;
+    frame_bench(&r, &empty, &st, "empty buffer", 20);
 
-    Buffer b;
-    defer b.free();
-    b.text.append_bytes(code);
-    frame_bench(&r, &b, "1MB code, top of file", 10);
-    b.select_all();
-    frame_bench(&r, &b, "1MB code, all selected", 10);
+    TextBuf t;
+    defer t.free();
+    t.append_bytes(code);
+    frame_bench(&r, &t, &st, "1MB code, top of file", 10);
+    CubViewState all = { .point = (long)t.len(), .mark = 0, .mark_active = 1 };
+    frame_bench(&r, &t, &all, "1MB code, all selected", 10);
 
-    Buffer lb;
-    defer lb.free();
-    lb.text.append_bytes(longline);
-    frame_bench(&r, &lb, "single 1MB line", 2);
+    TextBuf lt;
+    defer lt.free();
+    lt.append_bytes(longline);
+    frame_bench(&r, &lt, &st, "single 1MB line", 2);
   }
 }
 
