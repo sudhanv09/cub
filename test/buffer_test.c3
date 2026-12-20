@@ -108,3 +108,40 @@ fn void test_buffer_save_roundtrip() @test
   if (catch untitled.save()) return;
   assert(false, "expected saving untitled buffer to fail");
 }
+
+fn void test_buffer_selection() @test
+{
+  Buffer buf;
+  defer buf.free();
+  buf.text.append("hello world");
+  buf.point = 6;
+
+  // Extend right
+  buf.move_right(true);
+  buf.move_right(true);
+  Selection sel = buf.selection_range();
+  assert(sel.active && sel.start == 6 && sel.end == 8);
+
+  // Typing replaces the active selection
+  buf.insert_char('W');
+  assert_buf_matches(&buf.text, "hello World");
+  assert(!buf.selection_range().active);
+  assert(buf.point == 7);
+
+  // Backward selection (mark > point)
+  buf.move_line_start(true);
+  sel = buf.selection_range();
+  assert(sel.active && sel.start == 0 && sel.end == 7);
+
+  // Backspace deletes selection
+  buf.backspace();
+  assert_buf_matches(&buf.text, "orld");
+  assert(buf.point == 0);
+  assert(!buf.selection_range().active);
+
+  // Select all and clear on unshifted move
+  buf.select_all();
+  assert(buf.selection_range().start == 0 && buf.selection_range().end == 4);
+  buf.move_left(false);
+  assert(!buf.selection_range().active);
+}

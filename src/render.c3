@@ -87,7 +87,7 @@ fn void Renderer.draw_rect(&self, int x, int y, int w, int h, char[3] rgb)
   }
 }
 
-fn void Renderer.draw_buffer(&self, Buffer* buf, sz scroll_line, int x, int y, float pixel_size, char[3] fg_rgb, char[3] cursor_rgb)
+fn void Renderer.draw_buffer(&self, Buffer* buf, sz scroll_line, int x, int y, float pixel_size, char[3] fg_rgb, char[3] cursor_rgb, char[3] sel_rgb)
 {
   float scale = stbtt_scale_for_pixel_height(&self.font.info, pixel_size);
   CInt ascent, descent, line_gap;
@@ -101,8 +101,10 @@ fn void Renderer.draw_buffer(&self, Buffer* buf, sz scroll_line, int x, int y, f
 
   CInt space_adv, space_lsb;
   stbtt_get_codepoint_hmetrics(&self.font.info, ' ', &space_adv, &space_lsb);
-  int tab_advance = (int)((float)space_adv * scale) * (int)TAB_WIDTH;
+  int space_adv_px = (int)((float)space_adv * scale);
+  int tab_advance  = space_adv_px * (int)TAB_WIDTH;
 
+  Selection sel     = buf.selection_range();
   sz byte_pos       = buf.text.line_to_byte(scroll_line);
   bool cursor_drawn = false;
 
@@ -114,11 +116,9 @@ fn void Renderer.draw_buffer(&self, Buffer* buf, sz scroll_line, int x, int y, f
 
     for (sz i = 0; i < text.len; i++)
     {
-      if (byte_pos == buf.point)
-      {
-        self.draw_rect(cursor_x, baseline - ascent_px, 2, line_height, cursor_rgb);
-        cursor_drawn = true;
-      }
+      bool is_cursor = byte_pos == buf.point;
+      bool selected  = sel.active && byte_pos >= sel.start && byte_pos < sel.end;
+      int cell_x     = cursor_x;
 
       char ch = text[i];
       byte_pos += 1;
@@ -126,6 +126,15 @@ fn void Renderer.draw_buffer(&self, Buffer* buf, sz scroll_line, int x, int y, f
       if (ch == '\r') continue;
       if (ch == '\n')
       {
+        if (selected)
+        {
+          self.draw_rect(cell_x, baseline - ascent_px, space_adv_px / 2, line_height, sel_rgb);
+        }
+        if (is_cursor)
+        {
+          self.draw_rect(cell_x, baseline - ascent_px, 2, line_height, cursor_rgb);
+          cursor_drawn = true;
+        }
         cursor_x = x;
         baseline += line_height;
         prev_cp = -1;
@@ -134,6 +143,15 @@ fn void Renderer.draw_buffer(&self, Buffer* buf, sz scroll_line, int x, int y, f
       }
       if (ch == '\t')
       {
+        if (selected)
+        {
+          self.draw_rect(cell_x, baseline - ascent_px, tab_advance, line_height, sel_rgb);
+        }
+        if (is_cursor)
+        {
+          self.draw_rect(cell_x, baseline - ascent_px, 2, line_height, cursor_rgb);
+          cursor_drawn = true;
+        }
         cursor_x += tab_advance;
         prev_cp = -1;
         continue;
@@ -148,6 +166,12 @@ fn void Renderer.draw_buffer(&self, Buffer* buf, sz scroll_line, int x, int y, f
 
       CInt advance, lsb;
       stbtt_get_codepoint_hmetrics(&self.font.info, cp, &advance, &lsb);
+      int adv_px = (int)((float)advance * scale);
+
+      if (selected)
+      {
+        self.draw_rect(cursor_x, baseline - ascent_px, adv_px, line_height, sel_rgb);
+      }
 
       CInt x0, y0, x1, y1;
       stbtt_get_codepoint_bitmap_box(&self.font.info, cp, scale, scale, &x0, &y0, &x1, &y1);
@@ -183,7 +207,13 @@ fn void Renderer.draw_buffer(&self, Buffer* buf, sz scroll_line, int x, int y, f
         }
       };
 
-      cursor_x += (int)((float)advance * scale);
+      if (is_cursor)
+      {
+        self.draw_rect(cell_x, baseline - ascent_px, 2, line_height, cursor_rgb);
+        cursor_drawn = true;
+      }
+
+      cursor_x += adv_px;
       prev_cp = cp;
     }
   }

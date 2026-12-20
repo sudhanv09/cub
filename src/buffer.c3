@@ -1,6 +1,13 @@
 module cub;
 import std;
 
+struct Selection
+{
+  bool active;
+  sz start;
+  sz end;
+}
+
 struct Buffer
 {
   TextBuf text;
@@ -8,6 +15,8 @@ struct Buffer
   bool dirty;
   sz point;
   sz preferred_col;
+  bool has_mark;
+  sz mark;
 }
 
 fn void Buffer.free(&self)
@@ -30,6 +39,8 @@ fn void? Buffer.load_file(&self, String path)
   self.dirty = false;
   self.point = 0;
   self.preferred_col = 0;
+  self.has_mark = false;
+  self.mark = 0;
 }
 
 fn void? Buffer.save(&self)
@@ -71,8 +82,64 @@ fn sz Buffer.line_end_byte(&self, sz line)
   return self.text.len();
 }
 
+fn void Buffer.clear_selection(&self)
+{
+  self.has_mark = false;
+}
+
+fn Selection Buffer.selection_range(&self)
+{
+  if (!self.has_mark || self.mark == self.point) return {};
+  if (self.mark < self.point)
+  {
+    return { .active = true, .start = self.mark, .end = self.point };
+  }
+  return { .active = true, .start = self.point, .end = self.mark };
+}
+
+fn bool Buffer.delete_selection(&self)
+{
+  Selection sel = self.selection_range();
+  if (!sel.active)
+  {
+    self.has_mark = false;
+    return false;
+  }
+  self.text.delete(sel.start, sel.end);
+  self.point = sel.start;
+  self.has_mark = false;
+  self.dirty = true;
+  self.sync_preferred_col();
+  return true;
+}
+
+fn void Buffer.select_all(&self)
+{
+  self.mark = 0;
+  self.point = self.text.len();
+  self.has_mark = self.point > 0;
+  self.sync_preferred_col();
+}
+
+fn void Buffer.prepare_move(&self, bool extend)
+{
+  if (extend)
+  {
+    if (!self.has_mark)
+    {
+      self.mark = self.point;
+      self.has_mark = true;
+    }
+  }
+  else
+  {
+    self.has_mark = false;
+  }
+}
+
 fn void Buffer.insert_char(&self, char c)
 {
+  self.delete_selection();
   self.text.insert_char(self.point, c);
   self.point += 1;
   self.dirty = true;
@@ -86,6 +153,7 @@ fn void Buffer.append_char(&self, char c)
 
 fn void Buffer.backspace(&self)
 {
+  if (self.delete_selection()) return;
   if (self.point == 0) return;
   self.text.delete(self.point - 1, self.point);
   self.point -= 1;
@@ -95,35 +163,40 @@ fn void Buffer.backspace(&self)
 
 fn void Buffer.delete_forward(&self)
 {
+  if (self.delete_selection()) return;
   if (self.point >= self.text.len()) return;
   self.text.delete(self.point, self.point + 1);
   self.dirty = true;
   self.sync_preferred_col();
 }
 
-fn void Buffer.move_left(&self)
+fn void Buffer.move_left(&self, bool extend = false)
 {
+  self.prepare_move(extend);
   if (self.point == 0) return;
   self.point -= 1;
   self.sync_preferred_col();
 }
 
-fn void Buffer.move_right(&self)
+fn void Buffer.move_right(&self, bool extend = false)
 {
+  self.prepare_move(extend);
   if (self.point >= self.text.len()) return;
   self.point += 1;
   self.sync_preferred_col();
 }
 
-fn void Buffer.move_line_start(&self)
+fn void Buffer.move_line_start(&self, bool extend = false)
 {
+  self.prepare_move(extend);
   LineCol lc = self.text.byte_to_line_col(self.point);
   self.point = self.text.line_to_byte(lc.line);
   self.preferred_col = 0;
 }
 
-fn void Buffer.move_line_end(&self)
+fn void Buffer.move_line_end(&self, bool extend = false)
 {
+  self.prepare_move(extend);
   LineCol lc = self.text.byte_to_line_col(self.point);
   self.point = self.line_end_byte(lc.line);
   self.sync_preferred_col();
@@ -142,15 +215,17 @@ fn void Buffer.move_to_line_col(&self, sz target_line, sz target_col)
   self.point = line_start + col;
 }
 
-fn void Buffer.move_up(&self, sz lines = 1)
+fn void Buffer.move_up(&self, sz lines = 1, bool extend = false)
 {
+  self.prepare_move(extend);
   LineCol lc = self.text.byte_to_line_col(self.point);
   sz target  = lc.line > lines ? lc.line - lines : 0;
   self.move_to_line_col(target, self.preferred_col);
 }
 
-fn void Buffer.move_down(&self, sz lines = 1)
+fn void Buffer.move_down(&self, sz lines = 1, bool extend = false)
 {
+  self.prepare_move(extend);
   LineCol lc  = self.text.byte_to_line_col(self.point);
   sz max_line = self.text.line_count() - 1;
   sz target   = lc.line + lines;

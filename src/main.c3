@@ -10,6 +10,7 @@ const float FONT_PX = 20.0f;
 const char[4] BG_COLOR     = { 30, 30, 36, 255 };
 const char[3] FG_COLOR     = { 240, 240, 245 };
 const char[3] CURSOR_COLOR = { 235, 190, 100 };
+const char[3] SEL_COLOR    = { 62, 74, 102 };
 
 fn sz keep_point_visible(Buffer* buf, sz scroll_line, sz visible_lines)
 {
@@ -55,7 +56,7 @@ fn void main(String[] args)
     scroll_line = keep_point_visible(&buf, scroll_line, visible_lines);
 
     renderer.clear(BG_COLOR);
-    renderer.draw_buffer(&buf, scroll_line, PAD_X, PAD_Y, FONT_PX, FG_COLOR, CURSOR_COLOR);
+    renderer.draw_buffer(&buf, scroll_line, PAD_X, PAD_Y, FONT_PX, FG_COLOR, CURSOR_COLOR, SEL_COLOR);
     win.blit_surface(renderer.surf);
 
     if (try e = gfx::wait(gfx::WAIT_FOREVER))
@@ -70,14 +71,26 @@ fn void main(String[] args)
             buf.insert_char((char)e.key_char.value);
           }
         case KEY_PRESSED:
-          if (e.key.mod.control && e.key.value == S)
+          if (e.key.mod.control)
           {
-            if (catch err = buf.save())
+            if (e.key.value == S)
             {
-              io::eprintfn("cub: failed to save '%s': %s", buf.path, err);
+              if (catch err = buf.save())
+              {
+                io::eprintfn("cub: failed to save '%s': %s", buf.path, err);
+              }
+            }
+            else if (e.key.value == A)
+            {
+              buf.select_all();
+            }
+            else if (e.key.value == G)
+            {
+              buf.clear_selection();
             }
             break;
           }
+          bool extend = e.key.mod.shift;
           switch (e.key.value)
           {
             case ESCAPE:
@@ -91,21 +104,21 @@ fn void main(String[] args)
             case DELETE:
               buf.delete_forward();
             case LEFT:
-              buf.move_left();
+              buf.move_left(extend);
             case RIGHT:
-              buf.move_right();
+              buf.move_right(extend);
             case UP:
-              buf.move_up();
+              buf.move_up(1, extend);
             case DOWN:
-              buf.move_down();
+              buf.move_down(1, extend);
             case HOME:
-              buf.move_line_start();
+              buf.move_line_start(extend);
             case END:
-              buf.move_line_end();
+              buf.move_line_end(extend);
             case PAGE_UP:
-              buf.move_up(visible_lines);
+              buf.move_up(visible_lines, extend);
             case PAGE_DOWN:
-              buf.move_down(visible_lines);
+              buf.move_down(visible_lines, extend);
             default:
               break;
           }
