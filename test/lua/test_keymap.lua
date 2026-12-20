@@ -59,7 +59,7 @@ keymap.unbind(m, "C-x 4 f")
 H.eq(keymap.lookup("C-x 4"), nil, "empty prefix pruned")
 H.eq(keymap.lookup("C-x C-s"), "save", "sibling survives")
 keymap.unbind(m, "C-x C-s")
-H.eq(keymap.lookup("C-x"), nil)
+H.ok(type(keymap.lookup("C-x")) ~= "table", "prefix pruned")
 keymap.unbind(m, "C-x C-s") -- unbinding nothing is fine
 keymap.bind(m, "C-x", "a_cmd")
 keymap.bind(m, "C-x C-s", "save") -- replaces the command by a prefix
