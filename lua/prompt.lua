@@ -5,9 +5,11 @@
 --                                          raises outside a command)
 --     opts.initial                 starting text
 --     opts.complete(text) -> text  Tab completion (nil or the same text changes nothing)
---     opts.on_change(text)         after every edit of the text (incremental search)
+--     opts.on_change(text, state)  after every edit of the text (incremental search); it may set
+--                                  state.error = true to show the prompt in the error color
+--                                  (reset to false before each call)
 --     opts.keys = { [key] = function(state) }   extra bindings (key notation, may override the
---                                  defaults); state = { text, accept(), cancel() }. Assigning
+--                                  defaults); state = { text, error, accept(), cancel() }. Assigning
 --                                  state.text edits the text (on_change runs).
 --     Enter accepts, Escape / C-g cancel (nil), Backspace deletes one UTF-8 character,
 --     Up / Down cycle through the history of this label. Accepted non-empty text is added to it.
@@ -34,7 +36,7 @@ local function drop_last_char(text)
 end
 
 local function show(p)
-  echo.show(p.label .. ": " .. p.text)
+  echo.show(p.label .. ": " .. p.text, p.error)
 end
 
 -- Pops the prompt's map, clears the echo and hands `value` to the suspended command.
@@ -64,8 +66,9 @@ end
 local function set_text(p, text)
   if text == p.text then return end
   p.text = text
+  p.error = false
+  if p.on_change then p.on_change(text, p) end
   show(p)
-  if p.on_change then p.on_change(text) end
 end
 
 local function remember(label, text)
@@ -131,8 +134,9 @@ function M.read(label, opts)
       fn(p)
       if p.done then return end
       if p.text ~= before then
+        p.error = false
+        if p.on_change then p.on_change(p.text, p) end
         show(p)
-        if p.on_change then p.on_change(p.text) end
       end
     end)
   end

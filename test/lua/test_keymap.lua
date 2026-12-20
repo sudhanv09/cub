@@ -97,8 +97,8 @@ H.eq(echo.last, "f9 is undefined")
 H.keys("C-x C-g")
 H.eq(echo.last, "Quit")
 H.eq(keymap.pending(), nil)
-H.keys("C-s")
-H.eq(echo.last, "C-s is undefined", "cancelled prefix does not linger")
+H.keys("C-j")
+H.eq(echo.last, "C-j is undefined", "cancelled prefix does not linger")
 H.eq(take(), "")
 
 -- printable KEY ignored without prefix; TEXT does the typing
