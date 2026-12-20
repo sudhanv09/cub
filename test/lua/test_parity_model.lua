@@ -205,7 +205,17 @@ local motions = {
 }
 
 local others = {
-  { 3, simple("enter", "newline", function() insert_text({ "\n" }) end) },
+  { 3, simple("enter", "newline_and_indent", function()
+      local s = sel_range()
+      local from = s or M.point
+      local chars = { "\n" }
+      for i = line_start(from) + 1, from do
+        local ch = M.t[i]
+        if ch ~= " " and ch ~= "\t" then break end
+        chars[#chars + 1] = ch
+      end
+      insert_text(chars)
+    end) },
   { 10, simple("backspace", "delete_backward", function()
       if delete_selection() then return end
       local p = M.point
