@@ -2,18 +2,8 @@ module cub;
 import std;
 import std::core::dstring;
 
-const int WIDTH     = 900;
-const int HEIGHT    = 600;
-const int PAD_X     = 24;
-const int PAD_Y     = 24;
-const float FONT_PX = 20.0f;
-
-const char[4] BG_COLOR     = { 30, 30, 36, 255 };
-const char[3] FG_COLOR     = { 240, 240, 245 };
-const char[3] CURSOR_COLOR = { 235, 190, 100 };
-const char[3] SEL_COLOR    = { 62, 74, 102 };
-const char[3] BAR_BG_COLOR = { 42, 42, 52 };
-const char[3] BAR_MISS_RGB = { 230, 120, 120 };
+const int WIDTH  = 900;
+const int HEIGHT = 600;
 
 fn sz keep_point_visible(Buffer* buf, sz scroll_line, sz visible_lines)
 {
@@ -33,6 +23,13 @@ fn int keep_x_visible(int point_x, int scroll_x, int usable_w)
   return scroll_x;
 }
 
+fn void set_echo(DString* msg, bool* is_error, String text, bool err = false)
+{
+  msg.clear();
+  msg.append(text);
+  *is_error = err;
+}
+
 fn void main(String[] args)
 {
   Buffer buf;
@@ -47,6 +44,8 @@ fn void main(String[] args)
     }
   }
 
+  UiConfig ui = default_ui_config();
+
   gfx::init("cub")!!;
   defer gfx::finalize();
 
@@ -56,10 +55,10 @@ fn void main(String[] args)
   Renderer renderer = init_renderer(win, "/home/sudhanv/.local/share/fonts/sfmono/LigaSFMonoNerdFont-Regular.otf", WIDTH, HEIGHT)!!;
   defer renderer.free();
 
-  sz scroll_line  = 0;
-  int scroll_x    = 0;
-  bool follow_pt  = true;
-  int line_height = renderer.line_height(FONT_PX);
+  sz scroll_line = 0;
+  int scroll_x   = 0;
+  bool follow_pt = true;
+
   char[] clipboard;
   defer if (clipboard.len > 0) free(clipboard);
 
@@ -69,35 +68,41 @@ fn void main(String[] args)
   DString search_query = dstring::new(mem);
   defer search_query.free();
 
+  DString echo_msg = dstring::new(mem);
+  defer echo_msg.free();
+  bool echo_is_error = false;
+
   while (!win.should_close())
   {
     renderer.sync_size(win);
 
-    int bar_h        = searching ? line_height + 10 : 0;
-    int usable_h     = renderer.fb_h - PAD_Y * 2 - bar_h;
-    int usable_w     = renderer.fb_w - PAD_X * 2;
-    sz visible_lines = line_height > 0 && usable_h > 0 ? (sz)(usable_h / line_height) : 1;
-    sz max_scroll    = buf.text.line_count() > 0 ? buf.text.line_count() - 1 : 0;
+    int line_h      = renderer.line_height(ui.font_px);
+    int char_w      = renderer.char_width(ui.font_px);
+    UiLayout layout = compute_ui_layout(&ui, renderer.fb_w, renderer.fb_h, line_h, char_w, buf.text.line_count());
+
+    sz max_scroll = buf.text.line_count() > 0 ? buf.text.line_count() - 1 : 0;
     if (scroll_line > max_scroll) scroll_line = max_scroll;
     if (follow_pt)
     {
-      scroll_line = keep_point_visible(&buf, scroll_line, visible_lines);
-      scroll_x = keep_x_visible(renderer.point_x_px(&buf, FONT_PX), scroll_x, usable_w);
+      scroll_line = keep_point_visible(&buf, scroll_line, layout.visible_lines);
+      scroll_x = keep_x_visible(renderer.point_x_px(&buf, ui.font_px), scroll_x, layout.usable_w);
     }
 
-    renderer.clear(BG_COLOR);
-    renderer.draw_buffer(&buf, scroll_line, scroll_x, PAD_X, PAD_Y, FONT_PX, FG_COLOR, CURSOR_COLOR, SEL_COLOR);
+    renderer.clear(ui.bg);
+    renderer.draw_buffer(&buf, scroll_line, scroll_x, &ui, &layout);
+    renderer.draw_mode_line(&buf, &ui, &layout);
 
     if (searching)
     {
-      int bar_y = renderer.fb_h - bar_h;
-      renderer.draw_rect(0, bar_y, renderer.fb_w, bar_h, BAR_BG_COLOR);
       @pool()
       {
         String line = string::tformat("find: %s", search_query.str_view());
-        char[3] col = search_missed ? BAR_MISS_RGB : FG_COLOR;
-        renderer.draw_string(line, PAD_X, bar_y + 5, FONT_PX, col);
+        renderer.draw_echo_line(line, search_missed, &ui, &layout);
       };
+    }
+    else
+    {
+      renderer.draw_echo_line(echo_msg.str_view(), echo_is_error, &ui, &layout);
     }
 
     win.blit_surface(renderer.surf);
@@ -135,6 +140,7 @@ fn void main(String[] args)
             }
             else
             {
+              set_echo(&echo_msg, &echo_is_error, "");
               buf.insert_char((char)e.key_char.value);
             }
           }
@@ -152,10 +158,17 @@ fn void main(String[] args)
             }
             else if (e.key.value == S)
             {
-              if (catch err = buf.save())
+              @pool()
               {
-                io::eprintfn("cub: failed to save '%s': %s", buf.path, err);
-              }
+                if (catch err = buf.save())
+                {
+                  set_echo(&echo_msg, &echo_is_error, string::tformat("Save failed: %s", err), true);
+                }
+                else
+                {
+                  set_echo(&echo_msg, &echo_is_error, string::tformat("Saved %s", buf.path));
+                }
+              };
             }
             else if (e.key.value == F)
             {
@@ -184,6 +197,10 @@ fn void main(String[] args)
                 clipboard = copied;
                 GfxDataTransfer transfer = { .text = (String)clipboard, .type = TEXT };
                 (void)gfx::write_clipboard(&transfer);
+                @pool()
+                {
+                  set_echo(&echo_msg, &echo_is_error, string::tformat("Copied %d bytes", copied.len));
+                };
               }
             }
             else if (e.key.value == X)
@@ -195,6 +212,10 @@ fn void main(String[] args)
                 clipboard = cut;
                 GfxDataTransfer transfer = { .text = (String)clipboard, .type = TEXT };
                 (void)gfx::write_clipboard(&transfer);
+                @pool()
+                {
+                  set_echo(&echo_msg, &echo_is_error, string::tformat("Cut %d bytes", cut.len));
+                };
               }
             }
             else if (e.key.value == V)
@@ -220,6 +241,7 @@ fn void main(String[] args)
             {
               searching = false;
               buf.clear_selection();
+              set_echo(&echo_msg, &echo_is_error, "");
             }
             break;
           }
@@ -252,12 +274,16 @@ fn void main(String[] args)
             case ESCAPE:
               return;
             case ENTER:
+              set_echo(&echo_msg, &echo_is_error, "");
               buf.insert_char('\n');
             case TAB:
+              set_echo(&echo_msg, &echo_is_error, "");
               buf.insert_char('\t');
             case BACK_SPACE:
+              set_echo(&echo_msg, &echo_is_error, "");
               buf.backspace();
             case DELETE:
+              set_echo(&echo_msg, &echo_is_error, "");
               buf.delete_forward();
             case LEFT:
               buf.move_left(extend);
@@ -272,9 +298,9 @@ fn void main(String[] args)
             case END:
               buf.move_line_end(extend);
             case PAGE_UP:
-              buf.move_up(visible_lines, extend);
+              buf.move_up(layout.visible_lines, extend);
             case PAGE_DOWN:
-              buf.move_down(visible_lines, extend);
+              buf.move_down(layout.visible_lines, extend);
             default:
               break;
           }

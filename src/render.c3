@@ -75,8 +75,7 @@ fn void Renderer.ensure_glyph_cache(&self, float pixel_size)
 
 fn CachedGlyph* Renderer.get_glyph(&self, CInt cp)
 {
-  sz idx         = (sz)cp;
-  CachedGlyph* g = &self.glyphs[idx];
+  CachedGlyph* g = &self.glyphs[(sz)cp];
   if (g.loaded) return g;
 
   CInt advance, lsb;
@@ -175,6 +174,31 @@ fn int Renderer.line_height(&self, float pixel_size)
   return self.line_h;
 }
 
+fn int Renderer.char_width(&self, float pixel_size)
+{
+  self.ensure_glyph_cache(pixel_size);
+  return self.get_glyph('0').advance_px;
+}
+
+fn int Renderer.measure_string(&self, String text, float pixel_size)
+{
+  self.ensure_glyph_cache(pixel_size);
+  int w        =  0;
+  CInt prev_cp = -1;
+  for (sz i = 0; i < text.len; i++)
+  {
+    CInt cp = (CInt)text[i];
+    if (cp < 0 || (sz)cp >= GLYPH_CACHE_LEN) cp = '?';
+    if (prev_cp >= 0)
+    {
+      w += (int)((float)stbtt_get_codepoint_kern_advance(&self.font.info, prev_cp, cp) * self.scale);
+    }
+    w += self.get_glyph(cp).advance_px;
+    prev_cp = cp;
+  }
+  return w;
+}
+
 fn void Renderer.draw_rect(&self, int x, int y, int w, int h, char[3] rgb, int min_x = 0, int max_x = -1, int max_y = -1)
 {
   int clip_x1 = max_x < 0 || max_x > self.fb_w ? self.fb_w : max_x;
@@ -198,33 +222,94 @@ fn void Renderer.draw_rect(&self, int x, int y, int w, int h, char[3] rgb, int m
   }
 }
 
-fn void Renderer.draw_buffer(
-  &self,
-  Buffer* buf,
-  sz scroll_line,
-  int scroll_x,
-  int x,
-  int y,
-  float pixel_size,
-  char[3] fg_rgb,
-  char[3] cursor_rgb,
-  char[3] sel_rgb
-)
+fn void Renderer.draw_string(&self, String text, int x, int y, float pixel_size, char[3] fg_rgb, int min_x = 0, int max_x = -1, int max_y = -1)
 {
   self.ensure_glyph_cache(pixel_size);
 
-  int baseline    =  y + self.ascent_px;
-  int line_origin =  x - scroll_x;
+  int baseline =  y + self.ascent_px;
+  int cursor_x =  x;
+  CInt prev_cp = -1;
+
+  for (sz i = 0; i < text.len; i++)
+  {
+    CInt cp = (CInt)text[i];
+    if (cp < 0 || (sz)cp >= GLYPH_CACHE_LEN) cp = '?';
+    if (prev_cp >= 0)
+    {
+      cursor_x += (int)((float)stbtt_get_codepoint_kern_advance(&self.font.info, prev_cp, cp) * self.scale);
+    }
+
+    CachedGlyph* g = self.get_glyph(cp);
+    self.blit_glyph(cp, cursor_x, baseline, fg_rgb, min_x, max_x, max_y);
+    cursor_x += g.advance_px;
+    prev_cp = cp;
+  }
+}
+
+fn void Renderer.draw_gutter_number(&self, sz line_idx, sz cur_line, int y_top, UiConfig* cfg, UiLayout* layout)
+{
+  if (cfg.line_numbers == NONE || layout.gutter_w <= 0) return;
+
+  sz display_num = line_idx + 1;
+  if (cfg.line_numbers == RELATIVE && line_idx != cur_line)
+  {
+    display_num = line_idx > cur_line ? line_idx - cur_line : cur_line - line_idx;
+  }
+
+  @pool()
+  {
+    String label = string::tformat("%d", display_num);
+    int w        = self.measure_string(label, cfg.font_px);
+    int gx       = layout.gutter_w - self.space_adv_px - w;
+    char[3] col  = line_idx == cur_line ? cfg.gutter_active_fg : cfg.gutter_fg;
+    self.draw_string(label, gx, y_top, cfg.font_px, col, 0, layout.gutter_w, layout.viewport_h);
+  };
+}
+
+fn void Renderer.draw_cursor(&self, int x, int y_top, int cell_w, UiConfig* cfg, UiLayout* layout)
+{
+  int w = cfg.cursor_style == BLOCK ? (cell_w > 2 ? cell_w : self.space_adv_px) : 2;
+  self.draw_rect(x, y_top, w, self.line_h, cfg.cursor, layout.text_x, layout.text_max_x, layout.viewport_h);
+}
+
+fn void Renderer.draw_buffer(&self, Buffer* buf, sz scroll_line, int scroll_x, UiConfig* cfg, UiLayout* layout)
+{
+  self.ensure_glyph_cache(cfg.font_px);
+
+  sz total_lines = buf.text.line_count();
+  LineCol cur_lc = buf.text.byte_to_line_col(buf.point);
+
+  int baseline    =  layout.text_y + self.ascent_px;
+  int line_origin =  layout.text_x - scroll_x;
   int cursor_x    =  line_origin;
   int tab_advance =  self.space_adv_px * (int)TAB_WIDTH;
   CInt prev_cp    = -1;
+
+  sz line_idx = scroll_line;
+  int y_top   = baseline - self.ascent_px;
+
+  if (cfg.highlight_current_line && line_idx == cur_lc.line && y_top < layout.viewport_h)
+  {
+    self.draw_rect(
+      layout.gutter_w,
+      y_top,
+      layout.text_max_x - layout.gutter_w,
+      self.line_h,
+      cfg.current_line_bg,
+      layout.gutter_w,
+      layout.text_max_x,
+      layout.viewport_h
+    );
+  }
+  self.draw_gutter_number(line_idx, cur_lc.line, y_top, cfg, layout);
 
   Selection sel     = buf.selection_range();
   sz byte_pos       = buf.text.line_to_byte(scroll_line);
   bool cursor_drawn = false;
 
   ChunkIter it = buf.text.iter_from(byte_pos);
-  while (true)
+  bool done    = false;
+  while (!done)
   {
     char[] text = it.next();
     if (text.len == 0) break;
@@ -234,6 +319,7 @@ fn void Renderer.draw_buffer(
       bool is_cursor = byte_pos == buf.point;
       bool selected  = sel.active && byte_pos >= sel.start && byte_pos < sel.end;
       int cell_x     = cursor_x;
+      y_top = baseline - self.ascent_px;
 
       char ch = text[i];
       byte_pos += 1;
@@ -243,28 +329,49 @@ fn void Renderer.draw_buffer(
       {
         if (selected)
         {
-          self.draw_rect(cell_x, baseline - self.ascent_px, self.space_adv_px / 2, self.line_h, sel_rgb, x);
+          self.draw_rect(cell_x, y_top, self.space_adv_px / 2, self.line_h, cfg.selection, layout.text_x, layout.text_max_x, layout.viewport_h);
         }
         if (is_cursor)
         {
-          self.draw_rect(cell_x, baseline - self.ascent_px, 2, self.line_h, cursor_rgb, x);
+          self.draw_cursor(cell_x, y_top, self.space_adv_px, cfg, layout);
           cursor_drawn = true;
         }
         cursor_x = line_origin;
         baseline += self.line_h;
+        line_idx += 1;
         prev_cp = -1;
-        if (baseline - self.ascent_px >= self.fb_h) return;
+        y_top = baseline - self.ascent_px;
+        if (y_top >= layout.viewport_h)
+        {
+          done = true;
+          break;
+        }
+
+        if (cfg.highlight_current_line && line_idx == cur_lc.line)
+        {
+          self.draw_rect(
+            layout.gutter_w,
+            y_top,
+            layout.text_max_x - layout.gutter_w,
+            self.line_h,
+            cfg.current_line_bg,
+            layout.gutter_w,
+            layout.text_max_x,
+            layout.viewport_h
+          );
+        }
+        self.draw_gutter_number(line_idx, cur_lc.line, y_top, cfg, layout);
         continue;
       }
       if (ch == '\t')
       {
         if (selected)
         {
-          self.draw_rect(cell_x, baseline - self.ascent_px, tab_advance, self.line_h, sel_rgb, x);
+          self.draw_rect(cell_x, y_top, tab_advance, self.line_h, cfg.selection, layout.text_x, layout.text_max_x, layout.viewport_h);
         }
         if (is_cursor)
         {
-          self.draw_rect(cell_x, baseline - self.ascent_px, 2, self.line_h, cursor_rgb, x);
+          self.draw_cursor(cell_x, y_top, self.space_adv_px, cfg, layout);
           cursor_drawn = true;
         }
         cursor_x += tab_advance;
@@ -283,13 +390,21 @@ fn void Renderer.draw_buffer(
       CachedGlyph* g = self.get_glyph(cp);
       if (selected)
       {
-        self.draw_rect(cursor_x, baseline - self.ascent_px, g.advance_px, self.line_h, sel_rgb, x);
+        self.draw_rect(cursor_x, y_top, g.advance_px, self.line_h, cfg.selection, layout.text_x, layout.text_max_x, layout.viewport_h);
       }
-      self.blit_glyph(cp, cursor_x, baseline, fg_rgb, x);
 
-      if (is_cursor)
+      char[3] glyph_rgb = cfg.fg;
+      if (is_cursor && cfg.cursor_style == BLOCK)
       {
-        self.draw_rect(cell_x, baseline - self.ascent_px, 2, self.line_h, cursor_rgb, x);
+        self.draw_cursor(cursor_x, y_top, g.advance_px, cfg, layout);
+        glyph_rgb = { cfg.bg[0], cfg.bg[1], cfg.bg[2] };
+        cursor_drawn = true;
+      }
+      self.blit_glyph(cp, cursor_x, baseline, glyph_rgb, layout.text_x, layout.text_max_x, layout.viewport_h);
+
+      if (is_cursor && cfg.cursor_style == BAR)
+      {
+        self.draw_cursor(cell_x, y_top, g.advance_px, cfg, layout);
         cursor_drawn = true;
       }
 
@@ -298,34 +413,63 @@ fn void Renderer.draw_buffer(
     }
   }
 
-  if (!cursor_drawn && byte_pos == buf.point && baseline - self.ascent_px < self.fb_h)
+  y_top = baseline - self.ascent_px;
+  if (!cursor_drawn && byte_pos == buf.point && y_top < layout.viewport_h)
   {
-    self.draw_rect(cursor_x, baseline - self.ascent_px, 2, self.line_h, cursor_rgb, x);
+    self.draw_cursor(cursor_x, y_top, self.space_adv_px, cfg, layout);
+  }
+
+  // Thin right-edge scrollbar when content exceeds the viewport.
+  if (cfg.show_scrollbar && layout.scrollbar_w > 0 && total_lines > layout.visible_lines && layout.viewport_h > 0)
+  {
+    int thumb_h = (int)((sz)layout.viewport_h * layout.visible_lines / total_lines);
+    if (thumb_h < 20) thumb_h = 20;
+    if (thumb_h > layout.viewport_h) thumb_h = layout.viewport_h;
+
+    sz max_scroll = total_lines - layout.visible_lines;
+    sz clamped    = scroll_line > max_scroll ? max_scroll : scroll_line;
+    int thumb_y   = max_scroll > 0 ? (int)((sz)(layout.viewport_h - thumb_h) * clamped / max_scroll) : 0;
+
+    self.draw_rect(layout.scrollbar_x, thumb_y, layout.scrollbar_w, thumb_h, cfg.scrollbar_fg, layout.scrollbar_x, self.fb_w, layout.viewport_h);
   }
 }
 
-fn void Renderer.draw_string(&self, String text, int x, int y, float pixel_size, char[3] fg_rgb)
+fn void Renderer.draw_mode_line(&self, Buffer* buf, UiConfig* cfg, UiLayout* layout)
 {
-  self.ensure_glyph_cache(pixel_size);
+  self.ensure_glyph_cache(cfg.font_px);
 
-  int baseline =  y + self.ascent_px;
-  int cursor_x =  x;
-  CInt prev_cp = -1;
+  self.draw_rect(0, layout.mode_y, self.fb_w, layout.mode_h, cfg.mode_line_bg);
+  self.draw_rect(0, layout.mode_y, self.fb_w, 1, cfg.mode_line_border);
 
-  for (sz i = 0; i < text.len; i++)
+  LineCol lc     = buf.text.byte_to_line_col(buf.point);
+  sz total_lines = buf.text.line_count();
+  int text_y     = layout.mode_y + 4;
+
+  @pool()
   {
-    CInt cp = (CInt)text[i];
-    if (cp < 0 || (sz)cp >= GLYPH_CACHE_LEN) cp = '?';
-    if (prev_cp >= 0)
-    {
-      cursor_x += (int)((float)stbtt_get_codepoint_kern_advance(&self.font.info, prev_cp, cp) * self.scale);
-    }
+    String name   = buf.path.len > 0 ? buf.path : "[scratch]";
+    String prefix = buf.dirty ? "* " : "  ";
+    String left   = string::tformat("%s%s", prefix, name);
+    String right  = string::tformat("Ln %d, Col %d   %d lines", lc.line + 1, lc.col + 1, total_lines);
 
-    CachedGlyph* g = self.get_glyph(cp);
-    self.blit_glyph(cp, cursor_x, baseline, fg_rgb);
-    cursor_x += g.advance_px;
-    prev_cp = cp;
-  }
+    int right_w = self.measure_string(right, cfg.font_px);
+    int right_x = self.fb_w - cfg.pad_x - right_w;
+    if (right_x < cfg.pad_x) right_x = cfg.pad_x;
+
+    self.draw_string(left, cfg.pad_x, text_y, cfg.font_px, cfg.mode_line_fg, 0, right_x - cfg.pad_x, layout.mode_y + layout.mode_h);
+    self.draw_string(right, right_x, text_y, cfg.font_px, cfg.mode_line_fg, 0, self.fb_w, layout.mode_y + layout.mode_h);
+  };
+}
+
+fn void Renderer.draw_echo_line(&self, String text, bool is_error, UiConfig* cfg, UiLayout* layout)
+{
+  self.ensure_glyph_cache(cfg.font_px);
+
+  self.draw_rect(0, layout.echo_y, self.fb_w, layout.echo_h, cfg.echo_bg);
+  if (text.len == 0) return;
+
+  char[3] col = is_error ? cfg.echo_error_fg : cfg.echo_fg;
+  self.draw_string(text, cfg.pad_x, layout.echo_y + 4, cfg.font_px, col, 0, self.fb_w, self.fb_h);
 }
 
 fn int Renderer.point_x_px(&self, Buffer* buf, float pixel_size)
