@@ -202,6 +202,121 @@ fn ulong Rng.next(&self)
   return x;
 }
 
+fn sz oracle_line_to_byte(String s, sz target_line)
+{
+  if (target_line == 0) return 0;
+  sz seen = 0;
+  for (sz i = 0; i < s.len; i++)
+  {
+    if (s[i] == '\n')
+    {
+      seen += 1;
+      if (seen == target_line) return i + 1;
+    }
+  }
+  return s.len;
+}
+
+fn LineCol oracle_byte_to_line_col(String s, sz byte_pos)
+{
+  if (byte_pos > s.len) byte_pos = s.len;
+  sz line = 0;
+  sz col  = 0;
+  for (sz i = 0; i < byte_pos; i++)
+  {
+    if (s[i] == '\n')
+    {
+      line += 1;
+      col = 0;
+    }
+    else
+    {
+      col += 1;
+    }
+  }
+  return { .line = line, .col = col };
+}
+
+fn DString buf_to_dstring_from(TextBuf* buf, sz start)
+{
+  DString out  = dstring::new(mem);
+  ChunkIter it = buf.iter_from(start);
+  while (true)
+  {
+    char[] chunk = it.next();
+    if (chunk.len == 0) break;
+    out.append((String)chunk);
+  }
+  return out;
+}
+
+fn void test_insert_positions() @test
+{
+  TextBuf buf;
+  defer buf.free();
+  DString oracle = dstring::new(mem);
+  defer oracle.free();
+
+  buf.insert(0, "world");
+  oracle.insert_at(0, "world");
+  assert_buf_matches(&buf, oracle.str_view());
+
+  // Prepend
+  buf.insert(0, "hello ");
+  oracle.insert_at(0, "hello ");
+  assert_buf_matches(&buf, oracle.str_view());
+
+  // Insert in middle forcing splits
+  buf.insert(6, "big\nshiny\nmultilevel\n");
+  oracle.insert_at(6, "big\nshiny\nmultilevel\n");
+  assert_buf_matches(&buf, oracle.str_view());
+
+  // Insert past end clamps to len
+  buf.insert(999, "!");
+  oracle.append("!");
+  assert_buf_matches(&buf, oracle.str_view());
+
+  // Verify iter_from across leaf boundaries
+  String full = oracle.str_view();
+  for (sz pos = 0; pos <= full.len; pos++)
+  {
+    DString tail = buf_to_dstring_from(&buf, pos);
+    defer tail.free();
+    assert(tail.str_view() == full[pos..], "iter_from mismatch");
+  }
+}
+
+fn void test_line_col_queries() @test
+{
+  TextBuf buf;
+  defer buf.free();
+
+  // Empty buffer
+  assert(buf.line_count() == 1);
+  assert(buf.line_to_byte(0) == 0);
+  assert(buf.line_to_byte(5) == 0);
+  LineCol lc0 = buf.byte_to_line_col(0);
+  assert(lc0.line == 0 && lc0.col == 0);
+
+  String sample = "alpha\nbeta\n\ngamma line that spans several leaves\ndelta\n";
+  buf.append(sample);
+
+  sz lines = buf.line_count();
+  assert(lines == count_newlines((char[])sample) + 1);
+
+  for (sz line = 0; line <= lines + 1; line++)
+  {
+    assert(buf.line_to_byte(line) == oracle_line_to_byte(sample, line), "line_to_byte mismatch");
+  }
+
+  for (sz pos = 0; pos <= sample.len + 2; pos++)
+  {
+    LineCol got = buf.byte_to_line_col(pos);
+    LineCol exp = oracle_byte_to_line_col(sample, pos);
+    assert(got.line == exp.line && got.col == exp.col, "byte_to_line_col mismatch");
+  }
+}
+
 fn void test_oracle_random_ops() @test
 {
   TextBuf buf;
@@ -235,8 +350,17 @@ fn void test_oracle_random_ops() @test
         }
       }
       String s = (String)tmp[:n];
-      buf.append(s);
-      oracle.append(s);
+      if (roll < 35)
+      {
+        sz pos = (sz)(rng.next() % (ulong)(oracle.len() + 1));
+        buf.insert(pos, s);
+        oracle.insert_at(pos, s);
+      }
+      else
+      {
+        buf.append(s);
+        oracle.append(s);
+      }
     }
     else if (roll < 85)
     {
@@ -262,6 +386,16 @@ fn void test_oracle_random_ops() @test
       oracle.delete(start, k);
     }
 
-    assert_buf_matches(&buf, oracle.str_view());
+    String view = oracle.str_view();
+    assert_buf_matches(&buf, view);
+
+    // Spot-check line/col queries every step
+    sz probe_line = (sz)(rng.next() % (ulong)(buf.line_count() + 1));
+    assert(buf.line_to_byte(probe_line) == oracle_line_to_byte(view, probe_line), "oracle line_to_byte mismatch");
+
+    sz probe_pos = (sz)(rng.next() % (ulong)(view.len + 1));
+    LineCol got  = buf.byte_to_line_col(probe_pos);
+    LineCol exp  = oracle_byte_to_line_col(view, probe_pos);
+    assert(got.line == exp.line && got.col == exp.col, "oracle byte_to_line_col mismatch");
   }
 }
