@@ -206,10 +206,10 @@ fn void test_ctrl_suppresses_key_char() @test
   ctrl_l_down.key.value = CONTROL_L;
   assert(!ed.handle_event(&ctrl_l_down, 20));
 
-  GfxEvent ctrl_s = { .type = KEY_PRESSED };
-  ctrl_s.key.value = S;
-  ctrl_s.key.mod.control = true;
-  ed.handle_event(&ctrl_s, 20);
+  GfxEvent ctrl_a = { .type = KEY_PRESSED };
+  ctrl_a.key.value = A;
+  ctrl_a.key.mod.control = true;
+  ed.handle_event(&ctrl_a, 20);
 
   // Wayland stray KEY_CHAR 's' while Ctrl is held must be ignored.
   GfxEvent stray_s = { .type = KEY_CHAR };
