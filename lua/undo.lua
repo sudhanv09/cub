@@ -32,12 +32,11 @@ local MAX_RUN = 20 -- characters merged into one step of typed text
 --   saved        the step on top of `done` when last saved (EMPTY when `done` was empty)
 --   run          { step, chars, class } of the typed text being merged, or nil
 --   cmd_mark     entries the open step held before the current command's first edit (nil: no edit yet)
---   cmd_text     text inserted by the current command
 local EMPTY = {}
 local states = setmetatable({}, { __mode = "k" })
 
 local function fresh()
-  return { done = {}, redo = {}, open = false, saved = EMPTY, run = nil, cmd_mark = nil, cmd_text = "" }
+  return { done = {}, redo = {}, open = false, saved = EMPTY, run = nil, cmd_mark = nil }
 end
 
 local function state(buf)
@@ -53,7 +52,6 @@ local function end_step(st)
   st.open = false
   st.run = nil
   st.cmd_mark = nil
-  st.cmd_text = ""
 end
 
 function M.record(buf, kind, pos, text)
@@ -69,7 +67,6 @@ function M.record(buf, kind, pos, text)
     st.cmd_mark = 0
   end
   top[#top + 1] = { kind = kind, pos = pos, text = text }
-  if kind == "insert" then st.cmd_text = st.cmd_text .. text end
 end
 
 function M.boundary(buf)
@@ -89,6 +86,20 @@ local function char_count(text)
   if #text == 1 then return 1 end
   local _, n = text:gsub("[^\128-\191]", "")
   return n
+end
+
+-- Class and character count of the text the current command inserted (entries after `mark`).
+-- A command mixing classes counts as "word" if any inserted text has a non-space.
+local function command_run(top, mark)
+  local class, chars = "space", 0
+  for i = mark + 1, #top do
+    local en = top[i]
+    if en.kind == "insert" then
+      if class_of(en.text) == "word" then class = "word" end
+      chars = chars + char_count(en.text)
+    end
+  end
+  return class, chars
 end
 
 -- Moves the entries the current command added to the open step into a step of their own.
@@ -115,7 +126,7 @@ function M.command_done(buf, name)
     return
   end
   if st.cmd_mark == nil then return end -- the command changed nothing
-  local class, chars = class_of(st.cmd_text), char_count(st.cmd_text)
+  local class, chars = command_run(top, st.cmd_mark)
   if st.cmd_mark > 0 and not (continues and run.chars < MAX_RUN and run.class == class) then
     top, continues = split_command(st, top), false
   end
@@ -133,7 +144,6 @@ function M.command_done(buf, name)
     st.run = { step = top, chars = chars, class = class }
   end
   st.cmd_mark = nil
-  st.cmd_text = ""
 end
 
 function M.undo(buf)

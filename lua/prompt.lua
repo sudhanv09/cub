@@ -51,16 +51,19 @@ local function finish(p, value)
   commands.resume(p.co, value)
 end
 
+-- Creates the prompt state; the map is only activated by activate(), once fully built.
 local function open(label, map)
   local co = commands.running()
   if not co then error("prompt: can only be used inside a command", 3) end
-  local p = { label = label, text = "", co = co, map = map }
   map.exclusive = true
   map.direct = true
   map.default = function() end
+  return { label = label, text = "", co = co, map = map }
+end
+
+local function activate(p)
   open_prompts[#open_prompts + 1] = p
-  keymap.push(map)
-  return p
+  keymap.push(p.map)
 end
 
 local function set_text(p, text)
@@ -141,6 +144,7 @@ function M.read(label, opts)
     end)
   end
 
+  activate(p)
   show(p)
   return coroutine.yield()
 end
@@ -148,13 +152,14 @@ end
 function M.yes_no(label)
   local map = keymap.new()
   local p = open(label, map)
-  echo.show(label .. " (y/n)")
   map.text = function(text)
     local c = text:lower()
     if c == "y" then finish(p, true) elseif c == "n" then finish(p, false) end
   end
   keymap.bind(map, "escape", function() finish(p, false) end)
   keymap.bind(map, "C-g", function() finish(p, false) end)
+  activate(p)
+  echo.show(label .. " (y/n)")
   return coroutine.yield()
 end
 

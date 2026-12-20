@@ -154,17 +154,18 @@ local function scratch_of(n)
   return scratch
 end
 
--- Calls fill(out, cap) -> full length; grows the scratch buffer once if needed.
+-- Calls fill(out, cap) -> full length; regrows the scratch buffer until the result fits
+-- (the data may grow between calls).
 local function copy_out(fill)
   local n = tonumber(fill(scratch, scratch_cap))
-  if n < 0 then return nil, n end
-  if n > scratch_cap then
-    local out = scratch_of(n)
-    n = tonumber(fill(out, scratch_cap))
-    if n < 0 then return nil, n end
+  while n >= 0 and n > scratch_cap do
+    scratch_of(n)
+    n = tonumber(fill(scratch, scratch_cap))
   end
+  if n < 0 then return nil, n end
   return ffi.string(scratch, n)
 end
+M.copy_out = copy_out
 
 ---------------------------------------------------------------------------
 -- Text
