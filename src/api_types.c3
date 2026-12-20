@@ -1,0 +1,212 @@
+module cub;
+import std;
+
+// ============================================================================
+// cub C ABI (0.2) — shared types, rules and the complete function list.
+//
+// Boundary: C3 owns text, files, platform and pixels. Lua owns everything with
+// a name (commands, keymaps, undo, point/mark, prompts, hooks, settings).
+//
+// Rules
+//  1. One entry: C3 calls Lua only through one lua_pcall per event (plus
+//     startup). No cub_* function ever calls into Lua.
+//  2. Strings: Lua -> C3 is a borrowed (ptr, len), valid for the call only.
+//     C3 -> Lua copies into a caller-provided buffer (out, cap); the function
+//     returns the full length, and copies only when it fits.
+//  3. Buffers and views are integer ids (> 0). Status functions return
+//     CUB_OK (0) or a negative CUB_E_* code. Query functions return a value
+//     >= 0, or a negative CUB_E_* code.
+//  4. No C3 fault or Lua error crosses the ABI: every cub_* function handles
+//     its own faults and reports them as status codes.
+//  5. Rendering never calls Lua; it draws only from state set via cub_ui_* and
+//     cub_view_*.
+//
+// Positions are UTF-8 byte offsets (int64). Lua converts results with tonumber().
+//
+// Function list (C notation for ffi.cdef; long = int64_t, char* = const char*
+// for inputs). Owner file in brackets.
+//
+// Text [src/api_text.c3]
+//   int64_t cub_buf_new(void);
+//   int     cub_buf_free(int64_t buf);
+//   int64_t cub_buf_len(int64_t buf);
+//   int64_t cub_buf_line_count(int64_t buf);
+//   int64_t cub_buf_line_to_byte(int64_t buf, int64_t line);
+//   int64_t cub_buf_byte_to_line(int64_t buf, int64_t pos);
+//   int64_t cub_buf_char_index(int64_t buf, int64_t pos);
+//   int64_t cub_buf_char_to_byte(int64_t buf, int64_t char_idx);
+//   int64_t cub_buf_next_char(int64_t buf, int64_t pos);
+//   int64_t cub_buf_prev_char(int64_t buf, int64_t pos);
+//   int     cub_buf_insert(int64_t buf, int64_t pos, const char* text, int64_t len);
+//   int     cub_buf_delete(int64_t buf, int64_t start, int64_t end);
+//   int64_t cub_buf_read(int64_t buf, int64_t start, int64_t len, char* out);
+//   int64_t cub_buf_find(int64_t buf, const char* needle, int64_t len, int64_t from, int flags);
+// Files [src/api_text.c3]
+//   int     cub_file_load(int64_t buf, const char* path, int64_t path_len);
+//   int     cub_file_write(int64_t buf, const char* path, int64_t path_len);
+//   int     cub_file_stat(const char* path, int64_t path_len, CubStat* out);
+//   int     cub_file_remove(const char* path, int64_t path_len);
+//   int64_t cub_dir_list(const char* path, int64_t path_len, char* out, int64_t cap);
+// Platform [src/api_sys.c3]
+//   double  cub_sys_now_ms(void);
+//   void    cub_sys_quit(void);
+//   void    cub_sys_set_timer(double ms);
+//   int     cub_sys_set_title(const char* text, int64_t len);
+//   int     cub_sys_headless(void);
+//   int     cub_clip_set(const char* text, int64_t len);
+//   int64_t cub_clip_get(char* out, int64_t cap);
+// Pixels [src/api_ui.c3]
+//   int     cub_ui_set_font(const char* path, int64_t path_len, float px);
+//   int     cub_ui_set_config(const CubUiConfig* cfg);
+//   int64_t cub_view_new(int64_t buf);
+//   int     cub_view_set(int64_t view, const CubViewState* state);
+//   int     cub_view_visible_lines(int64_t view);
+//   int     cub_view_text_width(int64_t view);
+//   int     cub_view_point_x(int64_t view);
+//   int64_t cub_view_pos_at(int64_t view, int x, int y);
+//   int     cub_view_set_highlights(int64_t view, const int64_t* ranges, int count);
+//   int     cub_ui_set_echo(const char* text, int64_t len, int is_error);
+//   int     cub_ui_set_mode_line(const char* left, int64_t left_len, const char* right, int64_t right_len);
+//   void    cub_ui_redraw(void);
+// ============================================================================
+
+const int CUB_OK           = 0;
+const int CUB_E_BAD_HANDLE = -1;
+const int CUB_E_RANGE      = -2;
+const int CUB_E_IO         = -3;
+const int CUB_E_NOT_FOUND  = -4;
+const int CUB_E_IS_DIR     = -5;
+const int CUB_E_FONT       = -6;
+const int CUB_E_INVALID    = -7;
+
+// cub_buf_find flags. Forward: first match starting at >= from.
+// Backward: last match starting at < from. CASE_FOLD folds ASCII letters only.
+const int CUB_FIND_BACKWARD  = 1;
+const int CUB_FIND_CASE_FOLD = 2;
+
+// Event kinds.
+const int CUB_EV_KEY        = 1; // key press or repeat; `key` holds the name
+const int CUB_EV_TEXT       = 2; // committed UTF-8 text; never sent while Ctrl or Alt is held
+const int CUB_EV_MOUSE_DOWN = 3;
+const int CUB_EV_MOUSE_UP   = 4;
+const int CUB_EV_MOUSE_MOVE = 5; // only while a button is held
+const int CUB_EV_SCROLL     = 6; // dx/dy as reported by gfx
+const int CUB_EV_RESIZE     = 7;
+const int CUB_EV_FOCUS      = 8; // button = 1 focus in, 0 focus out
+const int CUB_EV_CLOSE      = 9; // window close requested; Lua decides (cub_sys_quit)
+const int CUB_EV_TIMER      = 10; // one-shot timer from cub_sys_set_timer fired
+
+// Modifier bits.
+const uint CUB_MOD_SHIFT = 1;
+const uint CUB_MOD_CTRL  = 2;
+const uint CUB_MOD_ALT   = 4;
+const uint CUB_MOD_SUPER = 8;
+
+// Key names (lowercase, not NUL-terminated, length in key_len):
+//   "a".."z" (also with Shift), "0".."9", "space", "enter", "tab", "backspace",
+//   "delete", "escape", "insert", "left", "right", "up", "down", "home", "end",
+//   "pageup", "pagedown", "f1".."f12", and unshifted punctuation:
+//   "-" "=" "[" "]" "\\" ";" "'" "," "." "/" "`".
+// Modifier keys alone (Shift/Ctrl/Alt/Super) produce no KEY event.
+struct CubEvent
+{
+  int kind;
+  uint mods;
+  int key_len;
+  int text_len;
+  char[16] key;
+  char[16] text;
+  int x;          // mouse position, window pixels
+  int y;
+  int button;     // 1 left, 2 middle, 3 right (FOCUS: 1 in, 0 out)
+  float dx;       // scroll deltas
+  float dy;
+  int reserved;
+  double time_ms; // monotonic milliseconds
+}
+
+// View state pushed by Lua before drawing. Selection is drawn when
+// mark_active != 0 and mark != point.
+struct CubViewState
+{
+  long buf;
+  long point;
+  long mark;
+  long scroll_line;
+  int mark_active;
+  int scroll_x;   // pixels
+}
+
+// Colors are 0xRRGGBB. Font and size go through cub_ui_set_font.
+struct CubUiConfig
+{
+  int pad_x;
+  int pad_y;
+  int line_numbers;           // 0 none, 1 absolute, 2 relative
+  int cursor_style;           // 0 bar, 1 block
+  int highlight_current_line;
+  int show_scrollbar;
+  int tab_width;              // columns per tab stop
+  uint bg;
+  uint fg;
+  uint cursor;
+  uint selection;
+  uint current_line_bg;
+  uint gutter_fg;
+  uint gutter_active_fg;
+  uint mode_line_bg;
+  uint mode_line_fg;
+  uint mode_line_border;
+  uint echo_bg;
+  uint echo_fg;
+  uint echo_error_fg;
+  uint scrollbar_fg;
+  uint match_bg;              // search highlight ranges
+}
+
+struct CubStat
+{
+  int exists;
+  int is_dir;
+  int mode;       // permission bits
+  int reserved;
+  long size;
+  long mtime_ns;
+}
+
+// ---------------------------------------------------------------------------
+// Buffer handle table, shared by text, file and ui code. Ids are slot + 1.
+// ---------------------------------------------------------------------------
+
+const sz MAX_BUFFERS = 256;
+TextBuf*[MAX_BUFFERS] g_buffers;
+
+fn TextBuf* api_buf(long id)
+{
+  if (id <= 0 || id > (long)MAX_BUFFERS) return null;
+  return g_buffers[(sz)id - 1];
+}
+
+// Returns the new id, or CUB_E_INVALID when the table is full.
+fn long api_buf_alloc()
+{
+  for (sz i = 0; i < MAX_BUFFERS; i++)
+  {
+    if (g_buffers[i] == null)
+    {
+      g_buffers[i] = mem::new(TextBuf);
+      return (long)i + 1;
+    }
+  }
+  return CUB_E_INVALID;
+}
+
+fn int api_buf_release(long id)
+{
+  TextBuf* t = api_buf(id);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  t.free();
+  free(t);
+  g_buffers[(sz)id - 1] = null;
+  return CUB_OK;
+}
