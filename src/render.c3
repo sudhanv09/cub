@@ -67,9 +67,9 @@ fn int Renderer.line_height(&self, float pixel_size)
   return (int)((float)(ascent - descent + line_gap) * scale);
 }
 
-fn void Renderer.draw_rect(&self, int x, int y, int w, int h, char[3] rgb)
+fn void Renderer.draw_rect(&self, int x, int y, int w, int h, char[3] rgb, int min_x = 0)
 {
-  int x0 = x < 0 ? 0 : x;
+  int x0 = x < min_x ? min_x : x;
   int y0 = y < 0 ? 0 : y;
   int x1 = x + w > self.fb_w ? self.fb_w : x + w;
   int y1 = y + h > self.fb_h ? self.fb_h : y + h;
@@ -87,7 +87,18 @@ fn void Renderer.draw_rect(&self, int x, int y, int w, int h, char[3] rgb)
   }
 }
 
-fn void Renderer.draw_buffer(&self, Buffer* buf, sz scroll_line, int x, int y, float pixel_size, char[3] fg_rgb, char[3] cursor_rgb, char[3] sel_rgb)
+fn void Renderer.draw_buffer(
+  &self,
+  Buffer* buf,
+  sz scroll_line,
+  int scroll_x,
+  int x,
+  int y,
+  float pixel_size,
+  char[3] fg_rgb,
+  char[3] cursor_rgb,
+  char[3] sel_rgb
+)
 {
   float scale = stbtt_scale_for_pixel_height(&self.font.info, pixel_size);
   CInt ascent, descent, line_gap;
@@ -96,7 +107,8 @@ fn void Renderer.draw_buffer(&self, Buffer* buf, sz scroll_line, int x, int y, f
   int ascent_px   =  (int)((float)ascent * scale);
   int baseline    =  y + ascent_px;
   int line_height =  (int)((float)(ascent - descent + line_gap) * scale);
-  int cursor_x    =  x;
+  int line_origin =  x - scroll_x;
+  int cursor_x    =  line_origin;
   CInt prev_cp    = -1;
 
   CInt space_adv, space_lsb;
@@ -128,14 +140,14 @@ fn void Renderer.draw_buffer(&self, Buffer* buf, sz scroll_line, int x, int y, f
       {
         if (selected)
         {
-          self.draw_rect(cell_x, baseline - ascent_px, space_adv_px / 2, line_height, sel_rgb);
+          self.draw_rect(cell_x, baseline - ascent_px, space_adv_px / 2, line_height, sel_rgb, x);
         }
         if (is_cursor)
         {
-          self.draw_rect(cell_x, baseline - ascent_px, 2, line_height, cursor_rgb);
+          self.draw_rect(cell_x, baseline - ascent_px, 2, line_height, cursor_rgb, x);
           cursor_drawn = true;
         }
-        cursor_x = x;
+        cursor_x = line_origin;
         baseline += line_height;
         prev_cp = -1;
         if (baseline - ascent_px >= self.fb_h) return;
@@ -145,11 +157,11 @@ fn void Renderer.draw_buffer(&self, Buffer* buf, sz scroll_line, int x, int y, f
       {
         if (selected)
         {
-          self.draw_rect(cell_x, baseline - ascent_px, tab_advance, line_height, sel_rgb);
+          self.draw_rect(cell_x, baseline - ascent_px, tab_advance, line_height, sel_rgb, x);
         }
         if (is_cursor)
         {
-          self.draw_rect(cell_x, baseline - ascent_px, 2, line_height, cursor_rgb);
+          self.draw_rect(cell_x, baseline - ascent_px, 2, line_height, cursor_rgb, x);
           cursor_drawn = true;
         }
         cursor_x += tab_advance;
@@ -170,7 +182,7 @@ fn void Renderer.draw_buffer(&self, Buffer* buf, sz scroll_line, int x, int y, f
 
       if (selected)
       {
-        self.draw_rect(cursor_x, baseline - ascent_px, adv_px, line_height, sel_rgb);
+        self.draw_rect(cursor_x, baseline - ascent_px, adv_px, line_height, sel_rgb, x);
       }
 
       CInt x0, y0, x1, y1;
@@ -192,7 +204,7 @@ fn void Renderer.draw_buffer(&self, Buffer* buf, sz scroll_line, int x, int y, f
           for (int gx = 0; gx < bw; gx++)
           {
             int dx = cursor_x + x0 + gx;
-            if (dx < 0 || dx >= self.fb_w) continue;
+            if (dx < x || dx >= self.fb_w) continue;
 
             uint alpha = glyph[(sz)gy * bw + gx];
             if (alpha == 0) continue;
@@ -209,7 +221,7 @@ fn void Renderer.draw_buffer(&self, Buffer* buf, sz scroll_line, int x, int y, f
 
       if (is_cursor)
       {
-        self.draw_rect(cell_x, baseline - ascent_px, 2, line_height, cursor_rgb);
+        self.draw_rect(cell_x, baseline - ascent_px, 2, line_height, cursor_rgb, x);
         cursor_drawn = true;
       }
 
@@ -220,8 +232,51 @@ fn void Renderer.draw_buffer(&self, Buffer* buf, sz scroll_line, int x, int y, f
 
   if (!cursor_drawn && byte_pos == buf.point && baseline - ascent_px < self.fb_h)
   {
-    self.draw_rect(cursor_x, baseline - ascent_px, 2, line_height, cursor_rgb);
+    self.draw_rect(cursor_x, baseline - ascent_px, 2, line_height, cursor_rgb, x);
   }
+}
+
+fn int Renderer.point_x_px(&self, Buffer* buf, float pixel_size)
+{
+  float scale = stbtt_scale_for_pixel_height(&self.font.info, pixel_size);
+  CInt space_adv, space_lsb;
+  stbtt_get_codepoint_hmetrics(&self.font.info, ' ', &space_adv, &space_lsb);
+  int tab_advance = (int)((float)space_adv * scale) * (int)TAB_WIDTH;
+
+  LineCol lc   =  buf.text.byte_to_line_col(buf.point);
+  sz byte_pos  =  buf.text.line_to_byte(lc.line);
+  int cx       =  0;
+  CInt prev_cp = -1;
+
+  ChunkIter it = buf.text.iter_from(byte_pos);
+  while (byte_pos < buf.point)
+  {
+    char[] text = it.next();
+    if (text.len == 0) break;
+
+    for (sz i = 0; i < text.len && byte_pos < buf.point; i++)
+    {
+      char ch = text[i];
+      byte_pos += 1;
+      if (ch == '\r') continue;
+      if (ch == '\t')
+      {
+        cx += tab_advance;
+        prev_cp = -1;
+        continue;
+      }
+      CInt cp = (CInt)ch;
+      if (prev_cp >= 0)
+      {
+        cx += (int)((float)stbtt_get_codepoint_kern_advance(&self.font.info, prev_cp, cp) * scale);
+      }
+      CInt advance, lsb;
+      stbtt_get_codepoint_hmetrics(&self.font.info, cp, &advance, &lsb);
+      cx += (int)((float)advance * scale);
+      prev_cp = cp;
+    }
+  }
+  return cx;
 }
 
 fn void Renderer.draw_string(&self, String text, int x, int y, float pixel_size, char[3] fg_rgb)

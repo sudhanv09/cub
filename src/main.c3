@@ -24,6 +24,15 @@ fn sz keep_point_visible(Buffer* buf, sz scroll_line, sz visible_lines)
   return scroll_line;
 }
 
+fn int keep_x_visible(int point_x, int scroll_x, int usable_w)
+{
+  if (usable_w <= 0) return scroll_x;
+  int margin = 24;
+  if (point_x < scroll_x) return point_x;
+  if (point_x >= scroll_x + usable_w - margin) return point_x - usable_w + margin;
+  return scroll_x;
+}
+
 fn void main(String[] args)
 {
   Buffer buf;
@@ -48,6 +57,8 @@ fn void main(String[] args)
   defer renderer.free();
 
   sz scroll_line  = 0;
+  int scroll_x    = 0;
+  bool follow_pt  = true;
   int line_height = renderer.line_height(FONT_PX);
   char[] clipboard;
   defer if (clipboard.len > 0) free(clipboard);
@@ -64,11 +75,18 @@ fn void main(String[] args)
 
     int bar_h        = searching ? line_height + 10 : 0;
     int usable_h     = renderer.fb_h - PAD_Y * 2 - bar_h;
+    int usable_w     = renderer.fb_w - PAD_X * 2;
     sz visible_lines = line_height > 0 && usable_h > 0 ? (sz)(usable_h / line_height) : 1;
-    scroll_line = keep_point_visible(&buf, scroll_line, visible_lines);
+    sz max_scroll    = buf.text.line_count() > 0 ? buf.text.line_count() - 1 : 0;
+    if (scroll_line > max_scroll) scroll_line = max_scroll;
+    if (follow_pt)
+    {
+      scroll_line = keep_point_visible(&buf, scroll_line, visible_lines);
+      scroll_x = keep_x_visible(renderer.point_x_px(&buf, FONT_PX), scroll_x, usable_w);
+    }
 
     renderer.clear(BG_COLOR);
-    renderer.draw_buffer(&buf, scroll_line, PAD_X, PAD_Y, FONT_PX, FG_COLOR, CURSOR_COLOR, SEL_COLOR);
+    renderer.draw_buffer(&buf, scroll_line, scroll_x, PAD_X, PAD_Y, FONT_PX, FG_COLOR, CURSOR_COLOR, SEL_COLOR);
 
     if (searching)
     {
@@ -90,9 +108,26 @@ fn void main(String[] args)
       {
         case WINDOW_CLOSE:
           return;
+        case MOUSE_SCROLL:
+          follow_pt = false;
+          int dy = (int)(e.delta.vector.y * 3.0f);
+          if (dy == 0 && e.delta.vector.y != 0.0f) dy = e.delta.vector.y > 0.0f ? 1 : -1;
+          if (dy > 0)
+          {
+            scroll_line = scroll_line > (sz)dy ? scroll_line - (sz)dy : 0;
+          }
+          else if (dy < 0)
+          {
+            scroll_line += (sz)(-dy);
+            if (scroll_line > max_scroll) scroll_line = max_scroll;
+          }
+          int dx = (int)(e.delta.vector.x * 24.0f);
+          scroll_x += dx;
+          if (scroll_x < 0) scroll_x = 0;
         case KEY_CHAR:
           if (e.key_char.value >= 32 && e.key_char.value != 127)
           {
+            follow_pt = true;
             if (searching)
             {
               search_query.append_char((char)e.key_char.value);
@@ -104,9 +139,18 @@ fn void main(String[] args)
             }
           }
         case KEY_PRESSED:
+          follow_pt = true;
           if (e.key.mod.control)
           {
-            if (e.key.value == S)
+            if (e.key.value == HOME)
+            {
+              buf.move_buffer_start(e.key.mod.shift);
+            }
+            else if (e.key.value == END)
+            {
+              buf.move_buffer_end(e.key.mod.shift);
+            }
+            else if (e.key.value == S)
             {
               if (catch err = buf.save())
               {

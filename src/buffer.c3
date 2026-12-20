@@ -271,3 +271,17 @@ fn void Buffer.move_down(&self, sz lines = 1, bool extend = false)
   if (target > max_line) target = max_line;
   self.move_to_line_col(target, self.preferred_col);
 }
+
+fn void Buffer.move_buffer_start(&self, bool extend = false)
+{
+  self.prepare_move(extend);
+  self.point = 0;
+  self.preferred_col = 0;
+}
+
+fn void Buffer.move_buffer_end(&self, bool extend = false)
+{
+  self.prepare_move(extend);
+  self.point = self.text.len();
+  self.sync_preferred_col();
+}
