@@ -48,6 +48,9 @@ function cub_dispatch(ev)
   local ok, err = pcall(route, ev)
   if not ok then echo.error(tostring(err)) end
   local v = view.current()
-  if v then v:sync() end
+  if v then
+    local sok, serr = pcall(v.sync, v)
+    if not sok then echo.error(tostring(serr)) end
+  end
   core.ui.redraw()
 end

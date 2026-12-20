@@ -72,6 +72,7 @@ end
 function Buffer:save(path)
   path = path or self.path
   if not path then return nil, "no_path" end
+  require("undo").boundary(self) -- hook edits (trim, final newline) get their own undo step
   hooks.run("before_save", self)
   local ok, err = core.file.write(self.id, path)
   if not ok then return nil, err end

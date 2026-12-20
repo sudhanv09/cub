@@ -1,6 +1,8 @@
 -- Command-model fuzz: random keys and typing are driven through the real keymap and
 -- compared after every action with a small pure-Lua reference model (text, point,
--- selection) of the 0.1 editing semantics, including undo/redo and the clipboard.
+-- selection) of the 0.2 editing semantics, including undo/redo and the clipboard.
+-- Where the model's undo point rule (undo puts point at the step's earliest entry, see
+-- apply_undo) is the 0.2 rule, it differs from 0.1; everything else mirrors 0.1.
 local H = dofile("test/lua/helpers.lua")
 -- `c3c test` runs with a tracking allocator that aborts when JIT-compiled code is on the stack.
 jit.off()

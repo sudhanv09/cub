@@ -175,3 +175,16 @@ eq(#run_order, #order, "run order covers every declared function")
 for _, name in ipairs(run_order) do checks[name]() end
 
 os.execute("rm -rf " .. tmp)
+
+-- S10: copy_out regrows until the data fits even when it grows between calls
+do
+  local ffi = core.ffi
+  local calls, sizes = 0, { 10000, 30000, 100000, 100000 }
+  local s, err = core.copy_out(function(out, cap)
+    calls = calls + 1
+    local n = sizes[calls]
+    ffi.fill(out, math.min(n, cap), 65)
+    return n
+  end)
+  assert(s and #s == 100000 and calls == 4, "copy_out grew: " .. tostring(err) .. " calls=" .. calls)
+end

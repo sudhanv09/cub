@@ -55,3 +55,42 @@ config.apply()
 local without = core.ui.text_width(v.id)
 core.ui.set_font = set_font
 H.ok(without > with_numbers, "text area grows without line numbers")
+
+-- B1: a user config with bad fields must not break startup; bad fields use defaults
+do
+  local echo = require "echo"
+  local defaults = core.ui.default_config
+  local up = os.tmpname()
+  local f = assert(io.open(up, "w"))
+  f:write([[
+cub.config.ui.cursor_style = "underline"
+cub.config.ui.line_numbers = "on"
+cub.config.ui.tab_width = "4"
+cub.config.font_px = "20"
+cub.config.ui.pad_x = 0
+cub.config.ui.show_scrollbar = false
+]])
+  f:close()
+  init.load_user(up)
+  os.remove(up)
+  echo.clear()
+  local ok, err = pcall(config.apply)
+  H.ok(ok, "apply raised: " .. tostring(err))
+  H.eq(config.ui.cursor_style, defaults.cursor_style, "cursor_style default")
+  H.eq(config.ui.line_numbers, defaults.line_numbers, "line_numbers default")
+  H.eq(config.ui.tab_width, defaults.tab_width, "tab_width default")
+  H.eq(config.font_px, 20, "font_px default")
+  H.eq(config.ui.pad_x, 0, "good field kept")
+  H.eq(config.ui.show_scrollbar, false, "good field kept 2")
+  H.eq(echo.last_error, true, "error echoed")
+  H.ok(echo.last:find("tab_width", 1, true) and echo.last:find("cursor_style", 1, true), echo.last)
+
+  config.ui.tab_width = 0
+  H.ok(pcall(config.apply), "tab_width 0")
+  H.eq(config.ui.tab_width, defaults.tab_width, "tab_width 0 reset")
+  config.ui.pad_x = defaults.pad_x
+  config.ui.show_scrollbar = defaults.show_scrollbar
+end
+
+-- Nit: startup buffer has hooks run and a synced view (mode line)
+H.ok(H.view().mode_left ~= nil, "view synced at startup")

@@ -70,7 +70,7 @@ function View:set_point(pos, opts)
 end
 
 function View:mark() return self.mark_active and self._mark.pos or nil end
-function View:set_mark(pos) self._mark.pos = pos; self.mark_active = true end
+function View:set_mark(pos) self._mark.pos = math.max(0, math.min(pos, self.buf:len())); self.mark_active = true end
 function View:deactivate_mark() self.mark_active = false end
 
 function View:selection()
