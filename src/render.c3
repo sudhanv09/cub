@@ -158,13 +158,20 @@ fn void Renderer.sync_size(&self, GfxWindow* win)
 
 fn void Renderer.clear(&self, char[4] rgba)
 {
-  sz count = (sz)self.fb_w * self.fb_h;
-  for (sz i = 0; i < count; i++)
+  if (self.fb_w <= 0 || self.fb_h <= 0) return;
+
+  sz row_bytes = (sz)self.fb_w * 4;
+  for (int x = 0; x < self.fb_w; x++)
   {
-    self.pixels[i * 4 + 0] = rgba[0];
-    self.pixels[i * 4 + 1] = rgba[1];
-    self.pixels[i * 4 + 2] = rgba[2];
-    self.pixels[i * 4 + 3] = rgba[3];
+    sz idx = (sz)x * 4;
+    self.pixels[idx + 0] = rgba[0];
+    self.pixels[idx + 1] = rgba[1];
+    self.pixels[idx + 2] = rgba[2];
+    self.pixels[idx + 3] = rgba[3];
+  }
+  for (int y = 1; y < self.fb_h; y++)
+  {
+    mem::copy(&self.pixels[(sz)y * row_bytes], &self.pixels[0], row_bytes);
   }
 }
 
@@ -410,6 +417,43 @@ fn void Renderer.draw_buffer(&self, Buffer* buf, sz scroll_line, int scroll_x, U
 
       cursor_x += g.advance_px;
       prev_cp = cp;
+
+      if (cursor_x >= layout.text_max_x)
+      {
+        if (line_idx + 1 >= total_lines)
+        {
+          done = true;
+          break;
+        }
+        line_idx += 1;
+        byte_pos = buf.text.line_to_byte(line_idx);
+        it = buf.text.iter_from(byte_pos);
+        cursor_x = line_origin;
+        baseline += self.line_h;
+        prev_cp = -1;
+        y_top = baseline - self.ascent_px;
+        if (y_top >= layout.viewport_h)
+        {
+          done = true;
+          break;
+        }
+
+        if (cfg.highlight_current_line && line_idx == cur_lc.line)
+        {
+          self.draw_rect(
+            layout.gutter_w,
+            y_top,
+            layout.text_max_x - layout.gutter_w,
+            self.line_h,
+            cfg.current_line_bg,
+            layout.gutter_w,
+            layout.text_max_x,
+            layout.viewport_h
+          );
+        }
+        self.draw_gutter_number(line_idx, cur_lc.line, y_top, cfg, layout);
+        break;
+      }
     }
   }
 
