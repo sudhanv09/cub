@@ -157,3 +157,41 @@ fn void test_quit_confirms_when_dirty() @test
   assert(!ed.handle_event(&close, 20));
   assert(ed.should_quit);
 }
+
+fn void test_utf8_key_char_encoding() @test
+{
+  Editor ed;
+  ed.init(use_system_clipboard: false);
+  defer ed.free();
+
+  uint[] cps = { 'a', 0x00E9, 0x20AC, 0x1F600 }; // a, é, €, 😀
+  foreach (cp : cps)
+  {
+    GfxEvent ch = { .type = KEY_CHAR };
+    ch.key_char.value = cp;
+    assert(ed.handle_event(&ch, 20));
+  }
+
+  // Invalid surrogate and out-of-range codepoint are ignored.
+  GfxEvent bad1 = { .type = KEY_CHAR };
+  bad1.key_char.value = 0xD800;
+  assert(!ed.handle_event(&bad1, 20));
+
+  GfxEvent bad2 = { .type = KEY_CHAR };
+  bad2.key_char.value = 0x110000;
+  assert(!ed.handle_event(&bad2, 20));
+
+  char[10] expected = { 'a', 0xC3, 0xA9, 0xE2, 0x82, 0xAC, 0xF0, 0x9F, 0x98, 0x80 };
+  assert_buf_matches(&ed.buf.text, (String)expected[:10]);
+  assert(ed.buf.point == 10);
+
+  // Also works inside search prompt.
+  ed.searching = true;
+  ed.search_origin = 0;
+  GfxEvent search_ch = { .type = KEY_CHAR };
+  search_ch.key_char.value = 0x00E9;
+  assert(ed.handle_event(&search_ch, 20));
+  assert(ed.search_query.len() == 2);
+  char[2] expected_q = { 0xC3, 0xA9 };
+  assert(ed.search_query.str_view() == (String)expected_q[:2]);
+}

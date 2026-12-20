@@ -52,6 +52,38 @@ fn void Editor.set_echo(&self, String text, bool err = false)
   self.echo_is_error = err;
 }
 
+fn sz encode_utf8(uint cp, char[4]* out)
+{
+  if (cp < 0x80)
+  {
+    (*out)[0] = (char)cp;
+    return 1;
+  }
+  if (cp < 0x800)
+  {
+    (*out)[0] = (char)(0xC0 | (cp >> 6));
+    (*out)[1] = (char)(0x80 | (cp & 0x3F));
+    return 2;
+  }
+  if (cp >= 0xD800 && cp <= 0xDFFF) return 0;
+  if (cp < 0x10000)
+  {
+    (*out)[0] = (char)(0xE0 | (cp >> 12));
+    (*out)[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+    (*out)[2] = (char)(0x80 | (cp & 0x3F));
+    return 3;
+  }
+  if (cp <= 0x10FFFF)
+  {
+    (*out)[0] = (char)(0xF0 | (cp >> 18));
+    (*out)[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+    (*out)[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+    (*out)[3] = (char)(0x80 | (cp & 0x3F));
+    return 4;
+  }
+  return 0;
+}
+
 fn sz Editor.max_scroll(&self)
 {
   sz lines = self.buf.text.line_count();
@@ -110,17 +142,21 @@ fn bool Editor.handle_event(&self, GfxEvent* e, sz visible_lines)
     case KEY_CHAR:
       if (e.key_char.value >= 32 && e.key_char.value != 127)
       {
+        char[4] utf8;
+        sz n = encode_utf8(e.key_char.value, &utf8);
+        if (n == 0) return false;
+
         self.confirm_quit = false;
         self.follow_pt = true;
         if (self.searching)
         {
-          self.search_query.append_char((char)e.key_char.value);
+          self.search_query.append((String)utf8[:n]);
           self.search_missed = !self.buf.find_next(self.search_query.str_view(), self.search_origin);
         }
         else
         {
           self.set_echo("");
-          self.buf.insert_char((char)e.key_char.value);
+          self.buf.insert_bytes(utf8[:n]);
         }
         return true;
       }

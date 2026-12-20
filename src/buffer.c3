@@ -135,7 +135,7 @@ fn char[] Buffer.cut_selection(&self)
   return copied;
 }
 
-fn void Buffer.paste_bytes(&self, char[] bytes)
+fn void Buffer.insert_bytes(&self, char[] bytes)
 {
   if (bytes.len == 0) return;
   self.delete_selection();
@@ -143,6 +143,11 @@ fn void Buffer.paste_bytes(&self, char[] bytes)
   self.point += bytes.len;
   self.dirty = true;
   self.sync_preferred_col();
+}
+
+fn void Buffer.paste_bytes(&self, char[] bytes)
+{
+  self.insert_bytes(bytes);
 }
 
 fn bool Buffer.find_next(&self, String query, sz from_pos)
