@@ -1,6 +1,8 @@
 module cub;
 import std;
 import std::core::dstring;
+import std::os::posix;
+import std::io::path;
 
 fn void test_buffer_load_file_and_dirty() @test
 {
@@ -213,4 +215,37 @@ fn void test_buffer_save_as_and_failure() @test
   defer check.free();
   check.load_file(path2)!!;
   assert_buf_matches(&check.text, "!hello save as");
+}
+
+fn void test_atomic_save_preserves_mode_and_symlink() @test => @pool()
+{
+  String target = "build/__cub_atomic_target__.sh";
+  String link   = "build/__cub_atomic_link__.sh";
+  defer (void)file::delete(link);
+  defer (void)file::delete(target);
+
+  Buffer initial;
+  defer initial.free();
+  initial.text.append("#!/bin/sh\necho old\n");
+  initial.save_as(target)!!;
+  assert(posix::chmod(target.zstr_tcopy(), 0o755) == 0);
+  assert(posix::symlink("__cub_atomic_target__.sh", link.zstr_tcopy()) == 0);
+
+  // Save through the symlink.
+  Buffer buf;
+  defer buf.free();
+  buf.load_file(link)!!;
+  buf.select_all();
+  buf.paste_bytes("#!/bin/sh\necho new\n");
+  buf.save()!!;
+  assert(!buf.dirty);
+
+  // Symlink must still be a symlink, and executable bits must survive.
+  assert(path::is_link(path::tnew(link)!!));
+  assert(cub_get_file_mode(target.zstr_tcopy()) == 0o755);
+
+  Buffer verify;
+  defer verify.free();
+  verify.load_file(target)!!;
+  assert_buf_matches(&verify.text, "#!/bin/sh\necho new\n");
 }
