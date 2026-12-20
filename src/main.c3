@@ -222,17 +222,20 @@ fn bool Editor.handle_event(&self, GfxEvent* e, sz visible_lines)
             if (self.buf.path.len > 0) self.save_path.append(self.buf.path);
             self.set_echo("");
           }
-          else @pool()
+          else
           {
-            if (catch err = self.buf.save())
+            @pool()
             {
-              self.set_echo(string::tformat("Save failed: %s", err), true);
-            }
-            else
-            {
-              self.set_echo(string::tformat("Saved %s", self.buf.path));
-            }
-          };
+              if (catch err = self.buf.save())
+              {
+                self.set_echo(string::tformat("Save failed: %s", err), true);
+              }
+              else
+              {
+                self.set_echo(string::tformat("Saved %s", self.buf.path));
+              }
+            };
+          }
         }
         else if (e.key.value == F)
         {
