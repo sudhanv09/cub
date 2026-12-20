@@ -470,3 +470,46 @@ fn void test_bulk_load_bytes() @test
   buf.load_bytes(big);
   assert_buf_matches(&buf, (String)big);
 }
+
+fn sz count_leaves(Node* node)
+{
+  if (node == null) return 0;
+  if (node.kind == LEAF) return 1;
+  sz total            = 0;
+  InternalNode* inner = as_internal(node);
+  for (sz i = 0; i < inner.len; i++) total += count_leaves(inner.children[i]);
+  return total;
+}
+
+fn void test_delete_merges_sparse_leaves() @test
+{
+  TextBuf buf;
+  defer buf.free();
+  DString oracle = dstring::new(mem);
+  defer oracle.free();
+
+  sz initial_len = MAX_LEAF_BYTES * MAX_CHILDREN * 2;
+  char[] data    = mem::new_array(char, initial_len);
+  defer free(data);
+  for (sz i = 0; i < initial_len; i++)
+  {
+    data[i] = (i % 17 == 0) ? '\n' : (char)('a' + (i % 26));
+  }
+
+  buf.load_bytes(data);
+  oracle.append((String)data);
+  sz leaves_before = count_leaves(buf.root);
+
+  // Keep only 1 byte out of every 8 bytes across the entire buffer.
+  sz pos = 0;
+  while (pos + 8 <= oracle.len())
+  {
+    buf.delete(pos + 1, pos + 8);
+    oracle.delete(pos + 1, 7);
+    pos += 1;
+  }
+
+  assert_buf_matches(&buf, oracle.str_view());
+  sz leaves_after = count_leaves(buf.root);
+  assert(leaves_after < leaves_before / 2, "expected sparse deletes to merge leaves");
+}

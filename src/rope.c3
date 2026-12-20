@@ -419,6 +419,34 @@ fn void TextBuf.append_char(&self, char c)
   self.insert_bytes(self.len(), buf[:1]);
 }
 
+fn bool try_merge_nodes(Node* left, Node* right)
+{
+  if (left.kind != right.kind) return false;
+  if (left.kind == LEAF)
+  {
+    LeafNode* a = as_leaf(left);
+    LeafNode* b = as_leaf(right);
+    if (a.len + b.len > MAX_LEAF_BYTES) return false;
+    mem::copy(&a.data[a.len], &b.data[0], b.len);
+    a.len += b.len;
+    a.summary.bytes += b.summary.bytes;
+    a.summary.lines += b.summary.lines;
+    return true;
+  }
+
+  InternalNode* a = as_internal(left);
+  InternalNode* b = as_internal(right);
+  if (a.len + b.len > MAX_CHILDREN) return false;
+  for (sz i = 0; i < b.len; i++)
+  {
+    a.children[a.len + i] = b.children[i];
+  }
+  a.len += b.len;
+  a.summary.bytes += b.summary.bytes;
+  a.summary.lines += b.summary.lines;
+  return true;
+}
+
 fn void delete_node(Node* node, sz start, sz end)
 {
   if (node.kind == LEAF)
@@ -466,6 +494,22 @@ fn void delete_node(Node* node, sz start, sz end)
     }
   }
   inner.len = write;
+
+  // Merge adjacent sparse siblings so deletes don't leave bloated trees behind.
+  sz merged = 0;
+  for (sz i = 0; i < inner.len; i++)
+  {
+    if (merged > 0 && try_merge_nodes(inner.children[merged - 1], inner.children[i]))
+    {
+      free(inner.children[i]);
+    }
+    else
+    {
+      inner.children[merged] = inner.children[i];
+      merged += 1;
+    }
+  }
+  inner.len = merged;
   node.recompute();
 }
 
