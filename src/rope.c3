@@ -425,20 +425,60 @@ fn sz TextBuf.char_to_byte(&self, sz char_idx)
   unreachable("char summary out of sync with leaf contents");
 }
 
-// Start of the character after the one at byte_pos. Stray continuation bytes stay
-// attached to the character before them, so a valid sequence is never split.
+// Copies up to out.len bytes starting at byte_pos; returns how many were copied.
+fn sz TextBuf.read(&self, sz byte_pos, char[] out)
+{
+  sz got       = 0;
+  ChunkIter it = self.iter_from(byte_pos);
+  while (got < out.len)
+  {
+    char[] chunk = it.next();
+    if (chunk.len == 0) break;
+    sz take = out.len - got < chunk.len ? out.len - got : chunk.len;
+    mem::copy(&out[got], chunk.ptr, take);
+    got += take;
+  }
+  return got;
+}
+
+// Start of the next lead byte after byte_pos (or the text length). Stray continuation
+// bytes stay attached to the character before them, so a valid sequence is never split.
 fn sz TextBuf.next_char_boundary(&self, sz byte_pos)
 {
   sz len = self.len();
   if (byte_pos >= len) return len;
+
+  // Fast path: a valid character is at most 4 bytes, so the next lead is almost always close.
+  char[8] window;
+  sz got = self.read(byte_pos, window[..]);
+  for (sz i = 1; i < got; i++)
+  {
+    if (!is_utf8_cont(window[i])) return byte_pos + i;
+  }
+  if (byte_pos + got >= len) return len;
+
   sz ci   = self.char_index(byte_pos);
   sz lead = self.char_to_byte(ci);
   if (lead > byte_pos) return lead;
   return self.char_to_byte(ci + 1);
 }
 
+// Start of the last lead byte before byte_pos (0 if there is none).
 fn sz TextBuf.prev_char_boundary(&self, sz byte_pos)
 {
+  if (byte_pos == 0) return 0;
+  sz len = self.len();
+  if (byte_pos > len) byte_pos = len;
+
+  char[8] window;
+  sz lo = byte_pos > window.len ? byte_pos - window.len : 0;
+  self.read(lo, window[:byte_pos - lo]);
+  for (sz i = byte_pos; i > lo; i--)
+  {
+    if (!is_utf8_cont(window[i - 1 - lo])) return i - 1;
+  }
+  if (lo == 0) return 0;
+
   sz ci = self.char_index(byte_pos);
   return ci == 0 ? 0 : self.char_to_byte(ci - 1);
 }

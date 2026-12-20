@@ -350,7 +350,17 @@ fn void? Buffer.save_as(&self, String new_path)
 fn LineCol Buffer.point_line_col(&self)
 {
   LineCol lc = self.text.byte_to_line_col(self.point);
-  lc.col = self.text.char_index(self.point) - self.text.char_index(self.point - lc.col);
+  char[256] head;
+  if (lc.col <= head.len)
+  {
+    // Typical lines: one read and a count beats two char_index descents.
+    sz got = self.text.read(self.point - lc.col, head[:lc.col]);
+    lc.col = count_chars_slice(head[:got]);
+  }
+  else
+  {
+    lc.col = self.text.char_index(self.point) - self.text.char_index(self.point - lc.col);
+  }
   return lc;
 }
 

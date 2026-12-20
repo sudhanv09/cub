@@ -3,8 +3,9 @@ import std, cub;
 
 // Standalone benchmark for cub's core. Build and run (from repo root):
 //   cc -O2 -c csource/stb_truetype.c -o build/stb.o
-//   c3c compile -O3 -o build/bench bench/bench.c3 src/rope.c3 src/buffer.c3 \
-//     src/render.c3 src/fonts.c3 src/ui.c3 -z build/stb.o && ./build/bench [font.otf]
+//   cc -O2 -c csource/cub_fs.c -o build/cub_fs.o
+//   c3c compile -O3 -o build/bench bench/bench.c3 src/rope.c3 src/buffer.c3 src/render.c3 \
+//     src/fonts.c3 src/ui.c3 src/utf8.c3 -z build/stb.o -z build/cub_fs.o && ./build/bench [font.otf]
 
 struct Rng
 {

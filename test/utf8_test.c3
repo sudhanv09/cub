@@ -230,6 +230,14 @@ fn void test_utf8_malformed_bytes_stay_navigable() @test
   b.point = b.text.len();
   while (b.point > 0) b.backspace();
   assert(b.text.len() == 0);
+
+  // A run of stray continuation bytes longer than the boundary fast-path window.
+  char[] run = { 'x', 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 'y' };
+  b.text.append_bytes(run);
+  assert(b.text.next_char_boundary(0) == 11);
+  assert(b.text.prev_char_boundary(11) == 0);
+  assert(b.text.prev_char_boundary(12) == 11);
+  assert(b.text.next_char_boundary(5) == 11, "from inside the run, the next lead is 'y'");
 }
 
 fn void test_utf8_prompt_backspace() @test

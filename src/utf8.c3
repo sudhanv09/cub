@@ -9,12 +9,21 @@ const uint MAX_CODEPOINT    = 0x10FFFF;
 
 fn bool is_utf8_cont(char c) @inline => (c & 0xC0) == 0x80;
 
+// Counts lead (non-continuation) bytes 8 at a time: a continuation byte is 10xxxxxx,
+// so `x & ~(x << 1)` keeps bit 7 exactly where bit 7 is set and bit 6 is clear.
 fn sz count_chars_slice(char[] bytes)
 {
   sz count = 0;
-  foreach (c : bytes)
+  sz i     = 0;
+  for (; i + 8 <= bytes.len; i += 8)
   {
-    if (!is_utf8_cont(c)) count += 1;
+    ulong x;
+    mem::copy(&x, &bytes[i], 8);
+    count += 8 - (sz)(x & ~(x << 1) & 0x8080808080808080).popcount();
+  }
+  for (; i < bytes.len; i++)
+  {
+    if (!is_utf8_cont(bytes[i])) count += 1;
   }
   return count;
 }
