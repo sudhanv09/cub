@@ -13,6 +13,8 @@ struct Editor
   bool follow_pt;
   bool should_quit;
   bool confirm_quit;
+  bool ctrl_left_down;
+  bool ctrl_right_down;
 
   char[] clipboard;
   bool use_system_clipboard;
@@ -115,8 +117,13 @@ fn bool Editor.handle_event(&self, GfxEvent* e, sz visible_lines)
     case WINDOW_RESTORED:
     case WINDOW_FOCUS_IN:
     case WINDOW_FOCUS_OUT:
+      self.ctrl_left_down = false;
+      self.ctrl_right_down = false;
       return true;
     case KEY_RELEASED:
+      if (e.key.value == CONTROL_L) self.ctrl_left_down = false;
+      if (e.key.value == CONTROL_R) self.ctrl_right_down = false;
+      return false;
     case MOUSE_MOTION:
     case MOUSE_RAW_MOTION:
     case MOUSE_ENTER:
@@ -140,6 +147,7 @@ fn bool Editor.handle_event(&self, GfxEvent* e, sz visible_lines)
       if (self.scroll_x < 0) self.scroll_x = 0;
       return true;
     case KEY_CHAR:
+      if (self.ctrl_left_down || self.ctrl_right_down) return false;
       if (e.key_char.value >= 32 && e.key_char.value != 127)
       {
         char[4] utf8;
@@ -162,10 +170,17 @@ fn bool Editor.handle_event(&self, GfxEvent* e, sz visible_lines)
       }
       return false;
     case KEY_PRESSED:
-      bool is_mod_key = e.key.value == CONTROL_L || e.key.value == CONTROL_R || e.key.value == SHIFT_L || e.key.value == SHIFT_R
-        || e.key.value == ALT_L
-        || e.key.value == ALT_R
-        || e.key.value == SUPER_L
+      if (e.key.value == CONTROL_L)
+      {
+        self.ctrl_left_down = true;
+        return false;
+      }
+      if (e.key.value == CONTROL_R)
+      {
+        self.ctrl_right_down = true;
+        return false;
+      }
+      bool is_mod_key = e.key.value == SHIFT_L || e.key.value == SHIFT_R || e.key.value == ALT_L || e.key.value == ALT_R || e.key.value == SUPER_L
         || e.key.value == SUPER_R;
       if (is_mod_key) return false;
 

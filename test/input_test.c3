@@ -195,3 +195,56 @@ fn void test_utf8_key_char_encoding() @test
   char[2] expected_q = { 0xC3, 0xA9 };
   assert(ed.search_query.str_view() == (String)expected_q[:2]);
 }
+
+fn void test_ctrl_suppresses_key_char() @test
+{
+  Editor ed;
+  ed.init(use_system_clipboard: false);
+  defer ed.free();
+
+  GfxEvent ctrl_l_down = { .type = KEY_PRESSED };
+  ctrl_l_down.key.value = CONTROL_L;
+  assert(!ed.handle_event(&ctrl_l_down, 20));
+
+  GfxEvent ctrl_s = { .type = KEY_PRESSED };
+  ctrl_s.key.value = S;
+  ctrl_s.key.mod.control = true;
+  ed.handle_event(&ctrl_s, 20);
+
+  // Wayland stray KEY_CHAR 's' while Ctrl is held must be ignored.
+  GfxEvent stray_s = { .type = KEY_CHAR };
+  stray_s.key_char.value = 's';
+  assert(!ed.handle_event(&stray_s, 20));
+  assert(ed.buf.text.len() == 0);
+
+  // Holding both Ctrl keys and releasing only one keeps suppression active.
+  GfxEvent ctrl_r_down = { .type = KEY_PRESSED };
+  ctrl_r_down.key.value = CONTROL_R;
+  assert(!ed.handle_event(&ctrl_r_down, 20));
+
+  GfxEvent ctrl_l_up = { .type = KEY_RELEASED };
+  ctrl_l_up.key.value = CONTROL_L;
+  assert(!ed.handle_event(&ctrl_l_up, 20));
+
+  GfxEvent stray_a = { .type = KEY_CHAR };
+  stray_a.key_char.value = 'a';
+  assert(!ed.handle_event(&stray_a, 20));
+  assert(ed.buf.text.len() == 0);
+
+  // Releasing the other Ctrl allows typing again.
+  GfxEvent ctrl_r_up = { .type = KEY_RELEASED };
+  ctrl_r_up.key.value = CONTROL_R;
+  assert(!ed.handle_event(&ctrl_r_up, 20));
+
+  GfxEvent real_x = { .type = KEY_CHAR };
+  real_x.key_char.value = 'x';
+  assert(ed.handle_event(&real_x, 20));
+  assert_buf_matches(&ed.buf.text, "x");
+
+  // Focus out clears stuck Ctrl state.
+  assert(!ed.handle_event(&ctrl_l_down, 20));
+  GfxEvent focus_out = { .type = WINDOW_FOCUS_OUT };
+  assert(ed.handle_event(&focus_out, 20));
+  assert(ed.handle_event(&real_x, 20));
+  assert_buf_matches(&ed.buf.text, "xx");
+}
