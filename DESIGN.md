@@ -2,18 +2,15 @@
 
 A spiritual successor to Emacs: **simple, fast, and extensible** by principle.
 
-`cub` separates a small **C3 core** (engine & mechanism) from a **LuaJIT layer** (editing policy & extensibility). This document captures what we intend to build and a tight, achievable **`0.1` scope**—it will evolve as the editor grows.
+`cub` separates a small **C3 core** (engine & mechanism) from a **LuaJIT layer** (editing policy & extensibility). This document records the architecture, the rules of the boundary between the two, and where the editor is going.
 
 ---
 
 ## 1. Principles & Intent
 
-- **Emacs spirit:** hackable, introspective, and built around simple composable primitives—*buffers, point/mark, commands, keymaps, modes, and hooks*.
-- **Performance by default:** fast startup, low keystroke-to-pixel latency, and smooth behavior on large files and long lines.
+- **Emacs spirit:** hackable, introspective, and built around simple composable primitives: *buffers, point/mark, commands, keymaps, hooks*, later modes.
+- **Performance by default:** fast startup, low keystroke-to-pixel latency, and smooth behavior on large files.
 - **Simplicity first:** keep the codebase small, readable, and free of unnecessary abstractions.
-- **Clear C3 / LuaJIT split:**
-  - **C3 core** owns data structures, memory, IO, window/event loop, search, and rendering.
-  - **LuaJIT** owns keymaps, chords, interactive commands, modes, hooks, config, and user extensions.
 - **Learn from first principles:** build core pieces cleanly so every invariant and performance cost is understood.
 
 ### Non-Goals (for now)
@@ -23,30 +20,45 @@ A spiritual successor to Emacs: **simple, fast, and extensible** by principle.
 
 ---
 
-## 2. Two-Layer Architecture
+## 2. The C3 ↔ Lua Boundary
+
+> If it has a name a user might rebind or replace, it is Lua. If it is a data structure, an OS handle or a pixel, it is C3.
+
+**Every edit starts in Lua.** Keys, mouse and commands reach the text through Lua, so Lua runs its own hooks around its own core calls. C3 never calls back into Lua while Lua is calling it.
 
 ```text
-+---------------------------------------------------------------+
-|  LuaJIT Layer (Policy & Extensibility)                        |
-|  - Keymaps & chords        - Major / minor modes & hooks      |
-|  - Editing commands        - Kill ring, macros, workflows     |
-|  - Config (init.lua)       - Statusline / echo / UI policy    |
-+------------------------------+--------------------------------+
-                               |  Narrow, flat C ABI (cub_*)
-                               |  Opaque handles, explicit errors
-+------------------------------v--------------------------------+
-|  C3 Core (Engine & Mechanism)                                 |
-|  - TextBuf (B-tree SumTree) - Buffer state, undo, anchors     |
-|  - Window, events, IO       - Chunk-aware search              |
-|  - Font/glyph cache         - Frame rendering                 |
-+---------------------------------------------------------------+
+OS events ─▶ C3: drain + normalize ─(one pcall per event)─▶ Lua: everything with a name
+                                                                │ FFI calls (cub_*)
+render ◀── C3: draws from state Lua has set ◀── C3: text · files · platform · pixels
 ```
 
-**Boundary rules:**
-- **Coarse-grained calls:** e.g. `cub_buf_insert(id, pos, ptr, len)` or `cub_buf_line_to_byte(id, line)`—never cross FFI per character or per pixel.
-- **Opaque handles:** LuaJIT holds integer IDs for buffers/views; C3 owns all allocations and validates handles.
-- **Explicit ownership & errors:** pass `(ptr, len)` slices and return status codes (never throw faults across FFI).
-- **C3 owns the loop & render pass:** C3 dispatches events to LuaJIT, LuaJIT calls `cub_*`, and C3 renders directly from core state.
+| C3 owns four things | Lua owns everything else |
+| :--- | :--- |
+| **Text:** the tree, insert/delete, line/column/char queries, `find`, reading byte ranges | Command loop, keymaps, dispatch, all commands |
+| **Files:** load, atomic write, stat, directory listing | Undo (log, grouping, dirty tracking), kill ring, mark ring |
+| **Platform:** window, normalized events, clipboard, timer, title, quit | Point, mark, goal column, scroll, motions, word/line/indent logic |
+| **Pixels:** fonts, glyph cache, drawing from view state + settings, pixel → position | Prompts (coroutines), hooks, settings, `init.lua` |
+
+### ABI rules
+1. **One entry:** C3 calls Lua only at startup and through one `lua_pcall` of the global `cub_dispatch(ev)` per event. A Lua error goes to the echo line; the editor keeps running. If startup fails so that `cub_dispatch` is missing, closing the window still quits.
+2. **Strings:** Lua → C3 is a borrowed `(ptr, len)` valid for the call only. C3 → Lua copies into a buffer Lua provides: `cub_buf_read` fills exactly `len` bytes; variable-size results (clipboard, directory listing) take `(out, cap)` and return the full size, so Lua grows its buffer and calls again until it fits. Neither side holds or frees the other's memory.
+3. **Handles and status:** buffers and views are integer ids; positions are `int64_t` UTF-8 byte offsets; functions return status codes (`CUB_OK = 0`, negative `CUB_E_*`). No C3 fault or Lua error crosses the ABI.
+4. **No Lua while rendering:** C3 draws only from state Lua has set (view state, settings, echo and mode-line text, highlight ranges).
+
+The ABI types and the full function list live in [src/api_types.c3](src/api_types.c3). The `ffi.cdef` is hand-written in [lua/core.lua](lua/core.lua); [test/lua/test_abi.lua](test/lua/test_abi.lua) calls every declared function and checks struct sizes, so a signature mismatch fails loudly. `core.lua` is the only Lua file that touches `ffi.C`; it converts `int64_t` with `tonumber()` and turns status codes into `nil, err`.
+
+### Decisions
+| Topic | Decision |
+| :--- | :--- |
+| Embedding | One `cub` binary; LuaJIT vendored and statically linked. `lua/*.lua` compiled in with `$embed`; `~/.config/cub/init.lua` loaded on top. Exported C3 functions resolve through `ffi.C` (`-Wl,--export-dynamic`). |
+| View state | Lua owns point, mark, goal column and scroll per view and pushes them to C3 (`cub_view_set`) when they change. The API is multi-buffer shaped (ids everywhere) although `0.2` has one buffer and one view. |
+| Undo | Entirely Lua: one step per command, typed runs merged (up to 20 characters, split at whitespace changes), dirty = undo position ≠ saved position. |
+| Prompts | Lua coroutines (`local path = prompt.read("open")`) with an exclusive keymap pushed on the keymap stack; no nested C loops. Every command runs in a pooled coroutine so it may prompt. |
+| Keymaps | Nested tables, so prefix keys (`C-x C-s`) work. `0.1` CUA bindings stay the defaults; each command module binds its own keys (`lua/bindings.lua` lists the modules). |
+| Key events | A keystroke may arrive as a KEY and a TEXT event in either order (X11 vs Wayland); `keymap` de-duplicates them. AltGr is not Alt: it produces text and never Meta bindings. |
+| Words | A word is a run of letters, digits, `_` and any non-ASCII character (`config.word_char`). |
+| Clipboard + kill ring | Copy and kills push to the ring and the system clipboard; paste prefers the system clipboard when it changed outside cub. |
+| Font | `config.font_path`, else `fc-match monospace`. A file that is not a valid font is rejected before parsing and the previous font keeps drawing. |
 
 ---
 
@@ -55,65 +67,57 @@ A spiritual successor to Emacs: **simple, fast, and extensible** by principle.
 - **Data structure:** mutable **B-tree SumTree** ([src/rope.c3](src/rope.c3)).
   - Separate `LeafNode` (`MAX_LEAF_BYTES = 1024`) and `InternalNode` (`MAX_CHILDREN = 16`) structs sharing a compact `inline Node` header.
   - Bottom-up bulk loading (`load_bytes`), incremental delta leaf summary updates, and adjacent-sibling merging on delete.
-  - Cached `TextSummary` (`bytes`, `lines`, `chars`) at every node for `O(log N)` offset, line, and UTF-8 character lookups.
+  - Cached `TextSummary` (`bytes`, `lines`, `chars`) at every node for `O(log N)` offset, line, and UTF-8 character lookups; newline counting uses 8-byte SWAR.
 - **Canonical coordinates:** UTF-8 byte offsets internally, with shared UTF-8 helpers ([src/utf8.c3](src/utf8.c3)) and `CharIter` handling sequences across leaf boundaries.
-- **Read path:** zero-allocation `ChunkIter` (`iter` / `iter_from`) yields leaf slices in order for rendering, saving, and chunk-aware KMP search.
+- **Read path:** zero-allocation `ChunkIter` (`iter` / `iter_from`) yields leaf slices in order for rendering, saving, and chunk-aware search (forward KMP; backward search scans growing windows before the start position).
 
 ---
 
-## 4. `0.1` Scope — First Usable Editor
+## 4. Source Map
 
-The goal of **`0.1`** is simple: **a pure-C3 editor you can actually open a text file in, edit safely, search, and save**—with a minimal, Emacs-like UI.
+**C3 core** ([src/](src))
 
-### Minimal UI (`0.1`)
-- One clean window showing the active text buffer (no tabs, sidebars, icons, or toolbar clutter).
-- Crisp monospace text with comfortable padding and a clear visible cursor.
-- One-line status/mode line at the bottom (`filename`, dirty `*`, `line:col`, total lines).
-- One-line echo area below it for transient messages (`"Saved"`, `"Not found"`, errors) and simple prompts (open/save/find).
+| File | Role |
+| :--- | :--- |
+| `app.c3` | `main`: window mode and `--batch` headless mode, event loop, render |
+| `events.c3` | Drains and normalizes gfx events into `CubEvent` (KEY/TEXT/mouse/scroll/resize/close/timer/focus) |
+| `lua.c3`, `lua_embed.c3` | `LuaRt`: LuaJIT state, embedded module loader, startup, one `pcall` per event |
+| `api_types.c3` | ABI types, status codes, rules and the full function list |
+| `api_text.c3`, `api_sys.c3`, `api_ui.c3` | The `cub_*` exports: text and files, platform, pixels and views |
+| `rope.c3`, `utf8.c3` | `TextBuf` SumTree and UTF-8 helpers |
+| `fileio.c3` | Atomic write (`mkstemp` + `fsync` + `rename` + dir `fsync`, symlinks resolved, mode kept or set) |
+| `render.c3`, `fonts.c3`, `ui.c3` | Software renderer (BGRA8, glyph cache, tab stops, gutter, highlights, mode and echo lines), fonts, `UiConfig` |
 
-### Status for `0.1` (`v0.1.0`)
-- [x] **Text editing:** general `insert` at `point`, `Backspace`, `Delete`, `Enter`, `Tab`, full UTF-8 input/navigation/decoding/rendering, multiline rendering + configurable `BAR`/`BLOCK` cursor.
-- [x] **Cursor & navigation:** `Left`/`Right`/`Up`/`Down` (with character-based `preferred_col`), `Home`/`End`, `PageUp`/`PageDown`, `Ctrl+Home`/`Ctrl+End`.
-- [x] **Loading & saving:** `cub path/to/file` (including new non-existent files), `save`, `save_as`, crash-safe atomic save (symlink resolution, permission preservation, `mkstemp` + `fsync` + `rename` + dir `fsync`), dirty `*`, confirm-on-quit (`Ctrl+Q` / window close).
-- [x] **Viewport & scrolling:** vertical (`line_to_byte` + `iter_from`) & horizontal scrolling, mouse wheel, horizontal off-screen skip, dynamic window resize.
-- [x] **Selection & clipboard:** `Shift+Move`, `Ctrl+A`, `Ctrl+G`, `Ctrl+C`/`Ctrl+X`/`Ctrl+V` (with system clipboard + internal fallback).
-- [x] **Undo / redo:** grouped `EditStack` (`Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`) with accurate `dirty` tracking across save points.
-- [x] **Basic search:** chunk-aware KMP forward literal find (`Ctrl+F`) with echo-line prompt.
-- [x] **Minimal configurable UI:** `UiConfig` / `UiLayout`, gutter (`NONE`/`ABSOLUTE`/`RELATIVE`), current-line highlight, scrollbar, mode line, reserved echo/minibuffer line.
-- [x] **Core reliability & speed:** `BGRA8` surface, glyph cache, drained event loop (`gfx::poll`), Wayland Ctrl guard, `O1` default build, oracle + model + stress tests + standalone benchmark.
+**Lua layer** ([lua/](lua)); each file documents its API in its header.
 
-### Explicitly Out of Scope for `0.1`
-- Multiple splits / windows and complex buffer management UI.
-- Soft line wrapping, folding, and overlays.
-- Syntax highlighting, Tree-sitter, and LSP.
-- Regex and project-wide search.
-- Multiple cursors.
-- Full plugin ecosystem.
+| Module | Role |
+| :--- | :--- |
+| `core` | `ffi.cdef` and thin wrappers (`core.buf`, `core.file`, `core.sys`, `core.ui`) |
+| `main`, `init`, `config` | `cub_dispatch`, startup order, settings |
+| `buffer`, `view`, `edit`, `undo` | Buffers, per-view point/mark/scroll, the only mutation path (markers, change hooks), undo |
+| `keymap`, `commands`, `prompt`, `hooks`, `timer`, `echo` | Key notation and keymap stack, command loop (coroutines), prompts, hooks, timers, echo line |
+| `cmd/*` | Commands: `basic`, `indent`, `kill`, `word`, `line`, `search`, `nav`, `files` |
 
 ---
 
-## 5. After `0.1` (Direction)
+## 5. Testing & Performance
 
-- **`0.2` — C3 ↔ LuaJIT boundary:** once `0.1` editing essentials are solid, embed LuaJIT, expose `cub_*` C ABI (`src/api.c3`), add `lua/init.lua`, and move keymaps/commands into LuaJIT.
-- **Emacs core in LuaJIT:** `M-x` command registry, layered keymaps & chords, kill ring, multiple buffers & splits, minibuffer, hooks, major/minor modes, live reload.
-- **Performance & richer editing:** regex search, overlays/highlights/folds (reusing SumTree ideas), anchors & multi-cursor, optional CoW snapshots for background tasks, GPU renderer if needed.
+- `c3c test`: tree oracle and model tests, UTF-8, renderer, ABI and stress tests (atomic save, symlinks, permissions).
+- `./build/cub --batch test/lua/test_*.lua`: headless Lua tests drive the real `cub_dispatch` with synthetic events; they cover every command and the `0.1` behaviors. The suite also passes with tiny tree nodes (16-byte leaves, 4 children) to exercise splits and merges.
+- [bench/bench.c3](bench/bench.c3) measures the core; [bench/dispatch.lua](bench/dispatch.lua) the keystroke path.
 
----
-
-## 6. Current State (`v0.1.0`)
-
-- [src/rope.c3](src/rope.c3): B-tree SumTree (`1024`/`16`, separate `LeafNode`/`InternalNode`, `load_bytes`, incremental summaries, delete merging, `line_to_byte`, `byte_to_line_col`, `char_index`, `char_to_byte`, `slice_alloc`, KMP `find`, `ChunkIter`).
-- [src/utf8.c3](src/utf8.c3): UTF-8 encode/decode/validation and chunk-spanning `CharIter`.
-- [src/buffer.c3](src/buffer.c3): `Buffer` (open/load/save/save_as, atomic POSIX save, undo/redo, selection, clipboard, search, UTF-8 cursor movement).
-- [src/ui.c3](src/ui.c3): `UiConfig`, `default_ui_config()`, and `UiLayout`.
-- [src/render.c3](src/render.c3): `BGRA8` software framebuffer, glyph cache, viewport clipping, horizontal skip, gutter, cursor, scrollbar, mode line, echo line.
-- [src/fonts.c3](src/fonts.c3) + [csource/stb_truetype.h](csource/stb_truetype.h) + [csource/cub_fs.c](csource/cub_fs.c): font loading and POSIX file-mode/dir-fsync helpers.
-- [src/main.c3](src/main.c3): `Editor` state, drained event loop, Wayland Ctrl guard, confirm-on-quit, prompts.
-- [project.json](project.json): executable target `cub` (`opt: O1`).
-- [test/](test) & [bench/](bench): unit, oracle, UTF-8, UI, input, and stress tests plus standalone benchmark.
+Measured for `0.2` (10 MB document, JIT on): one keystroke costs 3–5 µs through Lua, against 0.5–1.1 µs in the pure-C3 `0.1`. The C3 core itself got faster (typing 847 → 279 ns, line lookups ~40% faster) and frame time is unchanged (0.1–1.6 ms per frame), so the Lua cost is well under 1% of keystroke-to-pixel latency. Lua startup adds about 10 ms; `fc-match` 20–30 ms when no `font_path` is set.
 
 ---
 
-## 7. Open Decisions
-1. **Embedding model (`0.2`):** C3 executable embedding LuaJIT *(single Emacs-like binary)* vs. shared library loaded by `luajit`.
-2. **Default keybindings:** classic Emacs (`C-x`, `C-s`, `M-x`), modal, or minimal defaults customized in Lua.
+## 6. History
+
+- **`0.1` (`v0.1.0`):** a pure-C3 single-buffer editor: SumTree text, full UTF-8, undo/redo, crash-safe atomic save, selection and system clipboard, forward search, configurable minimal UI (gutter, current line, scrollbar, mode and echo lines).
+- **`0.2` (`v0.2.0`):** the same editor rebuilt as a C3 core plus LuaJIT. All `0.1` features moved to Lua with the bindings unchanged, plus word editing, indentation (real tab stops, auto-indent, indent/dedent, trim on save), line editing, backward and smart-case search with highlights, query-replace, go to line, brackets, paragraphs, a mark ring, recenter, open file with completion, revert, disk-change detection, autosave and recovery, a kill ring, and a user `init.lua`.
+
+---
+
+## 7. Next
+
+- **`0.3`:** mouse click, drag and selection (the ABI already carries mouse events and pixel → position); multiple buffers; `M-x` over the command registry.
+- **Later:** splits, major/minor modes, syntax highlighting, regex search, soft wrap, a cache for cursor x on very long lines, faster gfx startup (lazy standard cursors).
