@@ -2,12 +2,13 @@
 -- from the command line, loads the default bindings and the user's init file.
 --
 -- Order
---   1. config.apply()
---   2. buffer.new() + view.new(buf), both current
---   3. cub_args[1]: load it; a missing file starts an empty buffer with that path and
+--   1. buffer.new() + view.new(buf), both current
+--   2. cub_args[1]: load it; a missing file starts an empty buffer with that path and
 --      echoes "(New file)"; other errors are echoed
---   4. require "bindings" (default keymap)
---   5. ~/.config/cub/init.lua, loaded with pcall, skipped when headless; errors are echoed
+--   3. require "bindings" (default keymap)
+--   4. ~/.config/cub/init.lua, loaded with pcall, skipped when headless; errors are echoed
+--   5. config.apply(), once, so the user's settings (e.g. font_path) are used and the
+--      `fc-match` lookup only runs when no font is configured
 -- Global `cub` table for user config:
 --   cub.config, cub.bind(keys, cmd), cub.command(name, fn, doc), cub.hook(name, fn),
 --   cub.buffer, cub.view, cub.edit, cub.echo
@@ -38,7 +39,6 @@ function M.open(path)
   return nil, err
 end
 
-config.apply()
 local buf = buffer.new()
 view.new(buf)
 
@@ -67,5 +67,7 @@ if not core.sys.headless() then
     if not ok then echo.error("init.lua: " .. tostring(err)) end
   end
 end
+
+config.apply()
 
 return M
