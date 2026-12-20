@@ -399,3 +399,40 @@ fn void test_oracle_random_ops() @test
     assert(got.line == exp.line && got.col == exp.col, "oracle byte_to_line_col mismatch");
   }
 }
+
+fn void test_find_across_leaves() @test
+{
+  TextBuf buf;
+  defer buf.free();
+
+  buf.append("0123456789abcdefaaaaab_long_needle_spanning_multiple_leaves_end");
+
+  sz pos = 0;
+  // Empty needle never matches.
+  assert(!buf.find("", 0, &pos));
+
+  // Overlapping KMP prefix across leaf boundary (MAX_LEAF_BYTES = 16).
+  assert(buf.find("aaab", 0, &pos));
+  assert(pos == 18);
+
+  // Match spanning 3+ leaves.
+  assert(buf.find("long_needle_spanning_multiple_leaves", 0, &pos));
+  assert(pos == 23);
+
+  // Start offset skips earlier match.
+  assert(!buf.find("0123", 1, &pos));
+  assert(!buf.find("missing", 0, &pos));
+
+  // Buffer.find_next highlights match and wraps around.
+  Buffer b;
+  defer b.free();
+  b.text.append("foo bar foo baz foo");
+  assert(b.find_next("foo", 0));
+  assert(b.selection_range().start == 0 && b.selection_range().end == 3);
+  assert(b.find_next("foo", b.point));
+  assert(b.selection_range().start == 8 && b.selection_range().end == 11);
+  assert(b.find_next("foo", b.point));
+  assert(b.selection_range().start == 16 && b.selection_range().end == 19);
+  assert(b.find_next("foo", b.point));
+  assert(b.selection_range().start == 0 && b.selection_range().end == 3);
+}

@@ -518,3 +518,57 @@ fn char[] TextBuf.slice_alloc(&self, sz start, sz end)
   }
   return out;
 }
+
+fn bool TextBuf.find(&self, String needle, sz start_pos, sz* out_pos)
+{
+  if (needle.len == 0 || self.root == null) return false;
+  if (start_pos >= self.root.summary.bytes) return false;
+  if (needle.len > self.root.summary.bytes - start_pos) return false;
+
+  @pool()
+  {
+    sz[] lps  = mem::temp_array(sz, needle.len);
+    sz prefix = 0;
+    for (sz i = 1; i < needle.len; i++)
+    {
+      while (prefix > 0 && needle[i] != needle[prefix])
+      {
+        prefix = lps[prefix - 1];
+      }
+      if (needle[i] == needle[prefix])
+      {
+        prefix += 1;
+        lps[i] = prefix;
+      }
+    }
+
+    sz matched   = 0;
+    sz byte_pos  = start_pos;
+    ChunkIter it = self.iter_from(start_pos);
+    while (true)
+    {
+      char[] chunk = it.next();
+      if (chunk.len == 0) break;
+
+      for (sz i = 0; i < chunk.len; i++)
+      {
+        char ch = chunk[i];
+        while (matched > 0 && ch != needle[matched])
+        {
+          matched = lps[matched - 1];
+        }
+        if (ch == needle[matched])
+        {
+          matched += 1;
+          if (matched == needle.len)
+          {
+            *out_pos = byte_pos + 1 - needle.len;
+            return true;
+          }
+        }
+        byte_pos += 1;
+      }
+    }
+  };
+  return false;
+}

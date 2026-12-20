@@ -1,5 +1,6 @@
 module cub;
 import std;
+import std::core::dstring;
 
 const int WIDTH     = 900;
 const int HEIGHT    = 600;
@@ -11,6 +12,8 @@ const char[4] BG_COLOR     = { 30, 30, 36, 255 };
 const char[3] FG_COLOR     = { 240, 240, 245 };
 const char[3] CURSOR_COLOR = { 235, 190, 100 };
 const char[3] SEL_COLOR    = { 62, 74, 102 };
+const char[3] BAR_BG_COLOR = { 42, 42, 52 };
+const char[3] BAR_MISS_RGB = { 230, 120, 120 };
 
 fn sz keep_point_visible(Buffer* buf, sz scroll_line, sz visible_lines)
 {
@@ -49,16 +52,36 @@ fn void main(String[] args)
   char[] clipboard;
   defer if (clipboard.len > 0) free(clipboard);
 
+  bool searching       = false;
+  bool search_missed   = false;
+  sz search_origin     = 0;
+  DString search_query = dstring::new(mem);
+  defer search_query.free();
+
   while (!win.should_close())
   {
     renderer.sync_size(win);
 
-    int usable_h     = renderer.fb_h - PAD_Y * 2;
+    int bar_h        = searching ? line_height + 10 : 0;
+    int usable_h     = renderer.fb_h - PAD_Y * 2 - bar_h;
     sz visible_lines = line_height > 0 && usable_h > 0 ? (sz)(usable_h / line_height) : 1;
     scroll_line = keep_point_visible(&buf, scroll_line, visible_lines);
 
     renderer.clear(BG_COLOR);
     renderer.draw_buffer(&buf, scroll_line, PAD_X, PAD_Y, FONT_PX, FG_COLOR, CURSOR_COLOR, SEL_COLOR);
+
+    if (searching)
+    {
+      int bar_y = renderer.fb_h - bar_h;
+      renderer.draw_rect(0, bar_y, renderer.fb_w, bar_h, BAR_BG_COLOR);
+      @pool()
+      {
+        String line = string::tformat("find: %s", search_query.str_view());
+        char[3] col = search_missed ? BAR_MISS_RGB : FG_COLOR;
+        renderer.draw_string(line, PAD_X, bar_y + 5, FONT_PX, col);
+      };
+    }
+
     win.blit_surface(renderer.surf);
 
     if (try e = gfx::wait(gfx::WAIT_FOREVER))
@@ -70,7 +93,15 @@ fn void main(String[] args)
         case KEY_CHAR:
           if (e.key_char.value >= 32 && e.key_char.value != 127)
           {
-            buf.insert_char((char)e.key_char.value);
+            if (searching)
+            {
+              search_query.append_char((char)e.key_char.value);
+              search_missed = !buf.find_next(search_query.str_view(), search_origin);
+            }
+            else
+            {
+              buf.insert_char((char)e.key_char.value);
+            }
           }
         case KEY_PRESSED:
           if (e.key.mod.control)
@@ -80,6 +111,20 @@ fn void main(String[] args)
               if (catch err = buf.save())
               {
                 io::eprintfn("cub: failed to save '%s': %s", buf.path, err);
+              }
+            }
+            else if (e.key.value == F)
+            {
+              if (!searching)
+              {
+                searching = true;
+                search_origin = buf.point;
+                search_missed = false;
+              }
+              else if (search_query.len() > 0)
+              {
+                search_origin = buf.point;
+                search_missed = !buf.find_next(search_query.str_view(), buf.point);
               }
             }
             else if (e.key.value == A)
@@ -129,7 +174,31 @@ fn void main(String[] args)
             }
             else if (e.key.value == G)
             {
+              searching = false;
               buf.clear_selection();
+            }
+            break;
+          }
+          if (searching)
+          {
+            switch (e.key.value)
+            {
+              case ESCAPE:
+                searching = false;
+              case ENTER:
+                if (search_query.len() > 0)
+                {
+                  search_missed = !buf.find_next(search_query.str_view(), buf.point);
+                  search_origin = buf.selection_range().active ? buf.selection_range().start : buf.point;
+                }
+              case BACK_SPACE:
+                if (search_query.len() > 0)
+                {
+                  search_query.delete(search_query.len() - 1, 1);
+                  search_missed = search_query.len() > 0 && !buf.find_next(search_query.str_view(), search_origin);
+                }
+              default:
+                break;
             }
             break;
           }

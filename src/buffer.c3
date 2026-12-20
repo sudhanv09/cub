@@ -145,6 +145,21 @@ fn void Buffer.paste_bytes(&self, char[] bytes)
   self.sync_preferred_col();
 }
 
+fn bool Buffer.find_next(&self, String query, sz from_pos)
+{
+  if (query.len == 0) return false;
+  sz found = 0;
+  if (self.text.find(query, from_pos, &found) || (from_pos > 0 && self.text.find(query, 0, &found)))
+  {
+    self.mark = found;
+    self.point = found + query.len;
+    self.has_mark = true;
+    self.sync_preferred_col();
+    return true;
+  }
+  return false;
+}
+
 fn void Buffer.prepare_move(&self, bool extend)
 {
   if (extend)

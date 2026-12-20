@@ -223,3 +223,63 @@ fn void Renderer.draw_buffer(&self, Buffer* buf, sz scroll_line, int x, int y, f
     self.draw_rect(cursor_x, baseline - ascent_px, 2, line_height, cursor_rgb);
   }
 }
+
+fn void Renderer.draw_string(&self, String text, int x, int y, float pixel_size, char[3] fg_rgb)
+{
+  float scale = stbtt_scale_for_pixel_height(&self.font.info, pixel_size);
+  CInt ascent, descent, line_gap;
+  stbtt_get_font_vmetrics(&self.font.info, &ascent, &descent, &line_gap);
+
+  int baseline =  y + (int)((float)ascent * scale);
+  int cursor_x =  x;
+  CInt prev_cp = -1;
+
+  for (sz i = 0; i < text.len; i++)
+  {
+    CInt cp = (CInt)text[i];
+    if (prev_cp >= 0)
+    {
+      cursor_x += (int)((float)stbtt_get_codepoint_kern_advance(&self.font.info, prev_cp, cp) * scale);
+    }
+
+    CInt advance, lsb;
+    stbtt_get_codepoint_hmetrics(&self.font.info, cp, &advance, &lsb);
+
+    CInt x0, y0, x1, y1;
+    stbtt_get_codepoint_bitmap_box(&self.font.info, cp, scale, scale, &x0, &y0, &x1, &y1);
+
+    int bw = x1 - x0;
+    int bh = y1 - y0;
+
+    if (bw > 0 && bh > 0) @pool()
+    {
+      char[] glyph = mem::temp_array(char, (sz)bw * bh);
+      stbtt_make_codepoint_bitmap(&self.font.info, glyph.ptr, bw, bh, bw, scale, scale, cp);
+
+      for (int gy = 0; gy < bh; gy++)
+      {
+        int dy = baseline + y0 + gy;
+        if (dy < 0 || dy >= self.fb_h) continue;
+
+        for (int gx = 0; gx < bw; gx++)
+        {
+          int dx = cursor_x + x0 + gx;
+          if (dx < 0 || dx >= self.fb_w) continue;
+
+          uint alpha = glyph[(sz)gy * bw + gx];
+          if (alpha == 0) continue;
+
+          sz idx   = ((sz)dy * self.fb_w + dx) * 4;
+          uint inv = 255 - alpha;
+          self.pixels[idx + 0] = (char)((fg_rgb[0] * alpha + self.pixels[idx + 0] * inv) / 255);
+          self.pixels[idx + 1] = (char)((fg_rgb[1] * alpha + self.pixels[idx + 1] * inv) / 255);
+          self.pixels[idx + 2] = (char)((fg_rgb[2] * alpha + self.pixels[idx + 2] * inv) / 255);
+          self.pixels[idx + 3] = 255;
+        }
+      }
+    };
+
+    cursor_x += (int)((float)advance * scale);
+    prev_cp = cp;
+  }
+}
