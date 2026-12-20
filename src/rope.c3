@@ -62,12 +62,23 @@ fn TextSummary summary_of(char[] chars)
   return sum;
 }
 
+// Per-byte '\n' mask of 8 bytes: bit 7 set exactly in the bytes equal to '\n'.
+fn ulong newline_mask(char* p) @inline
+{
+  ulong w;
+  mem::copy(&w, p, 8);
+  ulong x = w ^ 0x0A0A0A0A0A0A0A0A;
+  return ~(((x & 0x7F7F7F7F7F7F7F7F) + 0x7F7F7F7F7F7F7F7F) | x) & 0x8080808080808080;
+}
+
 fn sz count_newlines_slice(char[] chars)
 {
   sz count = 0;
-  foreach (val : chars)
+  sz i     = 0;
+  for (; i + 8 <= chars.len; i += 8) count += (sz)newline_mask(&chars[i]).popcount();
+  for (; i < chars.len; i++)
   {
-    if (val == '\n') count += 1;
+    if (chars[i] == '\n') count += 1;
   }
   return count;
 }
@@ -327,7 +338,15 @@ fn sz TextBuf.line_to_byte(&self, sz target_line)
   }
 
   LeafNode* leaf = as_leaf(cur);
-  for (sz i = 0; i < leaf.len; i++)
+  sz i           = 0;
+  // Skip whole 8-byte words that cannot contain the target newline.
+  for (; i + 8 <= leaf.len; i += 8)
+  {
+    sz c = (sz)newline_mask(&leaf.data[i]).popcount();
+    if (c >= remaining) break;
+    remaining -= c;
+  }
+  for (; i < leaf.len; i++)
   {
     if (leaf.data[i] == '\n')
     {
@@ -336,6 +355,30 @@ fn sz TextBuf.line_to_byte(&self, sz target_line)
     }
   }
   return self.root.summary.bytes;
+}
+
+// Line of byte_pos (0-based): one descent, no column work.
+fn sz TextBuf.byte_to_line(&self, sz byte_pos)
+{
+  if (self.root == null) return 0;
+  if (byte_pos > self.root.summary.bytes) byte_pos = self.root.summary.bytes;
+
+  Node* cur   = self.root;
+  sz line_acc = 0;
+  sz offset   = byte_pos;
+  while (cur.kind == INTERNAL)
+  {
+    InternalNode* inner = as_internal(cur);
+    sz i                = 0;
+    while (i + 1 < inner.len && offset >= inner.children[i].summary.bytes)
+    {
+      offset -= inner.children[i].summary.bytes;
+      line_acc += inner.children[i].summary.lines;
+      i += 1;
+    }
+    cur = inner.children[i];
+  }
+  return line_acc + count_newlines_slice(as_leaf(cur).data[:offset]);
 }
 
 fn LineCol TextBuf.byte_to_line_col(&self, sz byte_pos)
@@ -360,11 +403,7 @@ fn LineCol TextBuf.byte_to_line_col(&self, sz byte_pos)
     cur = inner.children[i];
   }
 
-  LeafNode* leaf = as_leaf(cur);
-  for (sz i = 0; i < offset; i++)
-  {
-    if (leaf.data[i] == '\n') line_acc += 1;
-  }
+  line_acc += count_newlines_slice(as_leaf(cur).data[:offset]);
 
   sz line_start = self.line_to_byte(line_acc);
   return { .line = line_acc, .col = byte_pos - line_start };

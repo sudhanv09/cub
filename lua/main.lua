@@ -33,6 +33,9 @@ local function route(ev)
     local lines = scroll_lines(ev.dy)
     local v = view.current()
     if v and lines ~= 0 then v:scroll(lines) end
+  elseif kind == EV.RESIZE then
+    local v = view.current()
+    if v then v:invalidate() end
   elseif kind == EV.CLOSE then
     if commands.get("quit") then commands.run("quit") else core.sys.quit() end
   elseif kind == EV.TIMER then

@@ -64,6 +64,8 @@ function M.apply()
     end
   end
   core.ui.set_config(M.ui)
+  local v = require("view").current()
+  if v then v:invalidate() end -- layout may have changed
 end
 
 return M

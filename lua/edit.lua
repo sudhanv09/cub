@@ -18,6 +18,8 @@
 -- collapses to s. Markers are updated before after_change runs.
 -- Hooks: before_change(buf, start, finish), after_change(buf, start, new_finish, old_len)
 -- replace is a delete followed by an insert, so it runs the hooks of both.
+-- buf.gen increases on every change to the text (also bumped by buffer:load), so caches
+-- (view:sync) can tell whether the text changed.
 local core = require "core"
 local hooks = require "hooks"
 
@@ -39,6 +41,7 @@ function M.insert(buf, pos, text, opts)
   if n == 0 then return pos end
   hooks.run("before_change", buf, pos, pos)
   cbuf.insert(buf.id, pos, text)
+  buf.gen = (buf.gen or 0) + 1
   record(buf, "insert", pos, text, opts)
   local set = marker_sets[buf]
   if set then
@@ -55,6 +58,7 @@ function M.delete(buf, s, e, opts)
   hooks.run("before_change", buf, s, e)
   local removed = cbuf.read(buf.id, s, e - s)
   cbuf.delete(buf.id, s, e)
+  buf.gen = (buf.gen or 0) + 1
   record(buf, "delete", s, removed, opts)
   local set = marker_sets[buf]
   if set then

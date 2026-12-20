@@ -65,6 +65,7 @@ function Buffer:load(path)
   refresh_mtime(self)
   require("edit").reset_markers(self)
   require("undo").reset(self)
+  self.gen = (self.gen or 0) + 1
   return true
 end
 

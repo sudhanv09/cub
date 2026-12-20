@@ -21,6 +21,8 @@
 --                                       passing the values back as the result of its yield
 -- Errors inside a command are shown with echo.error and never propagate; the completion steps
 -- still run.
+-- Commands run on pooled worker coroutines (creating one per keystroke is a measurable part
+-- of the keystroke cost), so a command receives at most 4 arguments.
 local hooks = require "hooks"
 local echo = require "echo"
 
@@ -28,6 +30,34 @@ local M = { this = nil, last = nil }
 local registry = {}
 local live = {}       -- coroutine -> info, for commands that have not finished
 local waiting = 0     -- commands suspended in a prompt
+
+-- Resolved on first use: undo, buffer and view require modules that require this one.
+local undo_mod, buffer_mod, view_mod
+local function late()
+  if not undo_mod then
+    undo_mod, buffer_mod, view_mod = require "undo", require "buffer", require "view"
+  end
+end
+
+-- A worker runs one command per resume and reports back with DONE; a prompt inside the
+-- command yields without DONE, which suspends the worker until commands.resume.
+local DONE = {}
+local idle = {}
+
+local function call(fn, n, a, b, c, d)
+  if n == 0 then return pcall(fn) end
+  if n == 1 then return pcall(fn, a) end
+  if n == 2 then return pcall(fn, a, b) end
+  if n == 3 then return pcall(fn, a, b, c) end
+  return pcall(fn, a, b, c, d)
+end
+
+local function worker(fn, n, a, b, c, d)
+  while true do
+    local ok, err = call(fn, n, a, b, c, d)
+    fn, n, a, b, c, d = coroutine.yield(DONE, ok, err)
+  end
+end
 
 function M.define(name, fn, doc)
   if type(name) ~= "string" or type(fn) ~= "function" then
@@ -46,23 +76,24 @@ function M.running()
   return nil
 end
 
-local function guarded(what, fn, ...)
-  local ok, err = pcall(fn, ...)
+local function guarded(what, fn, a, b)
+  local ok, err = pcall(fn, a, b)
   if not ok then echo.error(what .. ": " .. tostring(err)) end
+end
+
+local function sync_view()
+  local v = view_mod.current()
+  if v then v:sync() end
 end
 
 local function finish(info)
   live[info.co] = nil
   hooks.run("post_command", info.name)
-  guarded("undo", function()
-    require("undo").command_done(require("buffer").current(), info.name)
-  end)
+  late()
+  guarded("undo", undo_mod.command_done, buffer_mod.current(), info.name)
   M.last = info.name
   M.this = info.outer
-  guarded("view", function()
-    local v = require("view").current()
-    if v then v:sync() end
-  end)
+  guarded("view", sync_view)
 end
 
 local function step(info, ...)
@@ -71,10 +102,15 @@ local function step(info, ...)
     waiting = waiting - 1
   end
   M.this = info.name
-  local ok, err = coroutine.resume(info.co, ...)
-  if not ok then echo.error(tostring(err)) end
-  if coroutine.status(info.co) == "dead" then
+  local resumed, tag, ok, err = coroutine.resume(info.co, ...)
+  if not resumed then
+    -- The worker itself failed (not the command): drop it.
+    echo.error(tostring(tag))
     finish(info)
+  elseif tag == DONE then
+    if not ok then echo.error(tostring(err)) end
+    finish(info)
+    idle[#idle + 1] = info.co
   else
     info.waiting = true
     waiting = waiting + 1
@@ -101,11 +137,17 @@ function M.run(cmd, ...)
     return
   end
   if M.running() then return entry.fn(...) end
-  local info = { name = entry.name, co = coroutine.create(entry.fn), outer = M.this, waiting = false }
-  live[info.co] = info
+  local co = idle[#idle]
+  if co then
+    idle[#idle] = nil
+  else
+    co = coroutine.create(worker)
+  end
+  local info = { name = entry.name, co = co, outer = M.this, waiting = false }
+  live[co] = info
   M.this = info.name
   hooks.run("pre_command", info.name)
-  step(info, ...)
+  step(info, entry.fn, select("#", ...), ...)
 end
 
 return M

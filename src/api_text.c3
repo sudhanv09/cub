@@ -57,7 +57,7 @@ fn long cub_buf_byte_to_line(long buf, long pos) @export("cub_buf_byte_to_line")
   TextBuf* t = api_buf(buf);
   if (t == null) return CUB_E_BAD_HANDLE;
   if (pos < 0 || pos > (long)t.len()) return CUB_E_RANGE;
-  return (long)t.byte_to_line_col((sz)pos).line;
+  return (long)t.byte_to_line((sz)pos);
 }
 
 fn long cub_buf_char_index(long buf, long pos) @export("cub_buf_char_index")

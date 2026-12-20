@@ -19,6 +19,10 @@
 --   v.follow                        true while the view scrolls to keep point visible
 --                                    (set_point resumes it, scroll() stops it)
 --   v.mode_left, v.mode_right       the mode line strings of the last sync()
+--   v:invalidate()                  forces the next sync to redo everything (window resize,
+--                                    config change); otherwise sync skips work when point,
+--                                    mark, scroll, text (buf.gen), name and dirty state are
+--                                    unchanged since the last sync
 local core = require "core"
 local edit = require "edit"
 
@@ -110,8 +114,10 @@ function View:push()
   })
 end
 
-function View:ensure_visible()
-  local line = self.buf:byte_to_line(self._point.pos)
+-- Scrolls so point is visible. Pushes the state to core (point_x reads it) and returns
+-- true when the pushed state is current. `line` is point's line when already known.
+function View:ensure_visible(line)
+  line = line or self.buf:byte_to_line(self._point.pos)
   local visible = math.max(1, self:visible_lines())
   if line < self.scroll_line then
     self.scroll_line = line
@@ -120,25 +126,54 @@ function View:ensure_visible()
   end
   self:push()
   local x = core.ui.point_x(self.id)
-  local width = core.ui.text_width(self.id)
-  local right = math.max(0, width - H_MARGIN)
-  if x < self.scroll_x then
-    self.scroll_x = x
-  elseif x > self.scroll_x + right then
-    self.scroll_x = x - right
+  local right = math.max(0, core.ui.text_width(self.id) - H_MARGIN)
+  local scroll_x = self.scroll_x
+  if x < scroll_x then
+    scroll_x = x
+  elseif x > scroll_x + right then
+    scroll_x = x - right
   end
-  if self.scroll_x < 0 then self.scroll_x = 0 end
+  if scroll_x < 0 then scroll_x = 0 end
+  if scroll_x == self.scroll_x then return true end
+  self.scroll_x = scroll_x
+  return false
+end
+
+function View:invalidate()
+  if self._synced then self._synced.gen = false end -- never equal to buf.gen
+end
+
+-- What the last sync showed; sync is a no-op while all of it is unchanged.
+local function same_as_last(self, dirty)
+  local s = self._synced
+  local buf = self.buf
+  return s ~= nil and s.gen == buf.gen and s.point == self._point.pos and s.mark == self._mark.pos
+    and s.mark_active == self.mark_active and s.scroll_line == self.scroll_line
+    and s.scroll_x == self.scroll_x and s.follow == self.follow and s.name == buf.name
+    and s.dirty == dirty
 end
 
 function View:sync()
-  if self.follow then self:ensure_visible() end
-  self:push()
   local buf = self.buf
+  local dirty = buf:is_dirty()
+  if same_as_last(self, dirty) then return end
+
   local pos = self._point.pos
   local line = buf:byte_to_line(pos)
-  self.mode_left = (buf:is_dirty() and "* " or "  ") .. buf.name
-  self.mode_right = string.format("Ln %d, Col %d   %d lines", line + 1, self:column(pos) + 1, buf:line_count())
+  local pushed = self.follow and self:ensure_visible(line)
+  if not pushed then self:push() end
+
+  local line_start = buf:line_to_byte(line)
+  local col = buf:char_index(pos) - buf:char_index(line_start)
+  self.mode_left = (dirty and "* " or "  ") .. buf.name
+  self.mode_right = string.format("Ln %d, Col %d   %d lines", line + 1, col + 1, buf:line_count())
   core.ui.mode_line(self.mode_left, self.mode_right)
+
+  local s = self._synced or {}
+  s.gen, s.point, s.mark, s.mark_active = buf.gen, pos, self._mark.pos, self.mark_active
+  s.scroll_line, s.scroll_x, s.follow = self.scroll_line, self.scroll_x, self.follow
+  s.name, s.dirty = buf.name, dirty
+  self._synced = s
 end
 
 M.View = View

@@ -58,7 +58,7 @@ end
 
 function M.record(buf, kind, pos, text)
   local st = state(buf)
-  st.redo = {}
+  if #st.redo > 0 then st.redo = {} end
   local top = st.done[#st.done]
   if st.open and top then
     if st.cmd_mark == nil then st.cmd_mark = #top end
@@ -78,10 +78,15 @@ function M.boundary(buf)
 end
 
 local function class_of(text)
+  if #text == 1 then
+    local b = text:byte()
+    return (b == 32 or (b >= 9 and b <= 13)) and "space" or "word"
+  end
   return text:find("%S") and "word" or "space"
 end
 
 local function char_count(text)
+  if #text == 1 then return 1 end
   local _, n = text:gsub("[^\128-\191]", "")
   return n
 end
@@ -116,6 +121,14 @@ function M.command_done(buf, name)
   end
   if continues then
     run.chars = run.chars + chars
+    -- A keystroke that extends the previous insert merges into its entry: typing a word
+    -- costs one entry instead of one per character.
+    local prev, cur = top[st.cmd_mark], top[st.cmd_mark + 1]
+    if #top == st.cmd_mark + 1 and prev and prev.kind == "insert" and cur.kind == "insert"
+        and cur.pos == prev.pos + #prev.text then
+      prev.text = prev.text .. cur.text
+      top[#top] = nil
+    end
   else
     st.run = { step = top, chars = chars, class = class }
   end
