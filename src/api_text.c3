@@ -179,12 +179,13 @@ fn int cub_file_load(long buf, char* path, long path_len) @export("cub_file_load
   return result;
 }
 
-fn int cub_file_write(long buf, char* path, long path_len) @export("cub_file_write")
+// mode >= 0 sets the file mode (0..0o7777); mode < 0 keeps the existing mode (0644 when new).
+fn int cub_file_write(long buf, char* path, long path_len, int mode) @export("cub_file_write")
 {
   TextBuf* t = api_buf(buf);
   if (t == null) return CUB_E_BAD_HANDLE;
-  if (path == null || path_len <= 0) return CUB_E_INVALID;
-  if (catch write_text_atomic(t, (String)api_bytes(path, path_len))) return CUB_E_IO;
+  if (path == null || path_len <= 0 || mode > 0o7777) return CUB_E_INVALID;
+  if (catch write_text_atomic(t, (String)api_bytes(path, path_len), mode)) return CUB_E_IO;
   return CUB_OK;
 }
 

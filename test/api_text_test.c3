@@ -87,7 +87,7 @@ fn void test_api_text_bad_handles() @test
   assert(cub_buf_read(77, 0, 0, null) == CUB_E_BAD_HANDLE);
   assert(t_find(77, "x", 0, 0) == CUB_E_BAD_HANDLE);
   assert(cub_file_load(77, "a".ptr, 1) == CUB_E_BAD_HANDLE);
-  assert(cub_file_write(77, "a".ptr, 1) == CUB_E_BAD_HANDLE);
+  assert(cub_file_write(77, "a".ptr, 1, -1) == CUB_E_BAD_HANDLE);
 
   long b = cub_buf_new();
   assert(b > 0);
@@ -324,14 +324,14 @@ fn void test_api_files() @test
   assert(t_read_all(b) == "keep me", "failed load leaves buffer unchanged");
 
   // Write, stat, reload.
-  assert(cub_file_write(b, fa.ptr, (long)fa.len) == CUB_OK);
+  assert(cub_file_write(b, fa.ptr, (long)fa.len, -1) == CUB_OK);
   assert(cub_file_stat(fa.ptr, (long)fa.len, &st) == CUB_OK);
   assert(st.exists == 1 && st.is_dir == 0 && st.size == 7 && st.mtime_ns > 0);
   assert(cub_file_stat(sub.ptr, (long)sub.len, &st) == CUB_OK);
   assert(st.exists == 1 && st.is_dir == 1);
 
   assert(t_ins(b, 7, "!\n\u00e9") == CUB_OK);
-  assert(cub_file_write(b, fb.ptr, (long)fb.len) == CUB_OK);
+  assert(cub_file_write(b, fb.ptr, (long)fb.len, -1) == CUB_OK);
   long c = cub_buf_new();
   defer cub_buf_free(c);
   assert(cub_file_load(c, fb.ptr, (long)fb.len) == CUB_OK);
@@ -340,9 +340,9 @@ fn void test_api_files() @test
   assert(t_read_all(c) == "keep me", "load replaces contents");
 
   // Overwrite preserves mode.
-  assert(cub_file_write(b, fm.ptr, (long)fm.len) == CUB_OK);
+  assert(cub_file_write(b, fm.ptr, (long)fm.len, -1) == CUB_OK);
   assert(t_chmod("build/api_text_test_tmp/mode.txt", 0o600) == 0);
-  assert(cub_file_write(c, fm.ptr, (long)fm.len) == CUB_OK);
+  assert(cub_file_write(c, fm.ptr, (long)fm.len, -1) == CUB_OK);
   assert(cub_file_stat(fm.ptr, (long)fm.len, &st) == CUB_OK);
   assert(st.mode == 0o600, "mode %o", st.mode);
   assert(st.size == 7);

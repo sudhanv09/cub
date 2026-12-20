@@ -54,7 +54,12 @@ local checks = {
   end,
   cub_file_write = function()
     local p = tmp .. "/f.txt"
-    eq(C.cub_file_write(b, p, #p), 0)
+    eq(C.cub_file_write(b, p, #p, -1), 0)
+    eq(C.cub_file_write(b, p, #p, 0x1000), -7, "mode out of range")
+    local q = tmp .. "/private.txt"
+    eq(C.cub_file_write(b, q, #q, tonumber("600", 8)), 0)
+    eq(bit.band(core.file.stat(q).mode, tonumber("777", 8)), tonumber("600", 8), "mode set")
+    os.remove(q)
   end,
   cub_file_load = function()
     local p = tmp .. "/f.txt"

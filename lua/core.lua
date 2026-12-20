@@ -80,7 +80,7 @@ int64_t cub_buf_read(int64_t buf, int64_t start, int64_t len, char* out);
 int64_t cub_buf_find(int64_t buf, const char* needle, int64_t len, int64_t from, int flags);
 
 int     cub_file_load(int64_t buf, const char* path, int64_t path_len);
-int     cub_file_write(int64_t buf, const char* path, int64_t path_len);
+int     cub_file_write(int64_t buf, const char* path, int64_t path_len, int mode);
 int     cub_file_stat(const char* path, int64_t path_len, CubStat* out);
 int     cub_file_remove(const char* path, int64_t path_len);
 int64_t cub_dir_list(const char* path, int64_t path_len, char* out, int64_t cap);
@@ -235,7 +235,8 @@ local function status(rc)
 end
 
 function file.load(b, path) return status(C.cub_file_load(b, path, #path)) end
-function file.write(b, path) return status(C.cub_file_write(b, path, #path)) end
+-- mode (optional): file mode to set; nil keeps the existing mode (0644 for a new file).
+function file.write(b, path, mode) return status(C.cub_file_write(b, path, #path, mode or -1)) end
 function file.remove(path) return status(C.cub_file_remove(path, #path)) end
 
 local stat_out = ffi.new("CubStat")

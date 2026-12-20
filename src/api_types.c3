@@ -43,7 +43,8 @@ import std;
 //   int64_t cub_buf_find(int64_t buf, const char* needle, int64_t len, int64_t from, int flags);
 // Files [src/api_text.c3]
 //   int     cub_file_load(int64_t buf, const char* path, int64_t path_len);
-//   int     cub_file_write(int64_t buf, const char* path, int64_t path_len);
+//   int     cub_file_write(int64_t buf, const char* path, int64_t path_len, int mode);
+//           mode >= 0 sets the file mode; mode < 0 keeps the existing mode (0644 when new)
 //   int     cub_file_stat(const char* path, int64_t path_len, CubStat* out);
 //   int     cub_file_remove(const char* path, int64_t path_len);
 //   int64_t cub_dir_list(const char* path, int64_t path_len, char* out, int64_t cap);

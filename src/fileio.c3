@@ -10,8 +10,9 @@ extern fn CInt cub_get_file_mode(ZString path) @cname("cub_get_file_mode");
 extern fn CInt cub_fsync_path(ZString path) @cname("cub_fsync_path");
 
 // Atomically replaces the file at path with the text: temp file in the same directory,
-// fsync, rename, directory fsync. Symlinks are resolved and the file mode is kept.
-fn void? write_text_atomic(TextBuf* text, String path) => @pool()
+// fsync, rename, directory fsync. Symlinks are resolved. mode >= 0 sets the file mode;
+// mode < 0 keeps the existing file's mode (0644 for a new file).
+fn void? write_text_atomic(TextBuf* text, String path, int mode = -1) => @pool()
 {
   // Resolve symlinks so saving updates the target instead of replacing the link.
   ZString target_z = path.zstr_tcopy();
@@ -40,8 +41,8 @@ fn void? write_text_atomic(TextBuf* text, String path) => @pool()
   bool moved = false;
   defer if (!moved)(void)libc::remove((ZString)tmpl_buf.ptr);
 
-  posix::Mode_t mode = orig_mode >= 0 ? (posix::Mode_t)orig_mode : 0o644;
-  (void)posix::fchmod(fd, mode);
+  posix::Mode_t new_mode = mode >= 0 ? (posix::Mode_t)mode : orig_mode >= 0 ? (posix::Mode_t)orig_mode : 0o644;
+  (void)posix::fchmod(fd, new_mode);
 
   CFile cf = libc::fdopen(fd, "wb");
   if (cf == null)
