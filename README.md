@@ -14,12 +14,14 @@ See [DESIGN.md](DESIGN.md) for the architecture, guiding principles, and roadmap
 - **Same spirit as Emacs:** buffers, point/mark, commands, keymaps, hooks, and self-documentation—without legacy bloat.
 
 ## Build & Test
-Requires the C3 compiler (`c3c`):
+Requires the C3 compiler (`c3c`), a C compiler and `make` (LuaJIT is vendored in `vendor/luajit`):
 
 ```sh
+scripts/build_luajit.sh   # once: builds vendor/luajit/src/libluajit.a
 c3c test
 c3c build
 ./build/cub [path/to/file]
+./build/cub --batch script.lua [args...]   # headless: run a Lua script, exit 0 or 1
 ```
 
 ## Keybindings (`0.1`)

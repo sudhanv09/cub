@@ -1,13 +1,25 @@
 {
   "langrev": "1",
-  "warnings": [ "no-unused" ],
-  "dependency-search-paths": [ "lib" ],
-  "dependencies": [ ],
-  "authors": [ "Sudhanv Apte <mystogun125@gmail.com>" ],
+  "warnings": [
+    "no-unused"
+  ],
+  "dependency-search-paths": [
+    "lib"
+  ],
+  "dependencies": [],
+  "authors": [
+    "Sudhanv Apte <mystogun125@gmail.com>"
+  ],
   "version": "0.1.0",
-  "sources": [ "src/**" ],
-  "test-sources": [ "test/**" ],
-  "c-sources": [ "csource/**" ],
+  "sources": [
+    "src/**"
+  ],
+  "test-sources": [
+    "test/**"
+  ],
+  "c-sources": [
+    "csource/**"
+  ],
   "build-dir": "build",
   "output": "build",
   "targets": {
@@ -16,5 +28,16 @@
     }
   },
   "cpu": "generic",
-  "opt": "O1"
+  "opt": "O1",
+  "linker-search-paths": [
+    "vendor/luajit/src"
+  ],
+  "linked-libraries": [
+    "luajit",
+    "m",
+    "dl"
+  ],
+  "link-args": [
+    "-Wl,--export-dynamic"
+  ]
 }
