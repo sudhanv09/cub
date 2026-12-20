@@ -1,0 +1,267 @@
+module cub;
+import std;
+import std::core::dstring;
+
+struct CheckResult
+{
+  TextSummary summary;
+  sz depth;
+}
+
+fn sz count_newlines(char[] s)
+{
+  sz count = 0;
+  foreach (c : s)
+  {
+    if (c == '\n') count += 1;
+  }
+  return count;
+}
+
+fn DString buf_to_dstring(TextBuf* buf)
+{
+  DString out  = dstring::new(mem);
+  ChunkIter it = buf.iter();
+  while (true)
+  {
+    char[] chunk = it.next();
+    if (chunk.len == 0) break;
+    out.append((String)chunk);
+  }
+  return out;
+}
+
+fn CheckResult check_node(Node* node, bool is_root)
+{
+  if (node.kind == LEAF)
+  {
+    assert(node.len <= MAX_LEAF_BYTES, "leaf exceeds MAX_LEAF_BYTES");
+    if (!is_root)
+    {
+      assert(node.len > 0, "non-root leaf must not be empty");
+    }
+    TextSummary expected = summary_of(node.data[:node.len]);
+    assert(node.summary.bytes == expected.bytes, "leaf byte summary mismatch");
+    assert(node.summary.lines == expected.lines, "leaf line summary mismatch");
+    return { .summary = expected, .depth = 1 };
+  }
+
+  assert(node.len <= MAX_CHILDREN, "internal node exceeds MAX_CHILDREN");
+  assert(node.len > 0, "internal node must not be empty");
+  if (is_root)
+  {
+    assert(node.len > 1, "internal root should collapse when len <= 1");
+  }
+
+  TextSummary sum   = {};
+  sz expected_depth = 0;
+  for (sz i = 0; i < node.len; i++)
+  {
+    Node* child = node.children[i];
+    assert(child != null, "internal node has null child");
+    assert(child.summary.bytes > 0, "internal node has empty child");
+
+    CheckResult res = check_node(child, false);
+    if (i == 0)
+    {
+      expected_depth = res.depth;
+    }
+    else
+    {
+      assert(res.depth == expected_depth, "leaf depth mismatch across siblings");
+    }
+    sum.bytes += res.summary.bytes;
+    sum.lines += res.summary.lines;
+  }
+
+  assert(node.summary.bytes == sum.bytes, "internal byte summary mismatch");
+  assert(node.summary.lines == sum.lines, "internal line summary mismatch");
+  return { .summary = sum, .depth = expected_depth + 1 };
+}
+
+fn void assert_buf_matches(TextBuf* buf, String expected)
+{
+  if (buf.root != null)
+  {
+    CheckResult res = check_node(buf.root, true);
+    assert(res.summary.bytes == expected.len, "root byte count mismatch");
+    assert(res.summary.lines == count_newlines((char[])expected), "root line count mismatch");
+  }
+  else
+  {
+    assert(expected.len == 0, "null root should only represent empty text");
+  }
+
+  DString got = buf_to_dstring(buf);
+  defer got.free();
+  assert(got.str_view() == expected, "buffer text mismatch");
+}
+
+fn void test_empty_buf() @test
+{
+  TextBuf buf;
+  defer buf.free();
+
+  assert(buf.len() == 0);
+  assert_buf_matches(&buf, "");
+
+  buf.delete(0, 10);
+  assert_buf_matches(&buf, "");
+
+  buf.append("");
+  assert_buf_matches(&buf, "");
+}
+
+fn void test_append_single_and_split() @test
+{
+  TextBuf buf;
+  defer buf.free();
+
+  buf.append("hello\nworld");
+  assert(buf.root.kind == LEAF);
+  assert_buf_matches(&buf, "hello\nworld");
+
+  // Pushing past MAX_LEAF_BYTES (16) forces a leaf split and root promotion.
+  buf.append("1234567890");
+  assert(buf.root.kind == INTERNAL);
+  assert_buf_matches(&buf, "hello\nworld1234567890");
+}
+
+fn void test_append_large_multiline() @test
+{
+  TextBuf buf;
+  defer buf.free();
+  DString oracle = dstring::new(mem);
+  defer oracle.free();
+
+  for (int i = 0; i < 20; i++)
+  {
+    String chunk = "hello\nworld ";
+    buf.append(chunk);
+    oracle.append(chunk);
+    assert_buf_matches(&buf, oracle.str_view());
+  }
+
+  // With MAX_LEAF_BYTES=16 and MAX_CHILDREN=4, 240 bytes must reach depth >= 3.
+  CheckResult res = check_node(buf.root, true);
+  assert(res.depth >= 3, "expected tree to reach depth >= 3");
+}
+
+fn void test_delete_edge_cases() @test
+{
+  TextBuf buf;
+  defer buf.free();
+
+  buf.append("abcdef\nghijkl\nmnopqr\nstuvwx");
+  assert_buf_matches(&buf, "abcdef\nghijkl\nmnopqr\nstuvwx");
+
+  // No-op deletes
+  buf.delete(5, 5);
+  buf.delete(10, 4);
+  buf.delete(100, 200);
+  assert_buf_matches(&buf, "abcdef\nghijkl\nmnopqr\nstuvwx");
+
+  // Delete across leaf boundary (including a newline)
+  buf.delete(5, 16);
+  assert_buf_matches(&buf, "abcdeopqr\nstuvwx");
+
+  // Clamp end past buffer length
+  buf.delete(10, 999);
+  assert_buf_matches(&buf, "abcdeopqr\n");
+
+  // Delete one char at a time from the end (Backspace flow)
+  while (buf.len() > 0)
+  {
+    sz n = buf.len();
+    buf.delete(n - 1, n);
+    check_node(buf.root, true);
+  }
+  assert_buf_matches(&buf, "");
+
+  // Delete entire multi-level buffer in one call
+  for (int i = 0; i < 15; i++)
+  {
+    buf.append("0123456789\n");
+  }
+  buf.delete(0, buf.len());
+  assert_buf_matches(&buf, "");
+}
+
+struct Rng
+{
+  ulong state;
+}
+
+fn ulong Rng.next(&self)
+{
+  ulong x = self.state;
+  x ^= x << 13;
+  x ^= x >> 7;
+  x ^= x << 17;
+  self.state = x;
+  return x;
+}
+
+fn void test_oracle_random_ops() @test
+{
+  TextBuf buf;
+  defer buf.free();
+  DString oracle = dstring::new(mem);
+  defer oracle.free();
+
+  Rng rng = { .state = 0xC0FFEE123456789A };
+  char[40] tmp;
+
+  for (int step = 0; step < 500; step++)
+  {
+    ulong roll = rng.next() % 100;
+    if (oracle.len() == 0 || roll < 60)
+    {
+      sz n = (sz)(rng.next() % 41);
+      for (sz i = 0; i < n; i++)
+      {
+        ulong c = rng.next() % 28;
+        if (c == 26)
+        {
+          tmp[i] = '\n';
+        }
+        else if (c == 27)
+        {
+          tmp[i] = ' ';
+        }
+        else
+        {
+          tmp[i] = (char)('a' + c);
+        }
+      }
+      String s = (String)tmp[:n];
+      buf.append(s);
+      oracle.append(s);
+    }
+    else if (roll < 85)
+    {
+      // Random range delete
+      sz a = (sz)(rng.next() % (ulong)(oracle.len() + 1));
+      sz b = (sz)(rng.next() % (ulong)(oracle.len() + 1));
+      if (a > b)
+      {
+        sz t = a;
+        a = b;
+        b = t;
+      }
+      buf.delete(a, b);
+      if (b > a) oracle.delete(a, b - a);
+    }
+    else
+    {
+      // Backspace-style delete from end
+      sz k = (sz)(rng.next() % 8) + 1;
+      if (k > oracle.len()) k = oracle.len();
+      sz start = oracle.len() - k;
+      buf.delete(start, oracle.len());
+      oracle.delete(start, k);
+    }
+
+    assert_buf_matches(&buf, oracle.str_view());
+  }
+}
