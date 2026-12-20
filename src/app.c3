@@ -1,0 +1,99 @@
+module cub;
+import std;
+
+const int WINDOW_W = 900;
+const int WINDOW_H = 600;
+
+// Headless run for tests and scripts: creates and closes its own Lua state
+// (and headless UI), loads lua/main.lua, then runs `script` with `args` as
+// cub_args. Returns 0 on success, 1 on any error (reported on stderr).
+fn int lua_run_batch(String script, String[] args)
+{
+  sys_reset(true, null);
+  ui_open_headless();
+  defer ui_close();
+
+  LuaRt rt;
+  defer rt.close();
+  if (!rt.init(args)) return 1;
+  return rt.run_file(script) ? 0 : 1;
+}
+
+fn int run_window(String[] args)
+{
+  if (catch err = gfx::init("cub"))
+  {
+    io::eprintfn("cub: cannot initialise graphics: %s", err);
+    return 1;
+  }
+  defer gfx::finalize();
+
+  GfxWindow*? win = gfx::create_window("cub", 200, 200, WINDOW_W, WINDOW_H);
+  if (catch err = win)
+  {
+    io::eprintfn("cub: cannot create window: %s", err);
+    return 1;
+  }
+  defer win.destroy();
+
+  // Mouse motion/enter/leave would flood gfx's 32-event queue; motion is
+  // re-enabled only while a button is held (see EventNorm.normalize).
+  win.set_disabled_events({ .mouse_motion, .mouse_raw_motion, .mouse_enter, .mouse_leave, .window_moved });
+
+  sys_reset(false, win);
+  if (catch err = ui_open(win))
+  {
+    io::eprintfn("cub: cannot open ui: %s", err);
+    return 1;
+  }
+  defer ui_close();
+
+  // Startup errors are reported (stderr + echo); the editor keeps running.
+  LuaRt rt;
+  defer rt.close();
+  (void)rt.init(args);
+
+  EventNorm norm;
+  while (!sys_quit_requested())
+  {
+    if (ui_wants_redraw()) ui_draw(win);
+
+    Duration wait_for = gfx::WAIT_FOREVER;
+    double remaining = sys_timer_remaining_ms();
+    if (remaining >= 0) wait_for = time::us((long)(remaining * 1000.0) + 1);
+
+    // Drain every queued event before redrawing so fast typing never drops keys.
+    GfxEvent? next = gfx::wait(wait_for);
+    while (try ev = next)
+    {
+      CubEvent cev;
+      if (norm.normalize(win, &ev, &cev)) rt.dispatch(&cev);
+      if (win.should_close()) win.set_should_close(false);
+      if (sys_quit_requested()) break;
+      next = gfx::poll();
+    }
+
+    if (!sys_quit_requested() && sys_timer_take_due())
+    {
+      CubEvent cev = { .kind = CUB_EV_TIMER, .time_ms = cub_sys_now_ms() };
+      rt.dispatch(&cev);
+    }
+  }
+  return 0;
+}
+
+// cub [args...]          window mode; args become cub_args
+// cub --batch script.lua [args...]   headless: run the script, exit 0/1
+fn int main(String[] args)
+{
+  if (args.len > 1 && args[1] == "--batch")
+  {
+    if (args.len < 3)
+    {
+      io::eprintfn("usage: cub --batch script.lua [args...]");
+      return 1;
+    }
+    return lua_run_batch(args[2], args[3..]);
+  }
+  return run_window(args[1..]);
+}
