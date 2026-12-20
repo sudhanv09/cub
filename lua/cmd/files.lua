@@ -18,7 +18,7 @@
 --                    echo "cannot open <path>: <err>" (error) and keep the buffer. Empty answer
 --                    or Escape echoes "Open cancelled". Then see recover_autosave.
 --   revert   C-S-r   reloads the file from disk (dirty buffer: yes_no "Discard unsaved changes?");
---                    point stays where it was (clamped); echo "Reverted <path>"; a refusal
+--                    point stays where it was (clamped to the new text and to a character start); echo "Reverted <path>"; a refusal
 --                    echoes "Revert cancelled". Needs a path ("No file to revert", error).
 --   recover_autosave (unbound) if "#<name>#" in the file's directory exists and is newer than the
 --                    file (or the file is missing), asks yes_no "Recover autosave?"; yes replaces
@@ -31,7 +31,9 @@
 -- Autosave: a buffer with a path that is dirty is written to "#<name>#" next to its file (the
 -- buffer itself is not marked saved) after config.autosave_idle_ms without edits (timer re-armed
 -- on every change; 0 = off) or once config.autosave_keystrokes changes have happened since the
--- last autosave (0 = off). A successful save, save as, revert and a confirmed discard delete the
+-- last autosave (0 = off); the keystroke check runs after the command, never mid-command. The
+-- autosave file is written with mode 0600. Declining "Recover autosave?" keeps "#<name>#" and
+-- suspends autosave for that buffer (echo hint) until the next save, revert or open. A successful save, save as, revert and a confirmed discard delete the
 -- autosave file. A failed autosave echoes "Autosave failed: <err>" (error).
 --
 -- Window title: core.sys.set_title("<name>[ *] - cub") (" *" when dirty), refreshed after every
@@ -117,6 +119,7 @@ local function reset_autosave(buf)
   local st = autosave_state[buf]
   if st then
     st.edits = 0
+    st.suspended = nil
     stop_autosave_timer(st)
   end
 end
@@ -124,19 +127,15 @@ end
 local function autosave(buf)
   reset_autosave(buf)
   if not buf.path or not buf:is_dirty() then return end
-  local ok, err = core.file.write(buf.id, autosave_path(buf.path))
+  local ok, err = core.file.write(buf.id, autosave_path(buf.path), tonumber("600", 8))
   if not ok then echo.error("Autosave failed: " .. tostring(err)) end
 end
 
 hooks.add("after_change", function(buf)
   if not buf.path then return end
   local st = state_of(buf)
+  if st.suspended then return end
   st.edits = st.edits + 1
-  local keystrokes = config.autosave_keystrokes
-  if keystrokes > 0 and st.edits >= keystrokes then
-    autosave(buf)
-    return
-  end
   stop_autosave_timer(st)
   local idle = config.autosave_idle_ms
   if idle > 0 then
@@ -145,6 +144,13 @@ hooks.add("after_change", function(buf)
       autosave(buf)
     end)
   end
+end)
+
+hooks.add("post_command", function()
+  local buf = buffer.current()
+  local st = buf and autosave_state[buf]
+  local keystrokes = config.autosave_keystrokes
+  if st and keystrokes > 0 and st.edits >= keystrokes then autosave(buf) end
 end)
 
 hooks.add("after_save", function(buf)
@@ -269,7 +275,11 @@ commands.define("recover_autosave", function()
   if not ast or ast.is_dir then return end
   local fst = core.file.stat(buf.path)
   if fst and not (ast.mtime_ns > fst.mtime_ns) then return end
-  if not prompt.yes_no("Recover autosave?") then return end
+  if not prompt.yes_no("Recover autosave?") then
+    state_of(buf).suspended = true
+    echo.show("Autosave " .. apath .. " kept; autosave is off for this buffer until it is saved")
+    return
+  end
   local tmp = core.buf.new()
   local ok, err = core.file.load(tmp, apath)
   local text = ok and core.buf.read(tmp, 0, core.buf.len(tmp))
@@ -326,7 +336,7 @@ commands.define("revert", function()
     return
   end
   reset_view(buf)
-  view.current():set_point(pos)
+  view.current():set_point(buf:char_to_byte(buf:char_index(math.min(pos, buf:len()))))
   remove_autosave(buf.path)
   update_title()
   echo.show("Reverted " .. buf.path)
@@ -346,6 +356,7 @@ function M.bind(map)
   keymap.bind(map, "C-o", "open_file")
   keymap.bind(map, "C-S-r", "revert")
   keymap.bind(map, "C-q", "quit")
+  keymap.bind(map, "C-S-q", "quit")
   update_title()
   local buf = buffer.current()
   if buf and buf.path then commands.run("recover_autosave") end

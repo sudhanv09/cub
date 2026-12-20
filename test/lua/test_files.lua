@@ -437,7 +437,9 @@ config.autosave_keystrokes = 1
 H.type("x")
 H.keys("C-z")
 sh("rm -f " .. a1s)
-H.keys("C-y C-z")
+H.keys("C-y")
+sh("rm -f " .. a1s)
+H.keys("C-z")
 H.ok(not buf:is_dirty())
 H.ok(not exists(a1s), "clean buffers are not autosaved")
 config.autosave_keystrokes = 0

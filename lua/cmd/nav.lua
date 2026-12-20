@@ -10,7 +10,8 @@
 --   recenter            C-l        scrolls so point's line is in the middle of the view
 -- Mark ring: jumps push the position they left. A jump is any of buffer_start, buffer_end,
 -- search, goto_line, matching_bracket that moved point (detected with pre/post_command hooks).
--- Ring size 16. A blank line is empty or whitespace-only.
+-- Ring size 16; entries are edit markers, so they follow edits. Ring entries are held strongly and
+-- released when popped or dropped. A blank line is empty or whitespace-only.
 -- M.bind(map)
 local keymap = require "keymap"
 local commands = require "commands"
@@ -18,6 +19,7 @@ local prompt = require "prompt"
 local buffer = require "buffer"
 local view = require "view"
 local hooks = require "hooks"
+local edit = require "edit"
 local echo = require "echo"
 
 local M = {}
@@ -34,13 +36,15 @@ hooks.add("pre_command", function(name)
   before = JUMPS[name] and view.current():point() or nil
 end)
 
+local function drop(m) edit.release(m) end
+
 hooks.add("post_command", function(name)
   local from = before
   before = nil
   if not from or not JUMPS[name] then return end
   if view.current():point() == from then return end
-  ring[#ring + 1] = from
-  if #ring > RING_SIZE then table.remove(ring, 1) end
+  ring[#ring + 1] = edit.marker(buffer.current(), from)
+  if #ring > RING_SIZE then drop(table.remove(ring, 1)) end
 end)
 
 local function move(pos)
@@ -63,12 +67,46 @@ end, "Go to a line number")
 local PAIRS = { ["("] = ")", ["["] = "]", ["{"] = "}" }
 local CLOSERS = { [")"] = "(", ["]"] = "[", ["}"] = "{" }
 
+local CHUNK = 65536
+
+-- Scans from byte `from` (the bracket) in direction `dir` for the bracket that balances it;
+-- returns its byte offset or nil. Reads the buffer in chunks.
+local function scan_bracket(buf, from, open, close, dir)
+  local len = buf:len()
+  local ob, cb = open:byte(), close:byte()
+  local depth = 0
+  local pos = from
+  while pos >= 0 and pos < len do
+    local start, n
+    if dir == 1 then
+      start, n = pos, math.min(CHUNK, len - pos)
+    else
+      n = math.min(CHUNK, pos + 1)
+      start = pos + 1 - n
+    end
+    local chunk = buf:read(start, n)
+    local i, last, step = 1, n, 1
+    if dir == -1 then i, last, step = n, 1, -1 end
+    while true do
+      local c = chunk:byte(i)
+      if c == ob then
+        depth = depth + dir
+      elseif c == cb then
+        depth = depth - dir
+      end
+      if depth == 0 then return start + i - 1 end
+      if i == last then break end
+      i = i + step
+    end
+    pos = dir == 1 and start + n or start - 1
+  end
+end
+
 commands.define("matching_bracket", function()
   local buf, v = buffer.current(), view.current()
-  local text = buf:text()
   local pos = v:point()
-  local at = text:sub(pos + 1, pos + 1)
-  local prev = pos > 0 and text:sub(pos, pos) or ""
+  local at = buf:read(pos, 1)
+  local prev = pos > 0 and buf:read(pos - 1, 1) or ""
   local from, open, close, dir
   if PAIRS[at] then
     from, open, close, dir = pos, at, PAIRS[at], 1
@@ -82,24 +120,12 @@ commands.define("matching_bracket", function()
     echo.show("No matching bracket")
     return
   end
-  local depth = 0
-  local i = from + 1 -- 1-based index of the bracket
-  local stop = dir == 1 and #text or 1
-  while true do
-    local ch = text:sub(i, i)
-    if ch == open then
-      depth = depth + dir
-    elseif ch == close then
-      depth = depth - dir
-    end
-    if depth == 0 then
-      v:set_point(i - 1)
-      return
-    end
-    if i == stop then break end
-    i = i + dir
+  local found = scan_bracket(buf, from, open, close, dir)
+  if found then
+    v:set_point(found)
+  else
+    echo.show("No matching bracket")
   end
-  echo.show("No matching bracket")
 end, "Jump to the matching bracket")
 
 local function blank(buf, line)
@@ -133,7 +159,10 @@ commands.define("jump_back", function()
     echo.show("Mark ring empty")
     return
   end
-  view.current():set_point(table.remove(ring))
+  local m = table.remove(ring)
+  local pos = m.pos
+  drop(m)
+  view.current():set_point(pos)
 end, "Return to the position before the last jump")
 
 commands.define("recenter", function()

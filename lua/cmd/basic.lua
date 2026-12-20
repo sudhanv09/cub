@@ -15,6 +15,9 @@
 --   select_all         C-a
 --   keyboard_quit      C-g / escape      clears the selection and the echo line
 --   undo               C-z               redo  C-S-z / C-y
+-- As in 0.1, Shift is ignored on enter, backspace, delete and on the Ctrl shortcuts a, g, y (and
+-- C-S-c / C-S-x / C-S-v / C-S-f / C-S-q in their modules): each shifted key runs the command of
+-- the unshifted one. C-S-z, C-S-s, C-S-k, C-S-d, C-S-r have their own meaning.
 -- M.bind(map) binds the keys above.
 local commands = require "commands"
 local keymap = require "keymap"
@@ -143,9 +146,12 @@ history("redo", undo.redo, "Redo", "Nothing to redo")
 function M.bind(map)
   local function bind(keys, cmd) keymap.bind(map, keys, cmd) end
   bind("enter", "newline")
+  bind("S-enter", "newline")
   bind("tab", "insert_tab")
   bind("backspace", "delete_backward")
+  bind("S-backspace", "delete_backward")
   bind("delete", "delete_forward")
+  bind("S-delete", "delete_forward")
   for _, m in ipairs {
     { "right", "forward_char" }, { "left", "backward_char" },
     { "down", "next_line" }, { "up", "previous_line" },
@@ -157,11 +163,14 @@ function M.bind(map)
     bind(keymap.normalize("S-" .. m[1]), m[2])
   end
   bind("C-a", "select_all")
+  bind("C-S-a", "select_all")
   bind("C-g", "keyboard_quit")
+  bind("C-S-g", "keyboard_quit")
   bind("escape", "keyboard_quit")
   bind("C-z", "undo")
   bind("C-S-z", "redo")
   bind("C-y", "redo")
+  bind("C-S-y", "redo")
 end
 
 return M

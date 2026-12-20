@@ -8,7 +8,8 @@
 --   move_line_up         M-up       moves the line (or the lines touched by the selection)
 --   move_line_down       M-down     up/down one line, keeping point's column
 --   join_line            C-j        joins the next line onto this one with a single space
---                                   (leading whitespace of the next line removed)
+--                                   (trailing whitespace of this line and leading whitespace of
+--                                   the next line removed)
 --   open_line_below      C-enter    new empty line below, point on it
 --   open_line_above      C-S-enter  new empty line above, point on it
 -- M.bind(map)
@@ -115,11 +116,13 @@ commands.define("join_line", function()
   local buf, v = buffer.current(), view.current()
   local line = buf:byte_to_line(v:point())
   if line + 1 >= buf:line_count() then return end
-  local _, finish = buf:line_bounds(line)
+  local lstart, lend = buf:line_bounds(line)
   local nstart, nfinish = buf:line_bounds(line + 1)
+  local text = buf:read(lstart, lend - lstart)
+  local finish = lstart + #text:match("^(.-)[ \t]*$")
   local rest = buf:read(nstart, nfinish - nstart)
   local indent = #rest:match("^[ \t]*")
-  local sep = (finish > buf:line_to_byte(line) and indent < #rest) and " " or ""
+  local sep = (finish > lstart and indent < #rest) and " " or ""
   edit.replace(buf, finish, nstart + indent, sep)
   v:set_point(finish)
 end, "Join the next line onto this one with a single space")
