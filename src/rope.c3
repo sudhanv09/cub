@@ -116,7 +116,8 @@ fn Node* insert_node(Node* node, sz offset, char[] chars)
       }
       mem::copy(&leaf.data[offset], chars.ptr, chars.len);
       leaf.len += chars.len;
-      node.recompute();
+      leaf.summary.bytes += chars.len;
+      leaf.summary.lines += count_newlines_slice(chars);
       return null;
     }
 
@@ -422,14 +423,17 @@ fn void delete_node(Node* node, sz start, sz end)
 {
   if (node.kind == LEAF)
   {
-    LeafNode* leaf = as_leaf(node);
-    sz tail_len    = leaf.len - end;
+    LeafNode* leaf   = as_leaf(node);
+    sz removed_len   = end - start;
+    sz removed_lines = count_newlines_slice(leaf.data[start:removed_len]);
+    sz tail_len      = leaf.len - end;
     for (sz i = 0; i < tail_len; i++)
     {
       leaf.data[start + i] = leaf.data[end + i];
     }
-    leaf.len -= (end - start);
-    node.recompute();
+    leaf.len -= removed_len;
+    leaf.summary.bytes -= removed_len;
+    leaf.summary.lines -= removed_lines;
     return;
   }
 
