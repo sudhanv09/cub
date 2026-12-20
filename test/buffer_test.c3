@@ -173,3 +173,44 @@ fn void test_buffer_copy_cut_paste() @test
   assert_buf_matches(&buf.text, "alpha beta gamma delta e");
   assert(buf.point == 6 + cut.len);
 }
+
+fn void test_buffer_save_as_and_failure() @test
+{
+  String path1 = "build/__cub_save_as_1__.txt";
+  String path2 = "build/__cub_save_as_2__.txt";
+  defer (void)file::delete(path1);
+  defer (void)file::delete(path2);
+
+  Buffer buf;
+  defer buf.free();
+  buf.text.append("hello save as");
+  buf.dirty = true;
+
+  // Save As from untitled sets path and clears dirty.
+  buf.save_as(path1)!!;
+  assert(buf.path == path1);
+  assert(!buf.dirty);
+
+  // Failed Save As leaves existing path and dirty state untouched.
+  buf.insert_char('!');
+  assert(buf.dirty);
+  if (catch buf.save_as("build/__missing_dir__/out.txt"))
+  {
+    assert(buf.path == path1);
+    assert(buf.dirty);
+  }
+  else
+  {
+    assert(false, "expected save_as into missing dir to fail");
+  }
+
+  // Save As to a new valid path switches path and writes updated content.
+  buf.save_as(path2)!!;
+  assert(buf.path == path2);
+  assert(!buf.dirty);
+
+  Buffer check;
+  defer check.free();
+  check.load_file(path2)!!;
+  assert_buf_matches(&check.text, "!hello save as");
+}

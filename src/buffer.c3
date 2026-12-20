@@ -41,11 +41,9 @@ fn void? Buffer.load_file(&self, String path)
   self.mark = 0;
 }
 
-fn void? Buffer.save(&self)
+fn void? Buffer.write_to_path(&self, String target_path)
 {
-  if (self.path.len == 0) return io::FILE_NOT_FOUND~;
-
-  File f = file::open(self.path, "wb")!;
+  File f = file::open(target_path, "wb")!;
   defer (void)f.close();
 
   ChunkIter it = self.text.iter();
@@ -62,6 +60,23 @@ fn void? Buffer.save(&self)
       written += n;
     }
   }
+}
+
+fn void? Buffer.save(&self)
+{
+  if (self.path.len == 0) return io::FILE_NOT_FOUND~;
+  self.write_to_path(self.path)!;
+  self.dirty = false;
+}
+
+fn void? Buffer.save_as(&self, String new_path)
+{
+  if (new_path.len == 0) return io::FILE_NOT_FOUND~;
+  self.write_to_path(new_path)!;
+
+  String owned = new_path.copy(mem);
+  if (self.path.len > 0) free(self.path);
+  self.path = owned;
   self.dirty = false;
 }
 

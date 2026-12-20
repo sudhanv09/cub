@@ -248,3 +248,50 @@ fn void test_ctrl_suppresses_key_char() @test
   assert(ed.handle_event(&real_x, 20));
   assert_buf_matches(&ed.buf.text, "xx");
 }
+
+fn void test_save_as_prompt_flow() @test
+{
+  String tmp_path = "build/__cub_save_as_prompt__.txt";
+  defer (void)file::delete(tmp_path);
+
+  Editor ed;
+  ed.init(use_system_clipboard: false);
+  defer ed.free();
+  ed.buf.insert_bytes("draft");
+
+  // Ctrl+S on untitled buffer opens the save_as prompt.
+  GfxEvent save = { .type = KEY_PRESSED };
+  save.key.value = S;
+  save.key.mod.control = true;
+  assert(ed.handle_event(&save, 20));
+  assert(ed.saving_as);
+  assert(ed.save_path.len() == 0);
+
+  for (sz i = 0; i < tmp_path.len; i++)
+  {
+    GfxEvent ch = { .type = KEY_CHAR };
+    ch.key_char.value = (uint)tmp_path[i];
+    assert(ed.handle_event(&ch, 20));
+  }
+
+  GfxEvent enter = { .type = KEY_PRESSED };
+  enter.key.value = ENTER;
+  assert(ed.handle_event(&enter, 20));
+  assert(!ed.saving_as);
+  assert(!ed.buf.dirty);
+  assert(ed.buf.path == tmp_path);
+
+  // Ctrl+Shift+S opens save_as pre-filled with the current path; Escape cancels.
+  GfxEvent save_as = { .type = KEY_PRESSED };
+  save_as.key.value = S;
+  save_as.key.mod.control = true;
+  save_as.key.mod.shift = true;
+  assert(ed.handle_event(&save_as, 20));
+  assert(ed.saving_as);
+  assert(ed.save_path.str_view() == tmp_path);
+
+  GfxEvent esc = { .type = KEY_PRESSED };
+  esc.key.value = ESCAPE;
+  assert(ed.handle_event(&esc, 20));
+  assert(!ed.saving_as);
+}

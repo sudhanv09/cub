@@ -24,6 +24,9 @@ struct Editor
   sz search_origin;
   DString search_query;
 
+  bool saving_as;
+  DString save_path;
+
   DString echo_msg;
   bool echo_is_error;
 }
@@ -34,6 +37,7 @@ fn void Editor.init(&self, bool use_system_clipboard = true)
     .follow_pt = true,
     .use_system_clipboard = use_system_clipboard,
     .search_query = dstring::new(mem),
+    .save_path = dstring::new(mem),
     .echo_msg = dstring::new(mem),
   };
 }
@@ -43,6 +47,7 @@ fn void Editor.free(&self)
   self.buf.free();
   if (self.clipboard.len > 0) free(self.clipboard);
   self.search_query.free();
+  self.save_path.free();
   self.echo_msg.free();
   *self = {};
 }
@@ -156,7 +161,11 @@ fn bool Editor.handle_event(&self, GfxEvent* e, sz visible_lines)
 
         self.confirm_quit = false;
         self.follow_pt = true;
-        if (self.searching)
+        if (self.saving_as)
+        {
+          self.save_path.append((String)utf8[:n]);
+        }
+        else if (self.searching)
         {
           self.search_query.append((String)utf8[:n]);
           self.search_missed = !self.buf.find_next(self.search_query.str_view(), self.search_origin);
@@ -205,7 +214,15 @@ fn bool Editor.handle_event(&self, GfxEvent* e, sz visible_lines)
         }
         else if (e.key.value == S)
         {
-          @pool()
+          if (e.key.mod.shift || self.buf.path.len == 0)
+          {
+            self.searching = false;
+            self.saving_as = true;
+            self.save_path.clear();
+            if (self.buf.path.len > 0) self.save_path.append(self.buf.path);
+            self.set_echo("");
+          }
+          else @pool()
           {
             if (catch err = self.buf.save())
             {
@@ -219,6 +236,7 @@ fn bool Editor.handle_event(&self, GfxEvent* e, sz visible_lines)
         }
         else if (e.key.value == F)
         {
+          self.saving_as = false;
           if (!self.searching)
           {
             self.searching = true;
@@ -293,6 +311,7 @@ fn bool Editor.handle_event(&self, GfxEvent* e, sz visible_lines)
         else if (e.key.value == G)
         {
           self.searching = false;
+          self.saving_as = false;
           self.buf.clear_selection();
           self.set_echo("");
         }
@@ -301,6 +320,45 @@ fn bool Editor.handle_event(&self, GfxEvent* e, sz visible_lines)
           return had_confirm_quit;
         }
         return true;
+      }
+      if (self.saving_as)
+      {
+        switch (e.key.value)
+        {
+          case ESCAPE:
+            self.saving_as = false;
+            self.set_echo("");
+            return true;
+          case ENTER:
+            String target = self.save_path.str_view();
+            if (target.len == 0)
+            {
+              self.saving_as = false;
+              self.set_echo("Save cancelled");
+              return true;
+            }
+            @pool()
+            {
+              if (catch err = self.buf.save_as(target))
+              {
+                self.set_echo(string::tformat("Save failed: %s", err), true);
+              }
+              else
+              {
+                self.saving_as = false;
+                self.set_echo(string::tformat("Saved %s", self.buf.path));
+              }
+            };
+            return true;
+          case BACK_SPACE:
+            if (self.save_path.len() > 0)
+            {
+              self.save_path.delete(self.save_path.len() - 1, 1);
+            }
+            return true;
+          default:
+            return false;
+        }
       }
       if (self.searching)
       {
@@ -459,7 +517,15 @@ fn void main(String[] args)
       renderer.draw_buffer(&ed.buf, ed.scroll_line, ed.scroll_x, &ui, &layout);
       renderer.draw_mode_line(&ed.buf, &ui, &layout);
 
-      if (ed.searching)
+      if (ed.saving_as)
+      {
+        @pool()
+        {
+          String line = string::tformat("save as: %s", ed.save_path.str_view());
+          renderer.draw_echo_line(line, ed.echo_is_error, &ui, &layout);
+        };
+      }
+      else if (ed.searching)
       {
         @pool()
         {
