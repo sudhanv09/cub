@@ -53,11 +53,11 @@ A spiritual successor to Emacs: **simple, fast, and extensible** by principle.
 ## 3. Text Representation
 
 - **Data structure:** mutable **B-tree SumTree** ([src/rope.c3](src/rope.c3)).
-  - Inline UTF-8 byte arrays in leaves (`MAX_LEAF_BYTES = 16` for testing; raise to `512`–`1024` once tested).
-  - Inline child pointers in internal nodes (`MAX_CHILDREN = 4` for testing; raise to `8`–`16`).
-  - Cached `TextSummary` (`bytes`, `lines`) at every node for `O(log N)` offset and line lookups.
-- **Canonical coordinates:** UTF-8 byte offsets internally.
-- **Read path:** zero-allocation `ChunkIter` yields leaf slices in order for rendering and search.
+  - Separate `LeafNode` (`MAX_LEAF_BYTES = 1024`) and `InternalNode` (`MAX_CHILDREN = 16`) structs sharing a compact `inline Node` header.
+  - Bottom-up bulk loading (`load_bytes`), incremental delta leaf summary updates, and adjacent-sibling merging on delete.
+  - Cached `TextSummary` (`bytes`, `lines`, `chars`) at every node for `O(log N)` offset, line, and UTF-8 character lookups.
+- **Canonical coordinates:** UTF-8 byte offsets internally, with shared UTF-8 helpers ([src/utf8.c3](src/utf8.c3)) and `CharIter` handling sequences across leaf boundaries.
+- **Read path:** zero-allocation `ChunkIter` (`iter` / `iter_from`) yields leaf slices in order for rendering, saving, and chunk-aware KMP search.
 
 ---
 
@@ -71,37 +71,16 @@ The goal of **`0.1`** is simple: **a pure-C3 editor you can actually open a text
 - One-line status/mode line at the bottom (`filename`, dirty `*`, `line:col`, total lines).
 - One-line echo area below it for transient messages (`"Saved"`, `"Not found"`, errors) and simple prompts (open/save/find).
 
-### Must-Haves for `0.1`
-1. **Text editing**
-   - General `insert` at `point` (not just append).
-   - `Backspace`, `Delete`, `Enter` (`'\n'`), and `Tab`.
-   - Basic UTF-8 decoding (so non-ASCII text renders and navigates cleanly).
-   - Multiline rendering + visible cursor.
-2. **Cursor & navigation**
-   - `Left` / `Right` / `Up` / `Down` (with preferred column when crossing short lines).
-   - `Home` / `End` (line start/end), `PageUp` / `PageDown`, jump to start/end of buffer.
-3. **Loading & saving**
-   - Open a file from the command line (`cub path/to/file`) or open command.
-   - Save and Save As.
-   - Dirty indicator (`*`) and unsaved-changes guard on quit.
-4. **Viewport & scrolling**
-   - Vertical scrolling that keeps `point` visible (rendering from the first visible line via `line_to_byte`).
-   - Horizontal scrolling or clipping for long lines.
-   - Window resize handling.
-5. **Selection & clipboard**
-   - Basic selection (e.g. Shift+arrows or Emacs-style mark + move).
-   - Cut, copy, and paste (with system clipboard).
-6. **Undo / redo**
-   - Simple edit-operation stack (grouped sensibly for typing runs) so mistakes are reversible.
-7. **Basic search**
-   - Forward literal find (chunk-aware across leaves), jumping to the next match.
-8. **Minimal status bar & echo line**
-   - Filename, dirty flag, `line:col`, total lines.
-   - One-line echo area for feedback (`"Saved"`, `"Not found"`, errors).
-9. **Core reliability**
-   - `DString` oracle + invariant tests in `test/` for `TextBuf`.
-   - Raise `MAX_LEAF_BYTES` / `MAX_CHILDREN` once tests pass.
-   - Basic glyph cache so frame times stay flat while typing.
+### Status for `0.1` (`v0.1.0`)
+- [x] **Text editing:** general `insert` at `point`, `Backspace`, `Delete`, `Enter`, `Tab`, full UTF-8 input/navigation/decoding/rendering, multiline rendering + configurable `BAR`/`BLOCK` cursor.
+- [x] **Cursor & navigation:** `Left`/`Right`/`Up`/`Down` (with character-based `preferred_col`), `Home`/`End`, `PageUp`/`PageDown`, `Ctrl+Home`/`Ctrl+End`.
+- [x] **Loading & saving:** `cub path/to/file` (including new non-existent files), `save`, `save_as`, crash-safe atomic save (symlink resolution, permission preservation, `mkstemp` + `fsync` + `rename` + dir `fsync`), dirty `*`, confirm-on-quit (`Ctrl+Q` / window close).
+- [x] **Viewport & scrolling:** vertical (`line_to_byte` + `iter_from`) & horizontal scrolling, mouse wheel, horizontal off-screen skip, dynamic window resize.
+- [x] **Selection & clipboard:** `Shift+Move`, `Ctrl+A`, `Ctrl+G`, `Ctrl+C`/`Ctrl+X`/`Ctrl+V` (with system clipboard + internal fallback).
+- [x] **Undo / redo:** grouped `EditStack` (`Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`) with accurate `dirty` tracking across save points.
+- [x] **Basic search:** chunk-aware KMP forward literal find (`Ctrl+F`) with echo-line prompt.
+- [x] **Minimal configurable UI:** `UiConfig` / `UiLayout`, gutter (`NONE`/`ABSOLUTE`/`RELATIVE`), current-line highlight, scrollbar, mode line, reserved echo/minibuffer line.
+- [x] **Core reliability & speed:** `BGRA8` surface, glyph cache, drained event loop (`gfx::poll`), Wayland Ctrl guard, `O1` default build, oracle + model + stress tests + standalone benchmark.
 
 ### Explicitly Out of Scope for `0.1`
 - Multiple splits / windows and complex buffer management UI.
@@ -121,13 +100,17 @@ The goal of **`0.1`** is simple: **a pure-C3 editor you can actually open a text
 
 ---
 
-## 6. Current State
+## 6. Current State (`v0.1.0`)
 
-- [src/rope.c3](src/rope.c3): working mutable B-tree SumTree (`append`, `delete`, `len`, `free`, `ChunkIter`) with test constants `16` / `4`.
-- [src/main.c3](src/main.c3): `900×600` software RGBA framebuffer, `gfx` window/event loop, single-line `draw_text` iterating `TextBuf` chunks.
-- [src/fonts.c3](src/fonts.c3) + [csource/stb_truetype.h](csource/stb_truetype.h): font loading and per-glyph rasterization.
-- [project.json](project.json): C3 executable config (currently still named `zz`, `opt: O0`).
-- [test/](test): empty (ready for `TextBuf` oracle tests).
+- [src/rope.c3](src/rope.c3): B-tree SumTree (`1024`/`16`, separate `LeafNode`/`InternalNode`, `load_bytes`, incremental summaries, delete merging, `line_to_byte`, `byte_to_line_col`, `char_index`, `char_to_byte`, `slice_alloc`, KMP `find`, `ChunkIter`).
+- [src/utf8.c3](src/utf8.c3): UTF-8 encode/decode/validation and chunk-spanning `CharIter`.
+- [src/buffer.c3](src/buffer.c3): `Buffer` (open/load/save/save_as, atomic POSIX save, undo/redo, selection, clipboard, search, UTF-8 cursor movement).
+- [src/ui.c3](src/ui.c3): `UiConfig`, `default_ui_config()`, and `UiLayout`.
+- [src/render.c3](src/render.c3): `BGRA8` software framebuffer, glyph cache, viewport clipping, horizontal skip, gutter, cursor, scrollbar, mode line, echo line.
+- [src/fonts.c3](src/fonts.c3) + [csource/stb_truetype.h](csource/stb_truetype.h) + [csource/cub_fs.c](csource/cub_fs.c): font loading and POSIX file-mode/dir-fsync helpers.
+- [src/main.c3](src/main.c3): `Editor` state, drained event loop, Wayland Ctrl guard, confirm-on-quit, prompts.
+- [project.json](project.json): executable target `cub` (`opt: O1`).
+- [test/](test) & [bench/](bench): unit, oracle, UTF-8, UI, input, and stress tests plus standalone benchmark.
 
 ---
 
