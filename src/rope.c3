@@ -275,20 +275,13 @@ fn LineCol TextBuf.byte_to_line_col(&self, sz byte_pos)
     cur = cur.children[i];
   }
 
-  sz col = 0;
   for (sz i = 0; i < offset; i++)
   {
-    if (cur.data[i] == '\n')
-    {
-      line_acc += 1;
-      col = 0;
-    }
-    else
-    {
-      col += 1;
-    }
+    if (cur.data[i] == '\n') line_acc += 1;
   }
-  return { .line = line_acc, .col = col };
+
+  sz line_start = self.line_to_byte(line_acc);
+  return { .line = line_acc, .col = byte_pos - line_start };
 }
 
 fn void TextBuf.insert_bytes(&self, sz byte_pos, char[] text)

@@ -122,9 +122,9 @@ fn void test_buffer_selection() @test
   Selection sel = buf.selection_range();
   assert(sel.active && sel.start == 6 && sel.end == 8);
 
-  // Typing replaces the active selection
+  // Typing replaces the active selection ("wo" -> "W")
   buf.insert_char('W');
-  assert_buf_matches(&buf.text, "hello World");
+  assert_buf_matches(&buf.text, "hello Wrld");
   assert(!buf.selection_range().active);
   assert(buf.point == 7);
 
@@ -135,13 +135,13 @@ fn void test_buffer_selection() @test
 
   // Backspace deletes selection
   buf.backspace();
-  assert_buf_matches(&buf.text, "orld");
+  assert_buf_matches(&buf.text, "rld");
   assert(buf.point == 0);
   assert(!buf.selection_range().active);
 
   // Select all and clear on unshifted move
   buf.select_all();
-  assert(buf.selection_range().start == 0 && buf.selection_range().end == 4);
+  assert(buf.selection_range().start == 0 && buf.selection_range().end == 3);
   buf.move_left(false);
   assert(!buf.selection_range().active);
 }
