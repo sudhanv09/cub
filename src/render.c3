@@ -40,7 +40,7 @@ fn Renderer? init_renderer(GfxWindow* win, String font_path, int fallback_w, int
   int fb_h          = win_size.y > 0 ? win_size.y : fallback_h;
 
   char[] pixels    = mem::new_array(char, (sz)fb_w * fb_h * 4);
-  GfxSurface* surf = gfx::create_surface(pixels.ptr, fb_w, fb_h, RGBA8, win)!;
+  GfxSurface* surf = gfx::create_surface(pixels.ptr, fb_w, fb_h, BGRA8, win)!;
 
   return { .fb_w = fb_w, .fb_h = fb_h, .pixels = pixels, .surf = surf, .font = font };
 }
@@ -126,9 +126,9 @@ fn void Renderer.blit_glyph(&self, CInt cp, int cursor_x, int baseline, char[3] 
 
       sz idx   = ((sz)dy * self.fb_w + dx) * 4;
       uint inv = 255 - alpha;
-      self.pixels[idx + 0] = (char)((fg_rgb[0] * alpha + self.pixels[idx + 0] * inv) / 255);
+      self.pixels[idx + 0] = (char)((fg_rgb[2] * alpha + self.pixels[idx + 0] * inv) / 255);
       self.pixels[idx + 1] = (char)((fg_rgb[1] * alpha + self.pixels[idx + 1] * inv) / 255);
-      self.pixels[idx + 2] = (char)((fg_rgb[2] * alpha + self.pixels[idx + 2] * inv) / 255);
+      self.pixels[idx + 2] = (char)((fg_rgb[0] * alpha + self.pixels[idx + 2] * inv) / 255);
       self.pixels[idx + 3] = 255;
     }
   }
@@ -153,7 +153,7 @@ fn void Renderer.sync_size(&self, GfxWindow* win)
   self.surf.destroy();
   free(self.pixels);
   self.pixels = mem::new_array(char, (sz)self.fb_w * self.fb_h * 4);
-  self.surf = gfx::create_surface(self.pixels.ptr, self.fb_w, self.fb_h, RGBA8, win)!!;
+  self.surf = gfx::create_surface(self.pixels.ptr, self.fb_w, self.fb_h, BGRA8, win)!!;
 }
 
 fn void Renderer.clear(&self, char[4] rgba)
@@ -164,9 +164,9 @@ fn void Renderer.clear(&self, char[4] rgba)
   for (int x = 0; x < self.fb_w; x++)
   {
     sz idx = (sz)x * 4;
-    self.pixels[idx + 0] = rgba[0];
+    self.pixels[idx + 0] = rgba[2];
     self.pixels[idx + 1] = rgba[1];
-    self.pixels[idx + 2] = rgba[2];
+    self.pixels[idx + 2] = rgba[0];
     self.pixels[idx + 3] = rgba[3];
   }
   for (int y = 1; y < self.fb_h; y++)
@@ -221,9 +221,9 @@ fn void Renderer.draw_rect(&self, int x, int y, int w, int h, char[3] rgb, int m
     for (int px = x0; px < x1; px++)
     {
       sz idx = ((sz)py * self.fb_w + px) * 4;
-      self.pixels[idx + 0] = rgb[0];
+      self.pixels[idx + 0] = rgb[2];
       self.pixels[idx + 1] = rgb[1];
-      self.pixels[idx + 2] = rgb[2];
+      self.pixels[idx + 2] = rgb[0];
       self.pixels[idx + 3] = 255;
     }
   }
