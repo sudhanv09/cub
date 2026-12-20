@@ -12,4 +12,5 @@ struct LuaModule
 
 const LuaModule[*] LUA_MODULES = {
   { "main", $embed("../lua/main.lua") },
+  { "core", $embed("../lua/core.lua") },
 };

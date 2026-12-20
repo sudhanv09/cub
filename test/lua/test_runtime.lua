@@ -1,31 +1,7 @@
 -- Runtime/platform ABI checks. Runs headless: `cub --batch test/lua/test_runtime.lua`.
-local ffi = require "ffi"
-
-ffi.cdef [[
-typedef struct {
-  int kind;
-  unsigned int mods;
-  int key_len;
-  int text_len;
-  char key[16];
-  char text[16];
-  int x;
-  int y;
-  int button;
-  float dx;
-  float dy;
-  int reserved;
-  double time_ms;
-} CubEvent;
-double  cub_sys_now_ms(void);
-void    cub_sys_quit(void);
-void    cub_sys_set_timer(double ms);
-int     cub_sys_set_title(const char* text, int64_t len);
-int     cub_sys_headless(void);
-int     cub_clip_set(const char* text, int64_t len);
-int64_t cub_clip_get(char* out, int64_t cap);
-]]
-local C = ffi.C
+local core = require "core"
+local ffi = core.ffi
+local C = core.C
 
 assert(ffi.sizeof("CubEvent") == 80, "CubEvent layout drifted: " .. ffi.sizeof("CubEvent"))
 assert(type(cub_args) == "table", "cub_args missing")

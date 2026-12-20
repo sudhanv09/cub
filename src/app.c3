@@ -10,6 +10,7 @@ const int WINDOW_H = 600;
 fn int lua_run_batch(String script, String[] args)
 {
   sys_reset(true, null);
+  defer sys_reset(false, null); // frees the in-memory clipboard between runs
   ui_open_headless();
   defer ui_close();
 

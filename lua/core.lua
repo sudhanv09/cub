@@ -1,0 +1,371 @@
+-- core: the only module that talks to the C3 ABI (src/api_types.c3).
+-- Thin wrappers: int64 results become Lua numbers, C3 -> Lua strings are copied
+-- out of a reusable scratch buffer, and errors become Lua errors or (nil, name).
+
+local ffi = require("ffi")
+
+local CDEF = [[
+typedef struct {
+  int kind;
+  unsigned int mods;
+  int key_len;
+  int text_len;
+  char key[16];
+  char text[16];
+  int x;
+  int y;
+  int button;
+  float dx;
+  float dy;
+  int reserved;
+  double time_ms;
+} CubEvent;
+
+typedef struct {
+  int64_t buf;
+  int64_t point;
+  int64_t mark;
+  int64_t scroll_line;
+  int mark_active;
+  int scroll_x;
+} CubViewState;
+
+typedef struct {
+  int pad_x;
+  int pad_y;
+  int line_numbers;
+  int cursor_style;
+  int highlight_current_line;
+  int show_scrollbar;
+  int tab_width;
+  unsigned int bg;
+  unsigned int fg;
+  unsigned int cursor;
+  unsigned int selection;
+  unsigned int current_line_bg;
+  unsigned int gutter_fg;
+  unsigned int gutter_active_fg;
+  unsigned int mode_line_bg;
+  unsigned int mode_line_fg;
+  unsigned int mode_line_border;
+  unsigned int echo_bg;
+  unsigned int echo_fg;
+  unsigned int echo_error_fg;
+  unsigned int scrollbar_fg;
+  unsigned int match_bg;
+} CubUiConfig;
+
+typedef struct {
+  int exists;
+  int is_dir;
+  int mode;
+  int reserved;
+  int64_t size;
+  int64_t mtime_ns;
+} CubStat;
+
+int64_t cub_buf_new(void);
+int     cub_buf_free(int64_t buf);
+int64_t cub_buf_len(int64_t buf);
+int64_t cub_buf_line_count(int64_t buf);
+int64_t cub_buf_line_to_byte(int64_t buf, int64_t line);
+int64_t cub_buf_byte_to_line(int64_t buf, int64_t pos);
+int64_t cub_buf_char_index(int64_t buf, int64_t pos);
+int64_t cub_buf_char_to_byte(int64_t buf, int64_t char_idx);
+int64_t cub_buf_next_char(int64_t buf, int64_t pos);
+int64_t cub_buf_prev_char(int64_t buf, int64_t pos);
+int     cub_buf_insert(int64_t buf, int64_t pos, const char* text, int64_t len);
+int     cub_buf_delete(int64_t buf, int64_t start, int64_t end);
+int64_t cub_buf_read(int64_t buf, int64_t start, int64_t len, char* out);
+int64_t cub_buf_find(int64_t buf, const char* needle, int64_t len, int64_t from, int flags);
+
+int     cub_file_load(int64_t buf, const char* path, int64_t path_len);
+int     cub_file_write(int64_t buf, const char* path, int64_t path_len);
+int     cub_file_stat(const char* path, int64_t path_len, CubStat* out);
+int     cub_file_remove(const char* path, int64_t path_len);
+int64_t cub_dir_list(const char* path, int64_t path_len, char* out, int64_t cap);
+
+double  cub_sys_now_ms(void);
+void    cub_sys_quit(void);
+void    cub_sys_set_timer(double ms);
+int     cub_sys_set_title(const char* text, int64_t len);
+int     cub_sys_headless(void);
+int     cub_clip_set(const char* text, int64_t len);
+int64_t cub_clip_get(char* out, int64_t cap);
+
+int     cub_ui_set_font(const char* path, int64_t path_len, float px);
+int     cub_ui_set_config(const CubUiConfig* cfg);
+int64_t cub_view_new(int64_t buf);
+int     cub_view_set(int64_t view, const CubViewState* state);
+int     cub_view_visible_lines(int64_t view);
+int     cub_view_text_width(int64_t view);
+int     cub_view_point_x(int64_t view);
+int64_t cub_view_pos_at(int64_t view, int x, int y);
+int     cub_view_set_highlights(int64_t view, const int64_t* ranges, int count);
+int     cub_ui_set_echo(const char* text, int64_t len, int is_error);
+int     cub_ui_set_mode_line(const char* left, int64_t left_len, const char* right, int64_t right_len);
+void    cub_ui_redraw(void);
+]]
+ffi.cdef(CDEF)
+
+local C = ffi.C
+local tonumber = tonumber
+
+local M = { C = C, ffi = ffi }
+
+-- Names of every C function declared above (for the ABI coverage test).
+function M.cdef_functions()
+  local names = {}
+  for name in CDEF:gmatch("([%w_]+)%(") do names[#names + 1] = name end
+  return names
+end
+
+M.EV = {
+  KEY = 1, TEXT = 2, MOUSE_DOWN = 3, MOUSE_UP = 4, MOUSE_MOVE = 5,
+  SCROLL = 6, RESIZE = 7, FOCUS = 8, CLOSE = 9, TIMER = 10,
+}
+M.MOD = { SHIFT = 1, CTRL = 2, ALT = 4, SUPER = 8 }
+
+local ERR = {
+  [-1] = "bad_handle", [-2] = "range", [-3] = "io", [-4] = "not_found",
+  [-5] = "is_dir", [-6] = "font", [-7] = "invalid",
+}
+M.ERR = ERR
+
+local function err_name(rc)
+  return ERR[rc] or ("error " .. tostring(rc))
+end
+
+-- Raises for any negative code; returns the value as a Lua number otherwise.
+local function check(rc, what)
+  rc = tonumber(rc)
+  if rc < 0 then error(what .. ": " .. err_name(rc), 3) end
+  return rc
+end
+
+-- Reusable scratch buffer for C3 -> Lua copies.
+local scratch_cap = 4096
+local scratch = ffi.new("char[?]", scratch_cap)
+local function scratch_of(n)
+  if n > scratch_cap then
+    while scratch_cap < n do scratch_cap = scratch_cap * 2 end
+    scratch = ffi.new("char[?]", scratch_cap)
+  end
+  return scratch
+end
+
+-- Calls fill(out, cap) -> full length; grows the scratch buffer once if needed.
+local function copy_out(fill)
+  local n = tonumber(fill(scratch, scratch_cap))
+  if n < 0 then return nil, n end
+  if n > scratch_cap then
+    local out = scratch_of(n)
+    n = tonumber(fill(out, scratch_cap))
+    if n < 0 then return nil, n end
+  end
+  return ffi.string(scratch, n)
+end
+
+---------------------------------------------------------------------------
+-- Text
+---------------------------------------------------------------------------
+
+local buf = {}
+M.buf = buf
+
+function buf.new() return check(C.cub_buf_new(), "buf.new") end
+function buf.free(b) check(C.cub_buf_free(b), "buf.free") end
+function buf.len(b) return check(C.cub_buf_len(b), "buf.len") end
+function buf.line_count(b) return check(C.cub_buf_line_count(b), "buf.line_count") end
+function buf.line_to_byte(b, line) return check(C.cub_buf_line_to_byte(b, line), "buf.line_to_byte") end
+function buf.byte_to_line(b, pos) return check(C.cub_buf_byte_to_line(b, pos), "buf.byte_to_line") end
+function buf.char_index(b, pos) return check(C.cub_buf_char_index(b, pos), "buf.char_index") end
+function buf.char_to_byte(b, ci) return check(C.cub_buf_char_to_byte(b, ci), "buf.char_to_byte") end
+function buf.next_char(b, pos) return check(C.cub_buf_next_char(b, pos), "buf.next_char") end
+function buf.prev_char(b, pos) return check(C.cub_buf_prev_char(b, pos), "buf.prev_char") end
+
+-- Raw mutations. Editor code must go through the `edit` module instead, so
+-- undo, marks and change hooks stay consistent.
+function buf.insert(b, pos, s) check(C.cub_buf_insert(b, pos, s, #s), "buf.insert") end
+function buf.delete(b, s, e) check(C.cub_buf_delete(b, s, e), "buf.delete") end
+
+function buf.read(b, start, len)
+  if len <= 0 then return "" end
+  local out = scratch_of(len)
+  local n = check(C.cub_buf_read(b, start, len, out), "buf.read")
+  return ffi.string(out, n)
+end
+
+-- Returns the match start or nil. opts: { backward = bool, case_fold = bool }.
+function buf.find(b, needle, from, opts)
+  local flags = 0
+  if opts then
+    if opts.backward then flags = flags + 1 end
+    if opts.case_fold then flags = flags + 2 end
+  end
+  local rc = tonumber(C.cub_buf_find(b, needle, #needle, from, flags))
+  if rc == -4 then return nil end
+  return check(rc, "buf.find")
+end
+
+-- Start and end (excluding the newline) of a line.
+function buf.line_bounds(b, line)
+  local start = buf.line_to_byte(b, line)
+  if line + 1 < buf.line_count(b) then
+    return start, buf.line_to_byte(b, line + 1) - 1
+  end
+  return start, buf.len(b)
+end
+
+function buf.line_text(b, line)
+  local s, e = buf.line_bounds(b, line)
+  return buf.read(b, s, e - s)
+end
+
+---------------------------------------------------------------------------
+-- Files. Return true / value, or nil plus an error name.
+---------------------------------------------------------------------------
+
+local file = {}
+M.file = file
+
+local function status(rc)
+  if rc < 0 then return nil, err_name(rc) end
+  return true
+end
+
+function file.load(b, path) return status(C.cub_file_load(b, path, #path)) end
+function file.write(b, path) return status(C.cub_file_write(b, path, #path)) end
+function file.remove(path) return status(C.cub_file_remove(path, #path)) end
+
+local stat_out = ffi.new("CubStat")
+-- nil when the path does not exist. mtime_ns stays int64 cdata (compare with ==).
+function file.stat(path)
+  local rc = C.cub_file_stat(path, #path, stat_out)
+  if rc < 0 then return nil, err_name(rc) end
+  if stat_out.exists == 0 then return nil, "not_found" end
+  return {
+    is_dir = stat_out.is_dir ~= 0,
+    mode = stat_out.mode,
+    size = tonumber(stat_out.size),
+    mtime_ns = stat_out.mtime_ns + 0LL,
+  }
+end
+
+-- Sorted entry names; directories end with '/'.
+function file.list(path)
+  local s, rc = copy_out(function(out, cap) return C.cub_dir_list(path, #path, out, cap) end)
+  if not s then return nil, err_name(rc) end
+  local names = {}
+  for name in s:gmatch("[^\n]+") do names[#names + 1] = name end
+  return names
+end
+
+---------------------------------------------------------------------------
+-- Platform
+---------------------------------------------------------------------------
+
+local sys = {}
+M.sys = sys
+
+function sys.now() return C.cub_sys_now_ms() end
+function sys.quit() C.cub_sys_quit() end
+function sys.set_timer(ms) C.cub_sys_set_timer(ms) end
+function sys.set_title(s) C.cub_sys_set_title(s, #s) end
+function sys.headless() return C.cub_sys_headless() ~= 0 end
+function sys.clip_set(s) C.cub_clip_set(s, #s) end
+function sys.clip_get()
+  return copy_out(function(out, cap) return C.cub_clip_get(out, cap) end) or ""
+end
+
+---------------------------------------------------------------------------
+-- Pixels
+---------------------------------------------------------------------------
+
+local ui = {}
+M.ui = ui
+
+ui.default_config = {
+  pad_x = 16, pad_y = 12,
+  line_numbers = "relative",   -- "none" | "absolute" | "relative"
+  cursor_style = "bar",        -- "bar" | "block"
+  highlight_current_line = true,
+  show_scrollbar = true,
+  tab_width = 2,
+  colors = {
+    bg = 0x1e1e24, fg = 0xf0f0f5, cursor = 0xebbe64, selection = 0x3e4a66,
+    current_line_bg = 0x26262e, gutter_fg = 0x626476, gutter_active_fg = 0xdcd2b4,
+    mode_line_bg = 0x2a2a34, mode_line_fg = 0xd7dae4, mode_line_border = 0x3a3c4a,
+    echo_bg = 0x1e1e24, echo_fg = 0xb9bcc8, echo_error_fg = 0xe67878,
+    scrollbar_fg = 0x4e5264, match_bg = 0x54482c,
+  },
+}
+
+local LINE_NUMBERS = { none = 0, absolute = 1, relative = 2 }
+local CURSOR_STYLE = { bar = 0, block = 1 }
+
+function ui.set_font(path, px)
+  return status(C.cub_ui_set_font(path, #path, px))
+end
+
+-- cfg: same shape as ui.default_config (missing fields use the defaults).
+local cfg_out = ffi.new("CubUiConfig")
+function ui.set_config(cfg)
+  local d = ui.default_config
+  local function get(k) if cfg[k] == nil then return d[k] end return cfg[k] end
+  local colors = cfg.colors or {}
+  cfg_out.pad_x = get("pad_x")
+  cfg_out.pad_y = get("pad_y")
+  cfg_out.line_numbers = assert(LINE_NUMBERS[get("line_numbers")], "line_numbers")
+  cfg_out.cursor_style = assert(CURSOR_STYLE[get("cursor_style")], "cursor_style")
+  cfg_out.highlight_current_line = get("highlight_current_line") and 1 or 0
+  cfg_out.show_scrollbar = get("show_scrollbar") and 1 or 0
+  cfg_out.tab_width = get("tab_width")
+  for name, value in pairs(d.colors) do
+    cfg_out[name] = colors[name] or value
+  end
+  check(C.cub_ui_set_config(cfg_out), "ui.set_config")
+end
+
+function ui.view_new(b) return check(C.cub_view_new(b), "ui.view_new") end
+
+local state_out = ffi.new("CubViewState")
+-- st: { buf, point, mark, mark_active, scroll_line, scroll_x }
+function ui.view_set(view, st)
+  state_out.buf = st.buf
+  state_out.point = st.point
+  state_out.mark = st.mark or 0
+  state_out.mark_active = st.mark_active and 1 or 0
+  state_out.scroll_line = st.scroll_line or 0
+  state_out.scroll_x = st.scroll_x or 0
+  check(C.cub_view_set(view, state_out), "ui.view_set")
+end
+
+function ui.visible_lines(view) return check(C.cub_view_visible_lines(view), "ui.visible_lines") end
+function ui.text_width(view) return check(C.cub_view_text_width(view), "ui.text_width") end
+function ui.point_x(view) return check(C.cub_view_point_x(view), "ui.point_x") end
+function ui.pos_at(view, x, y) return check(C.cub_view_pos_at(view, x, y), "ui.pos_at") end
+
+-- ranges: array of { start, finish } pairs (byte offsets).
+function ui.set_highlights(view, ranges)
+  local n = #ranges
+  local arr = ffi.new("int64_t[?]", math.max(n * 2, 1))
+  for i, r in ipairs(ranges) do
+    arr[(i - 1) * 2] = r[1]
+    arr[(i - 1) * 2 + 1] = r[2]
+  end
+  check(C.cub_view_set_highlights(view, arr, n), "ui.set_highlights")
+end
+
+function ui.echo(text, is_error)
+  text = text or ""
+  C.cub_ui_set_echo(text, #text, is_error and 1 or 0)
+end
+
+function ui.mode_line(left, right)
+  C.cub_ui_set_mode_line(left, #left, right, #right)
+end
+
+function ui.redraw() C.cub_ui_redraw() end
+
+return M
