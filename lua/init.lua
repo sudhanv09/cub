@@ -1,6 +1,5 @@
 -- init: startup. Applies config, creates the buffer and view, opens the file
 -- from the command line, loads the default bindings and the user's init file.
--- SKELETON (wave 2, slice "view"): replace the implementation, keep the API.
 --
 -- Order
 --   1. config.apply()
@@ -12,16 +11,38 @@
 -- Global `cub` table for user config:
 --   cub.config, cub.bind(keys, cmd), cub.command(name, fn, doc), cub.hook(name, fn),
 --   cub.buffer, cub.view, cub.edit, cub.echo
+-- Returns a module table:
+--   init.open(path)   loads path into the current buffer (same rules as step 3)
 local config = require "config"
 local buffer = require "buffer"
 local view = require "view"
 local keymap = require "keymap"
 local commands = require "commands"
 local hooks = require "hooks"
+local echo = require "echo"
+local core = require "core"
+
+local M = {}
+
+function M.open(path)
+  local buf = buffer.current()
+  local ok, err = buf:load(path)
+  if ok then return true end
+  if err == "not_found" then
+    buf.path = path
+    buf.name = path
+    echo.show("(New file)")
+    return true
+  end
+  echo.error("cannot open " .. path .. ": " .. tostring(err))
+  return nil, err
+end
 
 config.apply()
 local buf = buffer.new()
 view.new(buf)
+
+if cub_args and cub_args[1] then M.open(cub_args[1]) end
 
 require "bindings"
 
@@ -33,5 +54,18 @@ cub = {
   buffer = buffer,
   view = view,
   edit = require "edit",
-  echo = require "echo",
+  echo = echo,
 }
+
+if not core.sys.headless() then
+  local home = os.getenv("HOME")
+  local path = home and (home .. "/.config/cub/init.lua")
+  local f = path and io.open(path, "r")
+  if f then
+    f:close()
+    local ok, err = pcall(dofile, path)
+    if not ok then echo.error("init.lua: " .. tostring(err)) end
+  end
+end
+
+return M
