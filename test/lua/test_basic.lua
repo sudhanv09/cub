@@ -35,7 +35,7 @@ H.set_text("")
 H.type("a")
 H.keys("enter tab")
 H.type("b")
-H.eq(H.text(), "a\n\tb", "enter and tab")
+H.eq(H.text(), "a\n  b", "enter and tab (indent unit)")
 
 -- Typing replaces a selection; backspace deletes it.
 H.set_text("hello world", 0)
