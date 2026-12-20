@@ -120,6 +120,7 @@ end)
 
 function M.bind(map)
   keymap.bind(map, "enter", "newline_and_indent")
+  keymap.bind(map, "S-enter", "newline_and_indent")
   keymap.bind(map, "tab", "indent")
   keymap.bind(map, "S-tab", "dedent")
 end

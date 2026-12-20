@@ -110,8 +110,11 @@ end, "Replace the yanked text by the next older kill ring entry")
 
 function M.bind(map)
   keymap.bind(map, "C-c", "copy")
+  keymap.bind(map, "C-S-c", "copy")
   keymap.bind(map, "C-x", "cut")
+  keymap.bind(map, "C-S-x", "cut")
   keymap.bind(map, "C-v", "paste")
+  keymap.bind(map, "C-S-v", "paste")
   keymap.bind(map, "M-y", "yank_pop")
 end
 

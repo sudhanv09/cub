@@ -13,7 +13,8 @@
 --                        Typing after a backward jump searches forward from that match.
 --                        While searching every match in the visible lines is highlighted
 --                        (core.ui.set_highlights); the highlights are cleared when the search
---                        ends. Escape / C-g end the search keeping the current match selected.
+--                        ends. Escape / C-g end the search keeping the current match selected; when there is
+--                        a match the query is added to the "find" prompt history (Up / Down).
 --                        An empty query changes nothing.
 --   query_replace  C-h   prompts "replace: " then "with: " (empty replacement allowed; empty
 --                        search text or Escape cancels silently), then walks through the matches
@@ -24,7 +25,8 @@
 --                        Other keys are ignored. The matches in the visible lines are
 --                        highlighted. The whole command is one undo step. When it ends the echo
 --                        line shows "Replaced N occurrences" (N may be 0); point is left after
---                        the last replacement and the selection is cleared.
+--                        the last replacement (where it started when nothing was replaced) and
+--                        the selection is cleared.
 -- M.bind(map)
 local core = require "core"
 local keymap = require "keymap"
@@ -124,6 +126,10 @@ commands.define("search", function()
     end
   end
 
+  local function finish(state)
+    if match then state.accept() else state.cancel() end
+  end
+
   prompt.read("find", {
     on_change = function(text, state)
       query = text
@@ -133,6 +139,8 @@ commands.define("search", function()
       enter = jump(false),
       ["C-f"] = jump(false),
       ["S-enter"] = jump(true),
+      escape = finish,
+      ["C-g"] = finish,
     },
   })
   highlight(v, "")
@@ -146,7 +154,9 @@ commands.define("query_replace", function()
   if to == nil then return end
 
   local opts = find_opts(from)
-  local pos = v:point() -- where the next search starts
+  local origin = v:point()
+  local pos = origin    -- where the next search starts
+  local last_end        -- end of the last replacement
   local match           -- start of the match being asked about
   local count = 0
 
@@ -163,6 +173,7 @@ commands.define("query_replace", function()
     edit.replace(buf, match, match + #from, to)
     count = count + 1
     pos = match + #to
+    last_end = pos
     v:set_point(pos)
   end
 
@@ -197,12 +208,14 @@ commands.define("query_replace", function()
     })
   end
   highlight(v, "")
+  v:set_point(last_end or origin)
   v:deactivate_mark()
   echo.show("Replaced " .. count .. " occurrences")
 end, "replace text interactively")
 
 function M.bind(map)
   keymap.bind(map, "C-f", "search")
+  keymap.bind(map, "C-S-f", "search")
   keymap.bind(map, "C-h", "query_replace")
 end
 
