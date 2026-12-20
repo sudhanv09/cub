@@ -1,0 +1,256 @@
+module cub;
+import std;
+import libc;
+
+// ============================================================================
+// cub C ABI: Text and Files (see api_types.c3 for the contract).
+// Every entry validates its handle and ranges and returns CUB_* codes; nothing here
+// calls Lua and no fault escapes.
+// ============================================================================
+
+extern fn CInt cub_fs_stat(ZString path, CInt* is_dir, CInt* mode, long* size, long* mtime_ns) @cname("cub_fs_stat");
+extern fn CInt cub_fs_remove(ZString path) @cname("cub_fs_remove");
+extern fn CInt cub_fs_list_dir(ZString path, char** out, long* len) @cname("cub_fs_list_dir");
+
+// Borrowed (ptr, len) -> slice. Null with len 0 is the empty slice.
+fn char[] api_bytes(char* p, long len) @inline
+{
+  if (len <= 0 || p == null) return {};
+  return p[:(sz)len];
+}
+
+fn long cub_buf_new() @export("cub_buf_new") => @pool()
+{
+  return api_buf_alloc();
+}
+
+fn int cub_buf_free(long buf) @export("cub_buf_free")
+{
+  return api_buf_release(buf);
+}
+
+fn long cub_buf_len(long buf) @export("cub_buf_len")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  return (long)t.len();
+}
+
+fn long cub_buf_line_count(long buf) @export("cub_buf_line_count")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  return (long)t.line_count();
+}
+
+// Out-of-range lines clamp like TextBuf.line_to_byte (to the text length).
+fn long cub_buf_line_to_byte(long buf, long line) @export("cub_buf_line_to_byte")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  if (line < 0) return CUB_E_RANGE;
+  return (long)t.line_to_byte((sz)line);
+}
+
+fn long cub_buf_byte_to_line(long buf, long pos) @export("cub_buf_byte_to_line")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  if (pos < 0 || pos > (long)t.len()) return CUB_E_RANGE;
+  return (long)t.byte_to_line_col((sz)pos).line;
+}
+
+fn long cub_buf_char_index(long buf, long pos) @export("cub_buf_char_index")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  if (pos < 0 || pos > (long)t.len()) return CUB_E_RANGE;
+  return (long)t.char_index((sz)pos);
+}
+
+fn long cub_buf_char_to_byte(long buf, long char_idx) @export("cub_buf_char_to_byte")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  sz chars = t.root == null ? 0 : t.root.summary.chars;
+  if (char_idx < 0 || char_idx > (long)chars) return CUB_E_RANGE;
+  return (long)t.char_to_byte((sz)char_idx);
+}
+
+fn long cub_buf_next_char(long buf, long pos) @export("cub_buf_next_char")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  if (pos < 0 || pos > (long)t.len()) return CUB_E_RANGE;
+  return (long)t.next_char_boundary((sz)pos);
+}
+
+fn long cub_buf_prev_char(long buf, long pos) @export("cub_buf_prev_char")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  if (pos < 0 || pos > (long)t.len()) return CUB_E_RANGE;
+  return (long)t.prev_char_boundary((sz)pos);
+}
+
+fn int cub_buf_insert(long buf, long pos, char* text, long len) @export("cub_buf_insert")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  if (pos < 0 || pos > (long)t.len() || len < 0) return CUB_E_RANGE;
+  if (len > 0 && text == null) return CUB_E_INVALID;
+  if (len > 0) t.insert_bytes((sz)pos, api_bytes(text, len));
+  return CUB_OK;
+}
+
+fn int cub_buf_delete(long buf, long start, long end) @export("cub_buf_delete")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  if (start < 0 || start > end || end > (long)t.len()) return CUB_E_RANGE;
+  if (start < end) t.delete((sz)start, (sz)end);
+  return CUB_OK;
+}
+
+// Copies min(len, buflen - start) bytes into out; returns the count.
+fn long cub_buf_read(long buf, long start, long len, char* out) @export("cub_buf_read")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  long total = (long)t.len();
+  if (start < 0 || start > total || len < 0) return CUB_E_RANGE;
+  long n = len < total - start ? len : total - start;
+  if (n == 0) return 0;
+  if (out == null) return CUB_E_INVALID;
+  return (long)t.read((sz)start, out[:(sz)n]);
+}
+
+// Returns the match start, CUB_E_NOT_FOUND, or CUB_E_INVALID for an empty needle.
+// A backward search with from > len starts from the end of the text.
+fn long cub_buf_find(long buf, char* needle, long len, long from, int flags) @export("cub_buf_find")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  if (len <= 0 || needle == null) return CUB_E_INVALID;
+  if (from < 0) return CUB_E_RANGE;
+  sz out;
+  if (!t.find_flags(api_bytes(needle, len), (sz)from, flags, &out)) return CUB_E_NOT_FOUND;
+  return (long)out;
+}
+
+// ---------------------------------------------------------------------------
+// Files
+// ---------------------------------------------------------------------------
+
+fn int cub_file_load(long buf, char* path, long path_len) @export("cub_file_load")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  if (path == null || path_len <= 0) return CUB_E_INVALID;
+  String p = (String)api_bytes(path, path_len);
+  int result = CUB_OK;
+  @pool()
+  {
+    CInt is_dir, mode;
+    long size, mtime;
+    CInt rc = cub_fs_stat(p.zstr_tcopy(), &is_dir, &mode, &size, &mtime);
+    if (rc == 1)
+    {
+      result = CUB_E_NOT_FOUND;
+    }
+    else if (rc != 0)
+    {
+      result = CUB_E_IO;
+    }
+    else if (is_dir != 0)
+    {
+      result = CUB_E_IS_DIR;
+    }
+    else if (try bytes = file::load(mem, p))
+    {
+      t.load_bytes(bytes);
+      free(bytes);
+    }
+    else
+    {
+      result = CUB_E_IO;
+    }
+  };
+  return result;
+}
+
+fn int cub_file_write(long buf, char* path, long path_len) @export("cub_file_write")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  if (path == null || path_len <= 0) return CUB_E_INVALID;
+  if (catch write_text_atomic(t, (String)api_bytes(path, path_len))) return CUB_E_IO;
+  return CUB_OK;
+}
+
+// A missing path is not an error: out.exists = 0 and CUB_OK.
+fn int cub_file_stat(char* path, long path_len, CubStat* out) @export("cub_file_stat")
+{
+  if (path == null || path_len <= 0 || out == null) return CUB_E_INVALID;
+  String p = (String)api_bytes(path, path_len);
+  int result = CUB_OK;
+  *out = {};
+  @pool()
+  {
+    CInt is_dir, mode;
+    long size, mtime;
+    CInt rc = cub_fs_stat(p.zstr_tcopy(), &is_dir, &mode, &size, &mtime);
+    if (rc == 0)
+    {
+      out.exists = 1;
+      out.is_dir = is_dir;
+      out.mode = mode;
+      out.size = size;
+      out.mtime_ns = mtime;
+    }
+    else if (rc != 1)
+    {
+      result = CUB_E_IO;
+    }
+  };
+  return result;
+}
+
+// Missing -> CUB_E_NOT_FOUND; a directory -> CUB_E_IS_DIR.
+fn int cub_file_remove(char* path, long path_len) @export("cub_file_remove")
+{
+  if (path == null || path_len <= 0) return CUB_E_INVALID;
+  String p = (String)api_bytes(path, path_len);
+  CInt rc;
+  @pool() { rc = cub_fs_remove(p.zstr_tcopy()); };
+  switch (rc)
+  {
+    case 0: return CUB_OK;
+    case 1: return CUB_E_NOT_FOUND;
+    case 2: return CUB_E_IS_DIR;
+    default: return CUB_E_IO;
+  }
+}
+
+// Entries sorted by name, '\n'-separated, directories suffixed '/', no . or .., no
+// trailing newline. Returns the full length; copies only when it fits in cap.
+// Missing path -> CUB_E_NOT_FOUND; a path that is not a directory -> CUB_E_IS_DIR.
+fn long cub_dir_list(char* path, long path_len, char* out, long cap) @export("cub_dir_list")
+{
+  if (path == null || path_len <= 0 || cap < 0) return CUB_E_INVALID;
+  String p = (String)api_bytes(path, path_len);
+  char* list;
+  long len;
+  CInt rc;
+  @pool() { rc = cub_fs_list_dir(p.zstr_tcopy(), &list, &len); };
+  switch (rc)
+  {
+    case 0: break;
+    case 1: return CUB_E_NOT_FOUND;
+    case 2: return CUB_E_IS_DIR;
+    default: return CUB_E_IO;
+  }
+  if (len <= cap && len > 0 && out != null) mem::copy(out, list, (sz)len);
+  libc::free(list);
+  return len;
+}

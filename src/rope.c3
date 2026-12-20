@@ -771,54 +771,75 @@ fn char[] TextBuf.slice_alloc(&self, sz start, sz end)
 
 fn bool TextBuf.find(&self, String needle, sz start_pos, sz* out_pos)
 {
-  if (needle.len == 0 || self.root == null) return false;
-  if (start_pos >= self.root.summary.bytes) return false;
-  if (needle.len > self.root.summary.bytes - start_pos) return false;
+  return self.find_flags((char[])needle, start_pos, 0, out_pos);
+}
 
+fn char ascii_lower(char c) @inline => (c >= 'A' && c <= 'Z') ? c + 32 : c;
+
+// Search with CUB_FIND_* flags. Forward: first match starting at >= from. Backward: last
+// match starting at < from. CASE_FOLD folds ASCII letters on both sides. One KMP pass over
+// the chunks, so matches may straddle leaf boundaries; backward scans forward from the
+// start of the text up to the last byte a match starting before `from` could end on.
+fn bool TextBuf.find_flags(&self, char[] needle, sz from, int flags, sz* out_pos)
+{
+  if (needle.len == 0 || self.root == null || from < 0) return false;
+  sz total      = self.root.summary.bytes;
+  bool backward = (flags & CUB_FIND_BACKWARD) != 0;
+  bool fold     = (flags & CUB_FIND_CASE_FOLD) != 0;
+
+  sz first = from;   // first byte to scan
+  sz stop  = total;  // scan ends before this byte
+  if (backward)
+  {
+    first = 0;
+    if (from < total) stop = from + needle.len - 1 < total ? from + needle.len - 1 : total;
+    if (from == 0) return false;
+  }
+  else if (from >= total)
+  {
+    return false;
+  }
+  if (needle.len > stop - first) return false;
+
+  bool found = false;
   @pool()
   {
+    char[] pat = mem::temp_array(char, needle.len);
+    for (sz i = 0; i < needle.len; i++) pat[i] = fold ? ascii_lower(needle[i]) : needle[i];
+
     sz[] lps  = mem::temp_array(sz, needle.len);
     sz prefix = 0;
-    for (sz i = 1; i < needle.len; i++)
+    for (sz i = 1; i < pat.len; i++)
     {
-      while (prefix > 0 && needle[i] != needle[prefix])
-      {
-        prefix = lps[prefix - 1];
-      }
-      if (needle[i] == needle[prefix])
-      {
-        prefix += 1;
-        lps[i] = prefix;
-      }
+      while (prefix > 0 && pat[i] != pat[prefix]) prefix = lps[prefix - 1];
+      if (pat[i] == pat[prefix]) prefix += 1;
+      lps[i] = prefix;
     }
 
     sz matched   = 0;
-    sz byte_pos  = start_pos;
-    ChunkIter it = self.iter_from(start_pos);
-    while (true)
+    sz byte_pos  = first;
+    ChunkIter it = self.iter_from(first);
+    while (byte_pos < stop)
     {
       char[] chunk = it.next();
       if (chunk.len == 0) break;
 
-      for (sz i = 0; i < chunk.len; i++)
+      for (sz i = 0; i < chunk.len && byte_pos < stop; i++)
       {
-        char ch = chunk[i];
-        while (matched > 0 && ch != needle[matched])
+        char ch = fold ? ascii_lower(chunk[i]) : chunk[i];
+        while (matched > 0 && ch != pat[matched]) matched = lps[matched - 1];
+        if (ch == pat[matched]) matched += 1;
+        byte_pos += 1;
+        if (matched == pat.len)
         {
+          sz start = byte_pos - pat.len;
+          *out_pos = start;
+          found = true;
+          if (!backward) return true;
           matched = lps[matched - 1];
         }
-        if (ch == needle[matched])
-        {
-          matched += 1;
-          if (matched == needle.len)
-          {
-            *out_pos = byte_pos + 1 - needle.len;
-            return true;
-          }
-        }
-        byte_pos += 1;
       }
     }
   };
-  return false;
+  return found;
 }
