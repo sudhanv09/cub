@@ -47,6 +47,8 @@
 --       Wayland: KEY first). When one of them was consumed as a key, the next event of the
 --       other kind for the same character is swallowed; any other event drops that expectation
 --     * a Shift-held printable KEY that is unbound while a prefix is pending waits for its TEXT
+--   keymap.shift_held() -> bool        Shift was held on the KEY event being handled (false for
+--                                       TEXT); motion commands use it for shift-selection
 local core = require "core"
 local commands = require "commands"
 local echo = require "echo"
@@ -327,12 +329,18 @@ local function handle_text(ev, expect)
   commands.run("self_insert", text)
 end
 
+local last_mods = 0
+
+function M.shift_held() return band(last_mods, MOD_SHIFT) ~= 0 end
+
 function M.handle(ev)
   local expect = twin
   twin = nil
   if ev.kind == core.EV.KEY then
+    last_mods = ev.mods
     handle_key(ev, expect)
   elseif ev.kind == core.EV.TEXT then
+    last_mods = 0
     handle_text(ev, expect)
   end
 end
