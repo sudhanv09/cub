@@ -1,38 +1,355 @@
 module cub;
 import std;
 
-// Pixels ABI (owner: UI slice). Stubs so other slices compile; replaced by the
-// real implementation. Internal entry points used by the runtime loop:
-//   fn void? ui_open(GfxWindow* win)   create renderer state for the window
-//   fn void ui_open_headless()         fixed metrics, no window (batch/tests)
-//   fn void ui_close()
-//   fn bool ui_wants_redraw()          true after cub_ui_redraw or ui_mark_resized
+// Pixels ABI (owner: UI slice). Internal entry points used by the runtime loop:
+//   fn void? ui_open(GfxWindow* win)   create the framebuffer and blit surface for the window
+//   fn void ui_open_headless()         fixed metrics, 800x600 offscreen framebuffer (batch/tests)
+//   fn void ui_close()                 free everything and reset to defaults
+//   fn bool ui_wants_redraw()          true after cub_ui_redraw, any setter, or ui_mark_resized
 //   fn void ui_draw(GfxWindow* win)    sync size, render, blit, clear the flag
 //   fn void ui_mark_resized()
+//
+// All UI state is global. Setters may run before ui_open (font, config, echo...);
+// ui_close resets everything, including the font and all views.
+
+const int MAX_VIEWS     = 16;
+const int DEFAULT_FB_W  = 900;
+const int DEFAULT_FB_H  = 600;
+const int HEADLESS_FB_W = 800;
+const int HEADLESS_FB_H = 600;
+
+struct UiView
+{
+  bool used;
+  CubViewState state;
+  HlRange[] highlights; // sorted by start, non-overlapping, non-empty
+}
+
+struct UiState
+{
+  bool inited;
+  bool redraw;
+  Renderer r;
+  UiConfig cfg;
+  UiView[MAX_VIEWS] views;
+  String echo;
+  bool echo_error;
+  String mode_left;
+  String mode_right;
+}
+
+UiState g_ui;
+
+fn UiState* ui_state()
+{
+  if (!g_ui.inited)
+  {
+    g_ui.cfg = default_ui_config();
+    g_ui.inited = true;
+  }
+  return &g_ui;
+}
 
 fn void? ui_open(GfxWindow* win)
 {
+  UiState* u = ui_state();
+  GfxPoint size = win.get_size();
+  u.r.headless = false;
+  u.r.free_glyph_cache();
+  u.r.alloc_fb(size.x > 0 ? size.x : DEFAULT_FB_W, size.y > 0 ? size.y : DEFAULT_FB_H, win)!;
+  u.redraw = true;
 }
 
 fn void ui_open_headless()
 {
+  UiState* u = ui_state();
+  u.r.headless = true;
+  u.r.free_glyph_cache();
+  u.r.alloc_fb(HEADLESS_FB_W, HEADLESS_FB_H)!!;
+  u.redraw = true;
 }
 
 fn void ui_close()
 {
+  foreach (&v : g_ui.views)
+  {
+    if (v.highlights.len > 0) free(v.highlights);
+  }
+  if (g_ui.echo.len > 0) free(g_ui.echo);
+  if (g_ui.mode_left.len > 0) free(g_ui.mode_left);
+  if (g_ui.mode_right.len > 0) free(g_ui.mode_right);
+  g_ui.r.free();
+  g_ui = {};
 }
 
-fn bool ui_wants_redraw() => false;
-
-fn void ui_draw(GfxWindow* win)
-{
-}
+fn bool ui_wants_redraw() => ui_state().redraw;
 
 fn void ui_mark_resized()
 {
+  ui_state().redraw = true;
+}
+
+fn UiView* ui_view(long id)
+{
+  if (id <= 0 || id > (long)MAX_VIEWS) return null;
+  UiView* v = &ui_state().views[(sz)id - 1];
+  return v.used ? v : null;
+}
+
+fn void ui_draw(GfxWindow* win)
+{
+  UiState* u = ui_state();
+  if (win != null) u.r.sync_size(win);
+
+  // View 1 is the one drawn; 0.2 uses a single view.
+  UiView* v = ui_view(1);
+  TextBuf* text = v != null ? api_buf(v.state.buf) : null;
+
+  UiLayout layout = u.r.layout(&u.cfg, text != null ? text.line_count() : 1);
+  u.r.clear(u.cfg.bg);
+  if (text != null) u.r.draw_view(&v.state, text, v.highlights, &u.cfg, &layout);
+  u.r.draw_mode_line(u.mode_left, u.mode_right, &u.cfg, &layout);
+  u.r.draw_echo_line(u.echo, u.echo_error, &u.cfg, &layout);
+
+  if (win != null && u.r.surf != null) win.blit_surface(u.r.surf);
+  u.redraw = false;
+}
+
+fn char[3] rgb_of(uint c) @inline => { (char)(c >> 16), (char)(c >> 8), (char)c };
+
+// Replaces *dst with a copy of (text, len). The caller has validated the arguments.
+fn void store_text(String* dst, char* text, long len)
+{
+  if (dst.len > 0) free(*dst);
+  *dst = {};
+  if (len > 0)
+  {
+    char[] copy = mem::new_array(char, (sz)len);
+    mem::copy(copy.ptr, text, (sz)len);
+    *dst = (String)copy;
+  }
+}
+
+fn bool valid_text(char* text, long len) @inline => len >= 0 && (len == 0 || text != null);
+
+fn int cub_ui_set_font(char* path, long path_len, float px) @export("cub_ui_set_font")
+{
+  if (!valid_text(path, path_len) || !(px > 0.0f)) return CUB_E_INVALID;
+
+  Font? font = load_font((String)path[:(sz)path_len]);
+  if (catch font) return CUB_E_FONT;
+
+  UiState* u = ui_state();
+  u.r.set_font(font);
+  u.cfg.font_px = px;
+  u.redraw = true;
+  return CUB_OK;
+}
+
+fn int cub_ui_set_config(CubUiConfig* c) @export("cub_ui_set_config")
+{
+  if (c == null) return CUB_E_INVALID;
+  if (c.pad_x < 0 || c.pad_y < 0 || c.tab_width < 1) return CUB_E_INVALID;
+  if (c.line_numbers < 0 || c.line_numbers > 2 || c.cursor_style < 0 || c.cursor_style > 1) return CUB_E_INVALID;
+
+  UiState* u = ui_state();
+  UiConfig* cfg = &u.cfg;
+  cfg.pad_x = c.pad_x;
+  cfg.pad_y = c.pad_y;
+  cfg.line_numbers = (LineNumbers)c.line_numbers;
+  cfg.cursor_style = (CursorStyle)c.cursor_style;
+  cfg.highlight_current_line = c.highlight_current_line != 0;
+  cfg.show_scrollbar = c.show_scrollbar != 0;
+  cfg.tab_width = c.tab_width;
+  cfg.bg = { (char)(c.bg >> 16), (char)(c.bg >> 8), (char)c.bg, 255 };
+  cfg.fg = rgb_of(c.fg);
+  cfg.cursor = rgb_of(c.cursor);
+  cfg.selection = rgb_of(c.selection);
+  cfg.current_line_bg = rgb_of(c.current_line_bg);
+  cfg.gutter_fg = rgb_of(c.gutter_fg);
+  cfg.gutter_active_fg = rgb_of(c.gutter_active_fg);
+  cfg.mode_line_bg = rgb_of(c.mode_line_bg);
+  cfg.mode_line_fg = rgb_of(c.mode_line_fg);
+  cfg.mode_line_border = rgb_of(c.mode_line_border);
+  cfg.echo_bg = rgb_of(c.echo_bg);
+  cfg.echo_fg = rgb_of(c.echo_fg);
+  cfg.echo_error_fg = rgb_of(c.echo_error_fg);
+  cfg.scrollbar_fg = rgb_of(c.scrollbar_fg);
+  cfg.match_bg = rgb_of(c.match_bg);
+  u.redraw = true;
+  return CUB_OK;
+}
+
+fn long cub_view_new(long buf) @export("cub_view_new")
+{
+  if (api_buf(buf) == null) return CUB_E_BAD_HANDLE;
+
+  UiState* u = ui_state();
+  for (sz i = 0; i < MAX_VIEWS; i++)
+  {
+    if (u.views[i].used) continue;
+    u.views[i] = { .used = true, .state = { .buf = buf } };
+    u.redraw = true;
+    return (long)i + 1;
+  }
+  return CUB_E_INVALID;
+}
+
+fn int cub_view_set(long view, CubViewState* state) @export("cub_view_set")
+{
+  UiView* v = ui_view(view);
+  if (v == null) return CUB_E_BAD_HANDLE;
+  if (state == null) return CUB_E_INVALID;
+  TextBuf* text = api_buf(state.buf);
+  if (text == null) return CUB_E_BAD_HANDLE;
+
+  long len = (long)text.len();
+  if (state.point < 0 || state.point > len) return CUB_E_RANGE;
+  if (state.mark_active != 0 && (state.mark < 0 || state.mark > len)) return CUB_E_RANGE;
+  if (state.scroll_line < 0 || state.scroll_x < 0) return CUB_E_RANGE;
+
+  v.state = *state;
+  ui_state().redraw = true;
+  return CUB_OK;
+}
+
+// Resolves a view to its renderer state and live buffer; null when either handle is stale.
+fn UiView* ui_view_text(long view, TextBuf** text)
+{
+  UiView* v = ui_view(view);
+  if (v == null) return null;
+  *text = api_buf(v.state.buf);
+  return *text == null ? null : v;
+}
+
+fn int cub_view_visible_lines(long view) @export("cub_view_visible_lines")
+{
+  TextBuf* text;
+  UiView* v = ui_view_text(view, &text);
+  if (v == null) return CUB_E_BAD_HANDLE;
+
+  UiState* u = ui_state();
+  return (int)u.r.layout(&u.cfg, text.line_count()).visible_lines;
+}
+
+fn int cub_view_text_width(long view) @export("cub_view_text_width")
+{
+  TextBuf* text;
+  UiView* v = ui_view_text(view, &text);
+  if (v == null) return CUB_E_BAD_HANDLE;
+
+  UiState* u = ui_state();
+  return u.r.layout(&u.cfg, text.line_count()).usable_w;
+}
+
+fn int cub_view_point_x(long view) @export("cub_view_point_x")
+{
+  TextBuf* text;
+  UiView* v = ui_view_text(view, &text);
+  if (v == null) return CUB_E_BAD_HANDLE;
+
+  UiState* u = ui_state();
+  return u.r.point_x(text, clamp_sz(v.state.point, 0, text.len()), &u.cfg);
+}
+
+fn long cub_view_pos_at(long view, int x, int y) @export("cub_view_pos_at")
+{
+  TextBuf* text;
+  UiView* v = ui_view_text(view, &text);
+  if (v == null) return CUB_E_BAD_HANDLE;
+
+  UiState* u      = ui_state();
+  sz total_lines  = text.line_count();
+  UiLayout layout = u.r.layout(&u.cfg, total_lines);
+
+  sz scroll_line = clamp_sz(v.state.scroll_line, 0, total_lines - 1);
+  sz line        = scroll_line;
+  if (y > layout.text_y && u.r.line_h > 0) line += (sz)((y - layout.text_y) / u.r.line_h);
+  if (line >= total_lines) return (long)text.len();
+
+  sz line_start = text.line_to_byte(line);
+  if (x < layout.text_x) return (long)line_start;
+
+  int scroll_x = v.state.scroll_x < 0 ? 0 : v.state.scroll_x;
+  return (long)u.r.pos_in_line(text, line_start, x - layout.text_x + scroll_x, &u.cfg);
+}
+
+fn int cub_view_set_highlights(long view, long* ranges, int count) @export("cub_view_set_highlights")
+{
+  UiView* v = ui_view(view);
+  if (v == null) return CUB_E_BAD_HANDLE;
+  if (count < 0 || (count > 0 && ranges == null)) return CUB_E_INVALID;
+
+  // Ranges arrive as flat (start, end) pairs. Validate everything before touching state.
+  for (int i = 0; i < count; i++)
+  {
+    long s = ranges[2 * i];
+    long e = ranges[2 * i + 1];
+    if (s < 0 || e < s) return CUB_E_RANGE;
+  }
+
+  if (v.highlights.len > 0) free(v.highlights);
+  v.highlights = {};
+
+  if (count > 0)
+  {
+    HlRange[] sorted = mem::new_array(HlRange, (sz)count);
+    sz n = 0;
+    for (int i = 0; i < count; i++)
+    {
+      if (ranges[2 * i + 1] > ranges[2 * i]) sorted[n++] = { ranges[2 * i], ranges[2 * i + 1] };
+    }
+    sort::quicksort(sorted[:n], fn int(HlRange a, HlRange b) => a.start < b.start ? -1 : (a.start > b.start ? 1 : 0));
+
+    // Merge overlaps so drawing can walk the list with one moving index.
+    sz m = 0;
+    for (sz i = 0; i < n; i++)
+    {
+      if (m > 0 && sorted[i].start <= sorted[m - 1].end)
+      {
+        if (sorted[i].end > sorted[m - 1].end) sorted[m - 1].end = sorted[i].end;
+      }
+      else
+      {
+        sorted[m++] = sorted[i];
+      }
+    }
+    if (m > 0)
+    {
+      v.highlights = sorted[:m];
+    }
+    else
+    {
+      free(sorted);
+    }
+  }
+  ui_state().redraw = true;
+  return CUB_OK;
 }
 
 fn int cub_ui_set_echo(char* text, long len, int is_error) @export("cub_ui_set_echo")
 {
+  if (!valid_text(text, len)) return CUB_E_INVALID;
+
+  UiState* u = ui_state();
+  store_text(&u.echo, text, len);
+  u.echo_error = is_error != 0;
+  u.redraw = true;
   return CUB_OK;
+}
+
+fn int cub_ui_set_mode_line(char* left, long left_len, char* right, long right_len) @export("cub_ui_set_mode_line")
+{
+  if (!valid_text(left, left_len) || !valid_text(right, right_len)) return CUB_E_INVALID;
+
+  UiState* u = ui_state();
+  store_text(&u.mode_left, left, left_len);
+  store_text(&u.mode_right, right, right_len);
+  u.redraw = true;
+  return CUB_OK;
+}
+
+fn void cub_ui_redraw() @export("cub_ui_redraw")
+{
+  ui_state().redraw = true;
 }

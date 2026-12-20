@@ -23,6 +23,7 @@ struct UiConfig
   CursorStyle cursor_style;
   bool highlight_current_line;
   bool show_scrollbar;
+  int tab_width; // columns per tab stop, measured from the line origin
 
   char[4] bg;
   char[3] fg;
@@ -38,6 +39,7 @@ struct UiConfig
   char[3] echo_fg;
   char[3] echo_error_fg;
   char[3] scrollbar_fg;
+  char[3] match_bg; // search highlight ranges, drawn under the selection
 }
 
 fn UiConfig default_ui_config()
@@ -50,6 +52,7 @@ fn UiConfig default_ui_config()
     .cursor_style = BAR,
     .highlight_current_line = true,
     .show_scrollbar = true,
+    .tab_width = 2,
     .bg = { 30, 30, 36, 255 },
     .fg = { 240, 240, 245 },
     .cursor = { 235, 190, 100 },
@@ -64,6 +67,7 @@ fn UiConfig default_ui_config()
     .echo_fg = { 185, 188, 200 },
     .echo_error_fg = { 230, 120, 120 },
     .scrollbar_fg = { 78, 82, 100 },
+    .match_bg = { 84, 72, 44 },
   };
 }
 
