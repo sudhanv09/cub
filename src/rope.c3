@@ -1,8 +1,8 @@
 module cub;
 import std;
 
-const sz MAX_LEAF_BYTES = 16;
-const sz MAX_CHILDREN   = 4;
+const sz MAX_LEAF_BYTES = 1024;
+const sz MAX_CHILDREN   = 16;
 
 struct TextSummary
 {

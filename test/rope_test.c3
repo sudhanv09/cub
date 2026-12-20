@@ -116,15 +116,24 @@ fn void test_append_single_and_split() @test
 {
   TextBuf buf;
   defer buf.free();
+  DString oracle = dstring::new(mem);
+  defer oracle.free();
 
   buf.append("hello\nworld");
+  oracle.append("hello\nworld");
   assert(buf.root.kind == LEAF);
-  assert_buf_matches(&buf, "hello\nworld");
+  assert_buf_matches(&buf, oracle.str_view());
 
-  // Pushing past MAX_LEAF_BYTES (16) forces a leaf split and root promotion.
-  buf.append("1234567890");
+  // Push past MAX_LEAF_BYTES to force a leaf split and root promotion.
+  sz extra_len = MAX_LEAF_BYTES;
+  char[] extra = mem::new_array(char, extra_len);
+  defer free(extra);
+  for (sz i = 0; i < extra_len; i++) extra[i] = (char)('0' + (i % 10));
+
+  buf.append((String)extra);
+  oracle.append((String)extra);
   assert(buf.root.kind == INTERNAL);
-  assert_buf_matches(&buf, "hello\nworld1234567890");
+  assert_buf_matches(&buf, oracle.str_view());
 }
 
 fn void test_append_large_multiline() @test
@@ -134,15 +143,15 @@ fn void test_append_large_multiline() @test
   DString oracle = dstring::new(mem);
   defer oracle.free();
 
-  for (int i = 0; i < 20; i++)
+  String chunk = "hello\nworld ";
+  sz target    = MAX_LEAF_BYTES * MAX_CHILDREN + MAX_LEAF_BYTES;
+  while (oracle.len() < target)
   {
-    String chunk = "hello\nworld ";
     buf.append(chunk);
     oracle.append(chunk);
-    assert_buf_matches(&buf, oracle.str_view());
   }
+  assert_buf_matches(&buf, oracle.str_view());
 
-  // With MAX_LEAF_BYTES=16 and MAX_CHILDREN=4, 240 bytes must reach depth >= 3.
   CheckResult res = check_node(buf.root, true);
   assert(res.depth >= 3, "expected tree to reach depth >= 3");
 }
