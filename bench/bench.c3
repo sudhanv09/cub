@@ -4,7 +4,7 @@ import std, cub;
 // Standalone benchmark for cub's core. Build and run (from repo root):
 //   cc -O2 -c csource/stb_truetype.c -o build/stb.o
 //   cc -O2 -c csource/cub_fs.c -o build/cub_fs.o
-//   c3c compile -O3 -o build/bench bench/bench.c3 src/rope.c3 src/buffer.c3 src/render.c3 \
+//   c3c compile -O3 -o build/bench bench/bench.c3 src/rope.c3 src/fileio.c3 src/render.c3 \
 //     src/fonts.c3 src/ui.c3 src/utf8.c3 src/api_types.c3 src/api_ui.c3 -z build/stb.o -z build/cub_fs.o && ./build/bench [font.otf]
 
 struct Rng
@@ -143,7 +143,7 @@ fn void bench_load()
 
 fn void bench_io()
 {
-  io::printn("\n== file IO (Buffer.load_file / Buffer.save) ==");
+  io::printn("\n== file IO (file::load + TextBuf.load_bytes / write_text_atomic) ==");
   String path = "/tmp/__cub_bench__.txt";
   defer (void)file::delete(path);
   char[] text = gen_text(100 << 20, 2);
@@ -153,74 +153,115 @@ fn void bench_io()
     f.write(text)!!;
     (void)f.close();
   }
-  Buffer b;
-  defer b.free();
+  TextBuf t;
+  defer t.free();
   Clock c = clock::now();
-  b.load_file(path)!!;
-  report("load_file 100MB", ms(c), 0, text.len);
+  char[] bytes = file::load(mem, path)!!;
+  t.load_bytes(bytes);
+  free(bytes);
+  report("load 100MB", ms(c), 0, text.len);
   c = clock::now();
-  b.save()!!;
+  cub::write_text_atomic(&t, path)!!;
   report("save 100MB", ms(c), 0, text.len);
+}
+
+// The per-keystroke text work of an editor: the edit plus the line/column
+// query the status line needs afterwards.
+fn void type_char(TextBuf* t, sz* point, char ch)
+{
+  char[1] one = { ch };
+  t.insert_bytes(*point, one[..]);
+  *point += 1;
+  sink += (ulong)t.byte_to_line_col(*point).col;
+}
+
+fn void backspace(TextBuf* t, sz* point)
+{
+  if (*point == 0) return;
+  sz prev = t.prev_char_boundary(*point);
+  t.delete(prev, *point);
+  *point = prev;
+  sink += (ulong)t.byte_to_line_col(*point).col;
+}
+
+fn void move_right(TextBuf* t, sz* point)
+{
+  *point = t.next_char_boundary(*point);
+  sink += (ulong)t.byte_to_line_col(*point).col;
+}
+
+// Moves point by delta lines keeping the character column `goal` (clamped to the line).
+fn void move_lines(TextBuf* t, sz* point, long delta, sz goal)
+{
+  long last = (long)t.line_count() - 1;
+  long line = (long)t.byte_to_line_col(*point).line + delta;
+  if (line < 0) line = 0;
+  if (line > last) line = last;
+  sz start = t.line_to_byte((sz)line);
+  sz end   = line < last ? t.line_to_byte((sz)line + 1) - 1 : t.len();
+  sz pos   = t.char_to_byte(t.char_index(start) + goal);
+  *point   = pos > end ? end : pos;
+  sink += (ulong)*point;
 }
 
 fn void bench_editing()
 {
-  io::printn("\n== editing on a 10MB document (Buffer API, includes sync_preferred_col) ==");
+  io::printn("\n== editing on a 10MB document (TextBuf + per-keystroke line/col query) ==");
   char[] text = gen_text(10 << 20, 3);
   defer free(text);
 
   {
-    Buffer b;
-    defer b.free();
-    b.text.append_bytes(text);
-    b.point = b.text.len() / 2;
-    sz n    = 200_000;
-    Clock c = clock::now();
-    for (sz i = 0; i < n; i++) b.insert_char((char)('a' + i % 26));
+    TextBuf t;
+    defer t.free();
+    t.append_bytes(text);
+    sz point = t.len() / 2;
+    sz n     = 200_000;
+    Clock c  = clock::now();
+    for (sz i = 0; i < n; i++) type_char(&t, &point, (char)('a' + i % 26));
     report("type 200k chars mid-doc", ms(c), n);
     c = clock::now();
-    for (sz i = 0; i < n; i++) b.backspace();
+    for (sz i = 0; i < n; i++) backspace(&t, &point);
     report("backspace 200k mid-doc", ms(c), n);
-    print_stats("after type+backspace", &b.text);
+    print_stats("after type+backspace", &t);
   }
   {
-    Buffer b;
-    defer b.free();
-    b.text.append_bytes(text);
-    Rng r   = { 9 };
-    sz n    = 200_000;
-    Clock c = clock::now();
+    TextBuf t;
+    defer t.free();
+    t.append_bytes(text);
+    Rng r    = { 9 };
+    sz n     = 200_000;
+    Clock c  = clock::now();
     for (sz i = 0; i < n; i++)
     {
-      b.point = (sz)(r.next() % (ulong)(b.text.len() + 1));
-      b.insert_char('x');
+      sz point = (sz)(r.next() % (ulong)(t.len() + 1));
+      type_char(&t, &point, 'x');
     }
     report("insert 200k chars at random pos", ms(c), n);
-    print_stats("after random inserts", &b.text);
+    print_stats("after random inserts", &t);
   }
   {
-    Buffer b;
-    defer b.free();
-    sz n    = 1_000_000;
-    Clock c = clock::now();
-    for (sz i = 0; i < n; i++) b.insert_char(i % 64 == 63 ? '\n' : 'a');
+    TextBuf t;
+    defer t.free();
+    sz point = 0;
+    sz n     = 1_000_000;
+    Clock c  = clock::now();
+    for (sz i = 0; i < n; i++) type_char(&t, &point, i % 64 == 63 ? '\n' : 'a');
     report("type 1M chars into empty buffer", ms(c), n);
-    print_stats("after typing 1M", &b.text);
+    print_stats("after typing 1M", &t);
   }
   {
-    Buffer b;
-    defer b.free();
-    b.text.append_bytes(text);
+    TextBuf t;
+    defer t.free();
+    t.append_bytes(text);
     char[] paste = gen_text(10 << 20, 4);
     defer free(paste);
-    b.point = b.text.len() / 2;
     Clock c = clock::now();
-    b.paste_bytes(paste);
+    t.insert_bytes(t.len() / 2, paste);
     report("paste 10MB mid-doc", ms(c), 0, paste.len);
-    b.select_all();
     c = clock::now();
-    char[] cut = b.cut_selection();
-    report("select_all + cut 20MB", ms(c), 0, cut.len);
+    char[] cut = t.slice_alloc(0, t.len());
+    t.delete(0, t.len());
+    report("select all + cut 20MB", ms(c), 0, cut.len);
     free(cut);
   }
 }
@@ -230,44 +271,48 @@ fn void bench_queries()
   io::printn("\n== queries & motion on a 10MB document ==");
   char[] text = gen_text(10 << 20, 5);
   defer free(text);
-  Buffer b;
-  defer b.free();
-  b.text.append_bytes(text);
-  sz lines = b.text.line_count();
+  TextBuf t;
+  defer t.free();
+  t.append_bytes(text);
+  sz lines = t.line_count();
   Rng r    = { 11 };
   sz n     = 1_000_000;
 
   Clock c = clock::now();
-  for (sz i = 0; i < n; i++) sink += (ulong)b.text.line_to_byte((sz)(r.next() % (ulong)(long)lines));
+  for (sz i = 0; i < n; i++) sink += (ulong)t.line_to_byte((sz)(r.next() % (ulong)(long)lines));
   report("line_to_byte random", ms(c), n);
 
   c = clock::now();
-  for (sz i = 0; i < n; i++) sink += (ulong)b.text.byte_to_line_col((sz)(r.next() % (ulong)(long)b.text.len())).line;
+  for (sz i = 0; i < n; i++) sink += (ulong)t.byte_to_line_col((sz)(r.next() % (ulong)(long)t.len())).line;
   report("byte_to_line_col random", ms(c), n);
 
-  b.point = 0;
+  c = clock::now();
+  for (sz i = 0; i < n; i++) sink += (ulong)t.char_index((sz)(r.next() % (ulong)(long)t.len()));
+  report("char_index random", ms(c), n);
+
+  sz point = 0;
   c = clock::now();
   sz down = 0;
-  while (b.text.byte_to_line_col(b.point).line + 1 < lines)
+  while (t.byte_to_line_col(point).line + 1 < lines)
   {
-    b.move_down();
+    move_lines(&t, &point, 1, 0);
     down++;
   }
-  report("move_down through whole doc", ms(c), down);
+  report("move down through whole doc", ms(c), down);
 
-  b.point = 0;
+  point = 0;
   c = clock::now();
-  for (sz i = 0; i < n; i++) b.move_right();
+  for (sz i = 0; i < n; i++) move_right(&t, &point);
   report("move_right x1M", ms(c), n);
 
   c = clock::now();
   sz pages = 0;
-  while (b.text.byte_to_line_col(b.point).line > 0)
+  while (t.byte_to_line_col(point).line > 0)
   {
-    b.move_up(30);
+    move_lines(&t, &point, -30, 0);
     pages++;
   }
-  report("page_up(30) to top", ms(c), pages);
+  report("page up (30 lines) to top", ms(c), pages);
 }
 
 fn void bench_fragmentation()
