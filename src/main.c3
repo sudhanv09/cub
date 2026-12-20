@@ -12,6 +12,7 @@ struct Editor
   int scroll_x;
   bool follow_pt;
   bool should_quit;
+  bool confirm_quit;
 
   char[] clipboard;
   bool use_system_clipboard;
@@ -57,6 +58,18 @@ fn sz Editor.max_scroll(&self)
   return lines > 0 ? lines - 1 : 0;
 }
 
+fn bool Editor.request_quit(&self)
+{
+  if (!self.buf.dirty || self.confirm_quit)
+  {
+    self.should_quit = true;
+    return false;
+  }
+  self.confirm_quit = true;
+  self.set_echo("Unsaved changes! Press Ctrl+Q again to quit (any other key cancels)", true);
+  return true;
+}
+
 fn bool Editor.handle_event(&self, GfxEvent* e, sz visible_lines)
 {
   sz max_scroll = self.max_scroll();
@@ -64,8 +77,7 @@ fn bool Editor.handle_event(&self, GfxEvent* e, sz visible_lines)
   switch (e.type)
   {
     case WINDOW_CLOSE:
-      self.should_quit = true;
-      return false;
+      return self.request_quit();
     case WINDOW_RESIZED:
     case WINDOW_MAXIMIZED:
     case WINDOW_RESTORED:
@@ -98,6 +110,7 @@ fn bool Editor.handle_event(&self, GfxEvent* e, sz visible_lines)
     case KEY_CHAR:
       if (e.key_char.value >= 32 && e.key_char.value != 127)
       {
+        self.confirm_quit = false;
         self.follow_pt = true;
         if (self.searching)
         {
@@ -113,6 +126,21 @@ fn bool Editor.handle_event(&self, GfxEvent* e, sz visible_lines)
       }
       return false;
     case KEY_PRESSED:
+      bool is_mod_key = e.key.value == CONTROL_L || e.key.value == CONTROL_R || e.key.value == SHIFT_L || e.key.value == SHIFT_R
+        || e.key.value == ALT_L
+        || e.key.value == ALT_R
+        || e.key.value == SUPER_L
+        || e.key.value == SUPER_R;
+      if (is_mod_key) return false;
+
+      if (e.key.mod.control && e.key.value == Q)
+      {
+        return self.request_quit();
+      }
+      bool had_confirm_quit = self.confirm_quit;
+      self.confirm_quit = false;
+      if (had_confirm_quit) self.set_echo("");
+
       self.follow_pt = true;
       if (e.key.mod.control)
       {
@@ -219,7 +247,7 @@ fn bool Editor.handle_event(&self, GfxEvent* e, sz visible_lines)
         }
         else
         {
-          return false;
+          return had_confirm_quit;
         }
         return true;
       }
@@ -252,8 +280,9 @@ fn bool Editor.handle_event(&self, GfxEvent* e, sz visible_lines)
       switch (e.key.value)
       {
         case ESCAPE:
-          self.should_quit = true;
-          return false;
+          self.buf.clear_selection();
+          self.set_echo("");
+          return true;
         case ENTER:
           self.set_echo("");
           self.buf.insert_char('\n');
@@ -406,7 +435,11 @@ fn void main(String[] args)
         {
           needs_redraw = true;
         }
-        if (ed.should_quit || win.should_close()) break;
+        if (!ed.should_quit && win.should_close())
+        {
+          win.set_should_close(false);
+        }
+        if (ed.should_quit) break;
 
         GfxEvent? next = gfx::poll();
         if (catch next) break;

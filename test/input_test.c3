@@ -94,3 +94,66 @@ fn void test_non_visual_events_skip_redraw() @test
   assert(!ed.handle_event(&close, 20));
   assert(ed.should_quit);
 }
+
+fn void test_escape_does_not_quit() @test
+{
+  Editor ed;
+  ed.init(use_system_clipboard: false);
+  defer ed.free();
+
+  GfxEvent esc = { .type = KEY_PRESSED };
+  esc.key.value = ESCAPE;
+  ed.handle_event(&esc, 20);
+  assert(!ed.should_quit);
+
+  ed.buf.insert_char('x');
+  ed.handle_event(&esc, 20);
+  assert(!ed.should_quit);
+  assert_buf_matches(&ed.buf.text, "x");
+}
+
+fn void test_quit_confirms_when_dirty() @test
+{
+  Editor ed;
+  ed.init(use_system_clipboard: false);
+  defer ed.free();
+
+  GfxEvent quit = { .type = KEY_PRESSED };
+  quit.key.value = Q;
+  quit.key.mod.control = true;
+
+  // Clean buffer quits immediately on Ctrl+Q.
+  assert(!ed.handle_event(&quit, 20));
+  assert(ed.should_quit);
+
+  // Dirty buffer asks for confirmation on first Ctrl+Q.
+  ed.should_quit = false;
+  ed.buf.insert_char('x');
+  assert(ed.buf.dirty);
+  assert(ed.handle_event(&quit, 20));
+  assert(!ed.should_quit);
+  assert(ed.confirm_quit);
+  assert(ed.echo_msg.len() > 0);
+
+  // Modifier press between first and second Ctrl+Q must NOT cancel confirm_quit.
+  GfxEvent ctrl_press = { .type = KEY_PRESSED };
+  ctrl_press.key.value = CONTROL_L;
+  assert(!ed.handle_event(&ctrl_press, 20));
+  assert(ed.confirm_quit);
+
+  // Pressing another key cancels confirm_quit.
+  GfxEvent esc = { .type = KEY_PRESSED };
+  esc.key.value = ESCAPE;
+  assert(ed.handle_event(&esc, 20));
+  assert(!ed.confirm_quit);
+  assert(!ed.should_quit);
+  assert(ed.echo_msg.len() == 0);
+
+  // WINDOW_CLOSE also requires confirmation when dirty, then quits on second request.
+  GfxEvent close = { .type = WINDOW_CLOSE };
+  assert(ed.handle_event(&close, 20));
+  assert(!ed.should_quit);
+  assert(ed.confirm_quit);
+  assert(!ed.handle_event(&close, 20));
+  assert(ed.should_quit);
+}
