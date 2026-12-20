@@ -5,6 +5,303 @@ import std::core::dstring;
 const int WIDTH  = 900;
 const int HEIGHT = 600;
 
+struct Editor
+{
+  Buffer buf;
+  sz scroll_line;
+  int scroll_x;
+  bool follow_pt;
+  bool should_quit;
+
+  char[] clipboard;
+  bool use_system_clipboard;
+
+  bool searching;
+  bool search_missed;
+  sz search_origin;
+  DString search_query;
+
+  DString echo_msg;
+  bool echo_is_error;
+}
+
+fn void Editor.init(&self, bool use_system_clipboard = true)
+{
+  *self = {
+    .follow_pt = true,
+    .use_system_clipboard = use_system_clipboard,
+    .search_query = dstring::new(mem),
+    .echo_msg = dstring::new(mem),
+  };
+}
+
+fn void Editor.free(&self)
+{
+  self.buf.free();
+  if (self.clipboard.len > 0) free(self.clipboard);
+  self.search_query.free();
+  self.echo_msg.free();
+  *self = {};
+}
+
+fn void Editor.set_echo(&self, String text, bool err = false)
+{
+  self.echo_msg.clear();
+  self.echo_msg.append(text);
+  self.echo_is_error = err;
+}
+
+fn sz Editor.max_scroll(&self)
+{
+  sz lines = self.buf.text.line_count();
+  return lines > 0 ? lines - 1 : 0;
+}
+
+fn bool Editor.handle_event(&self, GfxEvent* e, sz visible_lines)
+{
+  sz max_scroll = self.max_scroll();
+
+  switch (e.type)
+  {
+    case WINDOW_CLOSE:
+      self.should_quit = true;
+      return false;
+    case WINDOW_RESIZED:
+    case WINDOW_MAXIMIZED:
+    case WINDOW_RESTORED:
+    case WINDOW_FOCUS_IN:
+    case WINDOW_FOCUS_OUT:
+      return true;
+    case KEY_RELEASED:
+    case MOUSE_MOTION:
+    case MOUSE_RAW_MOTION:
+    case MOUSE_ENTER:
+    case MOUSE_LEAVE:
+      return false;
+    case MOUSE_SCROLL:
+      self.follow_pt = false;
+      int dy = (int)(e.delta.vector.y * 3.0f);
+      if (dy == 0 && e.delta.vector.y != 0.0f) dy = e.delta.vector.y > 0.0f ? 1 : -1;
+      if (dy > 0)
+      {
+        self.scroll_line = self.scroll_line > (sz)dy ? self.scroll_line - (sz)dy : 0;
+      }
+      else if (dy < 0)
+      {
+        self.scroll_line += (sz)(-dy);
+        if (self.scroll_line > max_scroll) self.scroll_line = max_scroll;
+      }
+      int dx = (int)(e.delta.vector.x * 24.0f);
+      self.scroll_x += dx;
+      if (self.scroll_x < 0) self.scroll_x = 0;
+      return true;
+    case KEY_CHAR:
+      if (e.key_char.value >= 32 && e.key_char.value != 127)
+      {
+        self.follow_pt = true;
+        if (self.searching)
+        {
+          self.search_query.append_char((char)e.key_char.value);
+          self.search_missed = !self.buf.find_next(self.search_query.str_view(), self.search_origin);
+        }
+        else
+        {
+          self.set_echo("");
+          self.buf.insert_char((char)e.key_char.value);
+        }
+        return true;
+      }
+      return false;
+    case KEY_PRESSED:
+      self.follow_pt = true;
+      if (e.key.mod.control)
+      {
+        if (e.key.value == HOME)
+        {
+          self.buf.move_buffer_start(e.key.mod.shift);
+        }
+        else if (e.key.value == END)
+        {
+          self.buf.move_buffer_end(e.key.mod.shift);
+        }
+        else if (e.key.value == S)
+        {
+          @pool()
+          {
+            if (catch err = self.buf.save())
+            {
+              self.set_echo(string::tformat("Save failed: %s", err), true);
+            }
+            else
+            {
+              self.set_echo(string::tformat("Saved %s", self.buf.path));
+            }
+          };
+        }
+        else if (e.key.value == F)
+        {
+          if (!self.searching)
+          {
+            self.searching = true;
+            self.search_origin = self.buf.point;
+            self.search_missed = false;
+          }
+          else if (self.search_query.len() > 0)
+          {
+            self.search_origin = self.buf.point;
+            self.search_missed = !self.buf.find_next(self.search_query.str_view(), self.buf.point);
+          }
+        }
+        else if (e.key.value == A)
+        {
+          self.buf.select_all();
+        }
+        else if (e.key.value == C)
+        {
+          char[] copied = self.buf.copy_selection();
+          if (copied.len > 0)
+          {
+            if (self.clipboard.len > 0) free(self.clipboard);
+            self.clipboard = copied;
+            if (self.use_system_clipboard)
+            {
+              GfxDataTransfer transfer = { .text = (String)self.clipboard, .type = TEXT };
+              (void)gfx::write_clipboard(&transfer);
+            }
+            @pool()
+            {
+              self.set_echo(string::tformat("Copied %d bytes", copied.len));
+            };
+          }
+        }
+        else if (e.key.value == X)
+        {
+          char[] cut = self.buf.cut_selection();
+          if (cut.len > 0)
+          {
+            if (self.clipboard.len > 0) free(self.clipboard);
+            self.clipboard = cut;
+            if (self.use_system_clipboard)
+            {
+              GfxDataTransfer transfer = { .text = (String)self.clipboard, .type = TEXT };
+              (void)gfx::write_clipboard(&transfer);
+            }
+            @pool()
+            {
+              self.set_echo(string::tformat("Cut %d bytes", cut.len));
+            };
+          }
+        }
+        else if (e.key.value == V)
+        {
+          bool pasted = false;
+          if (self.use_system_clipboard) @pool()
+          {
+            if (try data = gfx::read_clipboard(tmem, TEXT))
+            {
+              if (data.text.len > 0)
+              {
+                self.buf.paste_bytes((char[])data.text);
+                pasted = true;
+              }
+            }
+          };
+          if (!pasted && self.clipboard.len > 0)
+          {
+            self.buf.paste_bytes(self.clipboard);
+          }
+        }
+        else if (e.key.value == G)
+        {
+          self.searching = false;
+          self.buf.clear_selection();
+          self.set_echo("");
+        }
+        else
+        {
+          return false;
+        }
+        return true;
+      }
+      if (self.searching)
+      {
+        switch (e.key.value)
+        {
+          case ESCAPE:
+            self.searching = false;
+            return true;
+          case ENTER:
+            if (self.search_query.len() > 0)
+            {
+              self.search_missed = !self.buf.find_next(self.search_query.str_view(), self.buf.point);
+              self.search_origin = self.buf.selection_range().active ? self.buf.selection_range().start : self.buf.point;
+            }
+            return true;
+          case BACK_SPACE:
+            if (self.search_query.len() > 0)
+            {
+              self.search_query.delete(self.search_query.len() - 1, 1);
+              self.search_missed = self.search_query.len() > 0 && !self.buf.find_next(self.search_query.str_view(), self.search_origin);
+            }
+            return true;
+          default:
+            return false;
+        }
+      }
+      bool extend = e.key.mod.shift;
+      switch (e.key.value)
+      {
+        case ESCAPE:
+          self.should_quit = true;
+          return false;
+        case ENTER:
+          self.set_echo("");
+          self.buf.insert_char('\n');
+          return true;
+        case TAB:
+          self.set_echo("");
+          self.buf.insert_char('\t');
+          return true;
+        case BACK_SPACE:
+          self.set_echo("");
+          self.buf.backspace();
+          return true;
+        case DELETE:
+          self.set_echo("");
+          self.buf.delete_forward();
+          return true;
+        case LEFT:
+          self.buf.move_left(extend);
+          return true;
+        case RIGHT:
+          self.buf.move_right(extend);
+          return true;
+        case UP:
+          self.buf.move_up(1, extend);
+          return true;
+        case DOWN:
+          self.buf.move_down(1, extend);
+          return true;
+        case HOME:
+          self.buf.move_line_start(extend);
+          return true;
+        case END:
+          self.buf.move_line_end(extend);
+          return true;
+        case PAGE_UP:
+          self.buf.move_up(visible_lines, extend);
+          return true;
+        case PAGE_DOWN:
+          self.buf.move_down(visible_lines, extend);
+          return true;
+        default:
+          return false;
+      }
+    default:
+      return false;
+  }
+}
+
 fn sz keep_point_visible(Buffer* buf, sz scroll_line, sz visible_lines)
 {
   if (visible_lines == 0) return scroll_line;
@@ -23,21 +320,15 @@ fn int keep_x_visible(int point_x, int scroll_x, int usable_w)
   return scroll_x;
 }
 
-fn void set_echo(DString* msg, bool* is_error, String text, bool err = false)
-{
-  msg.clear();
-  msg.append(text);
-  *is_error = err;
-}
-
 fn void main(String[] args)
 {
-  Buffer buf;
-  defer buf.free();
+  Editor ed;
+  ed.init();
+  defer ed.free();
 
   if (args.len > 1)
   {
-    if (catch err = buf.load_file(args[1]))
+    if (catch err = ed.buf.load_file(args[1]))
     {
       io::eprintfn("cub: failed to load '%s': %s", args[1], err);
       return;
@@ -52,260 +343,74 @@ fn void main(String[] args)
   GfxWindow* win = gfx::create_window("cub", 200, 200, WIDTH, HEIGHT)!!;
   defer win.destroy();
 
+  // Suppress high-frequency mouse events we don't use so they don't fill MAX_EVENTS.
+  win.set_disabled_events({ .mouse_motion, .mouse_raw_motion, .mouse_enter, .mouse_leave });
+
   Renderer renderer = init_renderer(win, "/home/sudhanv/.local/share/fonts/sfmono/LigaSFMonoNerdFont-Regular.otf", WIDTH, HEIGHT)!!;
   defer renderer.free();
 
-  sz scroll_line = 0;
-  int scroll_x   = 0;
-  bool follow_pt = true;
+  bool needs_redraw = true;
+  UiLayout layout   = {};
 
-  char[] clipboard;
-  defer if (clipboard.len > 0) free(clipboard);
-
-  bool searching       = false;
-  bool search_missed   = false;
-  sz search_origin     = 0;
-  DString search_query = dstring::new(mem);
-  defer search_query.free();
-
-  DString echo_msg = dstring::new(mem);
-  defer echo_msg.free();
-  bool echo_is_error = false;
-
-  while (!win.should_close())
+  while (!win.should_close() && !ed.should_quit)
   {
-    renderer.sync_size(win);
-
-    int line_h      = renderer.line_height(ui.font_px);
-    int char_w      = renderer.char_width(ui.font_px);
-    UiLayout layout = compute_ui_layout(&ui, renderer.fb_w, renderer.fb_h, line_h, char_w, buf.text.line_count());
-
-    sz max_scroll = buf.text.line_count() > 0 ? buf.text.line_count() - 1 : 0;
-    if (scroll_line > max_scroll) scroll_line = max_scroll;
-    if (follow_pt)
+    GfxPoint cur = win.get_size();
+    if (cur.x > 0 && cur.y > 0 && (cur.x != renderer.fb_w || cur.y != renderer.fb_h))
     {
-      scroll_line = keep_point_visible(&buf, scroll_line, layout.visible_lines);
-      scroll_x = keep_x_visible(renderer.point_x_px(&buf, ui.font_px), scroll_x, layout.usable_w);
+      renderer.sync_size(win);
+      needs_redraw = true;
     }
 
-    renderer.clear(ui.bg);
-    renderer.draw_buffer(&buf, scroll_line, scroll_x, &ui, &layout);
-    renderer.draw_mode_line(&buf, &ui, &layout);
-
-    if (searching)
+    if (needs_redraw)
     {
-      @pool()
+      int line_h = renderer.line_height(ui.font_px);
+      int char_w = renderer.char_width(ui.font_px);
+      layout = compute_ui_layout(&ui, renderer.fb_w, renderer.fb_h, line_h, char_w, ed.buf.text.line_count());
+
+      sz max_scroll = ed.max_scroll();
+      if (ed.scroll_line > max_scroll) ed.scroll_line = max_scroll;
+      if (ed.follow_pt)
       {
-        String line = string::tformat("find: %s", search_query.str_view());
-        renderer.draw_echo_line(line, search_missed, &ui, &layout);
-      };
-    }
-    else
-    {
-      renderer.draw_echo_line(echo_msg.str_view(), echo_is_error, &ui, &layout);
-    }
+        ed.scroll_line = keep_point_visible(&ed.buf, ed.scroll_line, layout.visible_lines);
+        ed.scroll_x = keep_x_visible(renderer.point_x_px(&ed.buf, ui.font_px), ed.scroll_x, layout.usable_w);
+      }
 
-    win.blit_surface(renderer.surf);
+      renderer.clear(ui.bg);
+      renderer.draw_buffer(&ed.buf, ed.scroll_line, ed.scroll_x, &ui, &layout);
+      renderer.draw_mode_line(&ed.buf, &ui, &layout);
 
-    if (try e = gfx::wait(gfx::WAIT_FOREVER))
-    {
-      switch (e.type)
+      if (ed.searching)
       {
-        case WINDOW_CLOSE:
-          return;
-        case MOUSE_SCROLL:
-          follow_pt = false;
-          int dy = (int)(e.delta.vector.y * 3.0f);
-          if (dy == 0 && e.delta.vector.y != 0.0f) dy = e.delta.vector.y > 0.0f ? 1 : -1;
-          if (dy > 0)
-          {
-            scroll_line = scroll_line > (sz)dy ? scroll_line - (sz)dy : 0;
-          }
-          else if (dy < 0)
-          {
-            scroll_line += (sz)(-dy);
-            if (scroll_line > max_scroll) scroll_line = max_scroll;
-          }
-          int dx = (int)(e.delta.vector.x * 24.0f);
-          scroll_x += dx;
-          if (scroll_x < 0) scroll_x = 0;
-        case KEY_CHAR:
-          if (e.key_char.value >= 32 && e.key_char.value != 127)
-          {
-            follow_pt = true;
-            if (searching)
-            {
-              search_query.append_char((char)e.key_char.value);
-              search_missed = !buf.find_next(search_query.str_view(), search_origin);
-            }
-            else
-            {
-              set_echo(&echo_msg, &echo_is_error, "");
-              buf.insert_char((char)e.key_char.value);
-            }
-          }
-        case KEY_PRESSED:
-          follow_pt = true;
-          if (e.key.mod.control)
-          {
-            if (e.key.value == HOME)
-            {
-              buf.move_buffer_start(e.key.mod.shift);
-            }
-            else if (e.key.value == END)
-            {
-              buf.move_buffer_end(e.key.mod.shift);
-            }
-            else if (e.key.value == S)
-            {
-              @pool()
-              {
-                if (catch err = buf.save())
-                {
-                  set_echo(&echo_msg, &echo_is_error, string::tformat("Save failed: %s", err), true);
-                }
-                else
-                {
-                  set_echo(&echo_msg, &echo_is_error, string::tformat("Saved %s", buf.path));
-                }
-              };
-            }
-            else if (e.key.value == F)
-            {
-              if (!searching)
-              {
-                searching = true;
-                search_origin = buf.point;
-                search_missed = false;
-              }
-              else if (search_query.len() > 0)
-              {
-                search_origin = buf.point;
-                search_missed = !buf.find_next(search_query.str_view(), buf.point);
-              }
-            }
-            else if (e.key.value == A)
-            {
-              buf.select_all();
-            }
-            else if (e.key.value == C)
-            {
-              char[] copied = buf.copy_selection();
-              if (copied.len > 0)
-              {
-                if (clipboard.len > 0) free(clipboard);
-                clipboard = copied;
-                GfxDataTransfer transfer = { .text = (String)clipboard, .type = TEXT };
-                (void)gfx::write_clipboard(&transfer);
-                @pool()
-                {
-                  set_echo(&echo_msg, &echo_is_error, string::tformat("Copied %d bytes", copied.len));
-                };
-              }
-            }
-            else if (e.key.value == X)
-            {
-              char[] cut = buf.cut_selection();
-              if (cut.len > 0)
-              {
-                if (clipboard.len > 0) free(clipboard);
-                clipboard = cut;
-                GfxDataTransfer transfer = { .text = (String)clipboard, .type = TEXT };
-                (void)gfx::write_clipboard(&transfer);
-                @pool()
-                {
-                  set_echo(&echo_msg, &echo_is_error, string::tformat("Cut %d bytes", cut.len));
-                };
-              }
-            }
-            else if (e.key.value == V)
-            {
-              bool pasted = false;
-              @pool()
-              {
-                if (try data = gfx::read_clipboard(tmem, TEXT))
-                {
-                  if (data.text.len > 0)
-                  {
-                    buf.paste_bytes((char[])data.text);
-                    pasted = true;
-                  }
-                }
-              };
-              if (!pasted && clipboard.len > 0)
-              {
-                buf.paste_bytes(clipboard);
-              }
-            }
-            else if (e.key.value == G)
-            {
-              searching = false;
-              buf.clear_selection();
-              set_echo(&echo_msg, &echo_is_error, "");
-            }
-            break;
-          }
-          if (searching)
-          {
-            switch (e.key.value)
-            {
-              case ESCAPE:
-                searching = false;
-              case ENTER:
-                if (search_query.len() > 0)
-                {
-                  search_missed = !buf.find_next(search_query.str_view(), buf.point);
-                  search_origin = buf.selection_range().active ? buf.selection_range().start : buf.point;
-                }
-              case BACK_SPACE:
-                if (search_query.len() > 0)
-                {
-                  search_query.delete(search_query.len() - 1, 1);
-                  search_missed = search_query.len() > 0 && !buf.find_next(search_query.str_view(), search_origin);
-                }
-              default:
-                break;
-            }
-            break;
-          }
-          bool extend = e.key.mod.shift;
-          switch (e.key.value)
-          {
-            case ESCAPE:
-              return;
-            case ENTER:
-              set_echo(&echo_msg, &echo_is_error, "");
-              buf.insert_char('\n');
-            case TAB:
-              set_echo(&echo_msg, &echo_is_error, "");
-              buf.insert_char('\t');
-            case BACK_SPACE:
-              set_echo(&echo_msg, &echo_is_error, "");
-              buf.backspace();
-            case DELETE:
-              set_echo(&echo_msg, &echo_is_error, "");
-              buf.delete_forward();
-            case LEFT:
-              buf.move_left(extend);
-            case RIGHT:
-              buf.move_right(extend);
-            case UP:
-              buf.move_up(1, extend);
-            case DOWN:
-              buf.move_down(1, extend);
-            case HOME:
-              buf.move_line_start(extend);
-            case END:
-              buf.move_line_end(extend);
-            case PAGE_UP:
-              buf.move_up(layout.visible_lines, extend);
-            case PAGE_DOWN:
-              buf.move_down(layout.visible_lines, extend);
-            default:
-              break;
-          }
-        default:
-          break;
+        @pool()
+        {
+          String line = string::tformat("find: %s", ed.search_query.str_view());
+          renderer.draw_echo_line(line, ed.search_missed, &ui, &layout);
+        };
+      }
+      else
+      {
+        renderer.draw_echo_line(ed.echo_msg.str_view(), ed.echo_is_error, &ui, &layout);
+      }
+
+      win.blit_surface(renderer.surf);
+      needs_redraw = false;
+    }
+
+    if (try first = gfx::wait(gfx::WAIT_FOREVER))
+    {
+      // Drain every queued event before redrawing so fast typing never drops keys.
+      GfxEvent ev = first;
+      while (true)
+      {
+        if (ed.handle_event(&ev, layout.visible_lines))
+        {
+          needs_redraw = true;
+        }
+        if (ed.should_quit || win.should_close()) break;
+
+        GfxEvent? next = gfx::poll();
+        if (catch next) break;
+        ev = next;
       }
     }
   }
