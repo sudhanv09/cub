@@ -63,7 +63,13 @@ A spiritual successor to Emacs: **simple, fast, and extensible** by principle.
 
 ## 4. `0.1` Scope — First Usable Editor
 
-The goal of **`0.1`** is simple: **an editor you can actually open a text file in, edit safely, search, and save.**
+The goal of **`0.1`** is simple: **a pure-C3 editor you can actually open a text file in, edit safely, search, and save**—with a minimal, Emacs-like UI.
+
+### Minimal UI (`0.1`)
+- One clean window showing the active text buffer (no tabs, sidebars, icons, or toolbar clutter).
+- Crisp monospace text with comfortable padding and a clear visible cursor.
+- One-line status/mode line at the bottom (`filename`, dirty `*`, `line:col`, total lines).
+- One-line echo area below it for transient messages (`"Saved"`, `"Not found"`, errors) and simple prompts (open/save/find).
 
 ### Must-Haves for `0.1`
 1. **Text editing**
@@ -109,7 +115,7 @@ The goal of **`0.1`** is simple: **an editor you can actually open a text file i
 
 ## 5. After `0.1` (Direction)
 
-- **`0.2` — C3 ↔ LuaJIT boundary:** embed LuaJIT, expose `cub_*` C ABI (`src/api.c3`), add `lua/init.lua`, move keymaps/commands into LuaJIT.
+- **`0.2` — C3 ↔ LuaJIT boundary:** once `0.1` editing essentials are solid, embed LuaJIT, expose `cub_*` C ABI (`src/api.c3`), add `lua/init.lua`, and move keymaps/commands into LuaJIT.
 - **Emacs core in LuaJIT:** `M-x` command registry, layered keymaps & chords, kill ring, multiple buffers & splits, minibuffer, hooks, major/minor modes, live reload.
 - **Performance & richer editing:** regex search, overlays/highlights/folds (reusing SumTree ideas), anchors & multi-cursor, optional CoW snapshots for background tasks, GPU renderer if needed.
 
@@ -126,6 +132,5 @@ The goal of **`0.1`** is simple: **an editor you can actually open a text file i
 ---
 
 ## 7. Open Decisions
-1. **When to wire LuaJIT:** right after `0.1` (recommended—get a solid single-buffer editor first) vs. inside `0.1`.
-2. **Embedding model:** C3 executable embedding LuaJIT *(single Emacs-like binary)* vs. shared library loaded by `luajit`.
-3. **Default keybindings:** classic Emacs (`C-x`, `C-s`, `M-x`), modal, or minimal defaults customized in Lua.
+1. **Embedding model (`0.2`):** C3 executable embedding LuaJIT *(single Emacs-like binary)* vs. shared library loaded by `luajit`.
+2. **Default keybindings:** classic Emacs (`C-x`, `C-s`, `M-x`), modal, or minimal defaults customized in Lua.
