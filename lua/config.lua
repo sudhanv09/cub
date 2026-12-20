@@ -5,6 +5,16 @@
 --   font_px        number
 --   ui             table in core.ui.default_config shape (pad, line_numbers, cursor_style,
 --                  highlight_current_line, show_scrollbar, tab_width, colors = {...})
+--   Editing (read by the command modules):
+--   indent_width             2       columns per indent level
+--   indent_with_tabs         false   indent with '\t' instead of spaces
+--   trim_trailing_whitespace false   before_save: strip trailing spaces/tabs on every line
+--   ensure_final_newline     false   before_save: add a final '\n' if missing
+--   word_char(ch) -> bool            ch is one UTF-8 character; default: letters, digits,
+--                                    '_' and any non-ASCII character
+--   kill_ring_size           60
+--   autosave_idle_ms         2000    autosave after this long without edits (0 = off)
+--   autosave_keystrokes      300     ... or after this many edits since the last autosave
 -- API
 --   config.apply() -> pushes font and ui settings to core; a font that fails to load keeps the
 --                     previous font and shows the error on the echo line. Headless: the font
@@ -22,6 +32,16 @@ end
 local M = {
   font_path = nil,
   font_px = 20,
+  indent_width = 2,
+  indent_with_tabs = false,
+  trim_trailing_whitespace = false,
+  ensure_final_newline = false,
+  word_char = function(ch)
+    return #ch > 1 or ch:find("^[%w_]$") ~= nil
+  end,
+  kill_ring_size = 60,
+  autosave_idle_ms = 2000,
+  autosave_keystrokes = 300,
   ui = deep_copy(core.ui.default_config),
 }
 

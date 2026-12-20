@@ -5,9 +5,13 @@ local keymap = require "keymap"
 
 local MODULES = {
   "cmd.basic",   -- typing, deletion, motion, selection, undo/redo
-  "cmd.kill",    -- copy / cut / paste (system clipboard; kill ring in D11)
-  "cmd.search",  -- incremental search
-  "cmd.files",   -- save, save as, quit
+  "cmd.indent",  -- after basic: replaces Enter and Tab
+  "cmd.kill",    -- copy / cut / paste, kill ring
+  "cmd.word",    -- word motion, kills, case
+  "cmd.line",    -- line editing
+  "cmd.search",  -- search, query-replace
+  "cmd.nav",     -- go to line, brackets, paragraphs, mark ring, recenter
+  "cmd.files",   -- save, save as, open, revert, autosave, quit
 }
 
 for _, name in ipairs(MODULES) do
