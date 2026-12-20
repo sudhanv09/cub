@@ -1,9 +1,12 @@
--- cmd.files: save, save as, quit.
+-- cmd.files: save, save as, open, revert, external changes, autosave, title, quit.
 jit.off()
 local H = dofile("test/lua/helpers.lua")
 local core = require "core"
 local echo = require "echo"
 local prompt = require "prompt"
+local config = require "config"
+local timer = require "timer"
+local undo = require "undo"
 
 local dir = "build/test_files_tmp"
 os.execute("rm -rf " .. dir .. " && mkdir -p " .. dir)
@@ -16,13 +19,8 @@ local function slurp(path)
   return s
 end
 
--- Edits through commands (independent of the typing commands).
-local function append(text)
-  require("commands").run(function()
-    local b = H.buf()
-    require("edit").insert(b, b:len(), text)
-  end)
-end
+-- Real typing at point (the tests keep point at the end of the text).
+local function append(text) H.type(text) end
 
 local quits = 0
 local real_quit = core.sys.quit
@@ -129,4 +127,503 @@ close()
 H.eq(quits, 5)
 
 core.sys.quit = real_quit
+
+---------------------------------------------------------------------------
+-- Helpers for the Wave 4 features
+---------------------------------------------------------------------------
+
+local function sh(cmd) assert(os.execute(cmd .. " >/dev/null 2>&1"), cmd) end
+local function spit(path, text)
+  local f = assert(io.open(path, "wb"))
+  f:write(text)
+  f:close()
+end
+local function old(path) sh("touch -d '2001-01-01 00:00:00' " .. path) end
+local function exists(path) return slurp(path) ~= nil end
+local function ask(text) H.ok(prompt.active(), "a question is open"); H.eq(echo.last, text .. " (y/n)") end
+
+local titles = {}
+local real_set_title = core.sys.set_title
+core.sys.set_title = function(s) titles[#titles + 1] = s; real_set_title(s) end
+local function title() return titles[#titles] end
+
+config.autosave_idle_ms = 0
+config.autosave_keystrokes = 0
+
+---------------------------------------------------------------------------
+-- open_file
+---------------------------------------------------------------------------
+
+local o1, o2 = dir .. "/o1.txt", dir .. "/o2.txt"
+spit(o1, "one\n")
+spit(o2, "two\n")
+spit(dir .. "/other.txt", "other\n")
+spit(dir .. "/caf\xc3\xa9.txt", "x")
+spit(dir .. "/caf\xc3\xab.txt", "x")
+sh("mkdir -p " .. dir .. "/sub")
+
+-- the buffer is clean (path p2): the prompt starts in its directory; Tab completes
+H.ok(not buf:is_dirty())
+H.keys("C-o")
+H.ok(prompt.active())
+H.eq(echo.last, "open: " .. dir .. "/")
+H.type("o")
+H.keys("tab")
+H.ok(echo.last:find("o  [", 1, true) and echo.last:find("o1.txt", 1, true) and echo.last:find("other.txt", 1, true), "ambiguous: candidates listed")
+H.type("1")
+H.keys("tab")
+H.eq(echo.last, "open: " .. o1, "unique match completes the name")
+H.keys("enter")
+H.ok(not prompt.active())
+H.eq(buf.path, o1)
+H.eq(H.text(), "one\n")
+H.eq(H.point(), 0)
+H.ok(not buf:is_dirty())
+H.eq(echo.last, "")
+H.eq(title(), o1 .. " - cub")
+
+-- directories complete with a trailing '/', common prefixes, no match, UTF-8 safety
+H.keys("C-o")
+H.type("su")
+H.keys("tab")
+H.eq(echo.last, "open: " .. dir .. "/sub/")
+H.keys("backspace backspace backspace backspace")
+H.eq(echo.last, "open: " .. dir .. "/")
+H.type("ot")
+H.keys("tab")
+H.eq(echo.last, "open: " .. dir .. "/other.txt")
+H.keys("backspace")
+H.type("zz")
+H.keys("tab")
+H.eq(echo.last, "open: " .. dir .. "/other.tx" .. "zz", "no match leaves the text")
+for _ = 1, 10 do H.keys("backspace") end
+H.type("caf")
+H.keys("tab")
+H.ok(echo.last:find("^open: " .. dir:gsub("%p", "%%%0") .. "/caf  %["), "common prefix stays on a character boundary")
+H.keys("escape")
+H.eq(echo.last, "Open cancelled")
+H.eq(buf.path, o1)
+H.eq(H.text(), "one\n")
+
+-- empty answer cancels
+H.keys("C-o")
+for _ = 1, #dir + 1 do H.keys("backspace") end
+H.eq(echo.last, "open: ")
+H.keys("enter")
+H.eq(echo.last, "Open cancelled")
+
+-- completion in a bare directory-less prompt lists the current directory
+H.keys("C-o")
+for _ = 1, #dir + 1 do H.keys("backspace") end
+H.type("proje")
+H.keys("tab")
+H.eq(echo.last, "open: project.json")
+H.keys("escape")
+
+-- a dirty buffer asks first: no / Escape keep everything
+H.keys("C-o")
+H.keys("escape")
+H.type("X")
+H.ok(buf:is_dirty())
+H.eq(title(), o1 .. " * - cub")
+H.keys("C-o")
+ask("Discard unsaved changes?")
+H.type("n")
+H.ok(not prompt.active())
+H.eq(echo.last, "Open cancelled")
+H.eq(H.text(), "Xone\n")
+H.keys("C-o")
+H.keys("escape")
+H.eq(echo.last, "Open cancelled")
+H.eq(buf.path, o1)
+H.ok(buf:is_dirty())
+-- yes: then the open prompt; a bare file name is relative to the working directory
+H.keys("C-o")
+H.type("y")
+H.eq(echo.last, "open: " .. dir .. "/")
+H.type("o2.txt")
+H.keys("enter")
+H.eq(buf.path, o2)
+H.eq(H.text(), "two\n")
+H.ok(not buf:is_dirty())
+H.eq(title(), o2 .. " - cub")
+H.keys("C-z")
+H.eq(H.text(), "two\n", "undo history was reset")
+
+-- a missing file gives an empty buffer with that path
+local newp = dir .. "/new.txt"
+H.keys("C-o")
+for _ = 1, #dir + 1 do H.keys("backspace") end
+H.type(newp)
+H.keys("enter")
+H.eq(echo.last, "(New file)")
+H.eq(buf.path, newp)
+H.eq(H.text(), "")
+H.ok(not buf:is_dirty())
+H.eq(buf.mtime_ns, nil)
+H.type("fresh")
+H.keys("C-s")
+H.eq(slurp(newp), "fresh")
+H.eq(echo.last, "Saved " .. newp)
+
+-- a directory cannot be opened; the buffer stays
+H.keys("C-o")
+for _ = 1, #dir + 1 do H.keys("backspace") end
+H.type(dir)
+H.keys("enter")
+H.ok(echo.last:find("^cannot open " .. dir:gsub("%p", "%%%0") .. ": "), echo.last)
+H.eq(echo.last_error, true)
+H.eq(buf.path, newp)
+H.eq(H.text(), "fresh")
+
+---------------------------------------------------------------------------
+-- revert
+---------------------------------------------------------------------------
+
+H.keys("C-o")
+for _ = 1, #dir + 1 do H.keys("backspace") end
+H.type(o1)
+H.keys("enter")
+H.eq(H.text(), "one\n")
+spit(o1, "changed on disk\n")
+H.keys("C-S-r")
+H.eq(H.text(), "changed on disk\n")
+H.eq(echo.last, "Reverted " .. o1)
+H.ok(not buf:is_dirty())
+
+-- dirty: confirm; point is kept and clamped; undo history is gone
+H.keys("end")
+H.type("!!")
+H.eq(H.point(), #"changed on disk" + 2)
+spit(o1, "short")
+H.keys("C-S-r")
+ask("Discard unsaved changes?")
+H.type("n")
+H.eq(echo.last, "Revert cancelled")
+H.eq(H.text(), "changed on disk!!\n")
+H.keys("C-S-r")
+H.keys("escape")
+H.eq(H.text(), "changed on disk!!\n")
+H.keys("C-S-r")
+H.type("y")
+H.eq(H.text(), "short")
+H.eq(H.point(), 5)
+H.ok(not buf:is_dirty())
+H.keys("C-z")
+H.eq(H.text(), "short")
+
+-- no path / file gone
+local keep = buf.path
+buf.path = nil
+H.keys("C-S-r")
+H.eq(echo.last, "No file to revert")
+H.eq(echo.last_error, true)
+buf.path = keep
+sh("rm " .. o1)
+H.keys("C-S-r")
+H.ok(echo.last:find("^Revert failed: "), echo.last)
+H.eq(H.text(), "short")
+spit(o1, "one\n")
+sh("touch -d '2001-01-01 00:00:00' " .. o1)
+buf.mtime_ns = core.file.stat(o1).mtime_ns
+
+---------------------------------------------------------------------------
+-- external change detection
+---------------------------------------------------------------------------
+
+H.keys("C-S-r")
+H.eq(H.text(), "one\n")
+H.keys("C-home")
+H.type("!")
+sh("touch -d '2002-02-02 00:00:00' " .. o1)
+H.keys("C-s")
+ask("File changed on disk; overwrite?")
+H.type("n")
+H.eq(echo.last, "Save cancelled")
+H.eq(slurp(o1), "one\n", "nothing written")
+H.ok(buf:is_dirty())
+H.keys("C-s")
+H.keys("escape")
+H.eq(echo.last, "Save cancelled", "Escape answers no")
+H.eq(slurp(o1), "one\n")
+H.keys("C-s")
+H.type("y")
+H.eq(slurp(o1), "!one\n")
+H.eq(echo.last, "Saved " .. o1)
+H.ok(not buf:is_dirty())
+-- after the save the file is known again: no prompt
+H.keys("C-home")
+H.type("?")
+H.keys("C-s")
+H.ok(not prompt.active())
+H.eq(slurp(o1), "?!one\n")
+-- save as to the current path runs the same check
+sh("touch -d '2003-03-03 00:00:00' " .. o1)
+H.keys("C-home")
+H.type("#")
+H.keys("C-S-s")
+H.keys("enter")
+ask("File changed on disk; overwrite?")
+H.type("n")
+H.eq(slurp(o1), "?!one\n")
+H.keys("C-s")
+H.type("y")
+H.eq(slurp(o1), "#?!one\n")
+-- a deleted file is simply written again
+sh("rm " .. o1)
+H.keys("C-home")
+H.type("d")
+H.keys("C-s")
+H.ok(not prompt.active())
+H.eq(slurp(o1), "d#?!one\n")
+-- a file that appeared behind the back of a new-file buffer counts as changed
+local late = dir .. "/late.txt"
+H.keys("C-o")
+for _ = 1, #dir + 1 do H.keys("backspace") end
+H.type(late)
+H.keys("enter")
+H.eq(echo.last, "(New file)")
+spit(late, "someone else\n")
+H.type("mine")
+H.keys("C-s")
+ask("File changed on disk; overwrite?")
+H.type("n")
+H.eq(slurp(late), "someone else\n")
+H.keys("C-s")
+H.type("y")
+H.eq(slurp(late), "mine")
+
+---------------------------------------------------------------------------
+-- autosave
+---------------------------------------------------------------------------
+
+local a1 = dir .. "/a1.txt"
+local a1s = dir .. "/#a1.txt#"
+spit(a1, "base\n")
+H.keys("C-o")
+for _ = 1, #dir + 1 do H.keys("backspace") end
+H.type(a1)
+H.keys("enter")
+H.eq(timer.pending(), 0, "autosave is off with idle = 0")
+
+-- keystroke threshold
+config.autosave_keystrokes = 3
+H.type("ab")
+H.ok(not exists(a1s), "below the threshold")
+H.type("c")
+H.eq(slurp(a1s), "abcbase\n")
+H.eq(slurp(a1), "base\n", "the file itself is untouched")
+H.ok(buf:is_dirty(), "autosave does not mark the buffer saved")
+H.eq(buf.path, a1)
+sh("rm " .. a1s)
+H.type("de")
+H.ok(not exists(a1s), "the counter restarted")
+H.type("f")
+H.eq(slurp(a1s), "abcdefbase\n")
+-- saving deletes it and restarts the count
+H.type("1")
+sh("rm -f " .. a1s)
+H.type("2")
+H.keys("C-s")
+H.ok(not exists(a1s))
+H.type("34")
+H.ok(not exists(a1s), "the save reset the counter")
+H.type("5")
+H.ok(exists(a1s))
+-- a clean buffer is not autosaved
+sh("rm " .. a1s)
+H.keys("C-s")
+config.autosave_keystrokes = 1
+H.type("x")
+H.keys("C-z")
+sh("rm -f " .. a1s)
+H.keys("C-y C-z")
+H.ok(not buf:is_dirty())
+H.ok(not exists(a1s), "clean buffers are not autosaved")
+config.autosave_keystrokes = 0
+
+-- idle timer: re-armed on every edit, writes after the quiet period
+config.autosave_idle_ms = 1000
+H.type("i")
+H.eq(timer.pending(), 1)
+H.type("dle")
+H.eq(timer.pending(), 1, "re-armed, not stacked")
+timer.fire(core.sys.now() + 10)
+H.ok(not exists(a1s), "not due yet")
+timer.fire(core.sys.now() + 5000)
+H.eq(slurp(a1s), H.text())
+H.ok(H.text():find("idle", 1, true))
+H.eq(timer.pending(), 0)
+H.ok(buf:is_dirty())
+-- the timer is cancelled by a save, and a firing timer with a clean buffer writes nothing
+H.type("j")
+H.eq(timer.pending(), 1)
+H.keys("C-s")
+H.eq(timer.pending(), 0)
+H.ok(not exists(a1s), "save removed the autosave")
+H.type("k")
+H.keys("C-z")
+timer.fire(core.sys.now() + 5000)
+H.ok(not exists(a1s), "undone to clean: nothing to autosave")
+-- keystroke threshold stops the idle timer
+config.autosave_keystrokes = 2
+H.type("p")
+H.eq(timer.pending(), 1)
+H.type("q")
+H.eq(timer.pending(), 0)
+H.ok(exists(a1s))
+sh("rm " .. a1s)
+config.autosave_keystrokes = 0
+-- buffers without a path are not autosaved
+do
+  local keep_path = buf.path
+  buf.path = nil
+  H.type("z")
+  H.eq(timer.pending(), 0)
+  buf.path = keep_path
+end
+config.autosave_idle_ms = 0
+
+-- save as deletes the autosave of the old path
+config.autosave_keystrokes = 1
+H.type("w")
+H.ok(exists(a1s))
+local a2 = dir .. "/a2.txt"
+H.keys("C-S-s")
+for _ = 1, #a1 do H.keys("backspace") end
+H.type(a2)
+H.keys("enter")
+H.ok(not exists(a1s), "old autosave removed by save as")
+H.ok(not exists(dir .. "/#a2.txt#"))
+H.eq(buf.path, a2)
+
+-- a failing autosave is reported
+buf.path = dir .. "/nodir/x.txt"
+H.type("v")
+H.ok(echo.last:find("^Autosave failed: "), echo.last)
+H.eq(echo.last_error, true)
+buf.path = a2
+config.autosave_keystrokes = 0
+
+-- discarding a dirty buffer through open removes its autosave
+H.keys("C-s")
+config.autosave_keystrokes = 1
+H.type("u")
+local a2s = dir .. "/#a2.txt#"
+H.ok(exists(a2s))
+config.autosave_keystrokes = 0
+H.keys("C-o")
+H.type("y")
+H.keys("escape")
+H.ok(exists(a2s), "cancelled open keeps it")
+H.keys("C-o")
+H.type("y")
+for _ = 1, #dir + 1 do H.keys("backspace") end
+H.type(o2)
+H.keys("enter")
+H.ok(not exists(a2s))
+
+-- revert removes it as well
+config.autosave_keystrokes = 1
+H.type("r")
+H.ok(exists(dir .. "/#o2.txt#"))
+config.autosave_keystrokes = 0
+H.keys("C-S-r")
+H.type("y")
+H.ok(not exists(dir .. "/#o2.txt#"))
+
+---------------------------------------------------------------------------
+-- recovery
+---------------------------------------------------------------------------
+
+local r = dir .. "/r.txt"
+local function open_path(path)
+  H.keys("C-o")
+  for _ = 1, #dir + 1 do H.keys("backspace") end
+  H.type(path)
+  H.keys("enter")
+end
+spit(r, "disk\n")
+old(r)
+spit(dir .. "/#r.txt#", "recovered\n")
+open_path(r)
+ask("Recover autosave?")
+H.type("y")
+H.ok(not prompt.active())
+H.eq(H.text(), "recovered\n")
+H.ok(buf:is_dirty(), "recovered text is unsaved")
+H.eq(buf.path, r)
+H.eq(H.point(), 0)
+H.eq(title(), r .. " * - cub")
+H.keys("C-z")
+H.eq(H.text(), "disk\n", "recovery is one undoable edit")
+H.ok(not buf:is_dirty())
+H.keys("C-y")
+H.keys("C-s")
+H.eq(slurp(r), "recovered\n")
+H.ok(not exists(dir .. "/#r.txt#"), "saving removes the autosave")
+
+-- declined: text from disk, autosave kept
+spit(r, "disk\n")
+old(r)
+spit(dir .. "/#r.txt#", "recovered\n")
+open_path(r)
+ask("Recover autosave?")
+H.type("n")
+H.eq(H.text(), "disk\n")
+H.ok(not buf:is_dirty())
+H.ok(exists(dir .. "/#r.txt#"))
+-- Escape declines too
+open_path(r)
+ask("Recover autosave?")
+H.keys("escape")
+H.eq(H.text(), "disk\n")
+
+-- an autosave older than the file is ignored
+spit(r, "disk\n")
+spit(dir .. "/#r.txt#", "recovered\n")
+old(dir .. "/#r.txt#")
+open_path(r)
+H.ok(not prompt.active(), "stale autosave: no question")
+H.eq(H.text(), "disk\n")
+-- no autosave: no question
+open_path(o2)
+H.ok(not prompt.active())
+-- missing file with an autosave
+local gone = dir .. "/gone.txt"
+spit(dir .. "/#gone.txt#", "from the crash\n")
+open_path(gone)
+ask("Recover autosave?")
+H.type("y")
+H.eq(H.text(), "from the crash\n")
+H.eq(buf.path, gone)
+H.ok(buf:is_dirty())
+H.keys("C-s")
+H.eq(slurp(gone), "from the crash\n")
+H.ok(not exists(dir .. "/#gone.txt#"))
+
+---------------------------------------------------------------------------
+-- window title
+---------------------------------------------------------------------------
+
+open_path(o2)
+H.eq(title(), o2 .. " - cub")
+H.type("t")
+H.eq(title(), o2 .. " * - cub")
+H.keys("C-z")
+H.eq(title(), o2 .. " - cub", "undo to the saved state is clean")
+H.type("t")
+H.keys("C-s")
+H.eq(title(), o2 .. " - cub")
+local n_titles = #titles
+H.keys("left")
+H.eq(#titles, n_titles, "unchanged title is not set again")
+H.keys("C-S-s")
+for _ = 1, #o2 do H.keys("backspace") end
+H.type(o1)
+H.keys("enter")
+H.eq(title(), o1 .. " - cub")
+-- the real ABI accepts the title
+core.sys.set_title = real_set_title
+
 os.execute("rm -rf " .. dir)
