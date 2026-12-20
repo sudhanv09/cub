@@ -8,6 +8,7 @@ struct TextSummary
 {
   sz bytes;
   sz lines;
+  sz chars; // UTF-8 lead (non-continuation) bytes
 }
 
 struct LineCol
@@ -56,6 +57,7 @@ fn TextSummary summary_of(char[] chars)
   foreach (val : chars)
   {
     if (val == '\n') sum.lines += 1;
+    if (!is_utf8_cont(val)) sum.chars += 1;
   }
   return sum;
 }
@@ -99,6 +101,7 @@ fn void Node.recompute(&self)
   {
     sum.bytes += inner.children[i].summary.bytes;
     sum.lines += inner.children[i].summary.lines;
+    sum.chars += inner.children[i].summary.chars;
   }
   self.summary = sum;
 }
@@ -118,6 +121,7 @@ fn Node* insert_node(Node* node, sz offset, char[] chars)
       leaf.len += chars.len;
       leaf.summary.bytes += chars.len;
       leaf.summary.lines += count_newlines_slice(chars);
+      leaf.summary.chars += count_chars_slice(chars);
       return null;
     }
 
@@ -269,6 +273,7 @@ fn void TextBuf.load_bytes(&self, char[] bytes)
         inner.children[j] = child;
         sum.bytes += child.summary.bytes;
         sum.lines += child.summary.lines;
+        sum.chars += child.summary.chars;
       }
       inner.len = take;
       inner.summary = sum;
@@ -365,6 +370,79 @@ fn LineCol TextBuf.byte_to_line_col(&self, sz byte_pos)
   return { .line = line_acc, .col = byte_pos - line_start };
 }
 
+// Number of characters (UTF-8 lead bytes) before byte_pos.
+fn sz TextBuf.char_index(&self, sz byte_pos)
+{
+  if (self.root == null) return 0;
+  if (byte_pos >= self.root.summary.bytes) return self.root.summary.chars;
+
+  Node* cur = self.root;
+  sz offset = byte_pos;
+  sz acc    = 0;
+  while (cur.kind == INTERNAL)
+  {
+    InternalNode* inner = as_internal(cur);
+    sz i                = 0;
+    while (i + 1 < inner.len && offset >= inner.children[i].summary.bytes)
+    {
+      offset -= inner.children[i].summary.bytes;
+      acc += inner.children[i].summary.chars;
+      i += 1;
+    }
+    cur = inner.children[i];
+  }
+  return acc + count_chars_slice(as_leaf(cur).data[:offset]);
+}
+
+// Byte offset of the lead byte of character char_idx; the text length past the last character.
+fn sz TextBuf.char_to_byte(&self, sz char_idx)
+{
+  if (self.root == null || char_idx >= self.root.summary.chars) return self.len();
+
+  Node* cur    = self.root;
+  sz remaining = char_idx;
+  sz byte_acc  = 0;
+  while (cur.kind == INTERNAL)
+  {
+    InternalNode* inner = as_internal(cur);
+    sz i                = 0;
+    while (i + 1 < inner.len && remaining >= inner.children[i].summary.chars)
+    {
+      remaining -= inner.children[i].summary.chars;
+      byte_acc += inner.children[i].summary.bytes;
+      i += 1;
+    }
+    cur = inner.children[i];
+  }
+
+  LeafNode* leaf = as_leaf(cur);
+  for (sz i = 0; i < leaf.len; i++)
+  {
+    if (is_utf8_cont(leaf.data[i])) continue;
+    if (remaining == 0) return byte_acc + i;
+    remaining -= 1;
+  }
+  unreachable("char summary out of sync with leaf contents");
+}
+
+// Start of the character after the one at byte_pos. Stray continuation bytes stay
+// attached to the character before them, so a valid sequence is never split.
+fn sz TextBuf.next_char_boundary(&self, sz byte_pos)
+{
+  sz len = self.len();
+  if (byte_pos >= len) return len;
+  sz ci   = self.char_index(byte_pos);
+  sz lead = self.char_to_byte(ci);
+  if (lead > byte_pos) return lead;
+  return self.char_to_byte(ci + 1);
+}
+
+fn sz TextBuf.prev_char_boundary(&self, sz byte_pos)
+{
+  sz ci = self.char_index(byte_pos);
+  return ci == 0 ? 0 : self.char_to_byte(ci - 1);
+}
+
 fn void TextBuf.insert_bytes(&self, sz byte_pos, char[] text)
 {
   if (text.len == 0) return;
@@ -431,6 +509,7 @@ fn bool try_merge_nodes(Node* left, Node* right)
     a.len += b.len;
     a.summary.bytes += b.summary.bytes;
     a.summary.lines += b.summary.lines;
+    a.summary.chars += b.summary.chars;
     return true;
   }
 
@@ -444,6 +523,7 @@ fn bool try_merge_nodes(Node* left, Node* right)
   a.len += b.len;
   a.summary.bytes += b.summary.bytes;
   a.summary.lines += b.summary.lines;
+  a.summary.chars += b.summary.chars;
   return true;
 }
 
@@ -454,6 +534,7 @@ fn void delete_node(Node* node, sz start, sz end)
     LeafNode* leaf   = as_leaf(node);
     sz removed_len   = end - start;
     sz removed_lines = count_newlines_slice(leaf.data[start:removed_len]);
+    sz removed_chars = count_chars_slice(leaf.data[start:removed_len]);
     sz tail_len      = leaf.len - end;
     for (sz i = 0; i < tail_len; i++)
     {
@@ -462,6 +543,7 @@ fn void delete_node(Node* node, sz start, sz end)
     leaf.len -= removed_len;
     leaf.summary.bytes -= removed_len;
     leaf.summary.lines -= removed_lines;
+    leaf.summary.chars -= removed_chars;
     return;
   }
 

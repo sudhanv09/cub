@@ -43,6 +43,7 @@ fn CheckResult check_node(Node* node, bool is_root)
     TextSummary expected = summary_of(as_leaf(node).data[:node.len]);
     assert(node.summary.bytes == expected.bytes, "leaf byte summary mismatch");
     assert(node.summary.lines == expected.lines, "leaf line summary mismatch");
+    assert(node.summary.chars == expected.chars, "leaf char summary mismatch");
     return { .summary = expected, .depth = 1 };
   }
 
@@ -72,10 +73,12 @@ fn CheckResult check_node(Node* node, bool is_root)
     }
     sum.bytes += res.summary.bytes;
     sum.lines += res.summary.lines;
+    sum.chars += res.summary.chars;
   }
 
   assert(node.summary.bytes == sum.bytes, "internal byte summary mismatch");
   assert(node.summary.lines == sum.lines, "internal line summary mismatch");
+  assert(node.summary.chars == sum.chars, "internal char summary mismatch");
   return { .summary = sum, .depth = expected_depth + 1 };
 }
 

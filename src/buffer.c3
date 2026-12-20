@@ -120,7 +120,7 @@ fn void Buffer.record_op(&self, EditKind kind, sz pos, char[] bytes, sz point_be
   {
     gid = self.undo_stack.items[self.undo_stack.len - 1].group_id;
   }
-  else if (!self.break_undo_group && self.undo_stack.len > 0 && kind == INSERT && bytes.len == 1)
+  else if (!self.break_undo_group && self.undo_stack.len > 0 && kind == INSERT && count_chars_slice(bytes) == 1)
   {
     EditOp prev = self.undo_stack.items[self.undo_stack.len - 1];
     if (prev.kind == INSERT && prev.pos + prev.bytes.len == pos && prev.bytes.len > 0 && bytes[0] != '\n' && is_undo_ws(
@@ -229,6 +229,20 @@ fn void? Buffer.load_file(&self, String path)
   self.break_undo_group = true;
 }
 
+// Opens path for editing. A path that doesn't exist yet becomes an empty buffer that
+// saves there (returns true); any other load error is returned.
+fn bool? Buffer.open_file(&self, String path)
+{
+  if (catch err = self.load_file(path))
+  {
+    if (err != io::FILE_NOT_FOUND) return err~;
+    self.free();
+    self.path = path.copy(mem);
+    return true;
+  }
+  return false;
+}
+
 fn String parent_dir_of(String path)
 {
   for (sz i = path.len; i > 0; i--)
@@ -332,10 +346,17 @@ fn void? Buffer.save_as(&self, String new_path)
   self.break_undo_group = true;
 }
 
-fn void Buffer.sync_preferred_col(&self)
+// Line of point and its column in characters (not bytes) from the line start.
+fn LineCol Buffer.point_line_col(&self)
 {
   LineCol lc = self.text.byte_to_line_col(self.point);
-  self.preferred_col = lc.col;
+  lc.col = self.text.char_index(self.point) - self.text.char_index(self.point - lc.col);
+  return lc;
+}
+
+fn void Buffer.sync_preferred_col(&self)
+{
+  self.preferred_col = self.point_line_col().col;
 }
 
 fn sz Buffer.line_end_byte(&self, sz line)
@@ -470,12 +491,12 @@ fn void Buffer.backspace(&self)
   if (self.delete_selection()) return;
   if (self.point == 0) return;
   sz point_before = self.point;
-  sz del_pos      = self.point - 1;
+  sz del_pos      = self.text.prev_char_boundary(self.point);
   char[] removed  = self.text.slice_alloc(del_pos, self.point);
   defer if (removed.len > 0) free(removed);
 
   self.text.delete(del_pos, self.point);
-  self.point -= 1;
+  self.point = del_pos;
   self.dirty = true;
   self.record_op(DELETE, del_pos, removed, point_before, self.point);
   self.sync_preferred_col();
@@ -486,10 +507,11 @@ fn void Buffer.delete_forward(&self)
   if (self.delete_selection()) return;
   if (self.point >= self.text.len()) return;
   sz point_before = self.point;
-  char[] removed  = self.text.slice_alloc(self.point, self.point + 1);
+  sz del_end      = self.text.next_char_boundary(self.point);
+  char[] removed  = self.text.slice_alloc(self.point, del_end);
   defer if (removed.len > 0) free(removed);
 
-  self.text.delete(self.point, self.point + 1);
+  self.text.delete(self.point, del_end);
   self.dirty = true;
   self.record_op(DELETE, point_before, removed, point_before, self.point);
   self.sync_preferred_col();
@@ -499,7 +521,7 @@ fn void Buffer.move_left(&self, bool extend = false)
 {
   self.prepare_move(extend);
   if (self.point == 0) return;
-  self.point -= 1;
+  self.point = self.text.prev_char_boundary(self.point);
   self.sync_preferred_col();
 }
 
@@ -507,7 +529,7 @@ fn void Buffer.move_right(&self, bool extend = false)
 {
   self.prepare_move(extend);
   if (self.point >= self.text.len()) return;
-  self.point += 1;
+  self.point = self.text.next_char_boundary(self.point);
   self.sync_preferred_col();
 }
 
@@ -527,17 +549,23 @@ fn void Buffer.move_line_end(&self, bool extend = false)
   self.sync_preferred_col();
 }
 
+// target_col counts characters, matching preferred_col.
 fn void Buffer.move_to_line_col(&self, sz target_line, sz target_col)
 {
   sz max_line = self.text.line_count() - 1;
   if (target_line > max_line) target_line = max_line;
 
   sz line_start = self.text.line_to_byte(target_line);
+  if (target_col == 0)
+  {
+    self.point = line_start;
+    return;
+  }
   sz line_end   = self.line_end_byte(target_line);
-  sz max_col    = line_end - line_start;
-  sz col        = target_col < max_col ? target_col : max_col;
+  sz start_char = self.text.char_index(line_start);
+  sz max_col    = self.text.char_index(line_end) - start_char;
 
-  self.point = line_start + col;
+  self.point = target_col >= max_col ? line_end : self.text.char_to_byte(start_char + target_col);
 }
 
 fn void Buffer.move_up(&self, sz lines = 1, bool extend = false)

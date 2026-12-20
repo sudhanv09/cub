@@ -59,38 +59,6 @@ fn void Editor.set_echo(&self, String text, bool err = false)
   self.echo_is_error = err;
 }
 
-fn sz encode_utf8(uint cp, char[4]* out)
-{
-  if (cp < 0x80)
-  {
-    (*out)[0] = (char)cp;
-    return 1;
-  }
-  if (cp < 0x800)
-  {
-    (*out)[0] = (char)(0xC0 | (cp >> 6));
-    (*out)[1] = (char)(0x80 | (cp & 0x3F));
-    return 2;
-  }
-  if (cp >= 0xD800 && cp <= 0xDFFF) return 0;
-  if (cp < 0x10000)
-  {
-    (*out)[0] = (char)(0xE0 | (cp >> 12));
-    (*out)[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
-    (*out)[2] = (char)(0x80 | (cp & 0x3F));
-    return 3;
-  }
-  if (cp <= 0x10FFFF)
-  {
-    (*out)[0] = (char)(0xF0 | (cp >> 18));
-    (*out)[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
-    (*out)[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
-    (*out)[3] = (char)(0x80 | (cp & 0x3F));
-    return 4;
-  }
-  return 0;
-}
-
 fn sz Editor.max_scroll(&self)
 {
   sz lines = self.buf.text.line_count();
@@ -371,7 +339,8 @@ fn bool Editor.handle_event(&self, GfxEvent* e, sz visible_lines)
           case BACK_SPACE:
             if (self.save_path.len() > 0)
             {
-              self.save_path.delete(self.save_path.len() - 1, 1);
+              sz cut = utf8_last_char_start(self.save_path.str_view());
+              self.save_path.delete(cut, self.save_path.len() - cut);
             }
             return true;
           default:
@@ -395,7 +364,8 @@ fn bool Editor.handle_event(&self, GfxEvent* e, sz visible_lines)
           case BACK_SPACE:
             if (self.search_query.len() > 0)
             {
-              self.search_query.delete(self.search_query.len() - 1, 1);
+              sz cut = utf8_last_char_start(self.search_query.str_view());
+              self.search_query.delete(cut, self.search_query.len() - cut);
               self.search_missed = self.search_query.len() > 0 && !self.buf.find_next(self.search_query.str_view(), self.search_origin);
             }
             return true;
@@ -484,11 +454,13 @@ fn void main(String[] args)
 
   if (args.len > 1)
   {
-    if (catch err = ed.buf.load_file(args[1]))
+    bool? is_new = ed.buf.open_file(args[1]);
+    if (catch err = is_new)
     {
-      io::eprintfn("cub: failed to load '%s': %s", args[1], err);
+      io::eprintfn("cub: failed to open '%s': %s", args[1], err);
       return;
     }
+    if (is_new) ed.set_echo("(New file)");
   }
 
   UiConfig ui = default_ui_config();
