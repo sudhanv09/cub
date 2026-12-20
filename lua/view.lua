@@ -1,5 +1,4 @@
 -- view: what is shown of a buffer: point, mark, goal column and scroll.
--- SKELETON (wave 2, slice "view"): replace the implementation, keep the API.
 --
 -- API
 --   view.new(buf) -> v              creates the core view; v.buf, v.id
@@ -17,6 +16,9 @@
 --   v:visible_lines()               v:ensure_visible()   (scrolls so point is on screen)
 --   v:sync()                        ensure_visible when following point, push state to core,
 --                                    update the mode line ("* name" / "Ln L, Col C   N lines")
+--   v.follow                        true while the view scrolls to keep point visible
+--                                    (set_point resumes it, scroll() stops it)
+--   v.mode_left, v.mode_right       the mode line strings of the last sync()
 local core = require "core"
 local edit = require "edit"
 
@@ -34,6 +36,7 @@ function M.new(buf)
     goal_col = nil,
     scroll_line = 0,
     scroll_x = 0,
+    follow = true,
   }, View)
   v._point = edit.marker(buf, 0, false)
   v._mark = edit.marker(buf, 0, false)
@@ -44,19 +47,59 @@ end
 function M.current() return current end
 function M.set_current(v) current = v end
 
+local H_MARGIN = 24 -- px kept between point and the right edge when scrolling sideways
+
 function View:point() return self._point.pos end
-function View:set_point(pos, opts) self._point.pos = pos end
+
+function View:set_point(pos, opts)
+  opts = opts or {}
+  local old = self._point.pos
+  if opts.extend and not self.mark_active then
+    self._mark.pos = old
+    self.mark_active = true
+  elseif not opts.extend then
+    self.mark_active = false
+  end
+  self._point.pos = math.max(0, math.min(pos, self.buf:len()))
+  if not opts.keep_goal then self.goal_col = nil end
+  self.follow = true
+end
+
 function View:mark() return self.mark_active and self._mark.pos or nil end
 function View:set_mark(pos) self._mark.pos = pos; self.mark_active = true end
 function View:deactivate_mark() self.mark_active = false end
-function View:selection() return nil end
-function View:column(pos) return 0 end
-function View:pos_at_column(line, col) return self.buf:line_to_byte(line) end
-function View:scroll(lines) end
-function View:visible_lines() return core.ui.visible_lines(self.id) end
-function View:ensure_visible() end
 
-function View:sync()
+function View:selection()
+  if not self.mark_active then return nil end
+  local a, b = self._mark.pos, self._point.pos
+  if a == b then return nil end
+  if a > b then a, b = b, a end
+  return a, b
+end
+
+function View:column(pos)
+  local buf = self.buf
+  local line_start = buf:line_to_byte(buf:byte_to_line(pos))
+  return buf:char_index(pos) - buf:char_index(line_start)
+end
+
+function View:pos_at_column(line, col)
+  local buf = self.buf
+  local start, finish = buf:line_bounds(line)
+  local first = buf:char_index(start)
+  col = math.min(math.max(col, 0), buf:char_index(finish) - first)
+  return buf:char_to_byte(first + col)
+end
+
+function View:scroll(lines)
+  local max = self.buf:line_count() - 1
+  self.scroll_line = math.max(0, math.min(self.scroll_line + lines, max))
+  self.follow = false
+end
+
+function View:visible_lines() return core.ui.visible_lines(self.id) end
+
+function View:push()
   core.ui.view_set(self.id, {
     buf = self.buf.id,
     point = self._point.pos,
@@ -65,6 +108,37 @@ function View:sync()
     scroll_line = self.scroll_line,
     scroll_x = self.scroll_x,
   })
+end
+
+function View:ensure_visible()
+  local line = self.buf:byte_to_line(self._point.pos)
+  local visible = math.max(1, self:visible_lines())
+  if line < self.scroll_line then
+    self.scroll_line = line
+  elseif line > self.scroll_line + visible - 1 then
+    self.scroll_line = line - visible + 1
+  end
+  self:push()
+  local x = core.ui.point_x(self.id)
+  local width = core.ui.text_width(self.id)
+  local right = math.max(0, width - H_MARGIN)
+  if x < self.scroll_x then
+    self.scroll_x = x
+  elseif x > self.scroll_x + right then
+    self.scroll_x = x - right
+  end
+  if self.scroll_x < 0 then self.scroll_x = 0 end
+end
+
+function View:sync()
+  if self.follow then self:ensure_visible() end
+  self:push()
+  local buf = self.buf
+  local pos = self._point.pos
+  local line = buf:byte_to_line(pos)
+  self.mode_left = (buf:is_dirty() and "* " or "  ") .. buf.name
+  self.mode_right = string.format("Ln %d, Col %d   %d lines", line + 1, self:column(pos) + 1, buf:line_count())
+  core.ui.mode_line(self.mode_left, self.mode_right)
 end
 
 M.View = View

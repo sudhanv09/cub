@@ -64,4 +64,19 @@ function H.view() return require("view").current() end
 function H.text() return H.buf():text() end
 function H.point() return H.view():point() end
 
+-- Replaces the whole buffer text without undo, resets undo, sets point.
+function H.set_text(s, point)
+  local buf = H.buf()
+  require("edit").replace(buf, 0, buf:len(), s, { undo = false })
+  require("undo").reset(buf)
+  H.view():set_point(point or 0)
+end
+
+function H.selection() return H.view():selection() end
+function H.echo() return require("echo").last end
+function H.mode_line()
+  local v = H.view()
+  return v.mode_left, v.mode_right
+end
+
 return H
