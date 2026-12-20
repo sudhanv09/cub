@@ -1,0 +1,145 @@
+module cub;
+import std;
+
+struct Renderer
+{
+  int fb_w;
+  int fb_h;
+  char[] pixels;
+  GfxSurface* surf;
+  Font font;
+}
+
+fn Renderer? init_renderer(GfxWindow* win, String font_path, int fallback_w, int fallback_h)
+{
+  Font font = load_font(font_path)!;
+
+  GfxPoint win_size = win.get_size();
+  int fb_w          = win_size.x > 0 ? win_size.x : fallback_w;
+  int fb_h          = win_size.y > 0 ? win_size.y : fallback_h;
+
+  char[] pixels    = mem::new_array(char, (sz)fb_w * fb_h * 4);
+  GfxSurface* surf = gfx::create_surface(pixels.ptr, fb_w, fb_h, RGBA8, win)!;
+
+  return {
+    .fb_w = fb_w,
+    .fb_h = fb_h,
+    .pixels = pixels,
+    .surf = surf,
+    .font = font,
+  };
+}
+
+fn void Renderer.free(&self)
+{
+  if (self.surf != null) self.surf.destroy();
+  if (self.pixels.len > 0) free(self.pixels);
+  self.font.free();
+  *self = {};
+}
+
+fn void Renderer.sync_size(&self, GfxWindow* win)
+{
+  GfxPoint cur = win.get_size();
+  if (cur.x <= 0 || cur.y <= 0 || (cur.x == self.fb_w && cur.y == self.fb_h)) return;
+
+  self.fb_w = cur.x;
+  self.fb_h = cur.y;
+  self.surf.destroy();
+  free(self.pixels);
+  self.pixels = mem::new_array(char, (sz)self.fb_w * self.fb_h * 4);
+  self.surf = gfx::create_surface(self.pixels.ptr, self.fb_w, self.fb_h, RGBA8, win)!!;
+}
+
+fn void Renderer.clear(&self, char[4] rgba)
+{
+  sz count = (sz)self.fb_w * self.fb_h;
+  for (sz i = 0; i < count; i++)
+  {
+    self.pixels[i * 4 + 0] = rgba[0];
+    self.pixels[i * 4 + 1] = rgba[1];
+    self.pixels[i * 4 + 2] = rgba[2];
+    self.pixels[i * 4 + 3] = rgba[3];
+  }
+}
+
+fn void Renderer.draw_text(&self, TextBuf* buf, int x, int y, float pixel_size, char[3] rgb)
+{
+  float scale = stbtt_scale_for_pixel_height(&self.font.info, pixel_size);
+  CInt ascent, descent, line_gap;
+  stbtt_get_font_vmetrics(&self.font.info, &ascent, &descent, &line_gap);
+
+  int ascent_px   =  (int)((float)ascent * scale);
+  int baseline    =  y + ascent_px;
+  int line_height =  (int)((float)(ascent - descent + line_gap) * scale);
+  int cursor_x    =  x;
+  CInt prev_cp    = -1;
+
+  ChunkIter it = buf.iter();
+  while (true)
+  {
+    char[] text = it.next();
+    if (text.len == 0) break;
+
+    for (sz i = 0; i < text.len; i++)
+    {
+      char ch = text[i];
+      if (ch == '\r') continue;
+      if (ch == '\n')
+      {
+        cursor_x = x;
+        baseline += line_height;
+        prev_cp = -1;
+        if (baseline - ascent_px >= self.fb_h) return;
+        continue;
+      }
+
+      CInt cp = (CInt)ch;
+
+      if (prev_cp >= 0)
+      {
+        cursor_x += (int)((float)stbtt_get_codepoint_kern_advance(&self.font.info, prev_cp, cp) * scale);
+      }
+
+      CInt advance, lsb;
+      stbtt_get_codepoint_hmetrics(&self.font.info, cp, &advance, &lsb);
+
+      CInt x0, y0, x1, y1;
+      stbtt_get_codepoint_bitmap_box(&self.font.info, cp, scale, scale, &x0, &y0, &x1, &y1);
+
+      int bw = x1 - x0;
+      int bh = y1 - y0;
+
+      if (bw > 0 && bh > 0) @pool()
+      {
+        char[] glyph = mem::temp_array(char, (sz)bw * bh);
+        stbtt_make_codepoint_bitmap(&self.font.info, glyph.ptr, bw, bh, bw, scale, scale, cp);
+
+        for (int gy = 0; gy < bh; gy++)
+        {
+          int dy = baseline + y0 + gy;
+          if (dy < 0 || dy >= self.fb_h) continue;
+
+          for (int gx = 0; gx < bw; gx++)
+          {
+            int dx = cursor_x + x0 + gx;
+            if (dx < 0 || dx >= self.fb_w) continue;
+
+            uint alpha = glyph[(sz)gy * bw + gx];
+            if (alpha == 0) continue;
+
+            sz idx   = ((sz)dy * self.fb_w + dx) * 4;
+            uint inv = 255 - alpha;
+            self.pixels[idx + 0] = (char)((rgb[0] * alpha + self.pixels[idx + 0] * inv) / 255);
+            self.pixels[idx + 1] = (char)((rgb[1] * alpha + self.pixels[idx + 1] * inv) / 255);
+            self.pixels[idx + 2] = (char)((rgb[2] * alpha + self.pixels[idx + 2] * inv) / 255);
+            self.pixels[idx + 3] = 255;
+          }
+        }
+      };
+
+      cursor_x += (int)((float)advance * scale);
+      prev_cp = cp;
+    }
+  }
+}

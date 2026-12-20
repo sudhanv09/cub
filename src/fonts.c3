@@ -1,4 +1,4 @@
-module zz;
+module cub;
 import std;
 
 struct StbttBuf

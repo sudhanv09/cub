@@ -1,4 +1,4 @@
-module zz;
+module cub;
 import std;
 
 const sz MAX_LEAF_BYTES = 16;

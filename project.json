@@ -11,7 +11,7 @@
   "build-dir": "build",
   "output": "build",
   "targets": {
-    "zz": {
+    "cub": {
       "type": "executable"
     }
   },
