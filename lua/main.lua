@@ -1,35 +1,27 @@
--- Temporary stub, replaced in wave 2. Records the last event and quits on Ctrl+Q.
-local ffi = require "ffi"
+-- main: entry module. Loads init, defines the global cub_dispatch(ev) called by
+-- C3 once per normalized event (ev is a CubEvent*).
+-- SKELETON (wave 2, slice "loop"): replace the implementation, keep the API.
+--
+-- Routing: KEY/TEXT -> keymap.handle; SCROLL -> view.current():scroll(lines);
+-- RESIZE -> redraw; CLOSE -> command "quit" (or core.sys.quit if undefined);
+-- TIMER -> timer.fire(); MOUSE_* and FOCUS ignored in 0.2. After every event the
+-- current view is synced and a redraw is requested.
+local core = require "core"
+local ffi = core.ffi
 
-ffi.cdef [[
-typedef struct {
-  int kind;
-  unsigned int mods;
-  int key_len;
-  int text_len;
-  char key[16];
-  char text[16];
-  int x;
-  int y;
-  int button;
-  float dx;
-  float dy;
-  int reserved;
-  double time_ms;
-} CubEventStub;
-void cub_sys_quit(void);
-]]
+require "init"
 
-local CUB_EV_KEY, CUB_MOD_CTRL = 1, 2
-
-last_event_kind = 0
-last_event_key = ""
+local keymap = require "keymap"
+local view = require "view"
 
 function cub_dispatch(ev)
-  ev = ffi.cast("CubEventStub*", ev)
-  last_event_kind = ev.kind
-  last_event_key = ffi.string(ev.key, ev.key_len)
-  if ev.kind == CUB_EV_KEY and last_event_key == "q" and bit.band(ev.mods, CUB_MOD_CTRL) ~= 0 then
-    ffi.C.cub_sys_quit()
+  ev = ffi.cast("CubEvent*", ev)
+  if ev.kind == core.EV.KEY or ev.kind == core.EV.TEXT then
+    keymap.handle(ev)
+  elseif ev.kind == core.EV.CLOSE then
+    core.sys.quit()
   end
+  local v = view.current()
+  if v then v:sync() end
+  core.ui.redraw()
 end

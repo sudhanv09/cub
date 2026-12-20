@@ -210,3 +210,12 @@ fn int api_buf_release(long id)
   g_buffers[(sz)id - 1] = null;
   return CUB_OK;
 }
+
+// Frees every buffer; the runtime calls this when a Lua state is torn down.
+fn void api_buf_release_all()
+{
+  for (sz i = 0; i < MAX_BUFFERS; i++)
+  {
+    if (g_buffers[i] != null) api_buf_release((long)i + 1);
+  }
+}

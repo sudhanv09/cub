@@ -35,11 +35,10 @@ C.cub_sys_set_timer(50)
 C.cub_sys_set_timer(0)
 assert(C.cub_sys_set_title("cub test", 8) == 0)
 
--- main.lua loaded and cub_dispatch works with a real CubEvent.
+-- main.lua loaded and cub_dispatch accepts a real CubEvent.
 assert(type(cub_dispatch) == "function", "require 'main' must define cub_dispatch")
 local ev = ffi.new("CubEvent")
 ev.kind = 1
 ev.key_len = 1
 ev.key[0] = string.byte("x")
 cub_dispatch(ev)
-assert(last_event_kind == 1 and last_event_key == "x")

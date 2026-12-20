@@ -1,0 +1,67 @@
+-- Test helpers for headless Lua tests: `local H = dofile("test/lua/helpers.lua")`.
+-- Each test file runs in a fresh Lua state with main/init already loaded.
+local core = require "core"
+local ffi = core.ffi
+
+local H = {}
+
+function H.eq(got, want, msg)
+  if got ~= want then
+    error(string.format("%s: got %s, want %s", msg or "mismatch", tostring(got), tostring(want)), 2)
+  end
+end
+
+function H.ok(cond, msg)
+  if not cond then error(msg or "assertion failed", 2) end
+end
+
+-- Dispatches one event through the real entry point.
+function H.dispatch(ev)
+  cub_dispatch(ev)
+end
+
+local MODS = { C = core.MOD.CTRL, M = core.MOD.ALT, S = core.MOD.SHIFT, s = core.MOD.SUPER }
+
+-- One key in notation "C-S-x" / "enter" / "M-y".
+function H.key_event(spec)
+  local ev = ffi.new("CubEvent")
+  ev.kind = core.EV.KEY
+  local mods = 0
+  local name = spec
+  while true do
+    local m, rest = name:match("^([CMSs])%-(.+)$")
+    if not m then break end
+    mods = bit.bor(mods, MODS[m])
+    name = rest
+  end
+  assert(#name <= 16, "key name too long")
+  ev.mods = mods
+  ev.key_len = #name
+  ffi.copy(ev.key, name, #name)
+  ev.time_ms = core.sys.now()
+  return ev
+end
+
+-- Presses a space-separated key sequence: H.keys("C-x C-s").
+function H.keys(seq)
+  for spec in seq:gmatch("%S+") do H.dispatch(H.key_event(spec)) end
+end
+
+-- Types text as TEXT events, one character per event.
+function H.type(text)
+  for ch in text:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+    local ev = ffi.new("CubEvent")
+    ev.kind = core.EV.TEXT
+    ev.text_len = #ch
+    ffi.copy(ev.text, ch, #ch)
+    ev.time_ms = core.sys.now()
+    H.dispatch(ev)
+  end
+end
+
+function H.buf() return require("buffer").current() end
+function H.view() return require("view").current() end
+function H.text() return H.buf():text() end
+function H.point() return H.view():point() end
+
+return H

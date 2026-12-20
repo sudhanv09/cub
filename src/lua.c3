@@ -95,9 +95,15 @@ fn bool LuaRt.init(&self, String[] args)
   return self.bind_dispatch();
 }
 
+// Closing the state also frees every buffer: buffers are created by Lua and
+// nothing can reference them once the state is gone.
 fn void LuaRt.close(&self)
 {
-  if (self.l != null) lua_close(self.l);
+  if (self.l != null)
+  {
+    lua_close(self.l);
+    api_buf_release_all();
+  }
   self.l = null;
   self.dispatch_ref = LUA_NOREF;
   self.traceback_ref = LUA_NOREF;

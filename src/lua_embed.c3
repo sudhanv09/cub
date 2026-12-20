@@ -13,4 +13,17 @@ struct LuaModule
 const LuaModule[*] LUA_MODULES = {
   { "main", $embed("../lua/main.lua") },
   { "core", $embed("../lua/core.lua") },
+  { "hooks", $embed("../lua/hooks.lua") },
+  { "echo", $embed("../lua/echo.lua") },
+  { "buffer", $embed("../lua/buffer.lua") },
+  { "edit", $embed("../lua/edit.lua") },
+  { "undo", $embed("../lua/undo.lua") },
+  { "keymap", $embed("../lua/keymap.lua") },
+  { "commands", $embed("../lua/commands.lua") },
+  { "prompt", $embed("../lua/prompt.lua") },
+  { "timer", $embed("../lua/timer.lua") },
+  { "view", $embed("../lua/view.lua") },
+  { "config", $embed("../lua/config.lua") },
+  { "init", $embed("../lua/init.lua") },
+  { "bindings", $embed("../lua/bindings.lua") },
 };
