@@ -285,6 +285,23 @@ local ok, err = pcall(function()
     H.type("y")
     H.eq(bn.alive, false, "y kills buffer")
 
+    -- switch_to_buffer_other_window opens target buffer in another window and selects it.
+    local window = require "window"
+    window.delete_others()
+    local first_win = window.current()
+    local ob = buffer.new("other-win-buf")
+    view.current():set_buffer(b); buffer.set_current(b)
+    commands.run("switch_to_buffer_other_window")
+    H.eq(H.minibuffer(), "switch to buffer: ", "other-window switch prompt shown")
+    H.type("other-win-buf")
+    H.keys("enter")
+    H.eq(#window.list(), 2, "switch_to_buffer_other_window splits window")
+    H.ok(window.current() ~= first_win, "other window selected")
+    H.ok(buffer.current() == ob, "target buffer active in other window")
+    H.ok(first_win.view.buf == b, "original window keeps previous buffer")
+    window.delete_others()
+    buffer.kill(ob)
+
     buffer.kill(b)
   end
 

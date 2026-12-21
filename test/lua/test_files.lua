@@ -164,6 +164,7 @@ spit(dir .. "/caf\xc3\xab.txt", "x")
 sh("mkdir -p " .. dir .. "/sub")
 
 -- the buffer is clean (path p2): the prompt starts in its directory; Tab completes
+local prev_buf = buf
 H.ok(not buf:is_dirty())
 H.keys("C-o")
 H.ok(prompt.active())
@@ -176,6 +177,9 @@ H.keys("tab")
 H.eq(H.minibuffer(), "open: " .. o1, "unique match completes the name")
 H.keys("enter")
 H.ok(not prompt.active())
+buf = H.buf()
+H.ok(buf ~= prev_buf, "open_file creates a new buffer")
+H.eq(prev_buf.path, p2, "previous buffer is untouched")
 H.eq(buf.path, o1)
 H.eq(H.text(), "one\n")
 H.eq(H.point(), 0)
@@ -221,35 +225,47 @@ H.keys("tab")
 H.eq(H.minibuffer(), "open: project.json")
 H.keys("escape")
 
--- a dirty buffer asks first: no / Escape keep everything
-H.keys("C-o")
-H.keys("escape")
+-- dirty current buffer is preserved untouched when opening another file (no Discard prompt)
 H.type("X")
 H.ok(buf:is_dirty())
 H.eq(title(), "o1.txt * - cub")
+local dirty_o1 = buf
 H.keys("C-o")
-ask("Discard unsaved changes?")
-H.type("n")
-H.ok(not prompt.active())
-H.eq(echo.last, "Open cancelled")
-H.eq(H.text(), "Xone\n")
-H.keys("C-o")
+H.ok(prompt.active())
+H.eq(H.minibuffer(), "open: " .. dir .. "/", "no discard confirmation prompt")
 H.keys("escape")
 H.eq(echo.last, "Open cancelled")
 H.eq(buf.path, o1)
 H.ok(buf:is_dirty())
--- yes: then the open prompt; a bare file name is relative to the working directory
+
 H.keys("C-o")
-H.type("y")
 H.eq(H.minibuffer(), "open: " .. dir .. "/")
 H.type("o2.txt")
 H.keys("enter")
+buf = H.buf()
+H.ok(buf ~= dirty_o1, "opened o2 in a new buffer")
 H.eq(buf.path, o2)
 H.eq(H.text(), "two\n")
 H.ok(not buf:is_dirty())
 H.eq(title(), "o2.txt - cub")
+H.eq(dirty_o1:text(), "Xone\n", "dirty o1 buffer preserved untouched")
+H.ok(dirty_o1:is_dirty(), "dirty o1 buffer stays dirty")
 H.keys("C-z")
 H.eq(H.text(), "two\n", "undo history was reset")
+
+-- opening an already-open path switches back to that buffer without reloading
+H.keys("C-o")
+for _ = 1, #dir + 1 do H.keys("backspace") end
+H.type(o1)
+H.keys("enter")
+H.ok(H.buf() == dirty_o1, "switched back to existing o1 buffer")
+H.eq(H.text(), "Xone\n", "existing dirty edits preserved")
+H.ok(H.buf():is_dirty())
+buf = H.buf()
+-- save o1 back to clean "one\n" for subsequent tests
+H.keys("C-z")
+H.ok(not buf:is_dirty())
+H.eq(H.text(), "one\n")
 
 -- a missing file gives an empty buffer with that path
 local newp = dir .. "/new.txt"
@@ -257,6 +273,7 @@ H.keys("C-o")
 for _ = 1, #dir + 1 do H.keys("backspace") end
 H.type(newp)
 H.keys("enter")
+buf = H.buf()
 H.eq(echo.last, "(New file)")
 H.eq(buf.path, newp)
 H.eq(H.text(), "")
@@ -266,6 +283,23 @@ H.type("fresh")
 H.keys("C-s")
 H.eq(slurp(newp), "fresh")
 H.eq(echo.last, "Saved " .. newp)
+
+-- find_file_other_window opens a file in a split window and selects it
+local win_mod = require "window"
+local commands_mod = require "commands"
+win_mod.delete_others()
+local first_win = win_mod.current()
+local other_p = dir .. "/other.txt"
+commands_mod.run("find_file_other_window")
+H.eq(H.minibuffer(), "open: " .. dir .. "/")
+H.type("other.txt")
+H.keys("enter")
+H.ok(#win_mod.list() == 2, "find_file_other_window splits the window")
+H.ok(win_mod.current() ~= first_win, "find_file_other_window selects the new window")
+H.eq(H.buf().path, other_p)
+H.eq(H.text(), "other\n")
+win_mod.delete_others()
+buf = H.buf()
 
 -- opening a directory delegates to dired.open (or reports an error while dired is a stub)
 H.keys("C-o")
@@ -294,6 +328,7 @@ H.keys("C-o")
 for _ = 1, #dir + 1 do H.keys("backspace") end
 H.type(o1)
 H.keys("enter")
+buf = H.buf()
 H.eq(H.text(), "one\n")
 spit(o1, "changed on disk\n")
 H.keys("C-S-r")
@@ -392,6 +427,7 @@ H.keys("C-o")
 for _ = 1, #dir + 1 do H.keys("backspace") end
 H.type(late)
 H.keys("enter")
+buf = H.buf()
 H.eq(echo.last, "(New file)")
 spit(late, "someone else\n")
 H.type("mine")
@@ -414,6 +450,7 @@ H.keys("C-o")
 for _ = 1, #dir + 1 do H.keys("backspace") end
 H.type(a1)
 H.keys("enter")
+buf = H.buf()
 H.eq(timer.pending(), 0, "autosave is off with idle = 0")
 
 -- keystroke threshold
@@ -517,25 +554,12 @@ H.eq(echo.last_error, true)
 buf.path = a2
 config.autosave_keystrokes = 0
 
--- discarding a dirty buffer through open removes its autosave
-H.keys("C-s")
-config.autosave_keystrokes = 1
-H.type("u")
-local a2s = dir .. "/#a2.txt#"
-H.ok(exists(a2s))
-config.autosave_keystrokes = 0
+-- revert removes autosave as well
 H.keys("C-o")
-H.type("y")
-H.keys("escape")
-H.ok(exists(a2s), "cancelled open keeps it")
-H.keys("C-o")
-H.type("y")
 for _ = 1, #dir + 1 do H.keys("backspace") end
 H.type(o2)
 H.keys("enter")
-H.ok(not exists(a2s))
-
--- revert removes it as well
+buf = H.buf()
 config.autosave_keystrokes = 1
 H.type("r")
 H.ok(exists(dir .. "/#o2.txt#"))
@@ -549,11 +573,15 @@ H.ok(not exists(dir .. "/#o2.txt#"))
 ---------------------------------------------------------------------------
 
 local r = dir .. "/r.txt"
+local buffer_mod = require "buffer"
 local function open_path(path)
+  local prev = buffer_mod.find_by_path(path)
+  if prev then buffer_mod.kill(prev) end
   H.keys("C-o")
   for _ = 1, #dir + 1 do H.keys("backspace") end
   H.type(path)
   H.keys("enter")
+  buf = H.buf()
 end
 spit(r, "disk\n")
 old(r)

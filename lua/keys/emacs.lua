@@ -90,9 +90,11 @@ function M.apply(map)
 
   -- Files & buffers.
   bind("C-x C-f", "open_file")
+  bind("C-x 4 f", "find_file_other_window")
   bind("C-x C-s", "save")
   bind("C-x C-w", "save_as")
   bind("C-x b", "switch_to_buffer")
+  bind("C-x 4 b", "switch_to_buffer_other_window")
   bind("C-x k", "kill_buffer")
   bind("C-x C-q", "read_only_mode")
   bind("C-x C-c", "quit")
@@ -108,6 +110,12 @@ function M.apply(map)
   bind("C-x 0", "delete_window")
   bind("C-x 1", "delete_other_windows")
   bind("C-M-v", "scroll_other_window")
+
+  -- Font zoom.
+  bind("C-x C-+", "text_scale_increase")
+  bind("C-x C-=", "text_scale_increase")
+  bind("C-x C--", "text_scale_decrease")
+  bind("C-x C-0", "text_scale_reset")
 
   -- Prefix, M-x, quit & help.
   bind("C-u", "universal_argument")

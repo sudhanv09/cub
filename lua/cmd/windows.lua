@@ -3,9 +3,13 @@
 -- Commands: split_window_below, split_window_right, other_window (numeric prefix = count,
 -- negative goes back), delete_window, delete_other_windows, balance_windows,
 -- scroll_other_window (the next window by its visible lines minus 2, or by the numeric
--- prefix in lines; a bare "-" prefix scrolls a screen back).
+-- prefix in lines; a bare "-" prefix scrolls a screen back),
+-- text_scale_increase, text_scale_decrease, text_scale_reset.
 local commands = require "commands"
 local window = require "window"
+local config = require "config"
+local vars = require "vars"
+local echo = require "echo"
 
 local M = {}
 
@@ -48,5 +52,29 @@ commands.define("scroll_other_window", function()
   end
   window.scroll_other(lines)
 end, "Scroll the next window by a screen (minus 2 lines), or by the numeric prefix in lines")
+
+local function scale_font(delta)
+  local px = config.font_px + delta
+  if px < 6 then px = 6 end
+  if px > 96 then px = 96 end
+  config.font_px = px
+  config.apply()
+  echo.show(string.format("Font size: %gpx", config.font_px))
+end
+
+commands.define("text_scale_increase", function()
+  scale_font(2 * commands.numeric_prefix(1))
+end, "Increase the font size by 2px (multiplied by numeric prefix), clamped to [6, 96]")
+
+commands.define("text_scale_decrease", function()
+  scale_font(-2 * commands.numeric_prefix(1))
+end, "Decrease the font size by 2px (multiplied by numeric prefix), clamped to [6, 96]")
+
+commands.define("text_scale_reset", function()
+  local info = vars.info("font_px")
+  config.font_px = (info and info.default) or 20
+  config.apply()
+  echo.show(string.format("Font size: %gpx", config.font_px))
+end, "Reset the font size to its default")
 
 return M

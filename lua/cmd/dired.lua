@@ -328,7 +328,7 @@ local function open_file_or_dir(entry, opts)
       window.display_buffer(dbuf, { select = opts.select ~= false })
     else
       window.set_buffer(window.current(), dbuf)
-      if opts.kill_dired and opts.old_buf and dbuf ~= opts.old_buf and opts.old_buf.alive then
+      if (opts.kill_dired or opts.kill_dired_always) and opts.old_buf and dbuf ~= opts.old_buf and opts.old_buf.alive then
         buffer.kill(opts.old_buf)
       end
     end
@@ -354,6 +354,9 @@ local function open_file_or_dir(entry, opts)
     window.display_buffer(target, { select = opts.select ~= false })
   else
     window.set_buffer(window.current(), target)
+    if opts.kill_dired_always and opts.old_buf and target ~= opts.old_buf and opts.old_buf.alive then
+      buffer.kill(opts.old_buf)
+    end
   end
   return target
 end
@@ -513,6 +516,70 @@ commands.define("dired_find_file", function()
     old_buf = buf,
   })
 end, "Visit the file or directory at point")
+
+commands.define("dired_find_alternate_file", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local v = view.current()
+  local entry = dired.entry_at(buf, v and v:point() or 0)
+  open_file_or_dir(entry, {
+    kill_dired_always = true,
+    old_buf = buf,
+  })
+end, "Visit the file or directory at point and kill the current Dired buffer")
+
+commands.define("dired_do_find_marked_files", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local targets = dired.marked(buf)
+  if #targets == 0 then
+    echo.show("No file on this line")
+    return
+  end
+  local opened = 0
+  local errors = {}
+  local last_buf = nil
+  for i = 1, #targets do
+    local e = targets[i]
+    if is_dir_entry(e) then
+      local dbuf, err = dired.open(e.path)
+      if dbuf then
+        last_buf = dbuf
+        opened = opened + 1
+      else
+        errors[#errors + 1] = tostring(err or ("Cannot open directory: " .. e.path))
+      end
+    else
+      local target = buffer.find_by_path(e.path)
+      if not target then
+        target = buffer.new()
+        local ok, err = target:load(e.path)
+        if not ok then
+          buffer.kill(target)
+          errors[#errors + 1] = "Cannot open " .. e.path .. ": " .. tostring(err)
+          target = nil
+        else
+          hooks.run("buffer_opened", target)
+        end
+      end
+      if target then
+        last_buf = target
+        opened = opened + 1
+      end
+    end
+  end
+  if last_buf then
+    window.set_buffer(window.current(), last_buf)
+    if last_buf.dired then
+      ensure_point_on_entry(last_buf)
+    end
+  end
+  if #errors > 0 then
+    echo.error(string.format("Opened %d; %d failed: %s", opened, #errors, errors[1]))
+  else
+    echo.show(string.format("Opened %d %s", opened, opened == 1 and "file" or "files"))
+  end
+end, "Open all marked entries (or the entry at point)")
 
 commands.define("dired_find_file_other_window", function()
   local buf = require_dired_buf()
@@ -682,6 +749,21 @@ commands.define("dired_mark_files_regexp", function()
   end, "*")
   echo.show(string.format("Marked %d %s", n, n == 1 and "file" or "files"))
 end, "Mark all entries whose name matches a Lua pattern")
+
+commands.define("dired_mark_extension", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local raw = prompt.read("Mark extension (e.g. lua or .lua)")
+  if raw == nil or raw == "" then return end
+  local ext = raw:gsub("^%.", "")
+  if ext == "" then return end
+  local suffix = "." .. ext
+  local slen = #suffix
+  local n = mark_matching(buf, function(e)
+    return e.type ~= "dir" and #e.name >= slen and e.name:sub(-slen) == suffix
+  end, "*")
+  echo.show(string.format("Marked %d %s", n, n == 1 and "file" or "files"))
+end, "Mark all non-directory entries with a given filename extension")
 
 commands.define("dired_change_marks", function()
   local buf = require_dired_buf()
@@ -928,6 +1010,156 @@ commands.define("dired_do_rename", function()
   do_transfer(buf, "rename", "Rename", "Renamed", fileops.move)
 end, "Rename or move marked entries (or the entry at point) to a destination")
 
+local function run_rename_plan(buf, plan, errors, extra_dirs)
+  if #plan == 0 then
+    if #errors > 0 then
+      echo.error(string.format("Renamed 0; %d failed: %s", #errors, errors[1]))
+    else
+      echo.show("No matching files")
+    end
+    return
+  end
+  plan = run_before_apply(plan)
+  if not plan then
+    echo.show("Cancelled")
+    return
+  end
+  local count = 0
+  local results = {}
+  for i = 1, #plan do
+    local m = plan[i]
+    local ok, oerr = fileops.move(m.from, m.to)
+    if ok then
+      count = count + 1
+      results[#results + 1] = { op = "rename", from = m.from, to = m.to, ok = true }
+    else
+      local msg = tostring(oerr or ("rename failed for " .. m.from))
+      errors[#errors + 1] = msg
+      results[#results + 1] = { op = "rename", from = m.from, to = m.to, ok = false, error = msg }
+    end
+  end
+  run_after_apply(results)
+  dired.refresh(buf)
+  if extra_dirs then
+    for dir in pairs(extra_dirs) do
+      if dir ~= buf.dired.dir then
+        refresh_dir(dir)
+      end
+    end
+  end
+  summarize_results("Renamed", count, errors)
+end
+
+commands.define("dired_do_rename_regexp", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local targets = dired.marked(buf)
+  if #targets == 0 then
+    echo.show("No file on this line")
+    return
+  end
+  local pat = prompt.read("Rename pattern (Lua)")
+  if pat == nil or pat == "" then return end
+  local repl = prompt.read("Replacement")
+  if repl == nil then return end
+  local vok, verr = pcall(string.gsub, "", pat, repl)
+  if not vok then
+    echo.error("Invalid pattern: " .. tostring(verr))
+    return
+  end
+
+  local plan = {}
+  local errors = {}
+  local extra_dirs = {}
+  for i = 1, #targets do
+    local e = targets[i]
+    local gok, new_name = pcall(string.gsub, e.name, pat, repl)
+    if not gok then
+      errors[#errors + 1] = tostring(new_name)
+    elseif new_name ~= e.name then
+      if new_name == "" or new_name == "." or new_name == ".." then
+        errors[#errors + 1] = "Invalid new name: " .. tostring(new_name)
+      else
+        local dest = resolve_dest(buf.dired.dir, new_name)
+        local valid = true
+        if new_name:find("/", 1, true) then
+          local pdir = split_path(dest)
+          local st = pdir ~= "" and core.file.stat(pdir) or nil
+          if not (st and st.is_dir) then
+            errors[#errors + 1] = "Invalid destination (parent missing): " .. new_name
+            valid = false
+          else
+            extra_dirs[dired.normalize(pdir)] = true
+          end
+        end
+        if valid then
+          plan[#plan + 1] = { op = "rename", from = e.path, to = dest }
+        end
+      end
+    end
+  end
+
+  run_rename_plan(buf, plan, errors, extra_dirs)
+end, "Rename marked entries (or the entry at point) using a Lua pattern")
+
+local function do_case_rename(buf, transform_fn)
+  local targets = dired.marked(buf)
+  if #targets == 0 then
+    echo.show("No file on this line")
+    return
+  end
+  local plan = {}
+  local errors = {}
+  for i = 1, #targets do
+    local e = targets[i]
+    local new_name = transform_fn(e.name)
+    if new_name ~= e.name then
+      plan[#plan + 1] = { op = "rename", from = e.path, to = dired.join(buf.dired.dir, new_name) }
+    end
+  end
+  run_rename_plan(buf, plan, errors, nil)
+end
+
+commands.define("dired_upcase", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  do_case_rename(buf, string.upper)
+end, "Rename marked entries (or the entry at point) to uppercase")
+
+commands.define("dired_downcase", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  do_case_rename(buf, string.lower)
+end, "Rename marked entries (or the entry at point) to lowercase")
+
+commands.define("dired_create_empty_file", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local raw = prompt.read("Create empty file", {
+    initial = trailing_slash(buf.dired.dir),
+    complete = complete_dir,
+  })
+  if raw == nil or raw == "" then return end
+  local path = resolve_dest(buf.dired.dir, raw)
+  if fileops.exists(path) then
+    echo.error("File already exists: " .. path)
+    return
+  end
+  local ok, err = fileops.touch(path)
+  if not ok then
+    echo.error(err or ("Failed to create file: " .. path))
+    return
+  end
+  dired.refresh(buf)
+  local parent = parent_of(path)
+  if parent == buf.dired.dir then
+    move_point_to_name(buf, basename_of(path))
+  elseif parent ~= path then
+    refresh_dir(parent)
+  end
+  echo.show("Created " .. path)
+end, "Create a new empty file")
+
 commands.define("dired_create_directory", function()
   local buf = require_dired_buf()
   if not buf then return end
@@ -1126,6 +1358,8 @@ bind(map, "-", "dired_up_directory")
 bind(map, "enter", "dired_find_file")
 bind(map, "e", "dired_find_file")
 bind(map, "f", "dired_find_file")
+bind(map, "a", "dired_find_alternate_file")
+bind(map, "S-f", "dired_do_find_marked_files")
 bind(map, "o", "dired_find_file_other_window")
 bind(map, "C-o", "dired_display_file")
 bind(map, "v", "dired_view_file")
@@ -1142,6 +1376,7 @@ bind(map, "t", "dired_toggle_marks")
 bind(map, "* /", "dired_mark_directories")
 bind(map, "* *", "dired_mark_executables")
 bind(map, "* @", "dired_mark_symlinks")
+bind(map, "* .", "dired_mark_extension")
 bind(map, "% m", "dired_mark_files_regexp")
 bind(map, "* c", "dired_change_marks")
 
@@ -1155,6 +1390,9 @@ bind(map, "S-d", "dired_do_delete")
 -- File operations
 bind(map, "S-c", "dired_do_copy")
 bind(map, "S-r", "dired_do_rename")
+bind(map, "% S-r", "dired_do_rename_regexp")
+bind(map, "% u", "dired_upcase")
+bind(map, "% l", "dired_downcase")
 bind(map, "+", "dired_create_directory")
 bind(map, "S-m", "dired_do_chmod")
 bind(map, "S-s", "dired_do_symlink")

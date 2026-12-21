@@ -1,11 +1,12 @@
 -- cmd.buffers: multi-buffer switching, killing, *Messages*, and read-only toggle.
 --
 -- Commands (bound in keymap presets, not here)
---   switch_to_buffer   prompt with Tab completion over live buffers; empty uses 2nd MRU;
---                      non-existent name creates a new non-special buffer
---   kill_buffer        kills current buffer (confirms if modified and not special)
---   view_messages      switches to *Messages* buffer
---   read_only_mode     toggles buf.read_only and echoes status
+--   switch_to_buffer              prompt with Tab completion over live buffers; empty uses 2nd MRU;
+--                                 non-existent name creates a new non-special buffer
+--   switch_to_buffer_other_window same as switch_to_buffer, displayed in another window (selected)
+--   kill_buffer                   kills current buffer (confirms if modified and not special)
+--   view_messages                 switches to *Messages* buffer
+--   read_only_mode                toggles buf.read_only and echoes status
 local commands = require "commands"
 local prompt = require "prompt"
 local buffer = require "buffer"
@@ -38,7 +39,7 @@ local function complete_buffer(text)
   return common_prefix(matches)
 end
 
-commands.define("switch_to_buffer", function()
+local function do_switch_to_buffer(other_window)
   local list = buffer.list()
   local default_buf = list[2] or list[1]
   local text = prompt.read("switch to buffer", { complete = complete_buffer })
@@ -50,10 +51,22 @@ commands.define("switch_to_buffer", function()
     target = buffer.get(text) or buffer.new(text)
   end
   if target then
-    view.current():set_buffer(target)
-    buffer.set_current(target)
+    if other_window then
+      require("window").display_buffer(target, { select = true })
+    else
+      view.current():set_buffer(target)
+      buffer.set_current(target)
+    end
   end
+end
+
+commands.define("switch_to_buffer", function()
+  do_switch_to_buffer(false)
 end, "Switch to another buffer")
+
+commands.define("switch_to_buffer_other_window", function()
+  do_switch_to_buffer(true)
+end, "Switch to another buffer in another window")
 
 commands.define("kill_buffer", function()
   local buf = buffer.current()

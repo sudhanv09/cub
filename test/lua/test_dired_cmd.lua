@@ -398,4 +398,168 @@ H.eq(cur_name(), "dir_b", "^ placed point on dir_b")
 H.type("q")
 H.ok(H.buf() ~= dbuf, "q quit dired window")
 
+-- 10. Extra Dired commands: a, F, * ., % R, % u, % l, dired_create_empty_file.
+local extra_dir = root .. "/extra"
+sh("mkdir -p " .. extra_dir .. "/sub.txt")
+spit(extra_dir .. "/one.lua", "return 1\n")
+spit(extra_dir .. "/two.lua", "return 2\n")
+spit(extra_dir .. "/note.txt", "hello\n")
+spit(extra_dir .. "/NOTE.TXT", "upper\n")
+spit(extra_dir .. "/notxlua", "no dot\n")
+spit(extra_dir .. "/MixedCase.md", "md\n")
+
+local ebuf = cmd_dired.open_dir(extra_dir)
+H.ok(ebuf and ebuf.dired ~= nil, "opened extra dired buffer")
+H.eq(keymap.lookup("a"), "dired_find_alternate_file", "a bound to dired_find_alternate_file")
+H.eq(keymap.lookup("S-f"), "dired_do_find_marked_files", "F bound to dired_do_find_marked_files")
+H.eq(keymap.lookup("* ."), "dired_mark_extension", "* . bound to dired_mark_extension")
+H.eq(keymap.lookup("% S-r"), "dired_do_rename_regexp", "% R bound to dired_do_rename_regexp")
+H.eq(keymap.lookup("% u"), "dired_upcase", "% u bound to dired_upcase")
+H.eq(keymap.lookup("% l"), "dired_downcase", "% l bound to dired_downcase")
+
+-- * . (mark extension: with and without leading dot, literal & case-sensitive, skips dirs)
+H.type("*.")
+H.ok(prompt.active(), "* . opens prompt")
+H.type(".lua")
+H.keys("enter")
+H.eq(ebuf.dired.marks["one.lua"], "*", "* . marked one.lua")
+H.eq(ebuf.dired.marks["two.lua"], "*", "* . marked two.lua")
+H.eq(ebuf.dired.marks["notxlua"], nil, "* . treated dot literally")
+H.eq(echo.last, "Marked 2 files", "* . echoed count")
+H.type("U")
+
+H.type("*.")
+H.type("txt")
+H.keys("enter")
+H.eq(ebuf.dired.marks["note.txt"], "*", "* . without dot marked note.txt")
+H.eq(ebuf.dired.marks["NOTE.TXT"], nil, "* . is case-sensitive")
+H.eq(ebuf.dired.marks["sub.txt"], nil, "* . skips directory ending in .txt")
+H.eq(echo.last, "Marked 1 file", "* . echoed singular count")
+H.type("U")
+
+-- F (dired_do_find_marked_files)
+goto_name("one.lua")
+H.type("m")
+goto_name("two.lua")
+H.type("m")
+H.keys("S-f")
+H.ok(H.buf().path and (H.buf().path:sub(-7) == "one.lua" or H.buf().path:sub(-7) == "two.lua"),
+  "F switched window to an opened marked file")
+H.ok(buffer.find_by_path(dired.join(ebuf.dired.dir, "one.lua")) ~= nil, "F opened one.lua")
+H.ok(buffer.find_by_path(dired.join(ebuf.dired.dir, "two.lua")) ~= nil, "F opened two.lua")
+H.eq(echo.last, "Opened 2 files", "F echoed count")
+window.set_buffer(window.current(), ebuf)
+H.type("U")
+
+-- % R (dired_do_rename_regexp) + hooks + invalid pattern + missing parent + no match
+local hooks = require "hooks"
+local before_called, after_called = 0, 0
+local h_before = hooks.add("dired_before_apply", function(plan)
+  before_called = before_called + #plan
+end)
+local h_after = hooks.add("dired_after_apply", function(res)
+  after_called = after_called + #res
+end)
+
+goto_name("one.lua")
+H.type("m")
+goto_name("two.lua")
+H.type("m")
+
+-- Invalid pattern rejected
+H.type("%")
+H.keys("S-r")
+H.ok(prompt.active(), "% R prompts for pattern")
+H.type("[invalid")
+H.keys("enter")
+H.type("x")
+H.keys("enter")
+H.ok(echo.last:find("Invalid pattern", 1, true) ~= nil, "% R rejected invalid pattern")
+
+-- Missing parent rejected
+H.type("%")
+H.keys("S-r")
+H.type("%.lua$")
+H.keys("enter")
+H.type(".bak")
+H.keys("enter")
+H.ok(not exists(extra_dir .. "/one.lua"), "% R renamed one.lua")
+H.ok(not exists(extra_dir .. "/two.lua"), "% R renamed two.lua")
+H.ok(exists(extra_dir .. "/one.bak"), "% R created one.bak")
+H.ok(exists(extra_dir .. "/two.bak"), "% R created two.bak")
+H.eq(echo.last, "Renamed 2 entries", "% R echoed renamed count")
+H.eq(before_called, 2, "% R called dired_before_apply")
+H.eq(after_called, 2, "% R called dired_after_apply")
+
+-- % R with missing parent directory in replacement
+goto_name("one.bak")
+H.type("U")
+goto_name("one.bak")
+H.type("%")
+H.keys("S-r")
+H.type("one%.bak")
+H.keys("enter")
+H.type("nope/one.bak")
+H.keys("enter")
+H.ok(exists(extra_dir .. "/one.bak"), "% R did not move into missing parent")
+H.ok(echo.last:find("parent missing", 1, true) ~= nil, "% R reported missing parent")
+
+-- % R with no matching files
+H.type("%")
+H.keys("S-r")
+H.type("zzzzz")
+H.keys("enter")
+H.type("qqqqq")
+H.keys("enter")
+H.eq(echo.last, "No matching files", "% R reported no matching files")
+
+-- % u (dired_upcase) and % l (dired_downcase)
+goto_name("MixedCase.md")
+H.type("%u")
+H.ok(exists(extra_dir .. "/MIXEDCASE.MD"), "% u upcased filename")
+H.eq(echo.last, "Renamed 1 entry", "% u echoed renamed count")
+H.eq(before_called, 3, "% u called dired_before_apply")
+H.eq(after_called, 3, "% u called dired_after_apply")
+
+goto_name("MIXEDCASE.MD")
+H.type("%u")
+H.eq(echo.last, "No matching files", "% u on already-upper reports no matching files")
+
+goto_name("MIXEDCASE.MD")
+H.type("%l")
+H.ok(exists(extra_dir .. "/mixedcase.md"), "% l downcased filename")
+H.eq(echo.last, "Renamed 1 entry", "% l echoed renamed count")
+
+hooks.remove("dired_before_apply", h_before)
+hooks.remove("dired_after_apply", h_after)
+
+-- dired_create_empty_file (new file + already exists error)
+commands.run("dired_create_empty_file")
+H.ok(prompt.active(), "dired_create_empty_file opens prompt")
+for _ = 1, 200 do H.keys("backspace") end
+H.type("brand_new.txt")
+H.keys("enter")
+H.eq(slurp(extra_dir .. "/brand_new.txt"), "", "dired_create_empty_file created empty file")
+H.eq(cur_name(), "brand_new.txt", "dired_create_empty_file moved point to new file")
+H.ok(echo.last:find("Created ", 1, true) ~= nil, "dired_create_empty_file echoed Created")
+
+commands.run("dired_create_empty_file")
+for _ = 1, 200 do H.keys("backspace") end
+H.type("brand_new.txt")
+H.keys("enter")
+H.ok(echo.last:find("File already exists", 1, true) ~= nil, "dired_create_empty_file rejects existing file")
+
+-- a (dired_find_alternate_file): kills previous dired buffer even when dired_kill_on_open is false
+vars.set("dired_kill_on_open", false)
+goto_name("brand_new.txt")
+H.type("a")
+H.ok(H.buf().path and H.buf().path:sub(-13) == "brand_new.txt", "a opened file at point")
+H.ok(not ebuf.alive, "a killed previous dired buffer on file open")
+
+local ebuf2 = cmd_dired.open_dir(extra_dir)
+goto_name("sub.txt")
+H.type("a")
+H.ok(H.buf().dired and H.buf().dired.dir:sub(-7) == "sub.txt", "a opened subdir at point")
+H.ok(not ebuf2.alive, "a killed previous dired buffer on dir open")
+
 sh("rm -rf " .. root)

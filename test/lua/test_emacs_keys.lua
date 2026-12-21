@@ -175,8 +175,10 @@ H.eq(sel(), "0-9", "C-x h selects all")
 
 -- Key bindings check for files/buffers/windows/help placeholders.
 H.eq(keymap.lookup("C-x C-f"), "open_file")
+H.eq(keymap.lookup("C-x 4 f"), "find_file_other_window")
 H.eq(keymap.lookup("C-x C-s"), "save")
 H.eq(keymap.lookup("C-x b"), "switch_to_buffer")
+H.eq(keymap.lookup("C-x 4 b"), "switch_to_buffer_other_window")
 H.eq(keymap.lookup("C-x k"), "kill_buffer")
 H.eq(keymap.lookup("C-x C-c"), "quit")
 H.eq(keymap.lookup("C-x C-q"), "read_only_mode")
@@ -189,9 +191,37 @@ H.eq(keymap.lookup("C-x o"), "other_window")
 H.eq(keymap.lookup("C-x 0"), "delete_window")
 H.eq(keymap.lookup("C-x 1"), "delete_other_windows")
 H.eq(keymap.lookup("C-M-v"), "scroll_other_window")
+H.eq(keymap.lookup("C-x C-+"), "text_scale_increase")
+H.eq(keymap.lookup("C-x C-="), "text_scale_increase")
+H.eq(keymap.lookup("C-x C--"), "text_scale_decrease")
+H.eq(keymap.lookup("C-x C-0"), "text_scale_reset")
 H.eq(keymap.lookup("M-x"), "execute_extended_command")
 H.eq(keymap.lookup("C-u"), "universal_argument")
 H.eq(keymap.lookup("C-h k"), "describe_key")
+
+-- Live font zoom commands.
+do
+  require "cmd.windows"
+  local orig_px = config.font_px
+  commands.run("text_scale_reset")
+  H.eq(config.font_px, 20, "text_scale_reset restores default font_px")
+  H.eq(H.echo(), "Font size: 20px")
+  commands.run("text_scale_increase")
+  H.eq(config.font_px, 22, "text_scale_increase adds 2px")
+  H.eq(H.echo(), "Font size: 22px")
+  commands.run("text_scale_decrease")
+  H.eq(config.font_px, 20, "text_scale_decrease subtracts 2px")
+  H.eq(H.echo(), "Font size: 20px")
+  commands.prefix_arg = 50
+  commands.run("text_scale_increase")
+  H.eq(config.font_px, 96, "text_scale_increase clamps at 96")
+  commands.prefix_arg = 50
+  commands.run("text_scale_decrease")
+  H.eq(config.font_px, 6, "text_scale_decrease clamps at 6")
+  commands.prefix_arg = nil
+  commands.run("text_scale_reset")
+  H.eq(config.font_px, orig_px, "font_px reset back to default")
+end
 
 -- Numeric prefix arg: C-u 4 C-f.
 H.set_text("0123456789", 0)

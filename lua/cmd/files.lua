@@ -8,15 +8,18 @@
 --                    first; no (or Escape) echoes "Save cancelled" and writes nothing.
 --   save_as  C-S-s   prompt "save as: " (initial: current path); empty answer or Escape echoes
 --                    "Save cancelled". Saving to the current path runs the same disk-change check.
---   open_file C-o    a dirty buffer first asks yes_no "Discard unsaved changes?" (no: "Open
---                    cancelled"); then prompt "open: " starting with the current file's directory.
---                    Tab completes the last path component with the directory listing: the common
---                    prefix of the matches (directories end with '/'); when it is ambiguous and
---                    adds nothing, the candidates are listed on the echo line. The file replaces
---                    the buffer's text (undo history reset, point at the start). A missing path
---                    gives an empty buffer with that path and echoes "(New file)"; other failures
---                    echo "cannot open <path>: <err>" (error) and keep the buffer. Empty answer
---                    or Escape echoes "Open cancelled". Then see recover_autosave.
+--   open_file C-x C-f  prompt "open: " starting with the current file's directory. Tab completes
+--                    the last path component with the directory listing: the common prefix of the
+--                    matches (directories end with '/'); when it is ambiguous and adds nothing, the
+--                    candidates are listed on the echo line. Opening a directory opens a Dired
+--                    buffer. If a buffer already visits the file, switches to it without reloading.
+--                    Otherwise creates a new buffer (leaving the current buffer untouched), loads
+--                    the file into it (missing path -> empty buffer with "(New file)"; other errors
+--                    echo "cannot open <path>: <err>" and keep the current buffer), switches to it,
+--                    runs buffer_opened, updates the title, and runs recover_autosave. Empty answer
+--                    or Escape echoes "Open cancelled".
+--   find_file_other_window C-x 4 f
+--                    same as open_file, displaying the buffer in another window (selected).
 --   revert   C-S-r   reloads the file from disk (dirty buffer: yes_no "Discard unsaved changes?");
 --                    point stays where it was (clamped to the new text and to a character start); echo "Reverted <path>"; a refusal
 --                    echoes "Revert cancelled". Needs a path ("No file to revert", error).
@@ -298,15 +301,37 @@ commands.define("recover_autosave", function()
   echo.show("Recovered " .. apath)
 end, "restore the text from the autosave file")
 
-commands.define("open_file", function()
-  local buf = buffer.current()
-  if buf:is_dirty() then
-    if not prompt.yes_no("Discard unsaved changes?") then
-      echo.show("Open cancelled")
-      return
+local function find_existing_buffer(path)
+  local existing = buffer.find_by_path(path)
+  if existing then return existing end
+  local ok, dired = pcall(require, "dired")
+  if not ok or type(dired.normalize) ~= "function" then return nil end
+  local norm = dired.normalize(path)
+  existing = buffer.find_by_path(norm)
+  if existing then return existing end
+  for _, b in ipairs(buffer.list()) do
+    if b.alive and b.path and dired.normalize(b.path) == norm then
+      return b
     end
   end
-  local dir = buf.path and split(buf.path) or ""
+  return nil
+end
+
+local function display_target(target, other_window)
+  local window = require "window"
+  if other_window then
+    window.display_buffer(target, { select = true })
+  elseif window.current() then
+    window.set_buffer(window.current(), target)
+  else
+    view.current():set_buffer(target)
+    buffer.set_current(target)
+  end
+end
+
+local function do_open_file(other_window)
+  local buf = buffer.current()
+  local dir = buf and buf.path and split(buf.path) or ""
   local path = prompt.read("open", { initial = dir, complete = complete_path })
   if path == nil or path == "" then
     echo.show("Open cancelled")
@@ -323,27 +348,36 @@ commands.define("open_file", function()
       echo.error(tostring(err or ("cannot open " .. path .. ": is_dir")))
       return
     end
-    local window = require "window"
-    if window.current() then
-      window.set_buffer(window.current(), dbuf)
-    else
-      view.current():set_buffer(dbuf)
-      buffer.set_current(dbuf)
-    end
+    display_target(dbuf, other_window)
     update_title()
     return
   end
-  local dirty_path = buf:is_dirty() and buf.path
-  local ok, err = load_file(buf, path)
+  local existing = find_existing_buffer(path)
+  if existing then
+    display_target(existing, other_window)
+    update_title()
+    return
+  end
+  local target = buffer.new()
+  local ok, err = load_file(target, path)
   if not ok then
+    buffer.kill(target)
     echo.error("cannot open " .. path .. ": " .. tostring(err))
     return
   end
-  if dirty_path then remove_autosave(dirty_path) end
-  hooks.run("buffer_opened", buf)
+  display_target(target, other_window)
+  hooks.run("buffer_opened", target)
   update_title()
   commands.run("recover_autosave")
+end
+
+commands.define("open_file", function()
+  do_open_file(false)
 end, "open a file")
+
+commands.define("find_file_other_window", function()
+  do_open_file(true)
+end, "open a file in another window")
 
 commands.define("revert", function()
   local buf = buffer.current()
