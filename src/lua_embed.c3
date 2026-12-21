@@ -23,6 +23,8 @@ const LuaModule[*] LUA_MODULES = {
   { "prompt", $embed("../lua/prompt.lua") },
   { "timer", $embed("../lua/timer.lua") },
   { "view", $embed("../lua/view.lua") },
+  { "faces", $embed("../lua/faces.lua") },
+  { "decor", $embed("../lua/decor.lua") },
   { "config", $embed("../lua/config.lua") },
   { "init", $embed("../lua/init.lua") },
   { "bindings", $embed("../lua/bindings.lua") },

@@ -23,6 +23,7 @@ struct UiView
   bool used;
   CubViewState state;
   HlRange[] highlights; // sorted by start, non-overlapping, non-empty
+  SpanSet spans;
 }
 
 struct UiState
@@ -352,4 +353,75 @@ fn int cub_ui_set_mode_line(char* left, long left_len, char* right, long right_l
 fn void cub_ui_redraw() @export("cub_ui_redraw")
 {
   ui_state().redraw = true;
+}
+
+// ---------------------------------------------------------------------------
+// 0.3 views, layout and spans. Contract in api_types.c3.
+// ---------------------------------------------------------------------------
+
+fn int cub_view_free(long view) @export("cub_view_free")
+{
+  UiView* v = ui_view(view);
+  if (v == null) return CUB_E_BAD_HANDLE;
+  if (v.highlights.len > 0) free(v.highlights);
+  v.spans.free();
+  *v = {};
+  ui_state().redraw = true;
+  return CUB_OK;
+}
+
+fn int cub_ui_metrics(CubUiMetrics* out) @export("cub_ui_metrics")
+{
+  if (out == null) return CUB_E_INVALID;
+  UiState* u = ui_state();
+  UiLayout layout = u.r.layout(&u.cfg, 1);
+  *out = {
+    .fb_w = u.r.fb_w,
+    .fb_h = u.r.fb_h,
+    .line_h = u.r.line_h,
+    .char_w = u.r.advance('0'),
+    .mode_h = layout.mode_h,
+    .echo_h = layout.echo_h,
+  };
+  return CUB_OK;
+}
+
+fn int cub_view_set_rect(long view, CubViewRect* rect) @export("cub_view_set_rect")
+{
+  if (ui_view(view) == null) return CUB_E_BAD_HANDLE;
+  if (rect == null || rect.w < 0 || rect.h < 0) return CUB_E_INVALID;
+  return CUB_OK;
+}
+
+fn int cub_view_set_mode_line(long view, char* left, long left_len, char* right, long right_len) @export("cub_view_set_mode_line")
+{
+  if (ui_view(view) == null) return CUB_E_BAD_HANDLE;
+  if (!valid_text(left, left_len) || !valid_text(right, right_len)) return CUB_E_INVALID;
+  return CUB_OK;
+}
+
+fn int cub_view_set_prompt(long view, char* text, long len, int face_id) @export("cub_view_set_prompt")
+{
+  if (ui_view(view) == null) return CUB_E_BAD_HANDLE;
+  if (!valid_text(text, len) || face_id < 0 || face_id >= MAX_FACES) return CUB_E_INVALID;
+  return CUB_OK;
+}
+
+fn int cub_ui_set_views(long* ids, int count) @export("cub_ui_set_views")
+{
+  if (count < 0 || count > MAX_VIEWS || (count > 0 && ids == null)) return CUB_E_INVALID;
+  for (int i = 0; i < count; i++)
+  {
+    if (ui_view(ids[i]) == null) return CUB_E_BAD_HANDLE;
+  }
+  return CUB_OK;
+}
+
+fn int cub_view_set_spans(long view, CubSpan* spans, int count) @export("cub_view_set_spans")
+{
+  UiView* v = ui_view(view);
+  if (v == null) return CUB_E_BAD_HANDLE;
+  int rc = v.spans.set(spans, count);
+  if (rc == CUB_OK) ui_state().redraw = true;
+  return rc;
 }

@@ -64,6 +64,37 @@ typedef struct {
   int64_t mtime_ns;
 } CubStat;
 
+typedef struct {
+  int fb_w;
+  int fb_h;
+  int line_h;
+  int char_w;
+  int mode_h;
+  int echo_h;
+} CubUiMetrics;
+
+typedef struct {
+  int x;
+  int y;
+  int w;
+  int h;
+  unsigned int flags;
+} CubViewRect;
+
+typedef struct {
+  unsigned int fg;
+  unsigned int bg;
+  unsigned int ul_color;
+  unsigned int flags;
+} CubFace;
+
+typedef struct {
+  int64_t start;
+  int64_t end;
+  int32_t face;
+  int32_t priority;
+} CubSpan;
+
 int64_t cub_buf_new(void);
 int     cub_buf_free(int64_t buf);
 int64_t cub_buf_len(int64_t buf);
@@ -105,6 +136,15 @@ int     cub_view_set_highlights(int64_t view, const int64_t* ranges, int count);
 int     cub_ui_set_echo(const char* text, int64_t len, int is_error);
 int     cub_ui_set_mode_line(const char* left, int64_t left_len, const char* right, int64_t right_len);
 void    cub_ui_redraw(void);
+
+int     cub_view_free(int64_t view);
+int     cub_ui_metrics(CubUiMetrics* out);
+int     cub_view_set_rect(int64_t view, const CubViewRect* rect);
+int     cub_view_set_mode_line(int64_t view, const char* left, int64_t left_len, const char* right, int64_t right_len);
+int     cub_view_set_prompt(int64_t view, const char* text, int64_t len, int face_id);
+int     cub_ui_set_views(const int64_t* ids, int count);
+int     cub_ui_set_face(int id, const CubFace* face);
+int     cub_view_set_spans(int64_t view, const CubSpan* spans, int count);
 ]]
 ffi.cdef(CDEF)
 
@@ -369,5 +409,71 @@ function ui.mode_line(left, right)
 end
 
 function ui.redraw() C.cub_ui_redraw() end
+
+-- 0.3 views, layout, faces and spans (contract: src/api_types.c3).
+
+ui.VIEW = {
+  SHOW_GUTTER = 1, SHOW_SCROLLBAR = 2, SHOW_MODE_LINE = 4, HIGHLIGHT_LINE = 8,
+  ACTIVE = 16, DIVIDER_LEFT = 32, DIVIDER_TOP = 64,
+}
+ui.FACE = {
+  HAS_FG = 1, HAS_BG = 2, HAS_UL_COLOR = 4, UNDERLINE = 8, WAVY = 16, INVERSE = 32, EXTEND = 64,
+}
+ui.FACE_MODE_LINE = 1
+ui.FACE_MODE_LINE_INACTIVE = 2
+ui.MAX_FACES = 256
+ui.MAX_SPAN_OVERLAP = 32
+ui.REGION_PRIORITY = 100
+
+function ui.view_free(view) check(C.cub_view_free(view), "ui.view_free") end
+
+local metrics_out = ffi.new("CubUiMetrics")
+-- -> { fb_w, fb_h, line_h, char_w, mode_h, echo_h }
+function ui.metrics()
+  check(C.cub_ui_metrics(metrics_out), "ui.metrics")
+  local m = metrics_out
+  return {
+    fb_w = m.fb_w, fb_h = m.fb_h, line_h = m.line_h, char_w = m.char_w,
+    mode_h = m.mode_h, echo_h = m.echo_h,
+  }
+end
+
+local rect_out = ffi.new("CubViewRect")
+-- r: { x, y, w, h, flags } (window pixels; flags from ui.VIEW)
+function ui.set_rect(view, r)
+  rect_out.x, rect_out.y, rect_out.w, rect_out.h = r.x, r.y, r.w, r.h
+  rect_out.flags = r.flags or 0
+  check(C.cub_view_set_rect(view, rect_out), "ui.set_rect")
+end
+
+function ui.view_mode_line(view, left, right)
+  check(C.cub_view_set_mode_line(view, left, #left, right, #right), "ui.view_mode_line")
+end
+
+-- Empty text removes the prompt. face_id 0 draws it with the default fg.
+function ui.set_prompt(view, text, face_id)
+  check(C.cub_view_set_prompt(view, text, #text, face_id or 0), "ui.set_prompt")
+end
+
+-- ids: array of view ids, painted in order.
+function ui.set_views(ids)
+  local n = #ids
+  local arr = ffi.new("int64_t[?]", math.max(n, 1))
+  for i = 1, n do arr[i - 1] = ids[i] end
+  check(C.cub_ui_set_views(arr, n), "ui.set_views")
+end
+
+local face_out = ffi.new("CubFace")
+-- f: { fg, bg, ul_color, flags } with raw ui.FACE flags (faces.lua builds these).
+function ui.set_face(id, f)
+  face_out.fg, face_out.bg, face_out.ul_color = f.fg or 0, f.bg or 0, f.ul_color or 0
+  face_out.flags = f.flags or 0
+  check(C.cub_ui_set_face(id, face_out), "ui.set_face")
+end
+
+-- spans: CubSpan[?] cdata (decor.lua keeps a reusable array), n: count.
+function ui.set_spans(view, spans, n)
+  check(C.cub_view_set_spans(view, spans, n), "ui.set_spans")
+end
 
 return M

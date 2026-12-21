@@ -69,6 +69,25 @@ import std;
 //   int     cub_ui_set_echo(const char* text, int64_t len, int is_error);
 //   int     cub_ui_set_mode_line(const char* left, int64_t left_len, const char* right, int64_t right_len);
 //   void    cub_ui_redraw(void);
+// Views, layout, faces and spans (0.3) [src/api_ui.c3, src/spans.c3]
+//   int     cub_view_free(int64_t view);
+//   int     cub_ui_metrics(CubUiMetrics* out);
+//   int     cub_view_set_rect(int64_t view, const CubViewRect* rect);
+//   int     cub_view_set_mode_line(int64_t view, const char* left, int64_t left_len, const char* right, int64_t right_len);
+//   int     cub_view_set_prompt(int64_t view, const char* text, int64_t len, int face_id);
+//   int     cub_ui_set_views(const int64_t* ids, int count);
+//   int     cub_ui_set_face(int id, const CubFace* face);
+//   int     cub_view_set_spans(int64_t view, const CubSpan* spans, int count);
+//
+// Handles (0.3): buffer and view ids are generational, (gen << 16) | (slot + 1) with gen >= 1
+// bumped when a slot is freed, so a freed id never aliases a later allocation.
+//
+// Multi-view layout (0.3): cub_ui_set_views fixes the ordered list of views ui_draw paints,
+// each inside its CubViewRect (window pixels; the rect includes the view's mode line when
+// CUB_VIEW_SHOW_MODE_LINE is set). The echo line is painted at the bottom of the window
+// unless a listed view's rect overlaps it. Until cub_ui_set_views is first called, the first
+// live view is drawn full-window above the echo line with the global cub_ui_set_mode_line
+// text and flags taken from CubUiConfig (0.2 behaviour).
 // ============================================================================
 
 const int CUB_OK           = 0;
@@ -165,6 +184,69 @@ struct CubUiConfig
   uint match_bg;              // search highlight ranges
 }
 
+// Pixel metrics for laying out views (cub_ui_metrics).
+struct CubUiMetrics
+{
+  int fb_w;
+  int fb_h;
+  int line_h;
+  int char_w;  // advance of '0'
+  int mode_h;  // height of a view's mode line
+  int echo_h;  // height of the echo line
+}
+
+// CubViewRect.flags. Gutter, scrollbar and current-line highlight additionally require
+// the matching CubUiConfig setting (line_numbers != 0, show_scrollbar, highlight_current_line).
+const uint CUB_VIEW_SHOW_GUTTER    = 1 << 0;
+const uint CUB_VIEW_SHOW_SCROLLBAR = 1 << 1;
+const uint CUB_VIEW_SHOW_MODE_LINE = 1 << 2;
+const uint CUB_VIEW_HIGHLIGHT_LINE = 1 << 3;
+const uint CUB_VIEW_ACTIVE         = 1 << 4; // draws the cursor; mode line uses face 1 (else 2)
+const uint CUB_VIEW_DIVIDER_LEFT   = 1 << 5; // 1 px line on the rect's left edge
+const uint CUB_VIEW_DIVIDER_TOP    = 1 << 6; // 1 px line on the rect's top edge
+
+struct CubViewRect
+{
+  int x;
+  int y;
+  int w;
+  int h;
+  uint flags;
+}
+
+// CubFace.flags. Colors are 0xRRGGBB.
+const uint CUB_FACE_HAS_FG       = 1 << 0;
+const uint CUB_FACE_HAS_BG       = 1 << 1;
+const uint CUB_FACE_HAS_UL_COLOR = 1 << 2; // unset: the underline uses the composed fg
+const uint CUB_FACE_UNDERLINE    = 1 << 3;
+const uint CUB_FACE_WAVY         = 1 << 4;
+const uint CUB_FACE_INVERSE      = 1 << 5;
+const uint CUB_FACE_EXTEND       = 1 << 6; // bg covering '\n' fills to the right text edge
+
+// Face ids 1..255 (0 = no face). Ids 1 and 2 are read by C3 for the active and inactive
+// mode lines; when unset, the CubUiConfig mode-line colors are used.
+const int CUB_FACE_MODE_LINE          = 1;
+const int CUB_FACE_MODE_LINE_INACTIVE = 2;
+
+struct CubFace
+{
+  uint fg;
+  uint bg;
+  uint ul_color;
+  uint flags;
+}
+
+// A decorated byte range [start, end) of the view's buffer. Higher priority wins per
+// attribute (fg, bg, underline); equal priorities: the later span in the array wins.
+// The region (selection) sits at priority 100: spans above it paint over the selection.
+struct CubSpan
+{
+  long start;
+  long end;
+  int face;
+  int priority;
+}
+
 struct CubStat
 {
   int exists;
@@ -179,6 +261,7 @@ struct CubStat
 // Buffer handle table, shared by text, file and ui code. Ids are slot + 1.
 // ---------------------------------------------------------------------------
 
+// MAX_BUFFERS slots; id encoding and generations live in api_buf / api_buf_alloc.
 const sz MAX_BUFFERS = 256;
 TextBuf*[MAX_BUFFERS] g_buffers;
 
