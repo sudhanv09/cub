@@ -194,6 +194,8 @@ end
 
 function M.escape_name(name)
   local s = tostring(name)
+  -- Fast path: no newline and no non-ASCII byte means nothing to escape.
+  if not s:find("[\n\128-\255]") then return s, true end
   local out = {}
   local editable = true
   local i = 1
@@ -228,27 +230,19 @@ function M.read(dir)
   local names, err = core.file.list(abs)
   if not names then return nil, err end
   local entries = {}
-  for _, raw in ipairs(names) do
-    local name = raw
-    if name:sub(-1) == "/" then name = name:sub(1, -2) end
+  local prefix = abs == "/" and "/" or (abs .. "/")
+  local lstat = core.file.lstat
+  for i = 1, #names do
+    local name = names[i]
+    if name:byte(#name) == 47 then name = name:sub(1, -2) end
     if name ~= "" then
-      local path = M.join(abs, name)
-      local st = core.file.lstat(path)
-      if st then
-        local entry = {
-          name = name,
-          path = path,
-          type = st.type,
-          mode = st.mode,
-          nlink = st.nlink,
-          uid = st.uid,
-          gid = st.gid,
-          size = st.size,
-          mtime_ns = st.mtime_ns,
-          target_is_dir = st.target_is_dir,
-          hidden = name:sub(1, 1) == ".",
-        }
-        if st.type == "symlink" then
+      local path = prefix .. name
+      local entry = lstat(path)
+      if entry then
+        entry.name = name
+        entry.path = path
+        entry.hidden = name:byte(1) == 46
+        if entry.type == "symlink" then
           entry.target = core.file.readlink(path)
         end
         entries[#entries + 1] = entry
@@ -266,42 +260,60 @@ local DETAIL_COLUMNS = {
   mode = true, nlink = true, owner = true, group = true, size = true, mtime = true,
 }
 
-local function mode_string(entry)
-  local ch = ({
-    file = "-", dir = "d", symlink = "l", fifo = "p", socket = "s",
-    char = "c", block = "b", other = "?",
-  })[entry.type] or "?"
-  local m = entry.mode or 0
-  local function has(bitv) return bit.band(m, bitv) ~= 0 end
-  local function triad(rd, wr, ex, special, set_exec, set_nonexec)
-    local out = (has(rd) and "r" or "-") .. (has(wr) and "w" or "-")
-    if has(special) then
-      out = out .. (has(ex) and set_exec or set_nonexec)
-    else
-      out = out .. (has(ex) and "x" or "-")
-    end
-    return out
+local TYPE_CHARS = {
+  file = "-", dir = "d", symlink = "l", fifo = "p", socket = "s",
+  char = "c", block = "b", other = "?",
+}
+
+local function triad(m, rd, wr, ex, special, set_exec, set_nonexec)
+  local out = bit.band(m, rd) ~= 0 and "r" or "-"
+  out = out .. (bit.band(m, wr) ~= 0 and "w" or "-")
+  if bit.band(m, special) ~= 0 then
+    out = out .. (bit.band(m, ex) ~= 0 and set_exec or set_nonexec)
+  else
+    out = out .. (bit.band(m, ex) ~= 0 and "x" or "-")
   end
-  return ch
-    .. triad(0x100, 0x080, 0x040, 0x800, "s", "S")
-    .. triad(0x020, 0x010, 0x008, 0x400, "s", "S")
-    .. triad(0x004, 0x002, 0x001, 0x200, "t", "T")
+  return out
 end
+
+local mode_cache = {}
+
+local function mode_string(entry)
+  local by_type = mode_cache[entry.type]
+  if not by_type then
+    by_type = {}
+    mode_cache[entry.type] = by_type
+  end
+  local m = entry.mode or 0
+  local s = by_type[m]
+  if s then return s end
+  local ch = TYPE_CHARS[entry.type] or "?"
+  s = ch
+    .. triad(m, 0x100, 0x080, 0x040, 0x800, "s", "S")
+    .. triad(m, 0x020, 0x010, 0x008, 0x400, "s", "S")
+    .. triad(m, 0x004, 0x002, 0x001, 0x200, "t", "T")
+  by_type[m] = s
+  return s
+end
+
+local SIZE_UNITS = { "K", "M", "G", "T", "P" }
 
 local function format_size(n, fmt)
   n = tonumber(n) or 0
   if fmt == "bytes" then return tostring(n) end
   if n < 1024 then return tostring(n) end
-  local units = { "K", "M", "G", "T", "P" }
   local v, i = n / 1024, 1
-  while v >= 1024 and i < #units do
+  while v >= 1024 and i < #SIZE_UNITS do
     v = v / 1024
     i = i + 1
   end
-  if v < 9.95 then return string.format("%.1f%s", v, units[i]) end
-  return string.format("%d%s", math.ceil(v), units[i])
+  if v < 9.95 then return string.format("%.1f%s", v, SIZE_UNITS[i]) end
+  return string.format("%d%s", math.ceil(v), SIZE_UNITS[i])
 end
 
+local mtime_cached_secs, mtime_cached_fmt, mtime_cached_text
+local size_cached_n, size_cached_fmt, size_cached_text
+local nlink_cache = {}
 local function entry_face(entry)
   if entry.type == "symlink" then
     if entry.target_is_dir == nil then return "dired_broken_symlink" end
@@ -316,6 +328,8 @@ local function entry_face(entry)
   return nil
 end
 
+local function sort_by_name(a, b) return a.name < b.name end
+
 M.columns = {
   mark = function(entry, ctx)
     local state = ctx.buf.dired
@@ -323,15 +337,34 @@ M.columns = {
     return ch or " "
   end,
   mode = function(entry) return mode_string(entry) end,
-  nlink = function(entry) return tostring(entry.nlink or 0) end,
+  nlink = function(entry)
+    local n = entry.nlink or 0
+    local s = nlink_cache[n]
+    if not s then
+      s = tostring(n)
+      nlink_cache[n] = s
+    end
+    return s
+  end,
   owner = function(entry) return core.file.user_name(entry.uid or 0) end,
   group = function(entry) return core.file.group_name(entry.gid or 0) end,
   size = function(entry, ctx)
-    return format_size(entry.size, ctx.options.size_format)
+    local n = tonumber(entry.size) or 0
+    local fmt = ctx.options.size_format
+    if n == size_cached_n and fmt == size_cached_fmt then return size_cached_text end
+    local text = format_size(n, fmt)
+    size_cached_n, size_cached_fmt, size_cached_text = n, fmt, text
+    return text
   end,
   mtime = function(entry, ctx)
     local secs = math.floor(tonumber(entry.mtime_ns) / 1e9)
-    return os.date(ctx.options.time_format, secs)
+    local fmt = ctx.options.time_format
+    if secs == mtime_cached_secs and fmt == mtime_cached_fmt then
+      return mtime_cached_text
+    end
+    local text = os.date(fmt, secs)
+    mtime_cached_secs, mtime_cached_fmt, mtime_cached_text = secs, fmt, text
+    return text
   end,
   name = function(entry)
     local text = M.escape_name(entry.name)
@@ -342,12 +375,14 @@ M.columns = {
   end,
 }
 
+local builtin_name_column = M.columns.name
+
 local function extension(name)
   return name:match("^.*%.(.+)$") or ""
 end
 
 M.sorters = {
-  name = function(a, b) return a.name < b.name end,
+  name = sort_by_name,
   time = function(a, b)
     if a.mtime_ns ~= b.mtime_ns then return a.mtime_ns > b.mtime_ns end
     return a.name < b.name
@@ -397,11 +432,18 @@ end
 
 local function display_entries(state)
   local out = {}
-  for _, entry in ipairs(state.all) do
-    if not state.hidden[entry.name] then
+  local filters = {}
+  for _, filter in pairs(M.filters) do filters[#filters + 1] = filter end
+  local nfilters = #filters
+  local all = state.all
+  local hidden = state.hidden
+  local options = state.options
+  for i = 1, #all do
+    local entry = all[i]
+    if not hidden[entry.name] then
       local keep = true
-      for _, filter in pairs(M.filters) do
-        if not filter(entry, state.options) then
+      for f = 1, nfilters do
+        if not filters[f](entry, options) then
           keep = false
           break
         end
@@ -409,21 +451,48 @@ local function display_entries(state)
       if keep then out[#out + 1] = entry end
     end
   end
-  local sorter = M.sorters[state.options.sort] or M.sorters.name
-  local dirs_first = state.options.dirs_first
-  table.sort(out, function(a, b)
+  local sorter = M.sorters[options.sort] or M.sorters.name
+  local dirs_first = options.dirs_first
+  if sorter == sort_by_name then
+    table.sort(out, function(a, b) return a.name < b.name end)
     if dirs_first then
-      local da, db = is_dir_entry(a), is_dir_entry(b)
-      if da ~= db then return da end
+      local dirs, rest = {}, {}
+      for i = 1, #out do
+        local e = out[i]
+        local t = e.type
+        if t == "dir" or (t == "symlink" and e.target_is_dir == true) then
+          dirs[#dirs + 1] = e
+        else
+          rest[#rest + 1] = e
+        end
+      end
+      local nd = #dirs
+      for i = 1, nd do out[i] = dirs[i] end
+      for i = 1, #rest do out[nd + i] = rest[i] end
     end
-    return sorter(a, b)
-  end)
+  else
+    local dir_of = {}
+    if dirs_first then
+      for i = 1, #out do
+        local e = out[i]
+        local t = e.type
+        dir_of[e] = t == "dir" or (t == "symlink" and e.target_is_dir == true)
+      end
+    end
+    table.sort(out, function(a, b)
+      if dirs_first then
+        local da, db = dir_of[a], dir_of[b]
+        if da ~= db then return da end
+      end
+      return sorter(a, b)
+    end)
+  end
   return out
 end
 
 local function current_view_for(buf)
-  local ok, view = pcall(require, "view")
-  if not ok then return nil end
+  local view = package.loaded["view"]
+  if not view then return nil end
   local v = view.current()
   if v and v.buf == buf then return v end
   return nil
@@ -446,8 +515,8 @@ end
 local function views_showing(buf)
   local out = {}
   local seen = {}
-  local ok, window = pcall(require, "window")
-  if ok then
+  local window = package.loaded["window"]
+  if window then
     local ok_list, wins = pcall(window.list)
     if ok_list and wins then
       for _, w in ipairs(wins) do
@@ -469,10 +538,13 @@ end
 
 -- Display width in characters: one per UTF-8 lead byte.
 local function display_width(s)
-  local w = 0
-  for i = 1, #s do
-    local b = s:byte(i)
-    if b < 0x80 or b >= 0xC0 then w = w + 1 end
+  local w = #s
+  if s:find("[\128-\255]") then
+    w = 0
+    for i = 1, #s do
+      local b = s:byte(i)
+      if b < 0x80 or b >= 0xC0 then w = w + 1 end
+    end
   end
   return w
 end
@@ -500,6 +572,7 @@ local function render(buf)
   local state = buf.dired
   local options = state.options
   local entries = display_entries(state)
+  local marks = state.marks
 
   -- Remember the point of every view (and saved_point) before the text changes: the
   -- whole-buffer replace collapses every view marker to 0.
@@ -516,86 +589,126 @@ local function render(buf)
   remember(nil, buf.saved_point or 0)
 
   local cols = shown_columns(options)
+  local ncols = #cols
   local ctx = { buf = buf, now_ns = os.time() * 1e9, options = options }
 
-  local rows = {}
-  local widths = {}
-  local name_col = nil
-  for ci, colname in ipairs(cols) do
+  local col_fns, col_texts, col_faces, col_widths, col_max = {}, {}, {}, {}, {}
+  local mark_ci, name_ci, name_builtin
+  for ci = 1, ncols do
+    local colname = cols[ci]
     local fn = M.columns[colname]
     if not fn then error("dired: unknown column " .. tostring(colname), 2) end
-    if colname == "name" then name_col = ci end
+    col_fns[ci] = fn
+    col_texts[ci], col_faces[ci], col_widths[ci], col_max[ci] = {}, {}, {}, 0
+    if colname == "mark" then mark_ci = ci end
+    if colname == "name" then
+      name_ci = ci
+      name_builtin = fn == builtin_name_column
+    end
   end
-  for i, entry in ipairs(entries) do
-    local cells = {}
-    for ci, colname in ipairs(cols) do
-      local text, face = M.columns[colname](entry, ctx)
-      text = tostring(text or "")
-      cells[ci] = { text = text, face = face }
+
+  -- Cell values and sizes, one array per column (no per-cell structures).
+  local nentries = #entries
+  for ci = 1, ncols do
+    local fn = col_fns[ci]
+    local texts, faces, widths = {}, {}, {}
+    local maxw = 0
+    for i = 1, nentries do
+      local text, face = fn(entries[i], ctx)
+      if type(text) ~= "string" then text = tostring(text or "") end
+      texts[i] = text
+      faces[i] = face
       local w = display_width(text)
-      if (widths[ci] or 0) < w then widths[ci] = w end
+      widths[i] = w
+      if maxw < w then maxw = w end
     end
-    rows[i] = cells
+    col_texts[ci], col_faces[ci], col_widths[ci], col_max[ci] = texts, faces, widths, maxw
   end
 
-  local lines = {}
-  local spans = {}
-  local line_starts = {}
-
-  local function add_span(line_start, rel_start, rel_finish, face)
-    if face and rel_finish > rel_start then
-      spans[#spans + 1] = {
-        start = line_start + rel_start,
-        finish = line_start + rel_finish,
-        face = face,
-      }
-    end
-  end
-
+  local lines, spans = {}, {}
   lines[1] = "  " .. state.dir .. ":"
   lines[2] = "  total " .. tostring(#entries)
-  local offset = 0
-  offset = #lines[1] + 1
-  line_starts[1] = offset
-  offset = offset + #lines[2] + 1
+  local header2_start = #lines[1] + 1
+  local offset = header2_start + #lines[2] + 1
+  local name_ranges, line_metas, new_lines, new_line_by_name = {}, {}, {}, {}
+  local parts = {}
+  local pad_cache = {}
 
-  local name_ranges = {}
-  for i, cells in ipairs(rows) do
+  for i = 1, #entries do
     local entry = entries[i]
     local line_index = i + 1 -- line 0 and 1 are headers
     local line_start = offset
-    local parts = {}
     local rel = 0
-    local mark = state.marks[entry.name]
+    local mark = marks[entry.name]
     local mark_face
     if mark then
       mark_face = mark == "D" and "dired_flagged" or "dired_marked"
     end
-    for ci, colname in ipairs(cols) do
-      local cell = cells[ci]
-      local text = cell.text
-      if ci < #cols then
-        local pad = widths[ci] - display_width(text)
-        if pad > 0 then text = text .. string.rep(" ", pad) end
+    local meta = {}
+    local detail_span
+    for ci = 1, ncols do
+      local text = col_texts[ci][i]
+      local cell_len = #text
+      local pad = 0
+      if ci < ncols then pad = col_max[ci] - col_widths[ci][i] end
+      local padded
+      if pad > 0 then
+        local spaces = pad_cache[pad]
+        if not spaces then
+          spaces = string.rep(" ", pad)
+          pad_cache[pad] = spaces
+        end
+        padded = text .. spaces
+      else
+        padded = text
       end
-      parts[ci] = text
-      local face = cell.face
-      if mark_face and (colname == "mark" or colname == "name") then face = mark_face end
+      parts[ci] = padded
+      local colname = cols[ci]
+      local base_face = col_faces[ci][i]
+      local face = base_face
+      if mark_face and (ci == mark_ci or ci == name_ci) then face = mark_face end
       if not face and DETAIL_COLUMNS[colname] then face = "dired_details" end
-      add_span(line_start, rel, rel + #cell.text, face)
-      if ci == name_col then
-        local esc = M.escape_name(entry.name)
-        name_ranges[line_index] = { line_start + rel, line_start + rel + #esc }
+      local abs_start = line_start + rel
+      if face and cell_len > 0 then
+        local finish = abs_start + cell_len
+        if face == "dired_details" and detail_span then
+          detail_span.finish = finish
+        else
+          local sp = { start = abs_start, finish = finish, face = face }
+          spans[#spans + 1] = sp
+          if face == "dired_details" then detail_span = sp else detail_span = nil end
+        end
+      elseif face and face ~= "dired_details" then
+        detail_span = nil
       end
-      rel = rel + #text + 1
+      if ci == mark_ci then
+        meta.mark_start, meta.mark_len, meta.mark_face = abs_start, cell_len, base_face
+      elseif ci == name_ci then
+        meta.name_start, meta.name_len, meta.name_face = abs_start, cell_len, base_face
+        local esc_len
+        if name_builtin and not (entry.type == "symlink" and entry.target ~= nil) then
+          esc_len = cell_len
+        else
+          local esc = M.escape_name(entry.name)
+          esc_len = #esc
+        end
+        meta[1], meta[2] = abs_start, abs_start + esc_len
+        name_ranges[line_index] = meta
+      end
+      rel = rel + #padded + 1
     end
     local line_text = table.concat(parts, " ")
     lines[line_index + 1] = line_text
     offset = line_start + #line_text + 1
+    new_lines[line_index] = entry
+    new_line_by_name[entry.name] = line_index
+    line_metas[line_index] = meta
   end
 
-  add_span(0, 0, #lines[1], "dired_header")
-  add_span(line_starts[1], 0, #lines[2], "dired_header")
+  spans[#spans + 1] = { start = 0, finish = #lines[1], face = "dired_header" }
+  spans[#spans + 1] = {
+    start = header2_start, finish = header2_start + #lines[2], face = "dired_header",
+  }
 
   local text = table.concat(lines, "\n")
   buffer.with_writable(buf, function()
@@ -603,15 +716,10 @@ local function render(buf)
   end)
 
   state.entries = entries
-  state.lines = {}
-  state.line_by_name = {}
-  state.name_ranges = {}
-  for i, entry in ipairs(entries) do
-    local line_index = i + 1
-    state.lines[line_index] = entry
-    state.line_by_name[entry.name] = line_index
-    state.name_ranges[line_index] = name_ranges[line_index]
-  end
+  state.lines = new_lines
+  state.line_by_name = new_line_by_name
+  state.name_ranges = name_ranges
+  state.line_meta = line_metas
 
   decor.set(buf, "dired", spans)
 
@@ -628,12 +736,13 @@ end
 
 local function refresh_with(buf, raw_entries)
   local state = buf.dired
-  local seen = {}
-  for _, entry in ipairs(raw_entries) do
-    seen[entry.name] = true
-  end
-  for name in pairs(state.marks) do
-    if not seen[name] then state.marks[name] = nil end
+  local marks = state.marks
+  if next(marks) then
+    local seen = {}
+    for i = 1, #raw_entries do seen[raw_entries[i].name] = true end
+    for name in pairs(marks) do
+      if not seen[name] then marks[name] = nil end
+    end
   end
   state.all = raw_entries
   state.hidden = {}
@@ -678,6 +787,7 @@ function M.open(dir, opts)
       lines = {},
       line_by_name = {},
       name_ranges = {},
+      line_meta = {},
       marks = {},
       hidden = {},
     }
@@ -753,17 +863,58 @@ function M.marked(buf, char, opts)
   return out
 end
 
+local function replace_line_span(buf, start, len, face)
+  if not start or len <= 0 then return end
+  local finish = start + len
+  if face then
+    decor.replace_range(buf, "dired", start, finish, {
+      { start = start, finish = finish, face = face },
+    })
+  else
+    decor.replace_range(buf, "dired", start, finish, {})
+  end
+end
+
 function M.set_mark(buf, entry, char)
   local state = buf and buf.dired
   if not state then return end
   local name = entry_name(entry)
   if not name then return end
-  if char == nil or char == " " then
-    state.marks[name] = nil
-  else
-    state.marks[name] = char
+  local mark = char
+  if mark == " " then mark = nil end
+  local old = state.marks[name]
+  if old == mark then return end
+  state.marks[name] = mark
+
+  local line = state.line_by_name[name]
+  local meta = line and state.line_meta and state.line_meta[line]
+  if not meta then return end
+
+  local mark_face
+  if mark then
+    mark_face = mark == "D" and "dired_flagged" or "dired_marked"
   end
-  render(buf)
+  local mark_base = meta.mark_face
+  if meta.mark_start then
+    local ctx = { buf = buf, now_ns = os.time() * 1e9, options = state.options }
+    local text, face = M.columns.mark(state.lines[line], ctx)
+    if type(text) ~= "string" then text = tostring(text or "") end
+    if #text ~= meta.mark_len then
+      render(buf)
+      return
+    end
+    if face then mark_base = face end
+    meta.mark_face = mark_base
+    if meta.mark_len > 0 and buf:read(meta.mark_start, meta.mark_len) ~= text then
+      buffer.with_writable(buf, function()
+        edit.replace(buf, meta.mark_start, meta.mark_start + meta.mark_len, text,
+          { undo = false })
+      end)
+    end
+  end
+
+  replace_line_span(buf, meta.mark_start, meta.mark_len, mark_face or mark_base)
+  replace_line_span(buf, meta.name_start, meta.name_len, mark_face or meta.name_face)
 end
 
 function M.hide(buf, entry)
@@ -772,7 +923,66 @@ function M.hide(buf, entry)
   local name = entry_name(entry)
   if not name then return end
   state.hidden[name] = true
-  render(buf)
+  local line = state.line_by_name[name]
+  if not line then return end
+
+  -- Views (and saved_point) inside the removed line move to the line that takes its place,
+  -- matching a fresh render's line-based restore.
+  local views = {}
+  for _, v in ipairs(views_showing(buf)) do
+    if buf:byte_to_line(v:point()) == line then views[#views + 1] = v end
+  end
+  local saved = buf.saved_point or 0
+  local saved_hit = buf:byte_to_line(saved) == line
+  if saved_hit then saved = 0 end
+
+  local line_start = buf:line_to_byte(line)
+  local line_text = buf:line_text(line)
+  local line_len = #line_text
+  local line_count = buf:line_count()
+  local dstart, dfinish
+  if line == line_count - 1 then
+    dstart, dfinish = line_start - 1, line_start + line_len
+  else
+    dstart, dfinish = line_start, line_start + line_len + 1
+  end
+  local removed = dfinish - dstart
+  buffer.with_writable(buf, function()
+    edit.replace(buf, dstart, dfinish, "", { undo = false })
+  end)
+
+  local max_line = line_count - 1
+  state.line_by_name[name] = nil
+  for l = line, max_line - 1 do
+    local e = state.lines[l + 1]
+    state.lines[l] = e
+    state.line_by_name[e.name] = l
+    local nr = state.name_ranges[l + 1]
+    if nr then
+      nr[1], nr[2] = nr[1] - removed, nr[2] - removed
+      state.name_ranges[l] = nr
+    else
+      state.name_ranges[l] = nil
+    end
+    local m = state.line_meta[l + 1]
+    if m then
+      if m.mark_start then m.mark_start = m.mark_start - removed end
+      if m.name_start then m.name_start = m.name_start - removed end
+      state.line_meta[l] = m
+    else
+      state.line_meta[l] = nil
+    end
+  end
+  state.lines[max_line], state.name_ranges[max_line], state.line_meta[max_line] = nil, nil, nil
+  table.remove(state.entries, line - 1)
+
+  local target_pos = buf:line_to_byte(math.min(line, buf:line_count() - 1))
+  for _, v in ipairs(views) do v:set_point(target_pos) end
+  if saved_hit then
+    buf.saved_point = target_pos
+  elseif saved >= dfinish then
+    buf.saved_point = saved - removed
+  end
 end
 
 local SET_OPTION_KEYS = {
