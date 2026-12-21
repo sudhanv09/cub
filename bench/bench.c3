@@ -5,7 +5,8 @@ import std, cub;
 //   cc -O2 -c csource/stb_truetype.c -o build/stb.o
 //   cc -O2 -c csource/cub_fs.c -o build/cub_fs.o
 //   c3c compile -O3 -o build/bench bench/bench.c3 src/rope.c3 src/fileio.c3 src/render.c3 \
-//     src/fonts.c3 src/ui.c3 src/utf8.c3 src/api_types.c3 src/api_ui.c3 -z build/stb.o -z build/cub_fs.o && ./build/bench [font.otf]
+//     src/fonts.c3 src/ui.c3 src/utf8.c3 src/api_types.c3 src/api_ui.c3 src/spans.c3 -z build/stb.o -z build/cub_fs.o \
+//     && ./build/bench [font.otf]
 
 struct Rng
 {
@@ -380,6 +381,7 @@ fn void frame_bench(Renderer* r, TextBuf* t, CubViewState* st, String label, int
 {
   UiConfig ui     = cub::default_ui_config();
   UiLayout layout = r.layout(&ui, t.line_count());
+  SpanSet no_spans;
   Clock c         = clock::now();
   for (int i = 0; i < frames; i++) r.clear(ui.bg);
   double clear_ms = ms(c) / frames;
@@ -387,7 +389,7 @@ fn void frame_bench(Renderer* r, TextBuf* t, CubViewState* st, String label, int
   for (int i = 0; i < frames; i++)
   {
     r.clear(ui.bg);
-    r.draw_view(st, t, {}, &ui, &layout);
+    r.draw_view(st, t, {}, &no_spans, &ui, &layout);
     r.draw_mode_line("  [scratch]", "Ln 1, Col 1   lines", &ui, &layout);
     r.draw_echo_line("", false, &ui, &layout);
   }
@@ -427,6 +429,63 @@ fn void bench_render(String font)
   }
 }
 
+fn void span_frame_bench(Renderer* r, TextBuf* t, SpanSet* spans, UiConfig* ui, UiLayout* layout, String label, int frames)
+{
+  CubViewState st;
+  Clock c = clock::now();
+  for (int i = 0; i < frames; i++)
+  {
+    r.clear(ui.bg);
+    r.draw_view(&st, t, {}, spans, ui, layout);
+  }
+  io::printfn("  %-34s %8.1f us/frame", label, ms(c) * 1000 / frames);
+}
+
+// draw_view of an 80x60-cell viewport (no gutter or scrollbar) on generated code, with no
+// spans and with ~200 spans of mixed faces and priorities, some overlapping.
+fn void bench_spans(String font)
+{
+  io::printn("\n== draw_view, 80x60 viewport, spans ==");
+  char[] code = gen_text(1 << 20, 7);
+  defer free(code);
+  TextBuf t;
+  defer t.free();
+  t.append_bytes(code);
+
+  UiConfig ui = cub::default_ui_config();
+  Renderer r  = make_renderer(font, 1, 1);
+  defer r.free();
+  r.ensure_glyph_cache(ui.font_px);
+  CubViewRect rect = { 0, 0, 80 * r.advance('0') + 2 * ui.pad_x, 60 * r.line_h + 2 * ui.pad_y, cub::CUB_VIEW_ACTIVE };
+  r.alloc_fb(rect.w, rect.h)!!;
+  UiLayout layout = r.view_layout(&ui, &rect, t.line_count(), "");
+
+  SpanSet set;
+  defer set.free();
+  span_frame_bench(&r, &t, &set, &ui, &layout, "0 spans", 200);
+
+  CubFace[4] faces = {
+    { .fg = 0xc678dd, .flags = cub::CUB_FACE_HAS_FG },
+    { .bg = 0x3e4452, .flags = cub::CUB_FACE_HAS_BG },
+    { .ul_color = 0xe06c75, .flags = cub::CUB_FACE_WAVY | cub::CUB_FACE_HAS_UL_COLOR },
+    { .fg = 0x98c379, .bg = 0x2c313a, .flags = cub::CUB_FACE_HAS_FG | cub::CUB_FACE_HAS_BG | cub::CUB_FACE_EXTEND },
+  };
+  foreach (i, &f : faces) cub::cub_ui_set_face((int)i + 1, f);
+
+  CubSpan[200] spans;
+  ulong visible = (ulong)t.line_to_byte(60);
+  Rng rng = { 99 };
+  foreach (&s : spans)
+  {
+    s.start = (long)(rng.next() % visible);
+    s.end = s.start + 1 + (long)(rng.next() % 40);
+    s.face = 1 + (int)(rng.next() % 4);
+    s.priority = (int)(rng.next() % 4) * 50;
+  }
+  if (set.set(&spans, (int)spans.len) != cub::CUB_OK) abort("span set rejected");
+  span_frame_bench(&r, &t, &set, &ui, &layout, "200 spans", 200);
+}
+
 fn void main(String[] args)
 {
   String font = args.len > 1 ? args[1] : "/home/sudhanv/.local/share/fonts/sfmono/LigaSFMonoNerdFont-Regular.otf";
@@ -443,5 +502,6 @@ fn void main(String[] args)
   bench_queries();
   bench_fragmentation();
   bench_render(font);
+  bench_spans(font);
   io::printfn("\n(sink %d)", sink);
 }

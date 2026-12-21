@@ -65,10 +65,28 @@ import std;
 //   int     cub_view_text_width(int64_t view);
 //   int     cub_view_point_x(int64_t view);
 //   int64_t cub_view_pos_at(int64_t view, int x, int y);
-//   int     cub_view_set_highlights(int64_t view, const int64_t* ranges, int count);
 //   int     cub_ui_set_echo(const char* text, int64_t len, int is_error);
 //   int     cub_ui_set_mode_line(const char* left, int64_t left_len, const char* right, int64_t right_len);
 //   void    cub_ui_redraw(void);
+// Views, layout, faces and spans (0.3) [src/api_ui.c3, src/spans.c3]
+//   int     cub_view_free(int64_t view);
+//   int     cub_ui_metrics(CubUiMetrics* out);
+//   int     cub_view_set_rect(int64_t view, const CubViewRect* rect);
+//   int     cub_view_set_mode_line(int64_t view, const char* left, int64_t left_len, const char* right, int64_t right_len);
+//   int     cub_view_set_prompt(int64_t view, const char* text, int64_t len, int face_id);
+//   int     cub_ui_set_views(const int64_t* ids, int count);
+//   int     cub_ui_set_face(int id, const CubFace* face);
+//   int     cub_view_set_spans(int64_t view, const CubSpan* spans, int count);
+//
+// Handles (0.3): buffer and view ids are generational, (gen << 16) | (slot + 1) with gen >= 1
+// bumped when a slot is freed, so a freed id never aliases a later allocation.
+//
+// Multi-view layout (0.3): cub_ui_set_views fixes the ordered list of views ui_draw paints,
+// each inside its CubViewRect (window pixels; the rect includes the view's mode line when
+// CUB_VIEW_SHOW_MODE_LINE is set). The echo line is painted at the bottom of the window
+// unless a listed view's rect overlaps it. Until cub_ui_set_views is first called, the first
+// live view is drawn full-window above the echo line with the global cub_ui_set_mode_line
+// text and flags taken from CubUiConfig (0.2 behaviour).
 // ============================================================================
 
 const int CUB_OK           = 0;
@@ -162,7 +180,69 @@ struct CubUiConfig
   uint echo_fg;
   uint echo_error_fg;
   uint scrollbar_fg;
-  uint match_bg;              // search highlight ranges
+}
+
+// Pixel metrics for laying out views (cub_ui_metrics).
+struct CubUiMetrics
+{
+  int fb_w;
+  int fb_h;
+  int line_h;
+  int char_w;  // advance of '0'
+  int mode_h;  // height of a view's mode line
+  int echo_h;  // height of the echo line
+}
+
+// CubViewRect.flags. Gutter, scrollbar and current-line highlight additionally require
+// the matching CubUiConfig setting (line_numbers != 0, show_scrollbar, highlight_current_line).
+const uint CUB_VIEW_SHOW_GUTTER    = 1 << 0;
+const uint CUB_VIEW_SHOW_SCROLLBAR = 1 << 1;
+const uint CUB_VIEW_SHOW_MODE_LINE = 1 << 2;
+const uint CUB_VIEW_HIGHLIGHT_LINE = 1 << 3;
+const uint CUB_VIEW_ACTIVE         = 1 << 4; // draws the cursor; mode line uses face 1 (else 2)
+const uint CUB_VIEW_DIVIDER_LEFT   = 1 << 5; // 1 px line on the rect's left edge
+const uint CUB_VIEW_DIVIDER_TOP    = 1 << 6; // 1 px line on the rect's top edge
+
+struct CubViewRect
+{
+  int x;
+  int y;
+  int w;
+  int h;
+  uint flags;
+}
+
+// CubFace.flags. Colors are 0xRRGGBB.
+const uint CUB_FACE_HAS_FG       = 1 << 0;
+const uint CUB_FACE_HAS_BG       = 1 << 1;
+const uint CUB_FACE_HAS_UL_COLOR = 1 << 2; // unset: the underline uses the composed fg
+const uint CUB_FACE_UNDERLINE    = 1 << 3;
+const uint CUB_FACE_WAVY         = 1 << 4;
+const uint CUB_FACE_INVERSE      = 1 << 5;
+const uint CUB_FACE_EXTEND       = 1 << 6; // bg covering '\n' fills to the right text edge
+
+// Face ids 1..255 (0 = no face). Ids 1 and 2 are read by C3 for the active and inactive
+// mode lines; when unset, the CubUiConfig mode-line colors are used.
+const int CUB_FACE_MODE_LINE          = 1;
+const int CUB_FACE_MODE_LINE_INACTIVE = 2;
+
+struct CubFace
+{
+  uint fg;
+  uint bg;
+  uint ul_color;
+  uint flags;
+}
+
+// A decorated byte range [start, end) of the view's buffer. Higher priority wins per
+// attribute (fg, bg, underline); equal priorities: the later span in the array wins.
+// The region (selection) sits at priority 100: spans above it paint over the selection.
+struct CubSpan
+{
+  long start;
+  long end;
+  int face;
+  int priority;
 }
 
 struct CubStat
@@ -176,16 +256,31 @@ struct CubStat
 }
 
 // ---------------------------------------------------------------------------
-// Buffer handle table, shared by text, file and ui code. Ids are slot + 1.
+// Generational handles, shared by the buffer and view tables. A slot's stored
+// generation counts its frees, so its live id carries gen = stored + 1 >= 1.
 // ---------------------------------------------------------------------------
 
+fn long handle_encode(uint[] gens, sz slot) @inline => (((long)gens[slot] + 1) << 16) | (long)(slot + 1);
+
+// Slot of `id` when its generation is current, else -1. Rejects garbage (gen 0,
+// slot out of range) and ids of freed slots. Liveness is the table's own check.
+fn long handle_slot(uint[] gens, long id)
+{
+  if (id <= 0) return -1;
+  long slot = (id & 0xFFFF) - 1;
+  if (slot < 0 || slot >= (long)gens.len) return -1;
+  return (id >> 16) == (long)gens[(sz)slot] + 1 ? slot : -1;
+}
+
+// Buffer handle table, shared by text, file and ui code.
 const sz MAX_BUFFERS = 256;
 TextBuf*[MAX_BUFFERS] g_buffers;
+uint[MAX_BUFFERS] g_buffer_gens;
 
 fn TextBuf* api_buf(long id)
 {
-  if (id <= 0 || id > (long)MAX_BUFFERS) return null;
-  return g_buffers[(sz)id - 1];
+  long slot = handle_slot(&g_buffer_gens, id);
+  return slot < 0 ? null : g_buffers[(sz)slot];
 }
 
 // Returns the new id, or CUB_E_INVALID when the table is full.
@@ -196,7 +291,7 @@ fn long api_buf_alloc()
     if (g_buffers[i] == null)
     {
       g_buffers[i] = mem::new(TextBuf);
-      return (long)i + 1;
+      return handle_encode(&g_buffer_gens, i);
     }
   }
   return CUB_E_INVALID;
@@ -204,11 +299,13 @@ fn long api_buf_alloc()
 
 fn int api_buf_release(long id)
 {
-  TextBuf* t = api_buf(id);
-  if (t == null) return CUB_E_BAD_HANDLE;
+  long slot = handle_slot(&g_buffer_gens, id);
+  if (slot < 0 || g_buffers[(sz)slot] == null) return CUB_E_BAD_HANDLE;
+  TextBuf* t = g_buffers[(sz)slot];
   t.free();
   free(t);
-  g_buffers[(sz)id - 1] = null;
+  g_buffers[(sz)slot] = null;
+  g_buffer_gens[(sz)slot] += 1;
   return CUB_OK;
 }
 
@@ -217,6 +314,6 @@ fn void api_buf_release_all()
 {
   for (sz i = 0; i < MAX_BUFFERS; i++)
   {
-    if (g_buffers[i] != null) api_buf_release((long)i + 1);
+    if (g_buffers[i] != null) api_buf_release(handle_encode(&g_buffer_gens, i));
   }
 }

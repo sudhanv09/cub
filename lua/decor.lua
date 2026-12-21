@@ -1,0 +1,478 @@
+-- decor: named decoration namespaces (face spans over byte ranges) pushed to C3 per view.
+--
+-- A target is a buffer (the namespace follows edits of that buffer and shows in every view
+-- of it) or a view (a table with .buf and .id; shown only in that view, not moved by edits:
+-- its owner refreshes it).
+--
+-- API
+--   decor.set(target, ns, spans, opts?)    replaces namespace ns (a string)
+--     spans: array of { start, finish, face = name | id, priority = n? } (byte offsets,
+--            0 <= start <= finish <= buf:len(); empty spans are dropped). Face names are
+--            resolved when set (unknown name = error); priority overrides the namespace's.
+--     opts:  { priority = n (namespace default; 0 for a new namespace, kept when omitted),
+--              on_invalidate = fn(buf, start, finish) (buffer targets; kept when omitted) }
+--   decor.replace_range(target, ns, start, finish, spans)
+--                                          drops the spans of ns overlapping [start, finish)
+--                                          and adds spans (jit-lock style refontify)
+--   decor.clear(target, ns)                removes the namespace
+--   decor.namespaces(target) -> names      in creation order
+--   decor.spans(target, ns) -> array       copies { start, finish, face, priority } sorted
+--                                          by start (priority nil = namespace default)
+--   decor.forget(target)                   drops every namespace and the push memo of a buffer or
+--                                          view; runs on the buffer_killed hook, view:destroy
+--                                          calls it. Needed because weak keys are not ephemerons:
+--                                          an on_invalidate closure capturing its buffer would
+--                                          otherwise keep the buffer alive
+--   decor.slice_and_push(view)             pushes the spans overlapping the view's lines
+--                                          scroll_line .. scroll_line + visible_lines() to C3
+--
+-- Edits of a buffer (before_change/after_change hooks): spans entirely after the edit move
+-- with the text, spans touching it (finish >= start and start <= start + old_len) are
+-- dropped, then every namespace's on_invalidate(buf, start, new_finish) runs so its owner
+-- can refontify the range.
+--
+-- Push order and priorities: buffer namespaces (creation order), then the view's; within a
+-- namespace in spans order. C3 composes by ascending (priority, push order): of equal
+-- priorities the later span wins. At most core.ui.MAX_SPAN_OVERLAP spans may cover one byte;
+-- beyond that the lowest (priority, order) spans are left out of the push.
+--
+-- slice_and_push is memoized per view on (buffer id, scroll_line, visible_lines, buffer
+-- decor generation, view decor generation): any set/clear/replace_range/edit bumps the
+-- generation of its target.
+local core = require "core"
+local ffi = core.ffi
+local hooks = require "hooks"
+local faces = require "faces"
+
+local M = {}
+
+-- target -> { gen, names = { ns... }, by_name = { ns -> namespace } }
+-- namespace: { priority, on_invalidate, seq, lines = { [line] = { span... } }, multi = { span... } }
+-- span: { start, finish, face, priority, seq } (seq: position in set order, keeps buckets ordered)
+local states = setmetatable({}, { __mode = "k" })
+-- view -> { buf_id, scroll_line, visible, bgen, vgen, n } of the last push
+local pushed = setmetatable({}, { __mode = "k" })
+
+-- Generations come from one counter so a forgotten-then-recreated target never repeats a
+-- generation a view memo saw.
+local last_gen = 0
+local function bump()
+  last_gen = last_gen + 1
+  return last_gen
+end
+
+local function buf_of(target) return target.buf or target end
+
+local function state_of(target)
+  local st = states[target]
+  if st == nil then
+    st = { gen = bump(), names = {}, by_name = {} }
+    states[target] = st
+  end
+  return st
+end
+
+local function namespace(target, ns)
+  if type(ns) ~= "string" then error("decor: namespace must be a string", 3) end
+  local st = state_of(target)
+  local n = st.by_name[ns]
+  if n == nil then
+    n = { priority = 0, seq = 0, lines = {}, multi = {} }
+    st.by_name[ns] = n
+    st.names[#st.names + 1] = ns
+  end
+  return st, n
+end
+
+local function check_int(v, what)
+  if type(v) ~= "number" or v % 1 ~= 0 then error("decor: " .. what .. " must be an integer", 4) end
+end
+
+local function face_id(face)
+  if type(face) == "string" then
+    local id = faces.id(face)
+    if id == nil then error("decor: unknown face " .. face, 4) end
+    return id
+  end
+  check_int(face, "face")
+  if face < 1 or face >= core.ui.MAX_FACES then error("decor: face id out of range: " .. face, 4) end
+  return face
+end
+
+-- Inserts s into a seq-ordered bucket.
+local function bucket_insert(b, s)
+  local i = #b
+  while i > 0 and b[i].seq > s.seq do
+    b[i + 1] = b[i]
+    i = i - 1
+  end
+  b[i + 1] = s
+end
+
+-- Raises on the first invalid span (before anything is changed).
+local function validate(buf, spans)
+  if type(spans) ~= "table" then error("decor: spans must be an array", 3) end
+  local len = buf:len()
+  for i = 1, #spans do
+    local src = spans[i]
+    local start, finish = src.start, src.finish
+    check_int(start, "span start")
+    check_int(finish, "span finish")
+    if start < 0 or finish < start or finish > len then
+      error(string.format("decor: span %d..%d out of range (buffer length %d)", start, finish, len), 3)
+    end
+    face_id(src.face)
+    if src.priority ~= nil then check_int(src.priority, "span priority") end
+  end
+end
+
+-- Adds validated spans: single-line ones to their start line's bucket, others to multi.
+local function add_spans(n, buf, spans)
+  for i = 1, #spans do
+    local src = spans[i]
+    local start, finish = src.start, src.finish
+    if finish > start then
+      n.seq = n.seq + 1
+      local s = { start = start, finish = finish, face = face_id(src.face), priority = src.priority, seq = n.seq }
+      local line = buf:byte_to_line(start)
+      if buf:byte_to_line(finish - 1) == line then
+        local b = n.lines[line]
+        if b == nil then n.lines[line] = { s } else b[#b + 1] = s end
+      else
+        n.multi[#n.multi + 1] = s
+      end
+    end
+  end
+end
+
+-- Keeps the spans of list for which keep(s) is true, in order. Returns the new length.
+local function filter(list, keep, a, b)
+  local j = 0
+  for i = 1, #list do
+    local s = list[i]
+    if keep(s, a, b) then
+      j = j + 1
+      list[j] = s
+    end
+  end
+  for i = #list, j + 1, -1 do list[i] = nil end
+  return j
+end
+
+local function outside(s, start, finish) return s.finish <= start or s.start >= finish end
+
+function M.set(target, ns, spans, opts)
+  local st, n = namespace(target, ns)
+  if opts and opts.priority ~= nil then check_int(opts.priority, "priority") end
+  local buf = buf_of(target)
+  validate(buf, spans)
+  n.seq, n.lines, n.multi = 0, {}, {}
+  add_spans(n, buf, spans)
+  if opts then
+    if opts.priority ~= nil then n.priority = opts.priority end
+    if opts.on_invalidate ~= nil then n.on_invalidate = opts.on_invalidate end
+  end
+  st.gen = bump()
+end
+
+function M.replace_range(target, ns, start, finish, spans)
+  local st, n = namespace(target, ns)
+  check_int(start, "start")
+  check_int(finish, "finish")
+  local buf = buf_of(target)
+  local len = buf:len()
+  if start < 0 or finish < start or finish > len then
+    error(string.format("decor.replace_range: %d..%d out of range (buffer length %d)", start, finish, len), 2)
+  end
+  validate(buf, spans)
+  if finish > start then
+    -- A single-line span overlapping [start, finish) starts on a line in this range.
+    local lines = n.lines
+    for line = buf:byte_to_line(start), buf:byte_to_line(finish - 1) do
+      local b = lines[line]
+      if b and filter(b, outside, start, finish) == 0 then lines[line] = nil end
+    end
+    filter(n.multi, outside, start, finish)
+  end
+  add_spans(n, buf, spans)
+  st.gen = bump()
+end
+
+function M.clear(target, ns)
+  local st = states[target]
+  if st == nil or st.by_name[ns] == nil then return end
+  st.by_name[ns] = nil
+  for i = 1, #st.names do
+    if st.names[i] == ns then table.remove(st.names, i); break end
+  end
+  st.gen = bump()
+end
+
+function M.forget(target)
+  states[target] = nil
+  -- Invalidate rather than drop the memo: it holds no references, and its n makes the next
+  -- slice push the now-empty set over spans C3 still shows.
+  local last_push = pushed[target]
+  if last_push then last_push.buf_id = nil end
+end
+
+hooks.add("buffer_killed", M.forget)
+
+function M.namespaces(target)
+  local st = states[target]
+  local out = {}
+  if st then for i = 1, #st.names do out[i] = st.names[i] end end
+  return out
+end
+
+function M.spans(target, ns)
+  local st = states[target]
+  local n = st and st.by_name[ns]
+  local out = {}
+  if n == nil then return out end
+  local all = {}
+  for _, b in pairs(n.lines) do
+    for i = 1, #b do all[#all + 1] = b[i] end
+  end
+  for i = 1, #n.multi do all[#all + 1] = n.multi[i] end
+  table.sort(all, function(a, b)
+    if a.start ~= b.start then return a.start < b.start end
+    return a.seq < b.seq
+  end)
+  for i = 1, #all do
+    local s = all[i]
+    out[i] = { start = s.start, finish = s.finish, face = s.face, priority = s.priority }
+  end
+  return out
+end
+
+---------------------------------------------------------------------------
+-- Edits
+---------------------------------------------------------------------------
+
+-- Reused by after_change: spans leaving a bucket for another line.
+local moved_spans, moved_lines = {}, {}
+
+-- Shifts or drops the spans of one buffer namespace for an edit of [start, start + old_len)
+-- that now spans [start, start + old_len + delta). start_line: line of start; dl: line delta.
+local function shift_namespace(n, start, old_len, delta, start_line, dl)
+  local edit_end = start + old_len
+  local nmoved = 0
+  -- Buckets before start_line - 1 end before start (finish == start can only happen for a
+  -- span ending at the start of start_line, i.e. on start_line - 1).
+  for line, b in pairs(n.lines) do
+    if line >= start_line - 1 then
+      local j = 0
+      for i = 1, #b do
+        local s = b[i]
+        if s.finish < start then
+          j = j + 1
+          b[j] = s
+        elseif s.start > edit_end then
+          s.start, s.finish = s.start + delta, s.finish + delta
+          if dl == 0 then
+            j = j + 1
+            b[j] = s
+          else
+            nmoved = nmoved + 1
+            moved_spans[nmoved], moved_lines[nmoved] = s, line + dl
+          end
+        end
+      end
+      for i = #b, j + 1, -1 do b[i] = nil end
+      if j == 0 then n.lines[line] = nil end
+    end
+  end
+  for i = 1, nmoved do
+    local line, s = moved_lines[i], moved_spans[i]
+    local b = n.lines[line]
+    if b == nil then n.lines[line] = { s } else bucket_insert(b, s) end
+    moved_spans[i] = nil
+  end
+  local multi = n.multi
+  local j = 0
+  for i = 1, #multi do
+    local s = multi[i]
+    if s.finish < start then
+      j = j + 1
+      multi[j] = s
+    elseif s.start > edit_end then
+      s.start, s.finish = s.start + delta, s.finish + delta
+      j = j + 1
+      multi[j] = s
+    end
+  end
+  for i = #multi, j + 1, -1 do multi[i] = nil end
+end
+
+hooks.add("before_change", function(buf, start)
+  local st = states[buf]
+  if st == nil or #st.names == 0 then return end
+  st.pre_line_count = buf:line_count()
+  st.pre_start_line = buf:byte_to_line(start)
+end)
+
+hooks.add("after_change", function(buf, start, new_finish, old_len)
+  local st = states[buf]
+  if st == nil or st.pre_line_count == nil then return end
+  local delta = new_finish - start - old_len
+  local dl = buf:line_count() - st.pre_line_count
+  st.pre_line_count = nil
+  local names, by_name = st.names, st.by_name
+  for i = 1, #names do
+    shift_namespace(by_name[names[i]], start, old_len, delta, st.pre_start_line, dl)
+  end
+  st.gen = bump()
+  for i = 1, #names do
+    local cb = by_name[names[i]].on_invalidate
+    if cb then cb(buf, start, new_finish) end
+  end
+end)
+
+---------------------------------------------------------------------------
+-- Slicing
+---------------------------------------------------------------------------
+
+-- The current slice, reused across pushes: span records, effective priorities, dropped flags.
+local col, colp, dropped = {}, {}, {}
+local ncol = 0
+local by_start, active = {}, {}
+local arr_cap = 64
+local arr = ffi.new("CubSpan[?]", arr_cap)
+
+local function seq_less(a, b) return a.seq < b.seq end
+local function start_less(a, b)
+  local sa, sb = col[a].start, col[b].start
+  if sa ~= sb then return sa < sb end
+  return a < b
+end
+
+-- Appends the spans of namespace n overlapping [lo, hi) on lines first..last.
+local function collect(n, first, last, lo, hi)
+  local from = ncol + 1
+  local lines = n.lines
+  for line = first, last do
+    local b = lines[line]
+    if b then
+      for i = 1, #b do
+        local s = b[i]
+        if s.start < hi and s.finish > lo then
+          ncol = ncol + 1
+          col[ncol] = s
+        end
+      end
+    end
+  end
+  local singles = ncol
+  local multi = n.multi
+  for i = 1, #multi do
+    local s = multi[i]
+    if s.start < hi and s.finish > lo then
+      ncol = ncol + 1
+      col[ncol] = s
+    end
+  end
+  -- Singles on different lines never overlap, so only a mix with multi-line spans needs
+  -- the namespace's set order restored.
+  if singles >= from and ncol > singles then
+    local seg = by_start -- free until cap(); used as scratch here
+    local k = 0
+    for i = from, ncol do k = k + 1; seg[k] = col[i] end
+    for i = #seg, k + 1, -1 do seg[i] = nil end
+    table.sort(seg, seq_less)
+    for i = 1, k do col[from + i - 1] = seg[i] end
+  end
+  local p = n.priority
+  for i = from, ncol do
+    colp[i] = col[i].priority or p
+    dropped[i] = false
+  end
+end
+
+-- Marks the lowest (priority, order) spans dropped wherever more than MAX_SPAN_OVERLAP
+-- would cover one byte. Overlap peaks at some span start, so a sweep over starts suffices.
+local function cap(max)
+  for i = 1, ncol do by_start[i] = i end
+  for i = #by_start, ncol + 1, -1 do by_start[i] = nil end
+  table.sort(by_start, start_less)
+  local nact = 0
+  for k = 1, ncol do
+    local i = by_start[k]
+    local pos = col[i].start
+    local j = 0
+    for a = 1, nact do
+      local x = active[a]
+      if col[x].finish > pos then
+        j = j + 1
+        active[j] = x
+      end
+    end
+    nact = j + 1
+    active[nact] = i
+    if nact > max then
+      local low = 1
+      for a = 2, nact do
+        local x, y = active[a], active[low]
+        if colp[x] < colp[y] or (colp[x] == colp[y] and x < y) then low = a end
+      end
+      dropped[active[low]] = true
+      active[low] = active[nact]
+      nact = nact - 1
+    end
+  end
+end
+
+function M.slice_and_push(view)
+  local buf = view.buf
+  local first = view.scroll_line
+  local visible = view:visible_lines()
+  local bst, vst = states[buf], states[view]
+  local bgen, vgen = bst and bst.gen or 0, vst and vst.gen or 0
+  local last_push = pushed[view]
+  if last_push and last_push.buf_id == buf.id and last_push.scroll_line == first
+    and last_push.visible == visible and last_push.bgen == bgen and last_push.vgen == vgen then
+    return
+  end
+
+  ncol = 0
+  if (bst and #bst.names > 0) or (vst and #vst.names > 0) then
+    local line_count = buf:line_count()
+    local last = math.min(first + visible, line_count - 1)
+    local lo = buf:line_to_byte(math.min(first, line_count - 1))
+    local hi = last + 1 < line_count and buf:line_to_byte(last + 1) or buf:len() + 1
+    if bst then
+      for i = 1, #bst.names do collect(bst.by_name[bst.names[i]], first, last, lo, hi) end
+    end
+    if vst then
+      for i = 1, #vst.names do collect(vst.by_name[vst.names[i]], first, last, lo, hi) end
+    end
+    local max = core.ui.MAX_SPAN_OVERLAP
+    if ncol > max then cap(max) end
+  end
+
+  if last_push == nil then
+    last_push = { n = 0 }
+    pushed[view] = last_push
+  end
+  last_push.buf_id, last_push.scroll_line, last_push.visible = buf.id, first, visible
+  last_push.bgen, last_push.vgen = bgen, vgen
+  if ncol == 0 and last_push.n == 0 then return end
+
+  if ncol > arr_cap then
+    while arr_cap < ncol do arr_cap = arr_cap * 2 end
+    arr = ffi.new("CubSpan[?]", arr_cap)
+  end
+  local n = 0
+  for i = 1, ncol do
+    if not dropped[i] then
+      local s, a = col[i], arr[n]
+      a.start, a["end"], a.face, a.priority = s.start, s.finish, s.face, colp[i]
+      n = n + 1
+    end
+    col[i] = nil
+  end
+  last_push.n = n
+  core.ui.set_spans(view.id, arr, n)
+end
+
+return M

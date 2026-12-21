@@ -23,6 +23,10 @@ const LuaModule[*] LUA_MODULES = {
   { "prompt", $embed("../lua/prompt.lua") },
   { "timer", $embed("../lua/timer.lua") },
   { "view", $embed("../lua/view.lua") },
+  { "faces", $embed("../lua/faces.lua") },
+  { "decor", $embed("../lua/decor.lua") },
+  { "window", $embed("../lua/window.lua") },
+  { "minibuffer", $embed("../lua/minibuffer.lua") },
   { "config", $embed("../lua/config.lua") },
   { "vars", $embed("../lua/vars.lua") },
   { "modes", $embed("../lua/modes.lua") },
@@ -40,4 +44,5 @@ const LuaModule[*] LUA_MODULES = {
   { "cmd.line", $embed("../lua/cmd/line.lua") },
   { "cmd.indent", $embed("../lua/cmd/indent.lua") },
   { "cmd.nav", $embed("../lua/cmd/nav.lua") },
+  { "cmd.windows", $embed("../lua/cmd/windows.lua") },
 };

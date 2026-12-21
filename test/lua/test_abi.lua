@@ -12,7 +12,11 @@ local function n(x) return tonumber(x) end
 eq(ffi.sizeof("CubEvent"), 80, "CubEvent size")
 eq(ffi.sizeof("CubViewState"), 40, "CubViewState size")
 eq(ffi.sizeof("CubStat"), 32, "CubStat size")
-eq(ffi.sizeof("CubUiConfig"), 22 * 4, "CubUiConfig size")
+eq(ffi.sizeof("CubUiConfig"), 21 * 4, "CubUiConfig size")
+eq(ffi.sizeof("CubUiMetrics"), 24, "CubUiMetrics size")
+eq(ffi.sizeof("CubViewRect"), 20, "CubViewRect size")
+eq(ffi.sizeof("CubFace"), 16, "CubFace size")
+eq(ffi.sizeof("CubSpan"), 24, "CubSpan size")
 
 local tmp = "build/abi_test_tmp"
 os.execute("rm -rf " .. tmp .. " && mkdir -p " .. tmp)
@@ -132,14 +136,77 @@ local checks = {
     local p = n(C.cub_view_pos_at(view, 0, 0))
     assert(p >= 0 and p <= n(C.cub_buf_len(b)))
   end,
-  cub_view_set_highlights = function()
-    local r = ffi.new("int64_t[2]", { 0, 3 })
-    eq(C.cub_view_set_highlights(view, r, 1), 0)
-    eq(C.cub_view_set_highlights(view, nil, 0), 0)
-  end,
   cub_ui_set_echo = function() eq(C.cub_ui_set_echo("hi", 2, 0), 0) end,
   cub_ui_set_mode_line = function() eq(C.cub_ui_set_mode_line("l", 1, "r", 1), 0) end,
   cub_ui_redraw = function() C.cub_ui_redraw() end,
+  cub_ui_metrics = function()
+    local m = ffi.new("CubUiMetrics")
+    eq(C.cub_ui_metrics(m), 0)
+    eq(m.line_h, 20, "headless line_h")
+    eq(m.char_w, 10, "headless char_w")
+    eq(m.mode_h, 28, "mode_h = line_h + 8")
+    eq(m.echo_h, 28, "echo_h = line_h + 8")
+    assert(m.fb_w > 0 and m.fb_h > 0)
+    eq(C.cub_ui_metrics(nil), -7)
+  end,
+  cub_view_set_rect = function()
+    local r = ffi.new("CubViewRect", { 0, 0, 400, 300, core.ui.VIEW.SHOW_MODE_LINE + core.ui.VIEW.ACTIVE })
+    eq(C.cub_view_set_rect(view, r), 0)
+    r.w = -1
+    eq(C.cub_view_set_rect(view, r), -7, "negative width")
+    eq(C.cub_view_set_rect(view, nil), -7)
+    eq(C.cub_view_set_rect(99999, r), -1, "bad view")
+  end,
+  cub_view_set_mode_line = function()
+    eq(C.cub_view_set_mode_line(view, "l", 1, "r", 1), 0)
+    eq(C.cub_view_set_mode_line(view, nil, 1, "r", 1), -7)
+    eq(C.cub_view_set_mode_line(99999, "l", 1, "r", 1), -1)
+  end,
+  cub_view_set_prompt = function()
+    -- Before cub_ui_set_views the view is laid out full-window; the prompt still shifts it.
+    local w = C.cub_view_text_width(view)
+    eq(C.cub_view_set_prompt(view, "> ", 2, 0), 0)
+    eq(C.cub_view_text_width(view), w - 20, "prompt narrows the text area")
+    eq(C.cub_view_point_x(view), 40, "point_x stays relative to the text origin")
+    eq(C.cub_view_set_prompt(view, "", 0, 0), 0)
+    eq(C.cub_view_text_width(view), w, "empty prompt removes it")
+    eq(C.cub_view_set_prompt(view, "x", 1, 256), -7, "face out of range")
+  end,
+  cub_ui_set_views = function()
+    local ids = ffi.new("int64_t[2]", { view, view })
+    eq(C.cub_ui_set_views(ids, 2), -7, "duplicate")
+    eq(C.cub_ui_set_views(ids, 1), 0)
+    -- The 400x300 rect with a mode line: (300 - 28 - 2 * 12) / 20 lines.
+    eq(C.cub_view_visible_lines(view), 12)
+    ids[1] = 99999
+    eq(C.cub_ui_set_views(ids, 2), -1, "bad view")
+    eq(C.cub_ui_set_views(nil, 1), -7)
+    eq(C.cub_ui_set_views(nil, 0), 0, "no views")
+  end,
+  cub_ui_set_face = function()
+    local f = ffi.new("CubFace", { 0xff0000, 0, 0, core.ui.FACE.HAS_FG })
+    eq(C.cub_ui_set_face(3, f), 0)
+    eq(C.cub_ui_set_face(0, f), -7, "face 0 is reserved")
+    eq(C.cub_ui_set_face(256, f), -7)
+    eq(C.cub_ui_set_face(3, nil), -7)
+  end,
+  cub_view_set_spans = function()
+    local s = ffi.new("CubSpan[2]", { { 0, 3, 3, 10 }, { 1, 2, 3, 20 } })
+    eq(C.cub_view_set_spans(view, s, 2), 0)
+    eq(C.cub_view_set_spans(view, s, -1), -7)
+    eq(C.cub_view_set_spans(view, nil, 0), 0)
+    eq(C.cub_view_set_spans(99999, s, 2), -1)
+  end,
+  cub_view_free = function()
+    local v2 = n(C.cub_view_new(b))
+    assert(v2 > 0 and v2 ~= view)
+    eq(C.cub_view_free(v2), 0)
+    eq(C.cub_view_free(v2), -1, "double free")
+    local v3 = n(C.cub_view_new(b))
+    assert(v3 ~= v2, "a reused slot gets a new id")
+    eq(C.cub_view_visible_lines(v2), -1, "stale id")
+    eq(C.cub_view_free(v3), 0)
+  end,
   cub_buf_free = function()
     eq(C.cub_buf_free(b), 0)
     eq(C.cub_buf_free(b), -1, "double free")
@@ -165,8 +232,10 @@ local run_order = {
   "cub_buf_byte_to_line", "cub_buf_char_index", "cub_buf_char_to_byte", "cub_buf_next_char",
   "cub_buf_prev_char", "cub_buf_read", "cub_buf_find",
   "cub_ui_set_font", "cub_ui_set_config", "cub_view_new", "cub_view_set", "cub_view_visible_lines",
-  "cub_view_text_width", "cub_view_point_x", "cub_view_pos_at", "cub_view_set_highlights",
+  "cub_view_text_width", "cub_view_point_x", "cub_view_pos_at",
   "cub_ui_set_echo", "cub_ui_set_mode_line", "cub_ui_redraw",
+  "cub_ui_metrics", "cub_view_set_rect", "cub_view_set_mode_line", "cub_view_set_prompt",
+  "cub_ui_set_views", "cub_ui_set_face", "cub_view_set_spans", "cub_view_free",
   "cub_buf_delete", "cub_file_write", "cub_file_load", "cub_file_stat", "cub_dir_list",
   "cub_file_remove", "cub_sys_now_ms", "cub_sys_set_timer", "cub_sys_set_title", "cub_sys_headless",
   "cub_clip_set", "cub_clip_get", "cub_buf_free", "cub_sys_quit",

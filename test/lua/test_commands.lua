@@ -74,6 +74,7 @@ H.eq(commands.this, "ask")
 H.eq(commands.last, "outer")
 H.eq(prompt.active(), true)
 H.type("bob")
+take() -- typing runs self_insert commands in the minibuffer
 H.keys("enter")
 H.eq(take(), "got:bob,post:ask,undo:ask")
 H.eq(answer, "bob")
