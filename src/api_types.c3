@@ -67,12 +67,16 @@ import std;
 //   int64_t cub_view_pos_at(int64_t view, int x, int y);
 //   int     cub_ui_set_echo(const char* text, int64_t len, int is_error);
 //   int     cub_ui_set_mode_line(const char* left, int64_t left_len, const char* right, int64_t right_len);
+//           left/right are format templates expanded when drawn: %l point line (1-based),
+//           %c point column (1-based, characters from the line start, a tab counts 1),
+//           %L total line count, %% a literal '%'; any other %x is literal
 //   void    cub_ui_redraw(void);
 // Views, layout, faces and spans (0.3) [src/api_ui.c3, src/spans.c3]
 //   int     cub_view_free(int64_t view);
 //   int     cub_ui_metrics(CubUiMetrics* out);
 //   int     cub_view_set_rect(int64_t view, const CubViewRect* rect);
 //   int     cub_view_set_mode_line(int64_t view, const char* left, int64_t left_len, const char* right, int64_t right_len);
+//           format codes are the same as cub_ui_set_mode_line, expanded with the view's point
 //   int     cub_view_set_prompt(int64_t view, const char* text, int64_t len, int face_id);
 //   int     cub_ui_set_views(const int64_t* ids, int count);
 //   int     cub_ui_set_face(int id, const CubFace* face);

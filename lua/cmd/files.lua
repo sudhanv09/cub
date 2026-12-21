@@ -77,16 +77,17 @@ end
 -- Window title
 ---------------------------------------------------------------------------
 
-local last_title
+local last_title_buf, last_title_name, last_title_dirty
 
 local function update_title()
   local buf = buffer.current()
   if not buf then return end
-  local title = buf.name .. (buf:is_dirty() and " *" or "") .. " - cub"
-  if title ~= last_title then
-    last_title = title
-    core.sys.set_title(title)
+  local dirty = buf:is_dirty()
+  if buf == last_title_buf and buf.name == last_title_name and dirty == last_title_dirty then
+    return
   end
+  last_title_buf, last_title_name, last_title_dirty = buf, buf.name, dirty
+  core.sys.set_title(buf.name .. (dirty and " *" or "") .. " - cub")
 end
 
 hooks.add("post_command", update_title)

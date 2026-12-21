@@ -139,8 +139,9 @@ M.preset = M.new()
 M.stack = {}
 local stack = M.stack
 
+-- Only maps owned by a mode feed keymaps_for's cache; overlays (prompts) do not.
 local function bump_modes_if_needed(map)
-  if map ~= M.global and map ~= M.preset then
+  if map.mode_owner then
     local modes_mod = package.loaded.modes
     if modes_mod and modes_mod.gen ~= nil then
       modes_mod.gen = modes_mod.gen + 1

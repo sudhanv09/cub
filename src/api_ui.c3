@@ -28,11 +28,13 @@ struct UiView
   String mode_right;
   String prompt;
   int prompt_face;
+  PointXCache point_x_cache;
 }
 
 fn void UiView.release(&self)
 {
   self.spans.free();
+  self.point_x_cache.free_store();
   if (self.mode_left.len > 0) free(self.mode_left);
   if (self.mode_right.len > 0) free(self.mode_right);
   if (self.prompt.len > 0) free(self.prompt);
@@ -43,6 +45,7 @@ struct UiState
 {
   bool inited;
   bool redraw;
+  ulong layout_gen;        // bumped when glyph advances or tab width may change
   Renderer r;
   UiConfig cfg;
   UiView[MAX_VIEWS] views;
@@ -76,6 +79,7 @@ fn void? ui_open(GfxWindow* win)
   u.r.headless = false;
   u.r.free_glyph_cache();
   u.r.alloc_fb(size.x > 0 ? size.x : DEFAULT_FB_W, size.y > 0 ? size.y : DEFAULT_FB_H, win)!;
+  u.layout_gen += 1;
   u.redraw = true;
 }
 
@@ -85,6 +89,7 @@ fn void ui_open_headless()
   u.r.headless = true;
   u.r.free_glyph_cache();
   u.r.alloc_fb(HEADLESS_FB_W, HEADLESS_FB_H)!!;
+  u.layout_gen += 1;
   u.redraw = true;
 }
 
@@ -141,7 +146,7 @@ fn void ui_draw_view(UiState* u, UiView* v, CubViewRect* rect, String mode_left,
     u.r.draw_view(&v.state, text, &v.spans, &u.cfg, &layout);
     u.r.draw_prompt(v.prompt, v.prompt_face, &u.cfg, &layout);
   }
-  u.r.draw_mode_line(mode_left, mode_right, &u.cfg, &layout);
+  u.r.draw_mode_line(mode_left, mode_right, text, v.state.point, &u.cfg, &layout);
   u.r.draw_dividers(&u.cfg, &layout);
 }
 
@@ -183,7 +188,7 @@ fn void ui_draw(GfxWindow* win)
     }
     else
     {
-      u.r.draw_mode_line(u.mode_left, u.mode_right, &u.cfg, &window);
+      u.r.draw_mode_line(u.mode_left, u.mode_right, null, 0, &u.cfg, &window);
     }
   }
   if (echo_visible) u.r.draw_echo_line(u.echo, u.echo_error, &u.cfg, &window);
@@ -219,6 +224,7 @@ fn int cub_ui_set_font(char* path, long path_len, float px) @export("cub_ui_set_
   UiState* u = ui_state();
   u.r.set_font(font);
   u.cfg.font_px = px;
+  u.layout_gen += 1;
   u.redraw = true;
   return CUB_OK;
 }
@@ -252,6 +258,7 @@ fn int cub_ui_set_config(CubUiConfig* c) @export("cub_ui_set_config")
   cfg.echo_fg = rgb_of(c.echo_fg);
   cfg.echo_error_fg = rgb_of(c.echo_error_fg);
   cfg.scrollbar_fg = rgb_of(c.scrollbar_fg);
+  u.layout_gen += 1;
   u.redraw = true;
   return CUB_OK;
 }
@@ -284,6 +291,7 @@ fn int cub_view_set(long view, CubViewState* state) @export("cub_view_set")
   if (state.mark_active != 0 && (state.mark < 0 || state.mark > len)) return CUB_E_RANGE;
   if (state.scroll_line < 0 || state.scroll_x < 0) return CUB_E_RANGE;
 
+  if (v.state.buf != state.buf) v.point_x_cache.invalidate();
   v.state = *state;
   ui_state().redraw = true;
   return CUB_OK;
@@ -323,7 +331,7 @@ fn int cub_view_point_x(long view) @export("cub_view_point_x")
   if (v == null) return CUB_E_BAD_HANDLE;
 
   UiState* u = ui_state();
-  return u.r.point_x(text, clamp_sz(v.state.point, 0, text.len()), &u.cfg);
+  return u.r.point_x_cached(text, clamp_sz(v.state.point, 0, text.len()), &u.cfg, u.layout_gen, &v.point_x_cache);
 }
 
 fn long cub_view_pos_at(long view, int x, int y) @export("cub_view_pos_at")
