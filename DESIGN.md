@@ -52,7 +52,7 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | :--- | :--- |
 | Embedding | One `cub` binary; LuaJIT vendored and statically linked. `lua/*.lua` compiled in with `$embed`; `~/.config/cub/init.lua` loaded on top. Exported C3 functions resolve through `ffi.C` (`-Wl,--export-dynamic`). |
 | Multi-buffer & naming | MRU buffer registry in Lua (`*scratch*`, `*Messages*`, `*Help*`, `*Buffer List*`), read-only enforcement in `edit.lua`, Emacs uniquify basename disambiguation (`file.lua<cmd>`). |
-| Windows & layout | Lua owns the binary split tree and computes pixel rects `(x, y, w, h)` from `cub_ui_metrics`; C3 clips and renders a flat ordered list of rect-scoped views (`cub_ui_set_views`). |
+| Windows & layout | Lua owns the binary split tree and computes pixel rects `(x, y, w, h)` from `cub_ui_metrics`; C3 clips and renders a flat ordered list of rect-scoped views (`cub_ui_set_views`), caches `point_x` incrementally with 256-byte checkpoints, and expands `%l`/`%c`/`%L`/`%%` mode-line tokens at draw time so Lua only pushes mode-line templates when buffer metadata changes. |
 | Minibuffer | Real `Buffer` + bottom `View` with a C3-rendered read-only prompt prefix (`cub_view_set_prompt`) so byte `0` is always user input. Nestable via a coroutine session stack; `prompt.lua` delegates to `minibuffer.lua`. |
 | Faces & decorations | C3 stores `CubFace` (`MAX_FACES = 256`, per-attribute presence flags, underline/wavy/inverse/extend) and per-view `CubSpan` (`{start, end, face, priority}`, sorted stably, `MAX_OVERLAP = 32`, composed only at span boundaries). Region sits at fixed priority 100; current-line highlight below all spans. Lua `decor.lua` owns unlimited named namespaces (per-line buckets + multi-line list, `after_change` shift/drop/`on_invalidate`, 32-overlap cap, visible-line slicing). |
 | Keymaps & modes | Layered lookup: overlay stack (minibuffer/transient) → buffer minor-mode maps → major-mode map → user `keymap.global` → preset (`emacs` default, `cua` opt-in). US shifted Ctrl/Alt symbols (`M-<`, `M->`, `M-%`, `C-_`) resolve cleanly. Reverse lookup (`where_is`), `active_bindings`, `read_key_sequence`, and 100-entry lossage ring power `C-h` introspection. |
@@ -109,6 +109,8 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 - `c3c test`: SumTree oracle and stress tests, UTF-8, span composition/overlap tests, multi-view/clipping/prompt/face renderer tests, ABI coverage and all embedded headless Lua tests.
 - `./build/cub --batch test/lua/test_*.lua`: 31 headless Lua test suites driving the real `cub_dispatch` with synthetic events across every module and command.
 - [bench/bench.c3](bench/bench.c3) measures the C3 core; [bench/dispatch.lua](bench/dispatch.lua) measures the full Lua keystroke path on a 10 MB document.
+
+Measured for `0.3` (10 MB document, JIT on): `Right` **1.7 µs/op**, `Down` **2.5 µs/op**, typing 100k chars onto one line **2.1 µs/op**, `Backspace` 50k chars on that line **3.5 µs/op** — faster than `0.2` (`3–5 µs/op`) and eliminating `0.2`'s long-line slowdown via C3's incremental `point_x` 256-byte checkpoint cache and `%l/%c/%L` mode-line expansion.
 
 ---
 

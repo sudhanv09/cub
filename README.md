@@ -35,7 +35,7 @@ The font comes from `cub.config.font_path`, else the first match of `fc-match mo
 | Buffer start / end | `M-<` / `M->` (or `C-Home` / `C-End`) |
 | Word forward / backward | `M-f` / `M-b` (or `C-Right` / `C-Left`) |
 | Paragraph backward / forward | `M-{` / `M-}` |
-| Matching bracket / jump back / recenter | `C-]` / `M-,` / `C-l` |
+| Jump back (mark ring) / recenter | `M-,` / `C-l` |
 | Go to line | `M-g g` or `M-g M-g` |
 | Set mark (active region; `C-u C-SPC` pops mark; `C-SPC C-SPC` toggles off) | `C-SPC` |
 | Exchange point and mark / select all | `C-x C-x` / `C-x h` |
@@ -50,7 +50,7 @@ The font comes from `cub.config.font_path`, else the first match of `fc-match mo
 | Indent / dedent / newline with auto-indent | `Tab` / `S-Tab` / `Enter` or `C-j` |
 | Incremental search forward / backward | `C-s` / `C-r` (`C-s`/`C-r` repeat, `Enter` accept, `C-g` restore) |
 | Query-replace | `M-%` (`y` replace, `n` skip, `!` all, `q`/`Esc`/`C-g` stop) |
-| Open file / save / save as / revert | `C-x C-f` / `C-x C-s` / `C-x C-w` / `C-x C-r` |
+| Open file / save / save as | `C-x C-f` / `C-x C-s` / `C-x C-w` |
 | Switch buffer / kill buffer / buffer list / read-only | `C-x b` / `C-x k` / `C-x C-b` / `C-x C-q` |
 | Split below / split right / other window | `C-x 2` / `C-x 3` / `C-x o` |
 | Delete window / delete other windows / scroll other window | `C-x 0` / `C-x 1` / `C-M-v` |
@@ -61,7 +61,7 @@ The font comes from `cub.config.font_path`, else the first match of `fc-match mo
 | Quit (asks twice when non-special buffers have unsaved changes) | `C-x C-c` or window close |
 | Scroll | Mouse wheel |
 
-Prompts run in a real editable minibuffer (motion, kill/yank, undo, `Up`/`Down` or `M-p`/`M-n` per-prompt history, `Tab` completion) and can nest. In `*Help*`, `Tab`/`S-Tab` cycle links, `Enter` follows them (including jumping to Lua source files), and `q` closes the help window.
+Prompts run in a real editable minibuffer (motion, kill/yank, undo, `Up`/`Down` or `M-p`/`M-n` per-prompt history, `Tab` completion) and can nest. In `*Help*`, `Tab`/`S-Tab` cycle links, `Enter` follows them (including jumping to Lua source files), and `q` closes the help window. Mode-line strings accept C3-expanded format tokens: `%l` (1-based line), `%c` (column), `%L` (line count), `%%` (literal `%`).
 
 ## Configuration
 cub loads `~/.config/cub/init.lua` after its defaults. An error in it, or a setting with a bad value, is shown on the echo line (and logged to `*Messages*`) while the defaults stay in effect. User bindings (`cub.bind`) live above the keymap preset, so switching `cub.config.keys` never wipes your custom keys.
@@ -96,6 +96,7 @@ cub.hook("after_save", function(buf) cub.echo.show("wrote " .. buf.path) end)
 | Setting | Default | Meaning |
 | :--- | :--- | :--- |
 | `keys` | `"emacs"` | Keybinding preset (`"emacs"` or `"cua"`) |
+| `source_dir` | `nil` | Optional root directory to resolve built-in Lua source links in `*Help*` |
 | `font_path` / `font_px` | `fc-match monospace` / `20` | Font file and pixel size (float allowed) |
 | `indent_width` / `indent_with_tabs` | `2` / `false` | Buffer-local indent unit for `Tab`, `S-Tab` and `Enter` |
 | `trim_trailing_whitespace` / `ensure_final_newline` | `false` / `false` | Buffer-local; applied on save |
