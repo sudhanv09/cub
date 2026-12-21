@@ -312,6 +312,27 @@ commands.define("open_file", function()
     echo.show("Open cancelled")
     return
   end
+  local st = core.file.stat(path)
+  if st and st.is_dir then
+    local dired = require "dired"
+    local dbuf, err
+    if dired.open then
+      dbuf, err = dired.open(path)
+    end
+    if not dbuf then
+      echo.error(tostring(err or ("cannot open " .. path .. ": is_dir")))
+      return
+    end
+    local window = require "window"
+    if window.current() then
+      window.set_buffer(window.current(), dbuf)
+    else
+      view.current():set_buffer(dbuf)
+      buffer.set_current(dbuf)
+    end
+    update_title()
+    return
+  end
   local dirty_path = buf:is_dirty() and buf.path
   local ok, err = load_file(buf, path)
   if not ok then

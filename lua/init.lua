@@ -3,9 +3,10 @@
 --
 -- Order
 --   1. buffer.new() + view.new(buf), both current
---   2. cub_args[1]: load it; a missing file starts an empty buffer with that path and
+--   2. cub_args[1]: load it (directories are deferred until after require "bindings" so
+--      dired-mode is registered); a missing file starts an empty buffer with that path and
 --      echoes "(New file)"; other errors are echoed
---   3. require "bindings" (default keymap)
+--   3. require "bindings" (default keymap), then open deferred directory if any
 --   4. ~/.config/cub/init.lua, loaded with pcall, skipped when headless; errors are echoed
 --   5. config.apply() under pcall, once, so the user's settings (e.g. font_path) are used and
 --      the `fc-match` lookup only runs when no font is configured; invalid settings fall back to
@@ -32,6 +33,26 @@ local M = {}
 
 function M.open(path)
   local buf = buffer.current()
+  local st = core.file.stat(path)
+  if st and st.is_dir then
+    local dired = require "dired"
+    local dbuf, err
+    if dired.open then
+      dbuf, err = dired.open(path)
+    end
+    if not dbuf then
+      err = err or "is_dir"
+      echo.error("cannot open " .. path .. ": " .. tostring(err))
+      return nil, err
+    end
+    local v = view.current()
+    if v then v:set_buffer(dbuf) end
+    buffer.set_current(dbuf)
+    if buf and buf ~= dbuf and not buf.path and buf:len() == 0 and not buf:is_dirty() then
+      buffer.kill(buf)
+    end
+    return true
+  end
   local ok, err = buf:load(path)
   if ok then return true end
   if err == "not_found" then
@@ -46,9 +67,19 @@ end
 local buf = buffer.new()
 view.new(buf)
 
-if cub_args and cub_args[1] then M.open(cub_args[1]) end
+local deferred_dir
+if cub_args and cub_args[1] then
+  local st = core.file.stat(cub_args[1])
+  if st and st.is_dir then
+    deferred_dir = cub_args[1]
+  else
+    M.open(cub_args[1])
+  end
+end
 
 require "bindings"
+
+if deferred_dir then M.open(deferred_dir) end
 
 cub = {
   config = config,
@@ -79,6 +110,7 @@ end
 local ok, err = pcall(config.apply)
 if not ok then echo.error("config: " .. tostring(err)) end
 
+buf = buffer.current()
 hooks.run("buffer_opened", buf)
 if commands.get("recover_autosave") and buf.path then
   commands.run("recover_autosave")

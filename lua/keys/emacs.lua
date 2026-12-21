@@ -97,6 +97,9 @@ function M.apply(map)
   bind("C-x C-q", "read_only_mode")
   bind("C-x C-c", "quit")
   bind("C-x C-b", "list_buffers")
+  bind("C-x d", "dired")
+  bind("C-x C-j", "dired_jump")
+  bind("C-x 4 d", "dired_other_window")
 
   -- Windows (commands defined in Phase 2 Track A).
   bind("C-x 2", "split_window_below")

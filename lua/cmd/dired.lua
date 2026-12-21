@@ -1,23 +1,1163 @@
 -- cmd.dired: Dired browse commands, entry points and the "dired-mode" major mode + keymap.
 --
--- Frozen interface (0.4 contract):
---   modes.define_major("dired-mode", { label = "Dired", keymap = M.map, ... })
---   Entry points: dired (prompt for a directory, Tab completion), dired_jump (current file's
---     directory, point on it), dired_other_window; find-file and `cub DIR` on a directory open
---     dired (cmd/files.lua calls require("dired").open + window.set_buffer)
---   Commands (bound in M.map, see WORKING.md "Browse"): dired_next_line, dired_previous_line,
---     dired_find_file, dired_find_file_other_window, dired_display_file, dired_view_file,
---     dired_up_directory, dired_goto_file, dired_next_dirline, dired_prev_dirline, dired_revert,
---     dired_mark, dired_unmark, dired_unmark_all_marks, dired_unmark_backward, dired_toggle_marks,
---     dired_mark_directories, dired_mark_executables, dired_mark_symlinks, dired_mark_files_regexp,
---     dired_change_marks, dired_flag_file_deletion, dired_flag_backup_files,
---     dired_flag_auto_save_files, dired_do_flagged_delete, dired_do_delete, dired_do_copy,
---     dired_do_rename, dired_create_directory, dired_do_chmod, dired_do_symlink, dired_do_touch,
---     dired_copy_filename_as_kill, dired_do_kill_lines, dired_show_file_type, dired_sort_toggle,
---     dired_hide_details_mode, dired_toggle_hidden, quit_window (q)
---   C-x C-q in M.map runs "wdired_change_to_wdired_mode" (cmd/wdired.lua)
---   Vars: dired_recursive_delete ("ask"|"always"|"never"), dired_kill_on_open
---   File operations go through lua/fileops.lua; listing state through lua/dired.lua.
+-- Major mode: "dired-mode" (label "Dired", keymap M.map).
+-- Vars: dired_recursive_delete ("ask"|"always"|"never"), dired_kill_on_open (boolean).
+-- Entry points: dired, dired_other_window, dired_jump.
+-- File operations go through lua/fileops.lua; listing state through lua/dired.lua.
+local core = require "core"
+local commands = require "commands"
+local vars = require "vars"
+local modes = require "modes"
+local keymap = require "keymap"
+local buffer = require "buffer"
+local view = require "view"
+local prompt = require "prompt"
+local echo = require "echo"
+local hooks = require "hooks"
+local window = require "window"
+local dired = require "dired"
+local fileops = require "fileops"
+
 local M = {}
+
+---------------------------------------------------------------------------
+-- Variables
+---------------------------------------------------------------------------
+
+vars.define("dired_recursive_delete", {
+  default = "ask",
+  type = { enum = { "ask", "always", "never" } },
+  doc = "Whether Dired deletes non-empty directories recursively: 'ask', 'always', or 'never'.",
+})
+
+vars.define("dired_kill_on_open", {
+  default = false,
+  type = "boolean",
+  doc = "When true, opening a directory from a Dired buffer kills the previous Dired buffer.",
+})
+
+---------------------------------------------------------------------------
+-- Keymap & major mode
+---------------------------------------------------------------------------
+
+M.map = keymap.new()
+
+modes.define_major("dired-mode", {
+  label = "Dired",
+  keymap = M.map,
+  doc = "Major mode for browsing and operating on directories. Press Enter/e/f to open, m/u to mark, d/x/D to delete, C/R/+/M/S/T for file operations, g to refresh, C-x C-q for wdired, or q to quit.",
+})
+
+if not commands.get("quit_window") then
+  commands.define("quit_window", function()
+    window.quit_window()
+  end, "Quit the current window")
+end
+
+---------------------------------------------------------------------------
+-- Path & completion helpers
+---------------------------------------------------------------------------
+
+local function split_path(path)
+  local dir, name = path:match("^(.*/)([^/]*)$")
+  if dir then return dir, name end
+  return "", path
+end
+
+local function trailing_slash(dir)
+  if dir == "" or dir == "/" then return dir end
+  if dir:sub(-1) == "/" then return dir end
+  return dir .. "/"
+end
+
+local function basename_of(dir)
+  local stripped = dir:gsub("/+$", "")
+  if stripped == "" then return "/" end
+  return stripped:match("([^/]+)$") or stripped
+end
+
+local function parent_of(dir)
+  return dired.normalize(dir .. "/..")
+end
+
+local function is_dir_entry(entry)
+  return entry ~= nil and (entry.type == "dir" or entry.target_is_dir == true)
+end
+
+local function resolve_dest(base_dir, input)
+  if input:sub(1, 1) == "/" or input:sub(1, 1) == "~" then
+    return dired.normalize(input)
+  end
+  return dired.normalize(dired.join(base_dir, input))
+end
+
+local function longest_common_prefix(names)
+  local prefix = names[1]
+  for i = 2, #names do
+    local n = names[i]
+    local k = 0
+    while k < #prefix and k < #n and prefix:byte(k + 1) == n:byte(k + 1) do
+      k = k + 1
+    end
+    prefix = prefix:sub(1, k)
+  end
+  -- Do not stop inside a UTF-8 character.
+  local first = names[1]
+  while #prefix > 0 do
+    local b = first:byte(#prefix + 1)
+    if not b or b < 0x80 or b >= 0xC0 then break end
+    prefix = prefix:sub(1, -2)
+  end
+  return prefix
+end
+
+local function complete_dir(text)
+  local dir, name = split_path(text)
+  local search_dir = (dir == "" and "." or dir)
+  local names = core.file.list(search_dir)
+  if not names then return text end
+  local matches = {}
+  for i = 1, #names do
+    local n = names[i]
+    if n:sub(1, #name) == name then
+      local full = (search_dir == "." and n or (trailing_slash(search_dir) .. n))
+      local st = core.file.stat(full)
+      if st and st.is_dir then
+        matches[#matches + 1] = n .. "/"
+      end
+    end
+  end
+  if #matches == 0 then return text end
+  table.sort(matches)
+  local completed = dir .. longest_common_prefix(matches)
+  if completed == text and #matches > 1 then
+    echo.show("Dired: " .. text .. "  [" .. table.concat(matches, "  ") .. "]")
+  end
+  return completed
+end
+
+local function make_name_completer(buf, label)
+  return function(text)
+    local entries = dired.entries(buf)
+    local matches = {}
+    for i = 1, #entries do
+      local n = entries[i].name
+      if n:sub(1, #text) == text then
+        matches[#matches + 1] = n
+      end
+    end
+    if #matches == 0 then return text end
+    table.sort(matches)
+    local completed = longest_common_prefix(matches)
+    if completed == text and #matches > 1 then
+      echo.show(label .. ": " .. text .. "  [" .. table.concat(matches, "  ") .. "]")
+    end
+    return completed
+  end
+end
+
+---------------------------------------------------------------------------
+-- Buffer / point / target helpers
+---------------------------------------------------------------------------
+
+local function require_dired_buf()
+  local buf = buffer.current()
+  if not buf or not buf.dired then
+    echo.show("Not in a Dired buffer")
+    return nil
+  end
+  return buf
+end
+
+local function current_line(buf)
+  local v = view.current()
+  if v and v.buf == buf then
+    return buf:byte_to_line(v:point())
+  end
+  return buf:byte_to_line(buf.saved_point or 0)
+end
+
+local function entry_bounds(buf)
+  local d = buf.dired
+  if not d or not d.lines then return nil, nil end
+  local last = buf:line_count() - 1
+  local first_l, last_l
+  for l = 2, last do
+    if d.lines[l] then
+      if not first_l then first_l = l end
+      last_l = l
+    end
+  end
+  return first_l, last_l
+end
+
+local function move_point_to_line(buf, line)
+  if not buf or line == nil then return false end
+  local s = dired.name_range(buf, line)
+  local pos = s or buf:line_to_byte(line)
+  buf.saved_point = pos
+  local v = view.current()
+  if v and v.buf == buf then
+    v:set_point(pos)
+  end
+  return true
+end
+
+local function move_point_to_name(buf, name)
+  if not name then return false end
+  local line = dired.line_of(buf, name)
+  if not line then return false end
+  return move_point_to_line(buf, line)
+end
+
+local function ensure_point_on_entry(buf, select_name)
+  if select_name and move_point_to_name(buf, select_name) then
+    return
+  end
+  local line = current_line(buf)
+  if line < 2 then
+    local first_l = entry_bounds(buf)
+    if first_l then
+      move_point_to_line(buf, first_l)
+    end
+  end
+end
+
+local function step_entry_line(buf, start_line, delta)
+  local first_l, last_l = entry_bounds(buf)
+  if not first_l then return nil end
+  local lines = buf.dired.lines
+  local cur = start_line
+  if cur < first_l then
+    cur = first_l
+    if delta > 0 then delta = delta - 1 end
+  elseif cur > last_l then
+    cur = last_l
+    if delta < 0 then delta = delta + 1 end
+  end
+  local step = delta >= 0 and 1 or -1
+  local remaining = math.abs(delta)
+  while remaining > 0 do
+    local nxt = cur + step
+    while nxt >= first_l and nxt <= last_l and not lines[nxt] do
+      nxt = nxt + step
+    end
+    if nxt < first_l or nxt > last_l then break end
+    cur = nxt
+    remaining = remaining - 1
+  end
+  return cur
+end
+
+local function describe_targets(targets)
+  if #targets == 1 then
+    return targets[1].name
+  end
+  local names = {}
+  local limit = math.min(#targets, 5)
+  for i = 1, limit do
+    names[i] = targets[i].name
+  end
+  if #targets <= 5 then
+    return string.format("%d files (%s)", #targets, table.concat(names, ", "))
+  end
+  return string.format("%d files (%s, ...)", #targets, table.concat(names, ", "))
+end
+
+local function dired_prompt_initial()
+  local buf = buffer.current()
+  if buf and buf.dired then
+    return trailing_slash(buf.dired.dir)
+  end
+  if buf and buf.path then
+    return split_path(buf.path)
+  end
+  return ""
+end
+
+local function other_dired_dir(buf)
+  local cur_win = window.current()
+  local wins = window.list()
+  for i = 1, #wins do
+    local w = wins[i]
+    if w ~= cur_win and w.view and w.view.buf and w.view.buf.dired then
+      return w.view.buf.dired.dir
+    end
+  end
+  return buf.dired.dir
+end
+
+local function refresh_dir(dir)
+  local b = dired.buffer_for(dir)
+  if b and b.alive then
+    dired.refresh(b)
+  end
+end
+
+local function summarize_results(verb, count, errors)
+  if #errors > 0 then
+    echo.error(string.format("%s %d; %d failed: %s", verb, count, #errors, errors[1]))
+  else
+    echo.show(string.format("%s %d %s", verb, count, count == 1 and "entry" or "entries"))
+  end
+end
+
+local function run_before_apply(plan)
+  hooks.run("dired_before_apply", plan)
+  if plan.cancel then return nil end
+  return plan
+end
+
+local function run_after_apply(results)
+  pcall(hooks.run, "dired_after_apply", results)
+end
+
+local function open_file_or_dir(entry, opts)
+  opts = opts or {}
+  if not entry then
+    echo.show("No file on this line")
+    return nil
+  end
+  if is_dir_entry(entry) then
+    local dbuf, err = dired.open(entry.path)
+    if not dbuf then
+      echo.error(err or ("Cannot open directory: " .. entry.path))
+      return nil
+    end
+    if opts.other_window then
+      window.display_buffer(dbuf, { select = opts.select ~= false })
+    else
+      window.set_buffer(window.current(), dbuf)
+      if opts.kill_dired and opts.old_buf and dbuf ~= opts.old_buf and opts.old_buf.alive then
+        buffer.kill(opts.old_buf)
+      end
+    end
+    ensure_point_on_entry(dbuf)
+    return dbuf
+  end
+
+  local target = buffer.find_by_path(entry.path)
+  if not target then
+    target = buffer.new()
+    local ok, err = target:load(entry.path)
+    if not ok then
+      buffer.kill(target)
+      echo.error("Cannot open " .. entry.path .. ": " .. tostring(err))
+      return nil
+    end
+    hooks.run("buffer_opened", target)
+  end
+  if opts.read_only then
+    target.read_only = true
+  end
+  if opts.other_window then
+    window.display_buffer(target, { select = opts.select ~= false })
+  else
+    window.set_buffer(window.current(), target)
+  end
+  return target
+end
+
+---------------------------------------------------------------------------
+-- Public helper
+---------------------------------------------------------------------------
+
+function M.open_dir(dir, opts)
+  opts = opts or {}
+  local dbuf, err = dired.open(dir, opts)
+  if not dbuf then
+    echo.error(err or ("Cannot open directory: " .. tostring(dir)))
+    return nil, err
+  end
+  if opts.other_window then
+    window.display_buffer(dbuf, { select = opts.select_window ~= false })
+  else
+    window.set_buffer(window.current(), dbuf)
+  end
+  ensure_point_on_entry(dbuf, opts.select)
+  return dbuf
+end
+
+---------------------------------------------------------------------------
+-- Entry points
+---------------------------------------------------------------------------
+
+commands.define("dired", function()
+  local dir = prompt.read("Dired (directory)", {
+    initial = dired_prompt_initial(),
+    complete = complete_dir,
+  })
+  if dir == nil or dir == "" then return end
+  M.open_dir(dir)
+end, "Open a Dired buffer for a directory")
+
+commands.define("dired_other_window", function()
+  local dir = prompt.read("Dired (directory)", {
+    initial = dired_prompt_initial(),
+    complete = complete_dir,
+  })
+  if dir == nil or dir == "" then return end
+  M.open_dir(dir, { other_window = true, select_window = true })
+end, "Open a Dired buffer for a directory in another window")
+
+commands.define("dired_jump", function()
+  local cur = buffer.current()
+  local parent, sel
+  if cur and cur.dired then
+    parent = parent_of(cur.dired.dir)
+    if cur.dired.dir ~= "/" then
+      sel = basename_of(cur.dired.dir)
+    end
+  elseif cur and cur.path then
+    local dir, base = split_path(cur.path)
+    parent = (dir == "" and "." or dir)
+    if base ~= "" then sel = base end
+  else
+    parent = "."
+  end
+  M.open_dir(parent, sel and { select = sel } or nil)
+end, "Open Dired on the current file's or directory's parent directory")
+
+---------------------------------------------------------------------------
+-- Navigation commands
+---------------------------------------------------------------------------
+
+commands.define("dired_next_line", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local n = commands.numeric_prefix(1)
+  local target = step_entry_line(buf, current_line(buf), n)
+  if target then move_point_to_line(buf, target) end
+end, "Move down to the next Dired entry (supports prefix argument)")
+
+commands.define("dired_previous_line", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local n = commands.numeric_prefix(1)
+  local target = step_entry_line(buf, current_line(buf), -n)
+  if target then move_point_to_line(buf, target) end
+end, "Move up to the previous Dired entry (supports prefix argument)")
+
+commands.define("dired_prev_dirline", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local line = current_line(buf)
+  local lines = buf.dired.lines
+  for l = line - 1, 2, -1 do
+    local e = lines and lines[l]
+    if is_dir_entry(e) then
+      move_point_to_line(buf, l)
+      return
+    end
+  end
+  echo.show("No previous directory")
+end, "Jump to the previous directory entry")
+
+commands.define("dired_next_dirline", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local line = current_line(buf)
+  local last = buf:line_count() - 1
+  local lines = buf.dired.lines
+  for l = math.max(2, line + 1), last do
+    local e = lines and lines[l]
+    if is_dir_entry(e) then
+      move_point_to_line(buf, l)
+      return
+    end
+  end
+  echo.show("No next directory")
+end, "Jump to the next directory entry")
+
+commands.define("dired_goto_file", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local name = prompt.read("Goto file", {
+    complete = make_name_completer(buf, "Goto file"),
+  })
+  if name == nil or name == "" then return end
+  if not move_point_to_name(buf, name) then
+    echo.show("No such file: " .. name)
+  end
+end, "Jump to a file entry by name")
+
+commands.define("dired_up_directory", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local dir = buf.dired.dir
+  if dir == "/" then
+    echo.show("Already at root directory")
+    return
+  end
+  local parent = parent_of(dir)
+  local sel = basename_of(dir)
+  local dbuf, err = dired.open(parent, { select = sel })
+  if not dbuf then
+    echo.error(err or ("Cannot open directory: " .. parent))
+    return
+  end
+  window.set_buffer(window.current(), dbuf)
+  if vars.get("dired_kill_on_open") and dbuf ~= buf and buf.alive then
+    buffer.kill(buf)
+  end
+  ensure_point_on_entry(dbuf, sel)
+end, "Open the parent directory in Dired")
+
+commands.define("dired_find_file", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local v = view.current()
+  local entry = dired.entry_at(buf, v and v:point() or 0)
+  open_file_or_dir(entry, {
+    kill_dired = vars.get("dired_kill_on_open"),
+    old_buf = buf,
+  })
+end, "Visit the file or directory at point")
+
+commands.define("dired_find_file_other_window", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local v = view.current()
+  local entry = dired.entry_at(buf, v and v:point() or 0)
+  open_file_or_dir(entry, { other_window = true, select = true })
+end, "Visit the file or directory at point in another window")
+
+commands.define("dired_display_file", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local v = view.current()
+  local entry = dired.entry_at(buf, v and v:point() or 0)
+  open_file_or_dir(entry, { other_window = true, select = false })
+end, "Display the file or directory at point in another window without selecting it")
+
+commands.define("dired_view_file", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local v = view.current()
+  local entry = dired.entry_at(buf, v and v:point() or 0)
+  open_file_or_dir(entry, { read_only = true })
+end, "Visit the file at point in read-only mode")
+
+commands.define("dired_revert", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local ok, err = dired.refresh(buf)
+  if not ok then
+    echo.error(err or ("Failed to refresh " .. buf.dired.dir))
+    return
+  end
+  echo.show("Refreshed " .. buf.dired.dir)
+end, "Re-read the directory listing")
+
+---------------------------------------------------------------------------
+-- Mark commands
+---------------------------------------------------------------------------
+
+local function mark_and_step(buf, mark_char, count)
+  if count == 0 then return end
+  local step = count > 0 and 1 or -1
+  local n = math.abs(count)
+  for _ = 1, n do
+    local line = current_line(buf)
+    local entry = buf.dired.lines and buf.dired.lines[line]
+    if entry then
+      dired.set_mark(buf, entry, mark_char)
+    end
+    local nxt = step_entry_line(buf, line, step)
+    if nxt then move_point_to_line(buf, nxt) end
+  end
+end
+
+local function mark_matching(buf, pred, mark_char)
+  local entries = dired.entries(buf)
+  local count = 0
+  for i = 1, #entries do
+    local e = entries[i]
+    if pred(e) then
+      dired.set_mark(buf, e, mark_char)
+      count = count + 1
+    end
+  end
+  return count
+end
+
+commands.define("dired_mark", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  mark_and_step(buf, "*", commands.numeric_prefix(1))
+end, "Mark the current entry with '*' and move to the next line")
+
+commands.define("dired_unmark", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  mark_and_step(buf, nil, commands.numeric_prefix(1))
+end, "Remove mark from the current entry and move to the next line")
+
+commands.define("dired_unmark_backward", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local count = commands.numeric_prefix(1)
+  if count == 0 then return end
+  local step = count > 0 and -1 or 1
+  local n = math.abs(count)
+  for _ = 1, n do
+    local nxt = step_entry_line(buf, current_line(buf), step)
+    if nxt then
+      move_point_to_line(buf, nxt)
+      local entry = buf.dired.lines and buf.dired.lines[nxt]
+      if entry then
+        dired.set_mark(buf, entry, nil)
+      end
+    end
+  end
+end, "Move to the previous entry and remove its mark")
+
+commands.define("dired_unmark_all_marks", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local marks = buf.dired.marks or {}
+  local count = 0
+  local entries = dired.entries(buf)
+  for i = 1, #entries do
+    local e = entries[i]
+    if marks[e.name] ~= nil then
+      dired.set_mark(buf, e, nil)
+      count = count + 1
+    end
+  end
+  echo.show(string.format("Removed %d %s", count, count == 1 and "mark" or "marks"))
+end, "Remove all marks in the current Dired buffer")
+
+commands.define("dired_toggle_marks", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local marks = buf.dired.marks or {}
+  local entries = dired.entries(buf)
+  for i = 1, #entries do
+    local e = entries[i]
+    local m = marks[e.name]
+    if m == "*" then
+      dired.set_mark(buf, e, nil)
+    elseif m == nil then
+      dired.set_mark(buf, e, "*")
+    end
+  end
+end, "Toggle '*' marks on all entries (leaving other marks untouched)")
+
+commands.define("dired_mark_directories", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local n = mark_matching(buf, function(e) return e.type == "dir" end, "*")
+  echo.show(string.format("Marked %d %s", n, n == 1 and "directory" or "directories"))
+end, "Mark all directory entries with '*'")
+
+commands.define("dired_mark_executables", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local n = mark_matching(buf, function(e)
+    return e.type == "file" and bit.band(e.mode or 0, 0x49) ~= 0
+  end, "*")
+  echo.show(string.format("Marked %d %s", n, n == 1 and "executable" or "executables"))
+end, "Mark all executable files with '*'")
+
+commands.define("dired_mark_symlinks", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local n = mark_matching(buf, function(e) return e.type == "symlink" end, "*")
+  echo.show(string.format("Marked %d %s", n, n == 1 and "symlink" or "symlinks"))
+end, "Mark all symbolic links with '*'")
+
+commands.define("dired_mark_files_regexp", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local pat = prompt.read("Mark files (pattern)")
+  if pat == nil or pat == "" then return end
+  local ok, err = pcall(string.find, "", pat)
+  if not ok then
+    echo.error("Invalid pattern: " .. tostring(err))
+    return
+  end
+  local n = mark_matching(buf, function(e)
+    return string.find(e.name, pat) ~= nil
+  end, "*")
+  echo.show(string.format("Marked %d %s", n, n == 1 and "file" or "files"))
+end, "Mark all entries whose name matches a Lua pattern")
+
+commands.define("dired_change_marks", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local old_str = prompt.read("Change marks (old)")
+  if old_str == nil or old_str == "" then return end
+  local new_str = prompt.read("Change marks (new, empty or space to unmark)")
+  if new_str == nil then return end
+  local old_ch = old_str:sub(1, 1)
+  local new_ch = (new_str == "" or new_str == " ") and nil or new_str:sub(1, 1)
+  local marks = buf.dired.marks or {}
+  local count = 0
+  local entries = dired.entries(buf)
+  for i = 1, #entries do
+    local e = entries[i]
+    if marks[e.name] == old_ch then
+      dired.set_mark(buf, e, new_ch)
+      count = count + 1
+    end
+  end
+  echo.show(string.format("Changed %d %s", count, count == 1 and "mark" or "marks"))
+end, "Change all marks of one character to another")
+
+---------------------------------------------------------------------------
+-- Flagging & deletion commands
+---------------------------------------------------------------------------
+
+local function perform_deletes(buf, targets)
+  if #targets == 0 then
+    echo.show("No file on this line")
+    return
+  end
+  local label = "Delete " .. describe_targets(targets) .. "?"
+  if not prompt.yes_no(label) then
+    echo.show("Cancelled")
+    return
+  end
+
+  local plan = {}
+  for i = 1, #targets do
+    plan[i] = { op = "delete", path = targets[i].path, name = targets[i].name, type = targets[i].type }
+  end
+  plan = run_before_apply(plan)
+  if not plan then
+    echo.show("Cancelled")
+    return
+  end
+
+  local rec_mode = vars.get("dired_recursive_delete")
+  local deleted = 0
+  local skipped = 0
+  local errors = {}
+  local results = {}
+
+  for i = 1, #plan do
+    local e = plan[i]
+    local del_opts = nil
+    local skip = false
+    -- Only real directories trigger recursive handling; symlinks are never followed.
+    if e.type == "dir" then
+      if rec_mode == "always" then
+        del_opts = { recursive = true }
+      elseif rec_mode == "never" then
+        del_opts = { recursive = false }
+      else
+        if prompt.yes_no("Recursively delete directory " .. e.name .. "?") then
+          del_opts = { recursive = true }
+        else
+          skip = true
+          skipped = skipped + 1
+          results[#results + 1] = { op = "delete", path = e.path, ok = false, skipped = true }
+        end
+      end
+    end
+    if not skip then
+      local ok, err = fileops.delete(e.path, del_opts)
+      if ok then
+        deleted = deleted + 1
+        results[#results + 1] = { op = "delete", path = e.path, ok = true }
+      else
+        local msg = tostring(err or ("failed to delete " .. e.path))
+        errors[#errors + 1] = msg
+        results[#results + 1] = { op = "delete", path = e.path, ok = false, error = msg }
+      end
+    end
+  end
+
+  run_after_apply(results)
+  local ok, rerr = dired.refresh(buf)
+  if not ok then
+    errors[#errors + 1] = tostring(rerr or ("Failed to refresh " .. buf.dired.dir))
+  end
+
+  if #errors > 0 then
+    echo.error(string.format("Deleted %d; %d skipped; %d failed: %s", deleted, skipped, #errors, errors[1]))
+  elseif skipped > 0 then
+    echo.show(string.format("Deleted %d; %d skipped", deleted, skipped))
+  else
+    echo.show(string.format("Deleted %d %s", deleted, deleted == 1 and "entry" or "entries"))
+  end
+end
+
+commands.define("dired_flag_file_deletion", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  mark_and_step(buf, "D", commands.numeric_prefix(1))
+end, "Flag the current entry for deletion ('D') and move to the next line")
+
+commands.define("dired_flag_backup_files", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local n = mark_matching(buf, function(e)
+    return e.type ~= "dir" and e.name:sub(-1) == "~"
+  end, "D")
+  echo.show(string.format("Flagged %d backup %s", n, n == 1 and "file" or "files"))
+end, "Flag backup files (ending with '~') for deletion")
+
+commands.define("dired_flag_auto_save_files", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local n = mark_matching(buf, function(e)
+    return e.type ~= "dir" and e.name:match("^#.*#$") ~= nil
+  end, "D")
+  echo.show(string.format("Flagged %d auto-save %s", n, n == 1 and "file" or "files"))
+end, "Flag auto-save files (#...#) for deletion")
+
+commands.define("dired_do_flagged_delete", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local targets = dired.marked(buf, "D", { fallback = false })
+  if #targets == 0 then
+    echo.show("No files flagged for deletion")
+    return
+  end
+  perform_deletes(buf, targets)
+end, "Delete all entries flagged with 'D'")
+
+commands.define("dired_do_delete", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local targets = dired.marked(buf)
+  perform_deletes(buf, targets)
+end, "Delete marked entries (or the entry at point)")
+
+---------------------------------------------------------------------------
+-- File operation commands
+---------------------------------------------------------------------------
+
+local function compute_dest_paths(buf, targets, raw_dest)
+  local dest = resolve_dest(buf.dired.dir, raw_dest)
+  local st = core.file.stat(dest)
+  local dest_is_dir = (st ~= nil and st.is_dir)
+  if #targets > 1 and not dest_is_dir then
+    return nil, "Destination must be a directory"
+  end
+  local mapping = {}
+  local refresh_target_dir
+  if #targets > 1 or dest_is_dir or raw_dest:sub(-1) == "/" then
+    refresh_target_dir = dest
+    for i = 1, #targets do
+      mapping[i] = { entry = targets[i], to = dired.join(dest, targets[i].name) }
+    end
+  else
+    local pdir = split_path(dest)
+    refresh_target_dir = (pdir ~= "" and dired.normalize(pdir) or buf.dired.dir)
+    mapping[1] = { entry = targets[1], to = dest }
+  end
+  return mapping, nil, refresh_target_dir
+end
+
+local function do_transfer(buf, op_name, prompt_verb, done_verb, fn)
+  local targets = dired.marked(buf)
+  if #targets == 0 then
+    echo.show("No file on this line")
+    return
+  end
+  local default_dir = trailing_slash(other_dired_dir(buf))
+  local raw = prompt.read(prompt_verb .. " " .. describe_targets(targets) .. " to", {
+    initial = default_dir,
+    complete = complete_dir,
+  })
+  if raw == nil or raw == "" then return end
+
+  local mapping, err, dest_dir = compute_dest_paths(buf, targets, raw)
+  if not mapping then
+    echo.error(err)
+    return
+  end
+
+  local plan = {}
+  for i = 1, #mapping do
+    plan[i] = { op = op_name, from = mapping[i].entry.path, to = mapping[i].to }
+  end
+  plan = run_before_apply(plan)
+  if not plan then
+    echo.show("Cancelled")
+    return
+  end
+
+  local count = 0
+  local errors = {}
+  local results = {}
+  for i = 1, #plan do
+    local m = plan[i]
+    local ok, oerr = fn(m.from, m.to)
+    if ok then
+      count = count + 1
+      results[#results + 1] = { op = op_name, from = m.from, to = m.to, ok = true }
+    else
+      local msg = tostring(oerr or (op_name .. " failed for " .. m.from))
+      errors[#errors + 1] = msg
+      results[#results + 1] = { op = op_name, from = m.from, to = m.to, ok = false, error = msg }
+    end
+  end
+
+  run_after_apply(results)
+  dired.refresh(buf)
+  if dest_dir and dest_dir ~= buf.dired.dir then
+    refresh_dir(dest_dir)
+  end
+  summarize_results(done_verb, count, errors)
+end
+
+commands.define("dired_do_copy", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  do_transfer(buf, "copy", "Copy", "Copied", fileops.copy)
+end, "Copy marked entries (or the entry at point) to a destination")
+
+commands.define("dired_do_rename", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  do_transfer(buf, "rename", "Rename", "Renamed", fileops.move)
+end, "Rename or move marked entries (or the entry at point) to a destination")
+
+commands.define("dired_create_directory", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local raw = prompt.read("Create directory", {
+    initial = trailing_slash(buf.dired.dir),
+    complete = complete_dir,
+  })
+  if raw == nil or raw == "" then return end
+  local path = resolve_dest(buf.dired.dir, raw)
+  local ok, err = fileops.mkdir_p(path)
+  if not ok then
+    echo.error(err or ("Failed to create directory: " .. path))
+    return
+  end
+  dired.refresh(buf)
+  local parent = parent_of(path)
+  if parent == buf.dired.dir then
+    move_point_to_name(buf, basename_of(path))
+  elseif parent ~= path then
+    refresh_dir(parent)
+  end
+  echo.show("Created " .. path)
+end, "Create a directory (including missing parent directories)")
+
+commands.define("dired_do_chmod", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local targets = dired.marked(buf)
+  if #targets == 0 then
+    echo.show("No file on this line")
+    return
+  end
+  local spec = prompt.read("Change mode of " .. describe_targets(targets) .. " to")
+  if spec == nil or spec == "" then return end
+
+  local count = 0
+  local errors = {}
+  for i = 1, #targets do
+    local e = targets[i]
+    local ok, err = fileops.chmod(e.path, spec)
+    if ok then
+      count = count + 1
+    else
+      errors[#errors + 1] = tostring(err or ("chmod failed for " .. e.path))
+    end
+  end
+  dired.refresh(buf)
+  summarize_results("Changed mode of", count, errors)
+end, "Change permissions on marked entries (or the entry at point)")
+
+commands.define("dired_do_symlink", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  do_transfer(buf, "symlink", "Symlink", "Symlinked", fileops.symlink)
+end, "Create symbolic links to marked entries (or the entry at point)")
+
+commands.define("dired_do_touch", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local targets = dired.marked(buf)
+  if #targets == 0 then
+    echo.show("No file on this line")
+    return
+  end
+  local count = 0
+  local errors = {}
+  for i = 1, #targets do
+    local e = targets[i]
+    local ok, err = fileops.touch(e.path)
+    if ok then
+      count = count + 1
+    else
+      errors[#errors + 1] = tostring(err or ("touch failed for " .. e.path))
+    end
+  end
+  dired.refresh(buf)
+  summarize_results("Touched", count, errors)
+end, "Update modification time on marked entries (or the entry at point)")
+
+commands.define("dired_copy_filename_as_kill", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local targets = dired.marked(buf)
+  if #targets == 0 then
+    echo.show("No file on this line")
+    return
+  end
+  local use_full = (commands.prefix_arg ~= nil)
+  local parts = {}
+  for i = 1, #targets do
+    parts[i] = use_full and targets[i].path or targets[i].name
+  end
+  local text = table.concat(parts, " ")
+  require("cmd.kill").kill(text)
+  echo.show(text)
+end, "Copy marked entry names (or full paths with prefix arg) to the kill ring")
+
+commands.define("dired_do_kill_lines", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local targets = dired.marked(buf)
+  if #targets == 0 then
+    echo.show("No file on this line")
+    return
+  end
+  for i = 1, #targets do
+    dired.hide(buf, targets[i])
+  end
+  echo.show(string.format("Hid %d %s", #targets, #targets == 1 and "line" or "lines"))
+end, "Hide marked entries (or the entry at point) until the next refresh")
+
+commands.define("dired_show_file_type", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local v = view.current()
+  local entry = dired.entry_at(buf, v and v:point() or 0)
+  if not entry then
+    echo.show("No file on this line")
+    return
+  end
+  local mode_str = string.format("%04o", bit.band(entry.mode or 0, 0xFFF))
+  local desc
+  if entry.type == "dir" then
+    desc = string.format("%s: directory, mode %s", entry.name, mode_str)
+  elseif entry.type == "symlink" then
+    local suffix = (entry.target_is_dir == nil) and " (dangling)" or ""
+    desc = string.format("%s: symlink -> %s%s", entry.name, tostring(entry.target or "?"), suffix)
+  elseif entry.type == "file" then
+    desc = string.format("%s: regular file, %d bytes, mode %s", entry.name, entry.size or 0, mode_str)
+  else
+    desc = string.format("%s: %s, mode %s", entry.name, tostring(entry.type or "other"), mode_str)
+  end
+  echo.show(desc)
+end, "Display the type and details of the entry at point")
+
+---------------------------------------------------------------------------
+-- View toggle commands
+---------------------------------------------------------------------------
+
+local SORT_CYCLE = { "name", "time", "size", "extension" }
+
+commands.define("dired_sort_toggle", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local cur = buf.dired.options and buf.dired.options.sort or vars.get("dired_sort") or "name"
+  local idx = 1
+  for i = 1, #SORT_CYCLE do
+    if SORT_CYCLE[i] == cur then
+      idx = i
+      break
+    end
+  end
+  local nxt = SORT_CYCLE[(idx % #SORT_CYCLE) + 1]
+  dired.set_option(buf, "sort", nxt)
+  echo.show("Sort by: " .. nxt)
+end, "Cycle the sort order between name, time, size, and extension")
+
+commands.define("dired_hide_details_mode", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local cur = buf.dired.options and buf.dired.options.hide_details or false
+  dired.set_option(buf, "hide_details", not cur)
+  echo.show(not cur and "Details hidden" or "Details shown")
+end, "Toggle hiding metadata columns in the current Dired buffer")
+
+commands.define("dired_toggle_hidden", function()
+  local buf = require_dired_buf()
+  if not buf then return end
+  local cur = buf.dired.options and buf.dired.options.show_hidden
+  if cur == nil then cur = true end
+  dired.set_option(buf, "show_hidden", not cur)
+  echo.show(not cur and "Showing hidden files" or "Hiding dotfiles")
+end, "Toggle showing hidden dotfiles in the current Dired buffer")
+
+---------------------------------------------------------------------------
+-- Keybindings (dired-mode)
+---------------------------------------------------------------------------
+
+local bind = keymap.bind
+local map = M.map
+
+-- Navigation
+bind(map, "n", "dired_next_line")
+bind(map, "space", "dired_next_line")
+bind(map, "C-n", "dired_next_line")
+bind(map, "down", "dired_next_line")
+bind(map, "p", "dired_previous_line")
+bind(map, "S-space", "dired_previous_line")
+bind(map, "C-p", "dired_previous_line")
+bind(map, "up", "dired_previous_line")
+bind(map, "<", "dired_prev_dirline")
+bind(map, ">", "dired_next_dirline")
+bind(map, "j", "dired_goto_file")
+bind(map, "^", "dired_up_directory")
+bind(map, "-", "dired_up_directory")
+bind(map, "enter", "dired_find_file")
+bind(map, "e", "dired_find_file")
+bind(map, "f", "dired_find_file")
+bind(map, "o", "dired_find_file_other_window")
+bind(map, "C-o", "dired_display_file")
+bind(map, "v", "dired_view_file")
+bind(map, "g", "dired_revert")
+bind(map, "q", "quit_window")
+
+-- Marks
+bind(map, "m", "dired_mark")
+bind(map, "u", "dired_unmark")
+bind(map, "backspace", "dired_unmark_backward")
+bind(map, "delete", "dired_unmark_backward")
+bind(map, "S-u", "dired_unmark_all_marks")
+bind(map, "t", "dired_toggle_marks")
+bind(map, "* /", "dired_mark_directories")
+bind(map, "* *", "dired_mark_executables")
+bind(map, "* @", "dired_mark_symlinks")
+bind(map, "% m", "dired_mark_files_regexp")
+bind(map, "* c", "dired_change_marks")
+
+-- Flagging & deletion
+bind(map, "d", "dired_flag_file_deletion")
+bind(map, "~", "dired_flag_backup_files")
+bind(map, "#", "dired_flag_auto_save_files")
+bind(map, "x", "dired_do_flagged_delete")
+bind(map, "S-d", "dired_do_delete")
+
+-- File operations
+bind(map, "S-c", "dired_do_copy")
+bind(map, "S-r", "dired_do_rename")
+bind(map, "+", "dired_create_directory")
+bind(map, "S-m", "dired_do_chmod")
+bind(map, "S-s", "dired_do_symlink")
+bind(map, "S-t", "dired_do_touch")
+bind(map, "w", "dired_copy_filename_as_kill")
+bind(map, "k", "dired_do_kill_lines")
+bind(map, "y", "dired_show_file_type")
+
+-- View toggles
+bind(map, "s", "dired_sort_toggle")
+bind(map, "(", "dired_hide_details_mode")
+bind(map, ".", "dired_toggle_hidden")
+
+-- wdired
+bind(map, "C-x C-q", "wdired_change_to_wdired_mode")
 
 return M

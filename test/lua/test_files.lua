@@ -267,15 +267,24 @@ H.keys("C-s")
 H.eq(slurp(newp), "fresh")
 H.eq(echo.last, "Saved " .. newp)
 
--- a directory cannot be opened; the buffer stays
+-- opening a directory delegates to dired.open (or reports an error while dired is a stub)
 H.keys("C-o")
 for _ = 1, #dir + 1 do H.keys("backspace") end
 H.type(dir)
 H.keys("enter")
-H.ok(echo.last:find("^cannot open " .. dir:gsub("%p", "%%%0") .. ": "), echo.last)
-H.eq(echo.last_error, true)
-H.eq(buf.path, newp)
-H.eq(H.text(), "fresh")
+if require("dired").open then
+  local dbuf = H.buf()
+  H.ok(dbuf.dired ~= nil, "opened directory in a dired buffer")
+  H.ok(dbuf.dired.dir:sub(-#dir) == dir, "dired buffer lists " .. dir)
+  -- switch back to the file buffer for the revert tests below
+  H.view():set_buffer(buf)
+  require("buffer").set_current(buf)
+else
+  H.ok(echo.last:find("^cannot open " .. dir:gsub("%p", "%%%0") .. ": "), echo.last)
+  H.eq(echo.last_error, true)
+  H.eq(buf.path, newp)
+  H.eq(H.text(), "fresh")
+end
 
 ---------------------------------------------------------------------------
 -- revert
