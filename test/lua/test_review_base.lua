@@ -2,6 +2,7 @@
 -- cost, errors escaping cub_dispatch, prompt with a bad key map.
 jit.off()
 local H = dofile("test/lua/helpers.lua")
+require("bindings").apply("cua")
 local core = require "core"
 local config = require "config"
 local commands = require "commands"

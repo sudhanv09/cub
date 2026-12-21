@@ -17,7 +17,6 @@
 -- before_save hooks (installed by this module): trim trailing whitespace and/or ensure a
 -- final newline when the settings are on; the edits belong to the saving command's undo step.
 -- M.bind(map)
-local keymap = require "keymap"
 local commands = require "commands"
 local buffer = require "buffer"
 local view = require "view"
@@ -117,12 +116,5 @@ hooks.add("before_save", function(buf)
     if len > 0 and buf:read(len - 1, 1) ~= "\n" then edit.insert(buf, len, "\n") end
   end
 end)
-
-function M.bind(map)
-  keymap.bind(map, "enter", "newline_and_indent")
-  keymap.bind(map, "S-enter", "newline_and_indent")
-  keymap.bind(map, "tab", "indent")
-  keymap.bind(map, "S-tab", "dedent")
-end
 
 return M

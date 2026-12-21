@@ -1,6 +1,7 @@
 -- Regression tests for the 0.2 review of the command modules.
 jit.off()
 local H = dofile("test/lua/helpers.lua")
+require("bindings").apply("cua")
 local core = require "core"
 local echo = require "echo"
 local prompt = require "prompt"

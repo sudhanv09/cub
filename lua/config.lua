@@ -3,7 +3,7 @@
 -- Fields
 --   font_path      nil = first match of `fc-match monospace`
 --   font_px        number
---   keys           "emacs" | "cua" (default "cua" in Phase 1; Phase 2 switches to "emacs")
+--   keys           "emacs" | "cua" (default "emacs")
 --   ui             table in core.ui.default_config shape (pad, line_numbers, cursor_style,
 --                  highlight_current_line, show_scrollbar, tab_width, colors = {...})
 --   Editing (read by the command modules):
@@ -49,8 +49,12 @@ vars.define("font_px", {
 })
 
 vars.define("keys", {
-  default = "cua",
+  default = "emacs",
   type = { enum = { "emacs", "cua" } },
+  on_change = function(v)
+    local b = package.loaded.bindings
+    if b and b.active ~= v then b.apply(v) end
+  end,
   doc = "Keybinding scheme ('emacs' or 'cua').",
 })
 
@@ -233,6 +237,8 @@ function M.apply()
   for i = 1, #vbad do bad[#bad + 1] = vbad[i] end
 
   if #bad > 0 then echo.error("config: " .. table.concat(bad, "; ") .. " (using defaults)") end
+  local b = package.loaded.bindings
+  if b and b.active ~= vars.get("keys") then b.apply(vars.get("keys")) end
   if not core.sys.headless() then
     local path = vars.get("font_path") or default_font()
     if not path or path == "" then
@@ -268,6 +274,10 @@ setmetatable(M, {
     end
     if vars.info(k) then
       vars.set_raw(k, v)
+      if k == "keys" and (v == "emacs" or v == "cua") then
+        local b = package.loaded.bindings
+        if b and b.active ~= v then b.apply(v) end
+      end
     else
       rawset(t, k, v)
     end

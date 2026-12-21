@@ -20,7 +20,6 @@
 -- M.bind(map)
 local core = require "core"
 local commands = require "commands"
-local keymap = require "keymap"
 local buffer = require "buffer"
 local view = require "view"
 local echo = require "echo"
@@ -32,6 +31,7 @@ local M = {}
 
 M.kill_commands = {
   kill_line = true, kill_whole_line = true, kill_word = true, backward_kill_word = true,
+  kill_region = true,
 }
 
 local ring = {}         -- newest first
@@ -108,14 +108,20 @@ commands.define("yank_pop", function()
   yank.finish = v:point()
 end, "Replace the yanked text by the next older kill ring entry")
 
-function M.bind(map)
-  keymap.bind(map, "C-c", "copy")
-  keymap.bind(map, "C-S-c", "copy")
-  keymap.bind(map, "C-x", "cut")
-  keymap.bind(map, "C-S-x", "cut")
-  keymap.bind(map, "C-v", "paste")
-  keymap.bind(map, "C-S-v", "paste")
-  keymap.bind(map, "M-y", "yank_pop")
-end
+commands.define("copy_region", function()
+  local n = copy_selection()
+  view.current():deactivate_mark()
+  if n then echo.show(string.format("Copied %d bytes", n)) end
+end, "Copy the active region to the kill ring and deactivate the mark")
+
+commands.define("kill_region", function()
+  local n = copy_selection()
+  if not n then
+    echo.show("No active region")
+    return
+  end
+  basic.delete_selection()
+  echo.show(string.format("Cut %d bytes", n))
+end, "Kill the active region to the kill ring and deactivate the mark")
 
 return M

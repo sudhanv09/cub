@@ -1,5 +1,6 @@
 -- cmd.kill: copy / cut / paste through the clipboard.
 local H = dofile("test/lua/helpers.lua")
+require("bindings").apply("cua")
 jit.off()
 local core = require "core"
 

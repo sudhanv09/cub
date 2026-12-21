@@ -200,16 +200,4 @@ commands.define("recenter", function()
   v.follow = false
 end, "Scroll so point's line is in the middle of the view")
 
-function M.bind(map)
-  local function bind(keys, cmd) keymap.bind(map, keys, cmd) end
-  bind("M-g", "goto_line")
-  bind("C-]", "matching_bracket")
-  bind("C-down", "forward_paragraph")
-  bind("C-S-down", "forward_paragraph")
-  bind("C-up", "backward_paragraph")
-  bind("C-S-up", "backward_paragraph")
-  bind("M-,", "jump_back")
-  bind("C-l", "recenter")
-end
-
 return M

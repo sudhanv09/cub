@@ -119,4 +119,4 @@ H.eq(config.font_px, 20, "font_px 0 reset to default")
 config.font_px = -5
 config.apply()
 H.eq(config.font_px, 20, "negative font_px reset to default")
-H.eq(config.keys, "cua", "Phase 1 default keys is cua")
+H.eq(config.keys, "emacs", "default keys is emacs")

@@ -1,5 +1,6 @@
 -- cmd.word: word motion, word kills and case commands.
 local H = dofile("test/lua/helpers.lua")
+require("bindings").apply("cua")
 jit.off()
 local core = require "core"
 

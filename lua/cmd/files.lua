@@ -40,7 +40,6 @@
 -- command, save and open.
 -- M.bind(map)
 local core = require "core"
-local keymap = require "keymap"
 local commands = require "commands"
 local prompt = require "prompt"
 local buffer = require "buffer"
@@ -365,14 +364,6 @@ commands.define("quit", function()
   end
 end, "quit (twice when there are unsaved changes)")
 
-function M.bind(map)
-  keymap.bind(map, "C-s", "save")
-  keymap.bind(map, "C-S-s", "save_as")
-  keymap.bind(map, "C-o", "open_file")
-  keymap.bind(map, "C-S-r", "revert")
-  keymap.bind(map, "C-q", "quit")
-  keymap.bind(map, "C-S-q", "quit")
-  update_title()
-end
+update_title()
 
 return M

@@ -108,18 +108,4 @@ commands.define("upcase_word", function() change_case(upper) end, "Upper-case to
 commands.define("downcase_word", function() change_case(lower) end, "Lower-case to the end of the next word")
 commands.define("capitalize_word", function() change_case(capitalize) end, "Capitalize the next word")
 
-function M.bind(map)
-  for _, m in ipairs {
-    { "C-right", "forward_word" }, { "C-left", "backward_word" },
-  } do
-    keymap.bind(map, m[1], m[2])
-    keymap.bind(map, keymap.normalize("S-" .. m[1]), m[2])
-  end
-  keymap.bind(map, "C-delete", "kill_word")
-  keymap.bind(map, "C-backspace", "backward_kill_word")
-  keymap.bind(map, "M-u", "upcase_word")
-  keymap.bind(map, "M-l", "downcase_word")
-  keymap.bind(map, "M-c", "capitalize_word")
-end
-
 return M

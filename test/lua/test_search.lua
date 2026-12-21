@@ -1,6 +1,7 @@
 -- cmd.search: incremental search.
 jit.off()
 local H = dofile("test/lua/helpers.lua")
+require("bindings").apply("cua")
 local echo = require "echo"
 local prompt = require "prompt"
 

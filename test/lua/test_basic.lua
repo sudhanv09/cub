@@ -1,5 +1,6 @@
 -- cmd.basic: typing, deletion, motion, selection, undo/redo through real keys.
 local H = dofile("test/lua/helpers.lua")
+require("bindings").apply("cua")
 jit.off()
 local undo = require "undo"
 
@@ -154,7 +155,7 @@ H.keys("C-a escape")
 H.eq(sel(), "none", "escape clears")
 require("echo").show("something")
 H.keys("C-g")
-H.eq(H.echo(), "", "C-g clears the echo")
+H.eq(H.echo(), "Quit", "C-g echoes Quit")
 H.eq(H.text(), "héllo", "text untouched")
 
 -- Undo / redo.

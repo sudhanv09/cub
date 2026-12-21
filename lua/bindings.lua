@@ -1,12 +1,12 @@
--- bindings: the default keymap. Every command module defines its commands and
--- binds its own keys in `bind(map)`, so features never edit a shared file:
--- adding a module is one line in MODULES (and one in src/lua_embed.c3).
+-- bindings: loads all command modules and applies the active keybinding preset
+-- ("emacs" by default, or "cua"). Adding a command module is one line in MODULES
+-- (and one in src/lua_embed.c3).
 local keymap = require "keymap"
 
 local MODULES = {
-  "cmd.basic",   -- typing, deletion, motion, selection, undo/redo
-  "cmd.indent",  -- after basic: replaces Enter and Tab
-  "cmd.kill",    -- copy / cut / paste, kill ring
+  "cmd.basic",   -- typing, deletion, motion, selection, region, undo/redo
+  "cmd.indent",  -- newline_and_indent, indent, dedent, save hooks
+  "cmd.kill",    -- copy / cut / paste, kill_region, copy_region, kill ring
   "cmd.word",    -- word motion, kills, case
   "cmd.line",    -- line editing
   "cmd.search",  -- search, query-replace
@@ -16,7 +16,27 @@ local MODULES = {
 }
 
 for _, name in ipairs(MODULES) do
-  require(name).bind(keymap.global)
+  require(name)
 end
 
-return { modules = MODULES }
+local PRESETS = {
+  emacs = "keys.emacs",
+  cua = "keys.cua",
+}
+
+local M = { modules = MODULES, active = nil }
+
+function M.apply(scheme)
+  scheme = scheme or "emacs"
+  local mod_name = PRESETS[scheme]
+  if not mod_name then
+    error("unknown keybinding scheme: " .. tostring(scheme), 2)
+  end
+  keymap.global.keys = {}
+  require(mod_name).apply(keymap.global)
+  M.active = scheme
+end
+
+M.apply("emacs")
+
+return M

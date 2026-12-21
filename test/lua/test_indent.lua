@@ -1,5 +1,6 @@
 -- cmd.indent: auto-indent, Tab / S-Tab, save hooks.
 local H = dofile("test/lua/helpers.lua")
+require("bindings").apply("cua")
 jit.off()
 local config = require "config"
 local undo = require "undo"

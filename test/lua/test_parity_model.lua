@@ -4,6 +4,7 @@
 -- Where the model's undo point rule (undo puts point at the step's earliest entry, see
 -- apply_undo) is the 0.2 rule, it differs from 0.1; everything else mirrors 0.1.
 local H = dofile("test/lua/helpers.lua")
+require("bindings").apply("cua")
 -- `c3c test` runs with a tracking allocator that aborts when JIT-compiled code is on the stack.
 jit.off()
 local core = require "core"

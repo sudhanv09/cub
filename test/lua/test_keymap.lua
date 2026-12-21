@@ -3,6 +3,7 @@ local H = dofile("test/lua/helpers.lua")
 local core = require "core"
 local ffi = core.ffi
 local keymap = require "keymap"
+require("bindings").apply("cua")
 local commands = require "commands"
 local echo = require "echo"
 

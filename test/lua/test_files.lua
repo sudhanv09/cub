@@ -1,6 +1,7 @@
 -- cmd.files: save, save as, open, revert, external changes, autosave, title, quit.
 jit.off()
 local H = dofile("test/lua/helpers.lua")
+require("bindings").apply("cua")
 local core = require "core"
 local echo = require "echo"
 local prompt = require "prompt"

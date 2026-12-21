@@ -28,6 +28,8 @@ const LuaModule[*] LUA_MODULES = {
   { "modes", $embed("../lua/modes.lua") },
   { "init", $embed("../lua/init.lua") },
   { "bindings", $embed("../lua/bindings.lua") },
+  { "keys.emacs", $embed("../lua/keys/emacs.lua") },
+  { "keys.cua", $embed("../lua/keys/cua.lua") },
   { "cmd.basic", $embed("../lua/cmd/basic.lua") },
   { "cmd.buffers", $embed("../lua/cmd/buffers.lua") },
   { "cmd.kill", $embed("../lua/cmd/kill.lua") },

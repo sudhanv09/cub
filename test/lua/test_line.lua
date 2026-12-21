@@ -1,5 +1,6 @@
 -- cmd.line: kill_line, kill_whole_line, duplicate, move, join, open line.
 local H = dofile("test/lua/helpers.lua")
+require("bindings").apply("cua")
 jit.off()
 local core = require "core"
 

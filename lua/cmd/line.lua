@@ -14,7 +14,6 @@
 --   open_line_above      C-S-enter  new empty line above, point on it
 -- M.bind(map)
 local commands = require "commands"
-local keymap = require "keymap"
 local buffer = require "buffer"
 local view = require "view"
 local edit = require "edit"
@@ -140,16 +139,5 @@ commands.define("open_line_above", function()
   edit.insert(buf, start, "\n")
   v:set_point(start)
 end, "Open an empty line above")
-
-function M.bind(map)
-  keymap.bind(map, "C-k", "kill_line")
-  keymap.bind(map, "C-S-k", "kill_whole_line")
-  keymap.bind(map, "C-S-d", "duplicate_line")
-  keymap.bind(map, "M-up", "move_line_up")
-  keymap.bind(map, "M-down", "move_line_down")
-  keymap.bind(map, "C-j", "join_line")
-  keymap.bind(map, "C-enter", "open_line_below")
-  keymap.bind(map, "C-S-enter", "open_line_above")
-end
 
 return M

@@ -1,5 +1,6 @@
 -- cmd.nav: goto line, brackets, paragraphs, mark ring, recenter.
 local H = dofile("test/lua/helpers.lua")
+require("bindings").apply("cua")
 jit.off()
 
 local function sel()
