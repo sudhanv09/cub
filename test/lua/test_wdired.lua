@@ -94,6 +94,27 @@ local function with_confirm(value, fn)
 end
 
 local ok, err = pcall(function()
+  -- hooks.run_filter: nil keeps, other values replace, false stops
+  do
+    local seen
+    local h1 = hooks.add("wdired_test_filter", function(v)
+      seen = v
+      return nil
+    end)
+    local h2 = hooks.add("wdired_test_filter", function(v) return v + 1 end)
+    H.eq(hooks.run_filter("wdired_test_filter", 1), 2, "run_filter replaces on non-nil")
+    H.eq(seen, 1, "hook saw the value")
+    hooks.remove("wdired_test_filter", h1)
+    hooks.remove("wdired_test_filter", h2)
+    local h3 = hooks.add("wdired_test_filter", function() return false end)
+    local ran = false
+    local h4 = hooks.add("wdired_test_filter", function() ran = true end)
+    H.eq(hooks.run_filter("wdired_test_filter", 5), false, "run_filter false stops")
+    H.eq(ran, false, "hook after false not called")
+    hooks.remove("wdired_test_filter", h3)
+    hooks.remove("wdired_test_filter", h4)
+  end
+
   -- rename one file, confirmation y/n, plan buffer, mode/keymap, edited face
   do
     local dir = fresh("rename")
@@ -212,6 +233,25 @@ local ok, err = pcall(function()
     H.eq(fileops.exists(dir .. "/p.txt"), true, "file untouched")
     abort()
     H.eq(buf:line_text(dired.line_of(buf, "p.txt")):find("p.txt", 1, true) ~= nil, true, "abort restores")
+    buffer.kill(buf)
+  end
+
+  -- rename whose target parent is itself being renamed conflicts
+  do
+    local dir = fresh("parent_renamed")
+    write(dir .. "/a", "a")
+    sh("mkdir -p '" .. dir .. "/sub'")
+    local buf = open_dired(dir)
+    enter()
+    replace_name(buf, "sub", "sub2")
+    replace_name(buf, "a", "sub/a")
+    local plan, conflicts = wdired.plan(buf)
+    H.eq(#plan, 1, "only the dir rename is planned")
+    H.eq(#conflicts, 1, "one renamed-parent conflict")
+    H.eq(conflicts[1].line, dired.line_of(buf, "a"), "renamed-parent conflict line")
+    H.ok(conflicts[1].message:find("parent directory is being renamed", 1, true),
+      "renamed-parent message: " .. conflicts[1].message)
+    abort()
     buffer.kill(buf)
   end
 

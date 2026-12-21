@@ -39,15 +39,8 @@ vars.define("dired_confirm_renames", {
   doc = "Ask for confirmation before wdired applies renames.",
 })
 
--- Defined on first use so loading this module does not register faces before Dired is used.
-local wdired_edited_defined = false
-local function ensure_face()
-  if not wdired_edited_defined then
-    faces.define("wdired_edited", { fg = 0xe67878, inherit = "default" },
-      "Changed file names while editing a Dired buffer with wdired.")
-    wdired_edited_defined = true
-  end
-end
+faces.define("wdired_edited", { fg = 0xe67878, inherit = "default" },
+  "Changed file names while editing a Dired buffer with wdired.")
 
 -- buf -> edit session state. Weak keys so killed buffers do not leak.
 local states = setmetatable({}, { __mode = "k" })
@@ -274,6 +267,13 @@ function M.plan(buf)
         conflicts[#conflicts + 1] = { line = r.line, message = "File already exists: " .. r.to }
         r.conflict = true
       end
+      if not r.conflict and sources[parent_of(r.to)] then
+        conflicts[#conflicts + 1] = {
+          line = r.line,
+          message = "parent directory is being renamed: " .. parent_of(r.to),
+        }
+        r.conflict = true
+      end
     end
   end
 
@@ -306,35 +306,6 @@ end
 ---------------------------------------------------------------------------
 -- Applying
 ---------------------------------------------------------------------------
-
--- hooks.run discards return values; the dired_before_apply contract needs them. Walk the
--- registered list directly (same error reporting as hooks.run) so false/table results work.
-local function hook_list(name)
-  for i = 1, 16 do
-    local n, v = debug.getupvalue(hooks.run, i)
-    if n == nil then break end
-    if n == "lists" then return v[name] end
-  end
-  return nil
-end
-
-local function run_before_apply(plan)
-  local list = hook_list("dired_before_apply")
-  if not list or #list == 0 then return plan end
-  local copy = { unpack(list) }
-  local current = plan
-  for i = 1, #copy do
-    local ok, res = pcall(copy[i], current)
-    if not ok then
-      echo.error("hook dired_before_apply: " .. tostring(res))
-    elseif res == false then
-      return false
-    elseif type(res) == "table" then
-      current = res
-    end
-  end
-  return current
-end
 
 local function unique_temp(path, used, reserved)
   local dired = require "dired"
@@ -404,8 +375,16 @@ local function execute_plan(plan)
   end
   for _, r in ipairs(renames) do
     local op = r.op
+    local from_current = current[r]
     local ok, err = false, failed[r]
-    if not err then ok, err = fileops.move(current[r], op.to) end
+    if not err then ok, err = fileops.move(from_current, op.to) end
+    if not ok and from_current ~= op.from and not failed[r] then
+      local bok, berr = fileops.move(from_current, op.from)
+      if not bok then
+        err = tostring(err) .. "; failed to restore " .. from_current .. " -> "
+          .. op.from .. ": " .. tostring(berr)
+      end
+    end
     results_by_idx[r.idx] = {
       op = "rename", from = op.from, to = op.to,
       ok = ok and true or false, err = ok and nil or tostring(err),
@@ -494,7 +473,6 @@ commands.define("wdired_change_to_wdired_mode", function()
     return
   end
   if states[buf] then return end
-  ensure_face()
   buf.read_only = false
   local st = build_session(buf)
   states[buf] = st
@@ -518,7 +496,7 @@ commands.define("wdired_finish_edit", function()
     echo.show("(No changes to be performed)")
     return
   end
-  local result = run_before_apply(plan)
+  local result = hooks.run_filter("dired_before_apply", plan)
   if result == false then
     echo.show("Cancelled")
     return

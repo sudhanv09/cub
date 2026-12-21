@@ -12,7 +12,8 @@ for i, name in ipairs(builtin) do H.eq(faces.id(name), i + 2, "builtin id " .. n
 H.eq(faces.id("nope"), nil, "unknown id")
 H.eq(faces.get("nope"), nil, "unknown get")
 local list = faces.list()
-H.eq(#list, 12, "list size")
+local initial_count = #list
+H.ok(initial_count >= 12, "list size >= 12")
 for i = 2, #list do H.ok(list[i - 1].name < list[i].name, "list sorted") end
 H.ok(faces.get("error").doc ~= nil, "builtin doc")
 
@@ -27,7 +28,7 @@ end
 -- define: flags and metadata
 local base = faces.define("t_base", { fg = 0x112233, bg = 0x445566, underline = "wavy",
   ul_color = 0xff0000, extend = true }, "Base face.")
-H.eq(base, 13, "sequential id")
+H.eq(base, initial_count + 1, "sequential id")
 local p = pushed[#pushed]
 H.eq(p.id, base, "pushed id")
 H.eq(p.fg, 0x112233, "fg"); H.eq(p.bg, 0x445566, "bg"); H.eq(p.ul_color, 0xff0000, "ul")
@@ -35,7 +36,7 @@ H.eq(p.flags, F.HAS_FG + F.HAS_BG + F.HAS_UL_COLOR + F.WAVY + F.EXTEND, "flags")
 local info = faces.get("t_base")
 H.eq(info.name, "t_base", "get name"); H.eq(info.id, base, "get id"); H.eq(info.doc, "Base face.", "doc")
 H.ok(info.source_file:match("test_faces%.lua$"), "source file " .. tostring(info.source_file))
-H.eq(info.source_line, 28, "source line")
+H.eq(info.source_line, 29, "source line")
 
 -- inherit: parent under own attributes, false clears inherited booleans
 local child = faces.define("t_child", { inherit = "t_base", fg = 0x010101, underline = true,
@@ -60,7 +61,7 @@ for i = 2, 3 do
 end
 H.ok(seen[child] and seen[grand], "both heirs")
 H.eq(faces.get("t_base").doc, nil, "doc replaced")
-H.eq(#faces.list(), 15, "redefine adds nothing")
+H.eq(#faces.list(), initial_count + 3, "redefine adds nothing")
 
 -- errors
 local function fails(pat, fn)
