@@ -270,6 +270,32 @@ do
   H.ok(not b:is_dirty(), "back at the empty-history saved state")
 end
 
+-- Amalgamated inserts cap records at 256 bytes; non-adjacent inserts stay separate.
+do
+  local b = fresh()
+  for i = 1, 10 do edit.insert(b, i - 1, "a") end
+  for i = 1, 300 do edit.insert(b, 9 + i, "b") end
+  undo.boundary(b)
+  local want = string.rep("a", 10) .. string.rep("b", 300)
+  H.eq(b:text(), want, "typed 310 characters")
+  H.eq(undo.undo(b), 0, "undo restores the insert position")
+  H.eq(b:text(), "", "undo restores exactly after amalgamation and cap")
+  H.eq(undo.redo(b), 310, "redo restores the end")
+  H.eq(b:text(), want, "redo restores exactly")
+end
+
+do
+  local b = fresh("012345")
+  edit.insert(b, 0, "ab")
+  edit.insert(b, 4, "cd")
+  undo.boundary(b)
+  H.eq(b:text(), "ab01cd2345", "non-adjacent inserts")
+  H.eq(undo.undo(b), 0, "undo both inserts")
+  H.eq(b:text(), "012345", "non-adjacent inserts undone")
+  H.eq(undo.redo(b), 6, "redo returns the last entry's end")
+  H.eq(b:text(), "ab01cd2345", "non-adjacent inserts redone")
+end
+
 -- Histories are per buffer.
 do
   local a, b = fresh(), fresh()

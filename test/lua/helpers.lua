@@ -84,9 +84,27 @@ end
 
 function H.selection() return H.view():selection() end
 function H.echo() return require("echo").last end
+local function expand_mode(template, line, col, lines)
+  return (template:gsub("%%(.)", function(c)
+    if c == "l" then return tostring(line) end
+    if c == "c" then return tostring(col) end
+    if c == "L" then return tostring(lines) end
+    if c == "%" then return "%" end
+    return "%" .. c
+  end))
+end
+
+-- The mode line as drawn: expands %l, %c, %L and %% like C3.
 function H.mode_line()
   local v = H.view()
-  return v.mode_left, v.mode_right
+  local buf = v.buf
+  local pos = v:point()
+  local line_index = buf:byte_to_line(pos)
+  local line_start = buf:line_to_byte(line_index)
+  local col = buf:char_index(pos) - buf:char_index(line_start) + 1
+  local lines = buf:line_count()
+  local line = line_index + 1
+  return expand_mode(v.mode_left, line, col, lines), expand_mode(v.mode_right, line, col, lines)
 end
 
 return H
