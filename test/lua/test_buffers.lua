@@ -300,7 +300,22 @@ local ok, err = pcall(function()
     H.ok(buffer.current() == ob, "target buffer active in other window")
     H.ok(first_win.view.buf == b, "original window keeps previous buffer")
     window.delete_others()
+    first_win = window.current()
+    -- switch_to_buffer_other_window when target is already in selected window splits it.
+    commands.run("switch_to_buffer_other_window")
+    H.type("other-win-buf")
+    H.keys("enter")
+    H.eq(#window.list(), 2, "switch_to_buffer_other_window splits when target is in selected window")
+    H.ok(window.current() ~= first_win, "other window selected even when already showing target")
+    H.ok(buffer.current() == ob, "target buffer active in other window")
+    window.delete_others()
     buffer.kill(ob)
+
+    -- Normalized lookup via buffer.find_by_path.
+    local norm_b = buffer.new("norm-test", { path = "/tmp/cub_norm_dir/file.txt" })
+    H.ok(buffer.find_by_path("/tmp/cub_norm_dir/sub/../file.txt") == norm_b,
+      "buffer.find_by_path normalizes path")
+    buffer.kill(norm_b)
 
     buffer.kill(b)
   end

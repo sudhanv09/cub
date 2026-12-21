@@ -122,6 +122,7 @@ end
 
 local ok, err = pcall(config.apply)
 if not ok then echo.error("config: " .. tostring(err)) end
+config.base_font_px = config.font_px
 
 buf = buffer.current()
 hooks.run("buffer_opened", buf)

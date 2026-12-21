@@ -1,7 +1,7 @@
 -- mouse: pointer events for windows and the minibuffer row.
 --
 -- API
---   mouse.handle(ev)                handles MOUSE_DOWN, MOUSE_UP, MOUSE_MOVE and SCROLL
+--   mouse.handle(ev)                handles MOUSE_DOWN, MOUSE_UP, MOUSE_MOVE, SCROLL and FOCUS
 --   mouse.window_at(x, y) -> target, part
 --       target is a window (a leaf of window.list()), "minibuffer" (the bottom row while a
 --       minibuffer is shown), or nil; part is "text" or "mode_line". The mode line is the
@@ -17,7 +17,7 @@
 --   With the left button held after a press in text, pointer motion sets a persistent mark
 --   at the anchor (only once the pointer leaves the anchor position) and moves point to
 --   pos_at of the same view, clamped to that view's rect when the pointer leaves it.
---   Left release ends the drag.
+--   Left release ends the drag; a FOCUS event with button == 0 (focus out) clears it too.
 --   SCROLL scrolls the window under the pointer (not the selected one) by -dy * 3 lines
 --   rounded away from zero; with no window under the pointer it scrolls the selected
 --   window. Keymap state is left untouched.
@@ -52,7 +52,7 @@ local function ensure_layout(m)
     end
     area = area + r.w * r.h
   end
-  if not complete or area ~= m.fb_w * (m.fb_h - m.echo_h) then window.layout() end
+  if not complete or area ~= m.fb_w * math.max(0, m.fb_h - m.echo_h) then window.layout() end
 end
 
 function M.window_at(x, y)
@@ -154,6 +154,8 @@ function M.handle(ev)
     move(ev)
   elseif kind == EV.SCROLL then
     scroll(ev)
+  elseif kind == EV.FOCUS then
+    if ev.button == 0 then drag = nil end
   end
 end
 

@@ -1,12 +1,12 @@
 -- main: entry module. Loads init, defines the global cub_dispatch(ev) called by
 -- C3 once per normalized event (ev is a CubEvent*).
 --
--- Routing: KEY/TEXT -> keymap.handle; MOUSE_DOWN/UP/MOVE and SCROLL -> mouse.handle
--- (click/select/drag and wheel scrolling, see mouse.lua); RESIZE -> window.layout()
--- (new rects, every view invalidated); CLOSE -> command "quit" (core.sys.quit when
--- undefined); TIMER -> timer.fire(); FOCUS ignored. After every event every
--- visible view is synced (window.sync_all) and a redraw is requested. An error while
--- routing is shown on the echo line.
+-- Routing: KEY/TEXT -> keymap.handle; MOUSE_DOWN/UP/MOVE, SCROLL and FOCUS -> mouse.handle
+-- (click/select/drag, wheel scrolling and focus-out drag cancellation, see mouse.lua);
+-- RESIZE -> window.layout() (new rects, every view invalidated); CLOSE -> command "quit"
+-- (core.sys.quit when undefined); TIMER -> timer.fire(). After every event every visible
+-- view is synced (window.sync_all) and a redraw is requested. An error while routing is
+-- shown on the echo line.
 local core = require "core"
 local ffi = core.ffi
 
@@ -31,7 +31,7 @@ local function route(ev)
   if kind == EV.KEY or kind == EV.TEXT then
     keymap.handle(ev)
   elseif kind == EV.MOUSE_DOWN or kind == EV.MOUSE_UP or kind == EV.MOUSE_MOVE
-      or kind == EV.SCROLL then
+      or kind == EV.SCROLL or kind == EV.FOCUS then
     mouse.handle(ev)
   elseif kind == EV.RESIZE then
     window.layout()

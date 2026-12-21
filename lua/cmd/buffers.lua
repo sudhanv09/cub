@@ -52,7 +52,7 @@ local function do_switch_to_buffer(other_window)
   end
   if target then
     if other_window then
-      require("window").display_buffer(target, { select = true })
+      require("window").display_buffer(target, { select = true, other = true })
     else
       view.current():set_buffer(target)
       buffer.set_current(target)
@@ -84,6 +84,7 @@ end, "Switch to the *Messages* buffer")
 
 commands.define("read_only_mode", function()
   local buf = buffer.current()
+  buf._dired_view_restore_ro = nil
   buf.read_only = not buf.read_only
   echo.show(buf.read_only and "Read-only mode enabled" or "Read-only mode disabled")
 end, "Toggle read-only mode for the current buffer")

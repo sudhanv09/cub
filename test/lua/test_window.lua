@@ -305,3 +305,50 @@ do
   window.delete_others(w0)
   buffer.kill(menu)
 end
+
+-- display_buffer with opts.other = true splits when buf is already in the selected window.
+do
+  local cur = w0.view.buf
+  window.delete_others(w0)
+  local other = window.display_buffer(cur, { select = true, other = true })
+  H.eq(#window.list(), 2, "display_buffer other=true splits sole window")
+  H.ok(other ~= w0, "display_buffer other=true targets a different window")
+  H.ok(window.current() == other, "display_buffer other=true selects new window")
+  H.ok(other.view.buf == cur, "new window shows target buffer")
+  window.delete_others(w0)
+end
+
+-- Font zoom rollback on set_font failure and reset to config.base_font_px.
+do
+  local core = require "core"
+  local config = require "config"
+  local commands = require "commands"
+  local echo = require "echo"
+  local orig_headless = core.sys.headless
+  local orig_set_font = core.ui.set_font
+  local orig_px = config.font_px
+  local orig_base = config.base_font_px
+  local orig_path = config.font_path
+
+  config.font_path = "/fake/font.ttf"
+  config.font_px = 16
+  config.base_font_px = 14
+  core.sys.headless = function() return false end
+  core.ui.set_font = function() return nil, "bad font" end
+
+  commands.run("text_scale_increase")
+  H.eq(config.font_px, 16, "zoom increase rolls back font_px on set_font failure")
+  H.ok(echo.last:find("bad font", 1, true) ~= nil, "zoom failure echoes font error")
+
+  core.ui.set_font = function() return true end
+  commands.run("text_scale_increase")
+  H.eq(config.font_px, 18, "zoom increase commits font_px on success")
+  commands.run("text_scale_reset")
+  H.eq(config.font_px, 14, "zoom reset uses configured base_font_px instead of default 20")
+
+  core.sys.headless = orig_headless
+  core.ui.set_font = orig_set_font
+  config.font_px = orig_px
+  config.base_font_px = orig_base
+  config.font_path = orig_path
+end

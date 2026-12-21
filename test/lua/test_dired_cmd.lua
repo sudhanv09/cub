@@ -671,4 +671,172 @@ H.eq(echo.last_error, true, "g on vanished dir reports error")
 H.ok(dired.line_of(wbuf, "after.txt") ~= nil, "g on vanished dir preserves old listing")
 buffer.kill(wbuf)
 
+-- 12. Regression tests for 0.4.1 review fixes.
+local hooks = require "hooks"
+local rdir = root .. "/review_041"
+sh("mkdir -p " .. rdir)
+
+-- (a) % R collision preflight (duplicate destination rejected; swap works)
+spit(rdir .. "/a.lua", "A")
+spit(rdir .. "/a.txt", "T")
+spit(rdir .. "/keep.bak", "KEEP")
+local rbuf = cmd_dired.open_dir(rdir)
+goto_name("a.lua"); H.type("m")
+goto_name("a.txt"); H.type("m")
+H.type("%R")
+H.type("%.[^.]+$")
+H.keys("enter")
+H.type(".bak")
+H.keys("enter")
+H.eq(echo.last_error, true, "% R duplicate destination reports error")
+H.ok(exists(rdir .. "/a.lua") and exists(rdir .. "/a.txt"), "% R duplicate dest renamed nothing")
+H.type("U")
+
+goto_name("a.lua"); H.type("m")
+H.type("%R")
+H.type("a%.lua")
+H.keys("enter")
+H.type("keep.bak")
+H.keys("enter")
+H.eq(echo.last_error, true, "% R existing non-source destination reports error")
+H.ok(exists(rdir .. "/a.lua") and slurp(rdir .. "/keep.bak") == "KEEP", "% R did not overwrite")
+H.type("U")
+
+-- % R two-phase swap: a.lua <-> a.txt via replacement plan hook
+local swap_hook = hooks.add("dired_before_apply", function()
+  return {
+    { op = "rename", from = rdir .. "/a.lua", to = rdir .. "/a.txt" },
+    { op = "rename", from = rdir .. "/a.txt", to = rdir .. "/a.lua" },
+  }
+end)
+goto_name("a.lua"); H.type("m")
+H.type("%R")
+H.type("a%.lua")
+H.keys("enter")
+H.type("unused.lua")
+H.keys("enter")
+hooks.remove("dired_before_apply", swap_hook)
+H.eq(slurp(rdir .. "/a.lua"), "T", "% R swap moved a.txt -> a.lua")
+H.eq(slurp(rdir .. "/a.txt"), "A", "% R swap moved a.lua -> a.txt")
+H.type("U")
+
+-- (b) create_empty_file / create_directory honour dired_before_apply replacement plans
+local rep_touch = hooks.add("dired_before_apply", function()
+  return { { op = "touch", from = rdir .. "/replaced.txt", to = nil } }
+end)
+commands.run("dired_create_empty_file")
+for _ = 1, 200 do H.keys("backspace") end
+H.type("original.txt")
+H.keys("enter")
+hooks.remove("dired_before_apply", rep_touch)
+H.ok(not exists(rdir .. "/original.txt"), "create_empty_file skipped original when hook replaced plan")
+H.ok(exists(rdir .. "/replaced.txt"), "create_empty_file executed replacement touch plan")
+
+local rep_mkdir = hooks.add("dired_before_apply", function()
+  return { { op = "mkdir", from = rdir .. "/replaced_dir", to = nil } }
+end)
+commands.run("dired_create_directory")
+for _ = 1, 200 do H.keys("backspace") end
+H.type("original_dir")
+H.keys("enter")
+hooks.remove("dired_before_apply", rep_mkdir)
+H.ok(not exists(rdir .. "/original_dir"), "create_directory skipped original when hook replaced plan")
+H.ok(exists(rdir .. "/replaced_dir"), "create_directory executed replacement mkdir plan")
+
+-- (c) perform_deletes lstats e.from and re-confirms when hook changes the plan
+sh("mkdir -p " .. rdir .. "/real_dir")
+spit(rdir .. "/real_dir/inside.txt", "in")
+spit(rdir .. "/decoy.txt", "decoy")
+dired.refresh(rbuf)
+vars.set("dired_recursive_delete", "ask")
+local del_hook = hooks.add("dired_before_apply", function()
+  -- Deliberately omit type/name to verify perform_deletes calls lstat(e.from).
+  return { { op = "delete", from = rdir .. "/real_dir" } }
+end)
+goto_name("decoy.txt")
+H.type("D")
+H.type("y") -- confirm decoy.txt
+H.ok(prompt.active(), "perform_deletes re-confirms when hook replaces target")
+H.type("y") -- confirm real_dir
+H.ok(prompt.active(), "perform_deletes prompts recursive delete from lstat(real_dir)")
+H.type("y") -- confirm recursive delete
+hooks.remove("dired_before_apply", del_hook)
+H.ok(exists(rdir .. "/decoy.txt"), "decoy.txt untouched after plan replacement")
+H.ok(not exists(rdir .. "/real_dir"), "real_dir deleted recursively after re-confirmation")
+
+-- (d) `a` keeps dired buffer alive when shown in another window or user declines kill on marks
+local other_win = window.split("right")
+window.select(other_win)
+window.set_buffer(other_win, rbuf)
+goto_name("decoy.txt")
+H.type("a")
+H.ok(rbuf.alive, "a does not kill dired buffer shown in another window")
+window.delete_others()
+window.set_buffer(window.current(), rbuf)
+goto_name("a.lua"); H.type("m")
+goto_name("decoy.txt")
+H.type("a")
+H.ok(prompt.active(), "a prompts before killing dired buffer with marks")
+H.type("n")
+H.ok(rbuf.alive, "declining kill on marks keeps dired buffer alive")
+H.ok(H.buf().path and H.buf().path:sub(-9) == "decoy.txt", "a still visits target file")
+window.set_buffer(window.current(), rbuf)
+H.type("U")
+
+-- (e) `v` restores read_only on C-x b / C-x 0 / C-x 1 (not only q)
+goto_name("decoy.txt")
+H.type("v")
+local vbuf = H.buf()
+H.eq(vbuf.read_only, true, "v opens file read-only")
+window.set_buffer(window.current(), rbuf)
+H.eq(vbuf.read_only, false, "v restores read_only when switching away with set_buffer")
+
+goto_name("decoy.txt")
+H.type("v")
+H.eq(vbuf.read_only, true, "v opens file read-only again")
+local vw = window.split("right")
+window.set_buffer(vw, rbuf)
+window.select(vw)
+window.delete_others(vw)
+H.eq(vbuf.read_only, false, "v restores read_only when its window is closed via delete_others")
+window.set_buffer(window.current(), rbuf)
+buffer.kill(vbuf)
+
+-- (f) RET reuses normalized buffer path (no duplicate buffer)
+local dup_count_before = #buffer.list()
+local pre_buf = buffer.new("pre-norm")
+pre_buf:load(rdir .. "/./decoy.txt")
+goto_name("decoy.txt")
+H.keys("enter")
+H.ok(H.buf() == pre_buf, "RET reuses buffer loaded via non-normalized path")
+H.eq(#buffer.list(), dup_count_before + 1, "RET did not create duplicate buffer")
+window.set_buffer(window.current(), rbuf)
+buffer.kill(pre_buf)
+
+-- (g) F skips directories and confirms above 10 files
+sh("mkdir -p " .. rdir .. "/skipdir")
+dired.refresh(rbuf)
+goto_name("skipdir"); H.type("m")
+goto_name("decoy.txt"); H.type("m")
+H.type("F")
+H.ok(dired.buffer_for(rdir .. "/skipdir") == nil, "F did not create hidden dired buffer for dir")
+H.ok(echo.last:find("skipped 1 directory", 1, true) ~= nil, "F reported skipped directory: " .. tostring(echo.last))
+window.set_buffer(window.current(), rbuf)
+H.type("U")
+
+for i = 1, 12 do
+  spit(string.format("%s/many_%02d.txt", rdir, i), tostring(i))
+end
+dired.refresh(rbuf)
+for i = 1, 12 do
+  goto_name(string.format("many_%02d.txt", i))
+  H.type("m")
+end
+H.type("F")
+H.ok(prompt.active(), "F confirms when more than 10 files are marked")
+H.type("n")
+H.eq(echo.last, "Cancelled", "declining F confirmation cancels")
+H.type("U")
+
+buffer.kill(rbuf)
 sh("rm -rf " .. root)

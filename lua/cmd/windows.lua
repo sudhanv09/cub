@@ -54,11 +54,16 @@ commands.define("scroll_other_window", function()
 end, "Scroll the next window by a screen (minus 2 lines), or by the numeric prefix in lines")
 
 local function scale_font(delta)
-  local px = config.font_px + delta
+  local prev = config.font_px
+  local px = prev + delta
   if px < 6 then px = 6 end
   if px > 96 then px = 96 end
   config.font_px = px
-  config.apply()
+  local ok = config.apply()
+  if not ok then
+    config.font_px = prev
+    return
+  end
   echo.show(string.format("Font size: %gpx", config.font_px))
 end
 
@@ -72,9 +77,15 @@ end, "Decrease the font size by 2px (multiplied by numeric prefix), clamped to [
 
 commands.define("text_scale_reset", function()
   local info = vars.info("font_px")
-  config.font_px = (info and info.default) or 20
-  config.apply()
+  local target = config.base_font_px or (info and info.default) or 20
+  local prev = config.font_px
+  config.font_px = target
+  local ok = config.apply()
+  if not ok then
+    config.font_px = prev
+    return
+  end
   echo.show(string.format("Font size: %gpx", config.font_px))
-end, "Reset the font size to its default")
+end, "Reset the font size to the configured size")
 
 return M

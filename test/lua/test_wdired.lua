@@ -259,6 +259,51 @@ local ok, err = pcall(function()
     buffer.kill(buf)
   end
 
+  -- a target nested under a renamed directory also conflicts (ancestor walk)
+  do
+    local dir = fresh("ancestor_renamed")
+    write(dir .. "/f", "f")
+    sh("mkdir -p '" .. dir .. "/d/sub'")
+    local buf = open_dired(dir)
+    enter()
+    replace_name(buf, "d", "d2")
+    replace_name(buf, "f", "d/sub/f")
+    local plan, conflicts = wdired.plan(buf)
+    H.eq(#plan, 1, "only the dir rename is planned in ancestor case")
+    H.eq(#conflicts, 1, "one ancestor renamed-parent conflict")
+    H.eq(conflicts[1].line, dired.line_of(buf, "f"), "ancestor conflict line")
+    H.ok(conflicts[1].message:find("parent directory is being renamed", 1, true),
+      "ancestor conflict message: " .. conflicts[1].message)
+    abort()
+    buffer.kill(buf)
+  end
+
+  -- path-equivalent edits are not renames
+  do
+    local dir = fresh("self_rename")
+    write(dir .. "/foo", "foo")
+    local buf = open_dired(dir)
+    local base = dir:match("([^/]+)$")
+    enter()
+    replace_name(buf, "foo", "./foo")
+    local plan, conflicts = wdired.plan(buf)
+    H.eq(#plan, 0, "self rename skipped")
+    H.eq(#conflicts, 0, "self rename has no conflicts")
+    with_confirm(false, function() finish() end)
+    H.eq(H.echo(), "(No changes to be performed)", "self rename no changes echo")
+    H.eq(buf.major_mode, dired_major(), "self rename leaves wdired")
+    H.eq(read_file(dir .. "/foo"), "foo", "self rename leaves file")
+    H.ok(buf:text():find("foo", 1, true) ~= nil, "self rename listing intact")
+
+    enter()
+    replace_name(buf, "foo", base .. "/../foo")
+    local plan2, conflicts2 = wdired.plan(buf)
+    H.eq(#plan2, 0, "dotdot self rename skipped")
+    H.eq(#conflicts2, 0, "dotdot self rename has no conflicts")
+    abort()
+    buffer.kill(buf)
+  end
+
   -- swap a <-> b
   do
     local dir = fresh("swap")
@@ -439,6 +484,46 @@ local ok, err = pcall(function()
     buffer.kill(buf)
   end
 
+  -- retarget failure after removing the old link restores the old link
+  do
+    local dir = fresh("retarget_fail")
+    write(dir .. "/old.txt", "old")
+    sh("ln -s 'old.txt' '" .. dir .. "/link'")
+    local buf = open_dired(dir)
+    enter()
+    local line = dired.line_of(buf, "link")
+    replace_on_line(buf, line, "old.txt", string.rep("x", 5000))
+    with_confirm(false, function() finish() end)
+    H.ok(fileops.exists(dir .. "/link"), "link still exists after failed retarget")
+    H.eq(core.file.readlink(dir .. "/link"), "old.txt", "old link restored")
+    H.ok(H.echo():find("old link restored", 1, true) ~= nil, "failure echo: " .. tostring(H.echo()))
+    buffer.kill(buf)
+  end
+
+  -- prompt failure keeps the session, applies nothing, and cleans up the plan window
+  do
+    local dir = fresh("prompt_error")
+    write(dir .. "/pe.txt", "pe")
+    local buf = open_dired(dir)
+    enter()
+    replace_name(buf, "pe.txt", "pe2.txt")
+    local prompt = require("prompt")
+    local real_yes_no = prompt.yes_no
+    prompt.yes_no = function() error("prompt broke") end
+    vars.set("dired_confirm_renames", true)
+    local pok = pcall(finish)
+    prompt.yes_no = real_yes_no
+    vars.set("dired_confirm_renames", true)
+    H.ok(pok, "finish command survived prompt error")
+    H.eq(buf.alive, true, "buffer alive after prompt error")
+    H.eq(buf.major_mode, "wdired-mode", "stays in wdired after prompt error")
+    H.eq(fileops.exists(dir .. "/pe.txt"), true, "file untouched after prompt error")
+    H.eq(fileops.exists(dir .. "/pe2.txt"), false, "no rename after prompt error")
+    H.eq(buffer.get("*Dired Plan*"), nil, "plan buffer cleaned after prompt error")
+    abort()
+    buffer.kill(buf)
+  end
+
   -- abort restores original names and listing
   do
     local dir = fresh("abort")
@@ -460,6 +545,25 @@ local ok, err = pcall(function()
     H.keys("C-c escape")
     H.eq(H.echo(), "Changes aborted", "C-c escape abort echo")
     H.ok(buf:text():find("orig.txt", 1, true) ~= nil, "C-c escape restores listing")
+    buffer.kill(buf)
+  end
+
+  -- abort when the directory vanished restores the saved listing and echoes the refresh error
+  do
+    local dir = fresh("abort_gone")
+    write(dir .. "/gone.txt", "g")
+    local buf = open_dired(dir)
+    local original = buf:text()
+    enter()
+    replace_name(buf, "gone.txt", "changed.txt")
+    sh("rm -rf '" .. dir .. "'")
+    abort()
+    H.eq(buf.alive, true, "buffer alive after vanished-dir abort")
+    H.eq(buf.major_mode, dired_major(), "vanished-dir abort returns to dired mode")
+    H.eq(buf.read_only, true, "vanished-dir abort restores read_only")
+    H.eq(buf:text(), original, "vanished-dir abort restores original listing text")
+    H.ok(H.echo() ~= "Changes aborted", "refresh error echoed instead of Changes aborted")
+    H.ok(H.echo():find(dir, 1, true) ~= nil, "refresh error names the directory: " .. tostring(H.echo()))
     buffer.kill(buf)
   end
 

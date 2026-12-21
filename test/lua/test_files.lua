@@ -299,6 +299,15 @@ H.ok(win_mod.current() ~= first_win, "find_file_other_window selects the new win
 H.eq(H.buf().path, other_p)
 H.eq(H.text(), "other\n")
 win_mod.delete_others()
+first_win = win_mod.current()
+-- find_file_other_window on the file already in the selected window splits into another window
+commands_mod.run("find_file_other_window")
+H.type("other.txt")
+H.keys("enter")
+H.eq(#win_mod.list(), 2, "find_file_other_window splits when target is in selected window")
+H.ok(win_mod.current() ~= first_win, "find_file_other_window selects the other window")
+H.eq(H.buf().path, other_p)
+win_mod.delete_others()
 buf = H.buf()
 
 -- opening a directory delegates to dired.open (or reports an error while dired is a stub)

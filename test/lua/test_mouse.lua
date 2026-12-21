@@ -153,6 +153,27 @@ local after_release = w0.view:point()
 move(core.ui.metrics().fb_w + 50, core.ui.metrics().fb_h - 1)
 H.eq(w0.view:point(), after_release, "release ends the drag")
 
+-- focus out cancels an active drag; focus in does not
+x, y = click_pos(w0, 1, 0)
+anchor = core.ui.pos_at(w0.view.id, x, y)
+down(x, y)
+mx, my = click_pos(w1, 3, 4)
+H.dispatch(event(EV.MOUSE_MOVE, mx, my, 1))
+H.eq(w0.view.mark_active, true, "drag active before focus out")
+H.dispatch(event(EV.FOCUS, 0, 0, 0))
+local p_focus = w0.view:point()
+H.dispatch(event(EV.MOUSE_MOVE, core.ui.metrics().fb_w + 50, -50, 1))
+H.eq(w0.view:point(), p_focus, "focus out clears drag")
+up(mx, my)
+
+x, y = click_pos(w0, 0, 0)
+down(x, y)
+mx, my = click_pos(w1, 2, 2)
+H.dispatch(event(EV.FOCUS, 0, 0, 1))
+H.dispatch(event(EV.MOUSE_MOVE, mx, my, 1))
+H.eq(w0.view.mark_active, true, "focus in keeps drag")
+up(mx, my)
+
 -- no region when the pointer never moves off the anchor
 x, y = click_pos(w0, 0, 0)
 anchor = core.ui.pos_at(w0.view.id, x, y)

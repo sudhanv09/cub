@@ -218,10 +218,48 @@ function M.get(name)
   return nil
 end
 
+local function cwd()
+  local p = os.getenv("PWD")
+  if p and p ~= "" then return p end
+  local f = io.popen("pwd")
+  if not f then return "." end
+  local s = f:read("*l")
+  f:close()
+  return s or "."
+end
+
+function M.normalize_path(path)
+  if path == nil then return nil end
+  local p = tostring(path)
+  if p == "~" or p:sub(1, 2) == "~/" then
+    local home = os.getenv("HOME") or "~"
+    p = home .. p:sub(2)
+  end
+  if p == "" then p = cwd() end
+  if p:sub(1, 1) ~= "/" then
+    local base = cwd()
+    p = base == "/" and ("/" .. p) or (base .. "/" .. p)
+  end
+  local parts = {}
+  for seg in p:gmatch("[^/]+") do
+    if seg == ".." then
+      if #parts > 0 then parts[#parts] = nil end
+    elseif seg ~= "." then
+      parts[#parts + 1] = seg
+    end
+  end
+  if #parts == 0 then return "/" end
+  return "/" .. table.concat(parts, "/")
+end
+
 function M.find_by_path(path)
   if not path then return nil end
   for _, b in ipairs(buffers) do
     if b.alive and b.path == path then return b end
+  end
+  local norm = M.normalize_path(path)
+  for _, b in ipairs(buffers) do
+    if b.alive and b.path and M.normalize_path(b.path) == norm then return b end
   end
   return nil
 end

@@ -302,25 +302,13 @@ commands.define("recover_autosave", function()
 end, "restore the text from the autosave file")
 
 local function find_existing_buffer(path)
-  local existing = buffer.find_by_path(path)
-  if existing then return existing end
-  local ok, dired = pcall(require, "dired")
-  if not ok or type(dired.normalize) ~= "function" then return nil end
-  local norm = dired.normalize(path)
-  existing = buffer.find_by_path(norm)
-  if existing then return existing end
-  for _, b in ipairs(buffer.list()) do
-    if b.alive and b.path and dired.normalize(b.path) == norm then
-      return b
-    end
-  end
-  return nil
+  return buffer.find_by_path(path)
 end
 
 local function display_target(target, other_window)
   local window = require "window"
   if other_window then
-    window.display_buffer(target, { select = true })
+    window.display_buffer(target, { select = true, other = true })
   elseif window.current() then
     window.set_buffer(window.current(), target)
   else

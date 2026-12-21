@@ -245,13 +245,18 @@ function M.apply()
   if #bad > 0 then echo.error("config: " .. table.concat(bad, "; ") .. " (using defaults)") end
   local b = package.loaded.bindings
   if b and b.active ~= vars.get("keys") then b.apply(vars.get("keys")) end
+  local font_ok, font_err = true, nil
   if not core.sys.headless() then
     local path = vars.get("font_path") or default_font()
     if not path or path == "" then
-      echo.error("font: no monospace font found")
+      font_ok, font_err = false, "no monospace font found"
+      echo.error("font: " .. font_err)
     else
       local ok, err = core.ui.set_font(path, vars.get("font_px"))
-      if not ok then echo.error("font: " .. path .. ": " .. tostring(err)) end
+      if not ok then
+        font_ok, font_err = false, tostring(err)
+        echo.error("font: " .. path .. ": " .. font_err)
+      end
     end
   end
   core.ui.set_config(ui_proxy)
@@ -264,6 +269,7 @@ function M.apply()
     local v = require("view").current()
     if v then v:invalidate() end -- layout may have changed
   end
+  return font_ok, font_err
 end
 
 setmetatable(M, {

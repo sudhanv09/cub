@@ -126,8 +126,10 @@ function M.select(win)
 end
 
 function M.set_buffer(win, buf)
+  local old = win.view.buf
   win.view:set_buffer(buf)
   if win == selected and not minibuffer_view then buffer.set_current(buf) end
+  if old and old ~= buf and old.alive then hooks.run("window_buffer_hidden", old) end
 end
 
 -- Replaces `old` by `new` in old's parent (or as the root).
@@ -199,6 +201,7 @@ function M.delete(win)
   win = win or selected
   local p = win.parent
   if not p then error("Attempt to delete minibuffer or sole ordinary window", 2) end
+  local hidden_buf = win.view.buf
   local sibling = p.a == win and p.b or p.a
   replace(p, sibling)
   if win == selected then
@@ -207,25 +210,33 @@ function M.delete(win)
   drop(win)
   dirty = true
   leaves = nil
+  if hidden_buf and hidden_buf.alive then hooks.run("window_buffer_hidden", hidden_buf) end
 end
 
 function M.delete_others(win)
   win = win or selected
   if not win or win.deleted then error("window: not a live window", 2) end
   index_of(M.list(), win)
+  local hidden = {}
   for _, w in ipairs(M.list()) do
-    if w ~= win then drop(w) end
+    if w ~= win then
+      hidden[#hidden + 1] = w.view.buf
+      drop(w)
+    end
   end
   root = win
   win.parent = nil
   leaves = nil
   M.select(win)
+  for i = 1, #hidden do
+    if hidden[i] and hidden[i].alive then hooks.run("window_buffer_hidden", hidden[i]) end
+  end
 end
 
-local function window_showing(buf)
-  if selected and selected.view.buf == buf then return selected end
+local function window_showing(buf, exclude)
+  if selected and selected ~= exclude and selected.view.buf == buf then return selected end
   for _, w in ipairs(M.list()) do
-    if w.view.buf == buf then return w end
+    if w ~= exclude and w.view.buf == buf then return w end
   end
   return nil
 end
@@ -248,7 +259,7 @@ end
 
 function M.display_buffer(buf, opts)
   opts = opts or {}
-  local win = window_showing(buf)
+  local win = window_showing(buf, opts.other and selected or nil)
   if not win then
     local prev = selected
     if #M.list() == 1 then

@@ -101,6 +101,7 @@ local function build_session(buf)
   local state = buf.dired
   local expected_lines = buf:line_count()
   local orig_lines = { buf:line_text(0), buf:line_text(1) }
+  local orig_text = buf:text()
   local items = {}
   local intervals = {}
   for i, entry in ipairs(state.entries) do
@@ -147,6 +148,7 @@ local function build_session(buf)
     items = items,
     expected_lines = expected_lines,
     orig_lines = orig_lines,
+    orig_text = orig_text,
   }
 end
 
@@ -194,6 +196,19 @@ local function parent_is_dir(path)
   return st ~= nil and st.is_dir == true
 end
 
+-- Walks from path's parent up to the listed directory (inclusive; "/" is the top).
+local function renamed_ancestor(path, sources, dir)
+  local p = parent_of(path)
+  while p ~= nil do
+    if sources[p] then return p end
+    if p == "/" or p == dir then break end
+    local nextp = parent_of(p)
+    if nextp == p then break end
+    p = nextp
+  end
+  return nil
+end
+
 function M.plan(buf)
   local dired = require "dired"
   local st = buf and states[buf]
@@ -231,15 +246,17 @@ function M.plan(buf)
           conflicts[#conflicts + 1] = { line = item.line, message = "File name contains NUL" }
         else
           local to = dired.normalize(dired.join(st.dir, name))
-          local cand = { line = item.line, from = item.entry.path, to = to, conflict = false }
-          if not parent_is_dir(to) then
-            conflicts[#conflicts + 1] = {
-              line = item.line,
-              message = "Parent directory does not exist: " .. parent_of(to),
-            }
-            cand.conflict = true
+          if to ~= item.entry.path then
+            local cand = { line = item.line, from = item.entry.path, to = to, conflict = false }
+            if not parent_is_dir(to) then
+              conflicts[#conflicts + 1] = {
+                line = item.line,
+                message = "Parent directory does not exist: " .. parent_of(to),
+              }
+              cand.conflict = true
+            end
+            renames[#renames + 1] = cand
           end
-          renames[#renames + 1] = cand
         end
       end
       if item.target_start and cur.target ~= item.orig_target_text then
@@ -267,12 +284,15 @@ function M.plan(buf)
         conflicts[#conflicts + 1] = { line = r.line, message = "File already exists: " .. r.to }
         r.conflict = true
       end
-      if not r.conflict and sources[parent_of(r.to)] then
-        conflicts[#conflicts + 1] = {
-          line = r.line,
-          message = "parent directory is being renamed: " .. parent_of(r.to),
-        }
-        r.conflict = true
+      if not r.conflict then
+        local ancestor = renamed_ancestor(r.to, sources, st.dir)
+        if ancestor then
+          conflicts[#conflicts + 1] = {
+            line = r.line,
+            message = "parent directory is being renamed: " .. ancestor,
+          }
+          r.conflict = true
+        end
       end
     end
   end
@@ -336,14 +356,35 @@ local function execute_plan(plan)
     end
   end
 
-  -- Retarget first, while links still have their listed names.
+  -- Retarget first, while links still have their listed names. If creating the new link
+  -- fails after the old one was removed, recreate the old target.
   for _, r in ipairs(retargets) do
     local op = r.op
-    local ok, err = fileops.delete(op.from)
-    if ok then ok, err = fileops.symlink(op.to, op.from) end
+    local ok, err = false, nil
+    local old_target, rerr = core.file.readlink(op.from)
+    if old_target == nil then
+      err = op.from .. ": " .. tostring(rerr)
+    else
+      local dok, derr = fileops.delete(op.from)
+      if not dok then
+        err = derr
+      else
+        local sok, serr = fileops.symlink(op.to, op.from)
+        if sok then
+          ok = true
+        else
+          local rok, rerr2 = fileops.symlink(old_target, op.from)
+          if rok then
+            err = tostring(serr) .. " (old link restored)"
+          else
+            err = tostring(serr) .. "; failed to restore old link: " .. tostring(rerr2)
+          end
+        end
+      end
+    end
     results_by_idx[r.idx] = {
       op = "retarget", from = op.from, to = op.to,
-      ok = ok and true or false, err = ok and nil or tostring(err),
+      ok = ok, err = ok and nil or tostring(err),
     }
   end
 
@@ -406,10 +447,19 @@ end
 
 local function leave_wdired(buf, st)
   release_state(buf, st)
+  if not buf.alive then return false, nil end
   buf.read_only = true
   restore_dired_mode(buf)
-  require("dired").refresh(buf)
+  local ok, err = require("dired").refresh(buf)
+  if not ok then
+    -- The directory vanished (or became unreadable): show the listing as it was on entry.
+    buffer.with_writable(buf, function()
+      edit.replace(buf, 0, buf:len(), st.orig_text, { undo = false, force = true })
+    end)
+  end
   require("undo").reset(buf)
+  if ok then return true end
+  return false, err
 end
 
 local function format_plan(plan)
@@ -497,28 +547,39 @@ commands.define("wdired_finish_edit", function()
     return
   end
   local result = hooks.run_filter("dired_before_apply", plan)
+  if not buf.alive or states[buf] ~= st then return end
   if result == false then
     echo.show("Cancelled")
     return
   end
   plan = result
   if #plan == 0 then
-    leave_wdired(buf, st)
-    echo.show("(No changes to be performed)")
+    local ok, rerr = leave_wdired(buf, st)
+    if ok == false and rerr then echo.error(tostring(rerr))
+    else echo.show("(No changes to be performed)") end
     return
   end
   if vars.get("dired_confirm_renames", buf) then
-    local win = show_plan(plan)
-    local answer = prompt.yes_no(string.format("Rename %d file(s)?", #plan))
-    window.quit_window(win, { kill = true })
+    local win, plan_buf = show_plan(plan)
+    local pok, answer = pcall(prompt.yes_no, string.format("Rename %d file(s)?", #plan))
+    if win and not win.deleted then
+      pcall(window.quit_window, win, { kill = true })
+    end
+    if plan_buf and plan_buf.alive then pcall(buffer.kill, plan_buf) end
+    if not buf.alive or states[buf] ~= st then return end
+    if not pok then
+      echo.error(tostring(answer))
+      return
+    end
     if not answer then
       echo.show("Cancelled")
       return
     end
   end
+  if not buf.alive or states[buf] ~= st then return end
   local results = execute_plan(plan)
   hooks.run("dired_after_apply", results)
-  leave_wdired(buf, st)
+  local leave_ok, leave_err = leave_wdired(buf, st)
   local failures, ok_count = {}, 0
   for _, r in ipairs(results) do
     if r.ok then
@@ -530,6 +591,8 @@ commands.define("wdired_finish_edit", function()
   end
   if #failures > 0 then
     echo.error(table.concat(failures, "; "))
+  elseif leave_ok == false and leave_err then
+    echo.error(tostring(leave_err))
   else
     echo.show(string.format("Renamed %d file(s)", ok_count))
   end
@@ -539,8 +602,12 @@ commands.define("wdired_abort_changes", function()
   local buf = buffer.current()
   local st = states[buf]
   if not st then return end
-  leave_wdired(buf, st)
-  echo.show("Changes aborted")
+  local ok, err = leave_wdired(buf, st)
+  if ok == false and err then
+    echo.error(tostring(err))
+  elseif ok ~= false then
+    echo.show("Changes aborted")
+  end
 end, "Abort wdired changes and restore the Dired listing")
 
 commands.define("wdired_newline", function()

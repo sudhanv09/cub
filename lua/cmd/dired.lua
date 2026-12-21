@@ -48,14 +48,58 @@ modes.define_major("dired-mode", {
   doc = "Major mode for browsing and operating on directories. Press Enter/e/f to open, m/u to mark, d/x/D to delete, C/R/+/M/S/T for file operations, g to refresh, C-x C-q for wdired, or q to quit.",
 })
 
+local view_ro_buffers = setmetatable({}, { __mode = "k" })
+
+local function buffer_shown_in_window(buf, exclude_win)
+  local wins = window.list()
+  for i = 1, #wins do
+    local w = wins[i]
+    if w ~= exclude_win and not w.deleted and w.view and w.view.buf == buf then
+      return true
+    end
+  end
+  return false
+end
+
+local function restore_view_ro_if_hidden(buf)
+  if not buf or buf._dired_view_restore_ro == nil then return end
+  if not buf.alive then
+    buf._dired_view_restore_ro = nil
+    view_ro_buffers[buf] = nil
+    return
+  end
+  if not buffer_shown_in_window(buf) then
+    buf.read_only = buf._dired_view_restore_ro
+    buf._dired_view_restore_ro = nil
+    view_ro_buffers[buf] = nil
+  end
+end
+
+local function check_all_view_ro()
+  if next(view_ro_buffers) == nil then return end
+  local to_check = {}
+  for buf in pairs(view_ro_buffers) do
+    to_check[#to_check + 1] = buf
+  end
+  for i = 1, #to_check do
+    restore_view_ro_if_hidden(to_check[i])
+  end
+end
+
+hooks.add("window_buffer_hidden", restore_view_ro_if_hidden)
+hooks.add("post_command", check_all_view_ro)
+hooks.add("buffer_killed", function(buf)
+  if buf then
+    buf._dired_view_restore_ro = nil
+    view_ro_buffers[buf] = nil
+  end
+end)
+
 if not commands.get("quit_window") then
   commands.define("quit_window", function()
     local cur = buffer.current()
-    if cur and cur._dired_view_restore_ro ~= nil then
-      cur.read_only = cur._dired_view_restore_ro
-      cur._dired_view_restore_ro = nil
-    end
     window.quit_window()
+    if cur then restore_view_ro_if_hidden(cur) end
   end, "Quit the current window")
 end
 
@@ -317,6 +361,21 @@ local function run_after_apply(results)
   pcall(hooks.run, "dired_after_apply", results)
 end
 
+local function has_dired_marks(buf)
+  return buf and buf.dired and buf.dired.marks and next(buf.dired.marks) ~= nil
+end
+
+local function maybe_kill_dired(old_buf, target)
+  if not old_buf or old_buf == target or not old_buf.alive then return end
+  if buffer_shown_in_window(old_buf) then return end
+  if has_dired_marks(old_buf) then
+    if not prompt.yes_no("Dired buffer " .. old_buf.name .. " has marks; kill anyway?") then
+      return
+    end
+  end
+  buffer.kill(old_buf)
+end
+
 local function open_file_or_dir(entry, opts)
   opts = opts or {}
   if not entry then
@@ -333,8 +392,8 @@ local function open_file_or_dir(entry, opts)
       window.display_buffer(dbuf, { select = opts.select ~= false })
     else
       window.set_buffer(window.current(), dbuf)
-      if (opts.kill_dired or opts.kill_dired_always) and opts.old_buf and dbuf ~= opts.old_buf and opts.old_buf.alive then
-        buffer.kill(opts.old_buf)
+      if opts.kill_dired or opts.kill_dired_always then
+        maybe_kill_dired(opts.old_buf, dbuf)
       end
     end
     ensure_point_on_entry(dbuf)
@@ -355,6 +414,7 @@ local function open_file_or_dir(entry, opts)
   if opts.read_only then
     if not target.read_only and target._dired_view_restore_ro == nil then
       target._dired_view_restore_ro = false
+      view_ro_buffers[target] = true
     end
     target.read_only = true
   end
@@ -362,8 +422,8 @@ local function open_file_or_dir(entry, opts)
     window.display_buffer(target, { select = opts.select ~= false })
   else
     window.set_buffer(window.current(), target)
-    if opts.kill_dired_always and opts.old_buf and target ~= opts.old_buf and opts.old_buf.alive then
-      buffer.kill(opts.old_buf)
+    if opts.kill_dired_always then
+      maybe_kill_dired(opts.old_buf, target)
     end
   end
   return target
@@ -508,8 +568,8 @@ commands.define("dired_up_directory", function()
     return
   end
   window.set_buffer(window.current(), dbuf)
-  if vars.get("dired_kill_on_open") and dbuf ~= buf and buf.alive then
-    buffer.kill(buf)
+  if vars.get("dired_kill_on_open") then
+    maybe_kill_dired(buf, dbuf)
   end
   ensure_point_on_entry(dbuf, sel)
 end, "Open the parent directory in Dired")
@@ -536,6 +596,8 @@ commands.define("dired_find_alternate_file", function()
   })
 end, "Visit the file or directory at point and kill the current Dired buffer")
 
+local FIND_MARKED_CONFIRM_LIMIT = 10
+
 commands.define("dired_do_find_marked_files", function()
   local buf = require_dired_buf()
   if not buf then return end
@@ -544,46 +606,55 @@ commands.define("dired_do_find_marked_files", function()
     echo.show("No file on this line")
     return
   end
+  local files = {}
+  local skipped_dirs = 0
+  for i = 1, #targets do
+    if is_dir_entry(targets[i]) then
+      skipped_dirs = skipped_dirs + 1
+    else
+      files[#files + 1] = targets[i]
+    end
+  end
+  if #files == 0 then
+    echo.show(skipped_dirs > 0 and string.format("Skipped %d %s", skipped_dirs, skipped_dirs == 1 and "directory" or "directories") or "No file on this line")
+    return
+  end
+  if #files > FIND_MARKED_CONFIRM_LIMIT then
+    if not prompt.yes_no(string.format("Open %d files?", #files)) then
+      echo.show("Cancelled")
+      return
+    end
+  end
   local opened = 0
   local errors = {}
   local last_buf = nil
-  for i = 1, #targets do
-    local e = targets[i]
-    if is_dir_entry(e) then
-      local dbuf, err = dired.open(e.path)
-      if dbuf then
-        last_buf = dbuf
-        opened = opened + 1
+  for i = 1, #files do
+    local e = files[i]
+    local target = buffer.find_by_path(e.path)
+    if not target then
+      target = buffer.new()
+      local ok, err = target:load(e.path)
+      if not ok then
+        buffer.kill(target)
+        errors[#errors + 1] = "Cannot open " .. e.path .. ": " .. tostring(err)
+        target = nil
       else
-        errors[#errors + 1] = tostring(err or ("Cannot open directory: " .. e.path))
+        hooks.run("buffer_opened", target)
       end
-    else
-      local target = buffer.find_by_path(e.path)
-      if not target then
-        target = buffer.new()
-        local ok, err = target:load(e.path)
-        if not ok then
-          buffer.kill(target)
-          errors[#errors + 1] = "Cannot open " .. e.path .. ": " .. tostring(err)
-          target = nil
-        else
-          hooks.run("buffer_opened", target)
-        end
-      end
-      if target then
-        last_buf = target
-        opened = opened + 1
-      end
+    end
+    if target then
+      last_buf = target
+      opened = opened + 1
     end
   end
   if last_buf then
     window.set_buffer(window.current(), last_buf)
-    if last_buf.dired then
-      ensure_point_on_entry(last_buf)
-    end
   end
   if #errors > 0 then
     echo.error(string.format("Opened %d; %d failed: %s", opened, #errors, errors[1]))
+  elseif skipped_dirs > 0 then
+    echo.show(string.format("Opened %d %s (skipped %d %s)", opened, opened == 1 and "file" or "files",
+      skipped_dirs, skipped_dirs == 1 and "directory" or "directories"))
   else
     echo.show(string.format("Opened %d %s", opened, opened == 1 and "file" or "files"))
   end
@@ -810,6 +881,16 @@ end, "Change all marks of one character to another")
 -- Flagging & deletion commands
 ---------------------------------------------------------------------------
 
+local function plan_paths_match(orig, current)
+  if #orig ~= #current then return false end
+  for i = 1, #orig do
+    local a = orig[i].from
+    local b = current[i].from or current[i].path
+    if a ~= b then return false end
+  end
+  return true
+end
+
 local function perform_deletes(buf, targets)
   if #targets == 0 then
     echo.show("No file on this line")
@@ -821,14 +902,29 @@ local function perform_deletes(buf, targets)
     return
   end
 
-  local plan = {}
+  local orig_plan = {}
   for i = 1, #targets do
-    plan[i] = { op = "delete", from = targets[i].path, to = nil, name = targets[i].name, type = targets[i].type }
+    orig_plan[i] = { op = "delete", from = targets[i].path, to = nil, name = targets[i].name, type = targets[i].type }
   end
-  plan = run_before_apply(plan)
+  local plan = run_before_apply(orig_plan)
   if not plan then
     echo.show("Cancelled")
     return
+  end
+  if #plan == 0 then
+    echo.show("Cancelled")
+    return
+  end
+  if not plan_paths_match(orig_plan, plan) then
+    local updated = {}
+    for i = 1, #plan do
+      local p = plan[i].from or plan[i].path
+      updated[i] = { name = basename_of(tostring(p or "")), path = p }
+    end
+    if not prompt.yes_no("Delete " .. describe_targets(updated) .. "?") then
+      echo.show("Cancelled")
+      return
+    end
   end
 
   local rec_mode = vars.get("dired_recursive_delete")
@@ -842,14 +938,15 @@ local function perform_deletes(buf, targets)
     local target_path = e.from or e.path
     local del_opts = nil
     local skip = false
-    -- Only real directories trigger recursive handling; symlinks are never followed.
-    if e.type == "dir" then
+    -- Always inspect disk with lstat rather than trusting plan metadata; symlinks are never followed.
+    local lst = target_path and core.file.lstat(target_path) or nil
+    if lst and lst.type == "dir" then
       if rec_mode == "always" then
         del_opts = { recursive = true }
       elseif rec_mode == "never" then
         del_opts = { recursive = false }
       else
-        if prompt.yes_no("Recursively delete directory " .. (e.name or basename_of(target_path)) .. "?") then
+        if prompt.yes_no("Recursively delete directory " .. basename_of(target_path) .. "?") then
           del_opts = { recursive = true }
         else
           skip = true
@@ -1050,6 +1147,66 @@ commands.define("dired_do_rename", function()
   do_transfer(buf, "rename", "Rename", "Renamed", fileops.move)
 end, "Rename or move marked entries (or the entry at point) to a destination")
 
+local function unique_dired_temp(path, used, reserved)
+  local p = parent_of(path)
+  local n = 1
+  while true do
+    local cand = dired.join(p, ".dired-tmp-" .. tostring(n))
+    if not used[cand] and not reserved[cand] and not fileops.exists(cand) then
+      used[cand] = true
+      return cand
+    end
+    n = n + 1
+  end
+end
+
+local function renamed_ancestor(path, sources, base_dir)
+  local p = parent_of(path)
+  while p ~= nil do
+    if sources[p] then return p end
+    if p == "/" or p == base_dir then break end
+    local nextp = parent_of(p)
+    if nextp == p then break end
+    p = nextp
+  end
+  return nil
+end
+
+local function preflight_rename_plan(plan, base_dir)
+  local norm_plan = {}
+  local sources = {}
+  local dest_counts = {}
+  local norm_base = dired.normalize(base_dir)
+  for i = 1, #plan do
+    local m = plan[i]
+    local from = dired.normalize(m.from)
+    local to = dired.normalize(m.to)
+    if from ~= to then
+      norm_plan[#norm_plan + 1] = { op = m.op or "rename", from = from, to = to }
+      sources[from] = true
+      dest_counts[to] = (dest_counts[to] or 0) + 1
+    end
+  end
+  for i = 1, #norm_plan do
+    local m = norm_plan[i]
+    if dest_counts[m.to] > 1 then
+      return nil, "Duplicate destination: " .. m.to
+    end
+    local lst = core.file.lstat(m.from)
+    if lst and lst.type == "dir" and is_same_or_under(m.to, m.from) then
+      return nil, "Cannot rename directory into itself: " .. basename_of(m.from)
+    end
+    if not sources[m.to] and fileops.exists(m.to) then
+      return nil, "File already exists: " .. m.to
+    end
+    local anc = renamed_ancestor(m.to, sources, norm_base)
+    if anc then
+      return nil, "Parent directory is being renamed: " .. anc
+    end
+  end
+  return norm_plan, nil
+end
+
 local function run_rename_plan(buf, plan, errors, extra_dirs)
   if #plan == 0 then
     if #errors > 0 then
@@ -1059,19 +1216,74 @@ local function run_rename_plan(buf, plan, errors, extra_dirs)
     end
     return
   end
-  plan = run_before_apply(plan)
+  local checked, perr = preflight_rename_plan(plan, buf.dired.dir)
+  if not checked then
+    echo.error(perr)
+    return
+  end
+  plan = run_before_apply(checked)
   if not plan then
     echo.show("Cancelled")
     return
   end
+  checked, perr = preflight_rename_plan(plan, buf.dired.dir)
+  if not checked then
+    echo.error(perr)
+    return
+  end
+  if #checked == 0 then
+    echo.show("No matching files")
+    return
+  end
+
+  local sources = {}
+  local reserved = {}
+  for i = 1, #checked do
+    sources[checked[i].from] = true
+    reserved[checked[i].from] = true
+    reserved[checked[i].to] = true
+  end
+  local vacate = {}
+  for i = 1, #checked do
+    if sources[checked[i].to] then vacate[checked[i].to] = true end
+  end
+  local used_temp = {}
+  local current_path = {}
+  local failed_stage1 = {}
+  for i = 1, #checked do
+    local m = checked[i]
+    if vacate[m.from] then
+      local tmp = unique_dired_temp(m.from, used_temp, reserved)
+      local ok, err = fileops.move(m.from, tmp)
+      if ok then
+        current_path[i] = tmp
+      else
+        failed_stage1[i] = tostring(err or ("rename failed for " .. m.from))
+      end
+    else
+      current_path[i] = m.from
+    end
+  end
+
   local count = 0
   local results = {}
-  for i = 1, #plan do
-    local m = plan[i]
-    local ok, oerr = fileops.move(m.from, m.to)
+  local refresh_dirs = {}
+  if extra_dirs then
+    for dir in pairs(extra_dirs) do refresh_dirs[dir] = true end
+  end
+  for i = 1, #checked do
+    local m = checked[i]
+    local ok, oerr
+    if failed_stage1[i] then
+      ok, oerr = false, failed_stage1[i]
+    else
+      ok, oerr = fileops.move(current_path[i], m.to)
+    end
     if ok then
       count = count + 1
       results[#results + 1] = { op = "rename", from = m.from, to = m.to, ok = true }
+      local pdir = parent_of(m.to)
+      if pdir ~= buf.dired.dir then refresh_dirs[pdir] = true end
     else
       local msg = tostring(oerr or ("rename failed for " .. m.from))
       errors[#errors + 1] = msg
@@ -1080,11 +1292,9 @@ local function run_rename_plan(buf, plan, errors, extra_dirs)
   end
   run_after_apply(results)
   dired.refresh(buf)
-  if extra_dirs then
-    for dir in pairs(extra_dirs) do
-      if dir ~= buf.dired.dir then
-        refresh_dir(dir)
-      end
+  for dir in pairs(refresh_dirs) do
+    if dir ~= buf.dired.dir then
+      refresh_dir(dir)
     end
   end
   summarize_results("Renamed", count, errors)
@@ -1172,6 +1382,58 @@ commands.define("dired_downcase", function()
   do_case_rename(buf, string.lower)
 end, "Rename marked entries (or the entry at point) to lowercase")
 
+local function execute_create_plan(buf, default_op, path)
+  local plan = run_before_apply({ { op = default_op, from = path, to = nil } })
+  if not plan then
+    echo.show("Cancelled")
+    return
+  end
+  local results = {}
+  local errors = {}
+  local last_created = nil
+  local extra_dirs = {}
+  for i = 1, #plan do
+    local item = plan[i]
+    local op = item.op or default_op
+    local target = item.from or item.path
+    local ok, err
+    if op == "touch" then
+      ok, err = fileops.touch(target)
+    elseif op == "mkdir" then
+      ok, err = fileops.mkdir_p(target)
+    else
+      ok, err = false, "unknown operation: " .. tostring(op)
+    end
+    if ok then
+      last_created = target
+      results[#results + 1] = { op = op, from = target, to = nil, ok = true }
+      local parent = parent_of(target)
+      if parent ~= buf.dired.dir and parent ~= target then
+        extra_dirs[parent] = true
+      end
+    else
+      local msg = tostring(err or ("Failed to create: " .. tostring(target)))
+      errors[#errors + 1] = msg
+      results[#results + 1] = { op = op, from = target, to = nil, ok = false, err = msg }
+    end
+  end
+  run_after_apply(results)
+  dired.refresh(buf)
+  for dir in pairs(extra_dirs) do
+    refresh_dir(dir)
+  end
+  if last_created and parent_of(last_created) == buf.dired.dir then
+    move_point_to_name(buf, basename_of(last_created))
+  end
+  if #errors > 0 then
+    echo.error(errors[1])
+  elseif last_created then
+    echo.show("Created " .. last_created)
+  else
+    echo.show("No changes")
+  end
+end
+
 commands.define("dired_create_empty_file", function()
   local buf = require_dired_buf()
   if not buf then return end
@@ -1185,25 +1447,7 @@ commands.define("dired_create_empty_file", function()
     echo.error("File already exists: " .. path)
     return
   end
-  local plan = run_before_apply({ { op = "touch", from = path, to = nil } })
-  if not plan then
-    echo.show("Cancelled")
-    return
-  end
-  local ok, err = fileops.touch(path)
-  run_after_apply({ { op = "touch", from = path, to = nil, ok = ok and true or false, err = not ok and tostring(err) or nil } })
-  if not ok then
-    echo.error(err or ("Failed to create file: " .. path))
-    return
-  end
-  dired.refresh(buf)
-  local parent = parent_of(path)
-  if parent == buf.dired.dir then
-    move_point_to_name(buf, basename_of(path))
-  elseif parent ~= path then
-    refresh_dir(parent)
-  end
-  echo.show("Created " .. path)
+  execute_create_plan(buf, "touch", path)
 end, "Create a new empty file")
 
 commands.define("dired_create_directory", function()
@@ -1215,25 +1459,7 @@ commands.define("dired_create_directory", function()
   })
   if raw == nil or raw == "" then return end
   local path = resolve_dest(buf.dired.dir, raw)
-  local plan = run_before_apply({ { op = "mkdir", from = path, to = nil } })
-  if not plan then
-    echo.show("Cancelled")
-    return
-  end
-  local ok, err = fileops.mkdir_p(path)
-  run_after_apply({ { op = "mkdir", from = path, to = nil, ok = ok and true or false, err = not ok and tostring(err) or nil } })
-  if not ok then
-    echo.error(err or ("Failed to create directory: " .. path))
-    return
-  end
-  dired.refresh(buf)
-  local parent = parent_of(path)
-  if parent == buf.dired.dir then
-    move_point_to_name(buf, basename_of(path))
-  elseif parent ~= path then
-    refresh_dir(parent)
-  end
-  echo.show("Created " .. path)
+  execute_create_plan(buf, "mkdir", path)
 end, "Create a directory (including missing parent directories)")
 
 commands.define("dired_do_chmod", function()
