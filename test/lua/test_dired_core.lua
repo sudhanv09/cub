@@ -19,7 +19,7 @@ local function write(path, content, mode)
   if mode then sh(string.format("chmod %o '%s'", mode, path)) end
 end
 
-write(dir .. "/alpha.txt", "alpha\n")
+write(dir .. "/alpha.txt", "alpha\n", 420)
 write(dir .. "/beta.lua", "beta content\n")
 write(dir .. "/zeta.md", "z\n")
 write(dir .. "/.hidden", "h\n")
@@ -429,6 +429,35 @@ do
   H.eq(buf.saved_point, buf:line_to_byte(dired.line_of(buf, "beta.lua")), "saved_point kept by name")
   window.delete(w2)
   window.set_buffer(main_win, prev_buf)
+end
+
+---------------------------------------------------------------------------
+-- perf regression: set_mark must touch one line, not re-render the listing
+---------------------------------------------------------------------------
+do
+  local perf_dir = "build/t_dired_perf_" .. tostring(os.time()) .. "_" .. tostring(math.random(100000, 999999))
+  sh("mkdir -p '" .. perf_dir .. "'")
+  for i = 1, 2000 do
+    local f = assert(io.open(string.format("%s/file_%05d.txt", perf_dir, i), "wb"))
+    f:close()
+  end
+  local pbuf = assert(dired.open(perf_dir))
+  local target = dired.entries(pbuf)[1000]
+  local t0 = os.clock()
+  H.eq(dired.refresh(pbuf), true, "perf refresh")
+  local refresh_cost = os.clock() - t0
+  local niter = 5
+  local t1 = os.clock()
+  for i = 1, niter do
+    dired.set_mark(pbuf, target, (i % 2 == 0) and "*" or " ")
+  end
+  local mark_cost = (os.clock() - t1) / niter
+  H.ok(mark_cost < 0.005, "set_mark must stay under 5 ms: " .. tostring(mark_cost * 1000) .. " ms")
+  H.ok(refresh_cost >= mark_cost * 20, string.format(
+    "set_mark must be >= 20x cheaper than refresh: mark %.3f ms, refresh %.3f ms",
+    mark_cost * 1000, refresh_cost * 1000))
+  buffer.kill(pbuf)
+  sh("rm -rf '" .. perf_dir .. "'")
 end
 
 ---------------------------------------------------------------------------

@@ -174,3 +174,44 @@ do
   edit.protect(c, 2, 4)
   refused(function() edit.insert(c, 3, "Y") end, "new buffer still protected")
 end
+
+-- A range collapsed by a forced delete is dropped, so later inserts cannot invert it.
+do
+  local b = fresh("abcdef")
+  local h = edit.protect(b, 2, 4)
+  edit.delete(b, 2, 4, { force = true })
+  H.eq(b:text(), "abef", "forced delete removed range text")
+  H.eq(edit.insert(b, 2, "X"), 3, "insert at collapsed position allowed")
+  H.eq(b:text(), "abXef", "insert after collapsed range")
+  edit.unprotect(h) -- stale handle is a no-op
+  H.eq(edit.insert(b, 3, "Y"), 4, "range stays gone")
+  H.eq(b:text(), "abXYef", "continued editing")
+end
+
+-- A range collapsed by an undo inverse delete is dropped for redo as well.
+do
+  local b = fresh()
+  edit.insert(b, 0, "abcdef")
+  edit.protect(b, 2, 4)
+  H.eq(undo.undo(b), 0, "undo whole insert")
+  H.eq(b:text(), "", "undo emptied text")
+  H.ok(undo.redo(b) ~= nil, "redo whole insert")
+  H.eq(b:text(), "abcdef", "redo restored text")
+  H.eq(edit.insert(b, 2, "X"), 3, "redone text is not protected")
+  H.eq(b:text(), "abXcdef", "edit after redo")
+end
+
+-- reset_markers (buffer:load) drops all protected ranges.
+do
+  local b = fresh("abcdef")
+  local h = edit.protect(b, 2, 4)
+  edit.reset_markers(b)
+  H.eq(edit.insert(b, 3, "X"), 4, "edit after reset_markers")
+  H.eq(b:text(), "abcXdef", "range gone after reset_markers")
+  edit.unprotect(h) -- stale handle is a no-op
+  edit.unprotect_all(b)
+  H.eq(edit.insert(b, 4, "Y"), 5, "still editable after stale unprotect")
+  local c = fresh("abcdef")
+  edit.protect(c, 2, 4)
+  refused(function() edit.insert(c, 3, "Z") end, "new protect after reset works")
+end

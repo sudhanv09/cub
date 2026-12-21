@@ -24,6 +24,14 @@ local function fail(path, err)
   return nil, path .. ": " .. tostring(err)
 end
 
+-- Trailing slashes make lstat follow a symlink to a directory; strip them (keep "/").
+local function strip_slashes(path)
+  if path == "" then return path end
+  local p = path:gsub("/+$", "")
+  if p == "" then return "/" end
+  return p
+end
+
 -- Lexical absolute form: joins relative paths with PWD, collapses "//", "/./" and "dir/..".
 local function absolute(path)
   local p = path
@@ -90,16 +98,27 @@ local function parent_of(path)
 end
 
 local function copy_dir(from, to, mode)
-  local ok, err = core.file.mkdir(to, mode)
+  -- Create writable first so a read-only source mode cannot block copying children;
+  -- the source mode is applied last.
+  local ok, err = core.file.mkdir(to, bit.bor(mode, 0x1c0))
   if not ok then return fail(to, err) end
-  local cok, cerr = core.file.chmod(to, mode)
-  if not cok then return fail(to, cerr) end
   local names, lerr = core.file.list(from)
-  if not names then return fail(from, lerr) end
+  if not names then
+    M.delete(to, { recursive = true })
+    return fail(from, lerr)
+  end
   for _, entry in ipairs(names) do
     local name = entry:gsub("/+$", "")
     local ok2, err2 = M.copy(from .. "/" .. name, to .. "/" .. name)
-    if not ok2 then return nil, err2 end
+    if not ok2 then
+      M.delete(to, { recursive = true })
+      return nil, err2
+    end
+  end
+  local cok, cerr = core.file.chmod(to, mode)
+  if not cok then
+    M.delete(to, { recursive = true })
+    return fail(to, cerr)
   end
   return true
 end
@@ -144,14 +163,20 @@ local function delete_path(path, recursive)
 end
 
 function M.move(from, to)
+  from = strip_slashes(from)
+  to = strip_slashes(to)
   local ok, err = core.file.rename(from, to)
   if ok then
     update_buffer_paths(from, to)
     return true
   end
   if err == "xdev" then
+    local existed = core.file.lstat(to) ~= nil
     local cok, cerr = M.copy(from, to)
-    if not cok then return nil, cerr end
+    if not cok then
+      if not existed then delete_path(to, true) end
+      return nil, cerr
+    end
     local dok, derr = delete_path(from, true)
     if not dok then return nil, derr end
     update_buffer_paths(from, to)
@@ -161,9 +186,14 @@ function M.move(from, to)
 end
 
 function M.copy(from, to)
+  from = strip_slashes(from)
+  to = strip_slashes(to)
   local st, err = core.file.lstat(from)
   if not st then return fail(from, err) end
   if st.type == "dir" then
+    if is_under(absolute(to), absolute(from)) then
+      return nil, to .. ": cannot copy a directory into itself"
+    end
     return copy_dir(from, to, st.mode)
   end
   if st.type == "symlink" then
@@ -182,6 +212,7 @@ function M.copy(from, to)
 end
 
 function M.delete(path, opts)
+  path = strip_slashes(path)
   return delete_path(path, opts and opts.recursive)
 end
 
@@ -212,6 +243,7 @@ function M.mkdir_p(path)
 end
 
 function M.symlink(target, link)
+  link = strip_slashes(link)
   local ok, err = core.file.symlink(target, link)
   if not ok then return fail(link, err) end
   return true
@@ -262,6 +294,7 @@ local function apply_symbolic(spec, mode, is_dir)
 end
 
 function M.chmod(path, spec)
+  path = strip_slashes(path)
   local mode
   if type(spec) == "number" then
     if spec < 0 or spec > 4095 or spec ~= math.floor(spec) then
@@ -287,12 +320,14 @@ function M.chmod(path, spec)
 end
 
 function M.touch(path)
+  path = strip_slashes(path)
   local ok, err = core.file.touch(path)
   if not ok then return fail(path, err) end
   return true
 end
 
 function M.exists(path)
+  path = strip_slashes(path)
   local st = core.file.lstat(path)
   return st ~= nil
 end

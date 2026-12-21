@@ -56,6 +56,21 @@ local function check_writable(buf, opts)
   end
 end
 
+-- Drop protected ranges that collapsed to empty after a delete (e.g. forced or undo/redo).
+local function drop_empty_protections(buf)
+  local list = protect_sets[buf]
+  if not list then return end
+  for i = #list, 1, -1 do
+    local r = list[i]
+    if r.start.pos >= r.finish.pos then
+      table.remove(list, i)
+      M.release(r.start)
+      M.release(r.finish)
+    end
+  end
+  if #list == 0 then protect_sets[buf] = nil end
+end
+
 -- Undo and redo apply inverse edits with opts.undo == false; they must be able to revert
 -- history recorded before a range was protected, so that flag also bypasses protection.
 local function check_unprotected(buf, opts, insert_pos, del_s, del_e)
@@ -120,6 +135,7 @@ function M.delete(buf, s, e, opts)
       end
     end
   end
+  drop_empty_protections(buf)
   hooks.run("after_change", buf, s, s, e - s)
   return removed
 end
@@ -146,6 +162,7 @@ function M.release(m)
 end
 
 function M.reset_markers(buf)
+  M.unprotect_all(buf)
   local set = marker_sets[buf]
   if set then
     for m in pairs(set) do m.pos = 0 end

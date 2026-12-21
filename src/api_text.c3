@@ -24,22 +24,20 @@ extern fn CInt cub_fs_touch(ZString path) @cname("cub_fs_touch");
 extern fn CInt cub_fs_user_name(CInt uid, char* out, long cap, long* len) @cname("cub_fs_user_name");
 extern fn CInt cub_fs_group_name(CInt gid, char* out, long cap, long* len) @cname("cub_fs_group_name");
 
-const CInt FS_EINVAL = 22; // errno EINVAL
-
-// Maps a C helper's errno to CUB_E_* per the api_types.c3 contract.
+// Maps a C helper's portable cub_fs_error_code status to CUB_E_* per the contract.
 fn int fs_rc(CInt e)
 {
   switch (e)
   {
     case 0: return CUB_OK;
-    case 1: return CUB_E_PERM; // EPERM
-    case 2: return CUB_E_NOT_FOUND; // ENOENT
-    case 13: return CUB_E_PERM; // EACCES
-    case 17: return CUB_E_EXISTS; // EEXIST
-    case 18: return CUB_E_XDEV; // EXDEV
-    case 20: return CUB_E_NOT_FOUND; // ENOTDIR
-    case 21: return CUB_E_IS_DIR; // EISDIR
-    case 39: return CUB_E_NOT_EMPTY; // ENOTEMPTY
+    case 1: return CUB_E_NOT_FOUND;
+    case 2: return CUB_E_EXISTS;
+    case 3: return CUB_E_NOT_EMPTY;
+    case 4: return CUB_E_XDEV;
+    case 5: return CUB_E_PERM;
+    case 6: return CUB_E_IS_DIR;
+    case 7: return CUB_E_IO;
+    case 8: return CUB_E_INVALID; // non-regular copy source
     default: return CUB_E_IO;
   }
 }
@@ -353,7 +351,6 @@ fn int cub_file_copy(char* from, long flen, char* to, long tlen) @export("cub_fi
   {
     rc = cub_fs_copy(a.zstr_tcopy(), b.zstr_tcopy());
   };
-  if (rc == FS_EINVAL) return CUB_E_INVALID; // source is not a regular file
   return fs_rc(rc);
 }
 
