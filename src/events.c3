@@ -230,6 +230,9 @@ fn bool EventNorm.normalize(&self, GfxWindow* win, GfxEvent* e, CubEvent* out)
   switch (out.kind)
   {
     case CUB_EV_RESIZE:
+      // Sync framebuffer size BEFORE dispatching CUB_EV_RESIZE to Lua so
+      // cub_ui_metrics() returns the new window dimensions during window.layout().
+      g_ui.r.sync_size(win);
       GfxPoint size = win.get_size();
       out.x = size.x;
       out.y = size.y;

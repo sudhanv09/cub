@@ -58,7 +58,17 @@ fn int run_window(String[] args)
   EventNorm norm;
   while (!sys_quit_requested())
   {
-    if (ui_wants_redraw()) ui_draw(win);
+    if (ui_wants_redraw())
+    {
+      GfxPoint cur = win.get_size();
+      if (cur.x > 0 && cur.y > 0 && (cur.x != g_ui.r.fb_w || cur.y != g_ui.r.fb_h))
+      {
+        g_ui.r.sync_size(win);
+        CubEvent rev = { .kind = CUB_EV_RESIZE, .x = cur.x, .y = cur.y, .time_ms = cub_sys_now_ms() };
+        rt.dispatch(&rev);
+      }
+      ui_draw(win);
+    }
 
     Duration wait_for = gfx::WAIT_FOREVER;
     double remaining = sys_timer_remaining_ms();
