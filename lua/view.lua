@@ -3,12 +3,18 @@
 -- API
 --   view.new(buf) -> v              creates the core view; v.buf, v.id
 --   view.current() -> v             view.set_current(v)
+--   v:set_buffer(buf)               migrates markers and restores saved point/mark
+--   v:destroy()                     releases markers and frees core view if supported
 --   v:point() -> pos                v:set_point(pos, opts)
 --     opts.extend = true             shift-selection: activates the mark at the old point if
---                                    it is not active; without extend the mark is deactivated
+--                                    it is not active; without extend a "shift" mark is
+--                                    deactivated, while a persistent (true) mark stays active
 --     opts.keep_goal = true          keep v.goal_col (vertical motion); otherwise it is cleared
---   v:mark() -> pos|nil             v:set_mark(pos) (activates)   v:deactivate_mark()
---   v.mark_active                   v:selection() -> start, finish | nil (nil when empty)
+--   v:mark() -> pos|nil             v:raw_mark() -> pos
+--   v:set_mark(pos, mode?)          mode: true (persistent) or "shift" (default)
+--   v:deactivate_mark()             sets mark_active = false
+--   v.mark_active                   false | "shift" | true
+--   v:selection() -> start, finish | nil (nil when empty)
 --   v:column(pos) -> character column of pos in its line (tabs count as one character)
 --   v:pos_at_column(line, col) -> byte position, clamped to the line end
 --   v.goal_col                      goal column for vertical motion (nil = use current column)
@@ -51,6 +57,38 @@ end
 function M.current() return current end
 function M.set_current(v) current = v end
 
+function View:set_buffer(buf)
+  local old = self.buf
+  if old then
+    old.saved_point = self._point.pos
+    old.saved_mark = self._mark.pos
+    old.saved_mark_active = self.mark_active
+  end
+  edit.release(self._point)
+  edit.release(self._mark)
+  self.buf = buf
+  local len = buf:len()
+  local pt = math.max(0, math.min(buf.saved_point or 0, len))
+  local mk = math.max(0, math.min(buf.saved_mark or 0, len))
+  self._point = edit.marker(buf, pt, false)
+  self._mark = edit.marker(buf, mk, false)
+  self.mark_active = buf.saved_mark_active or false
+  self.goal_col = nil
+  self.scroll_line = 0
+  self.scroll_x = 0
+  self.follow = true
+  self:invalidate()
+  self:push()
+end
+
+function View:destroy()
+  edit.release(self._point)
+  edit.release(self._mark)
+  if core.ui.view_free then
+    core.ui.view_free(self.id)
+  end
+end
+
 local H_MARGIN = 24 -- px kept between point and the right edge when scrolling sideways
 
 function View:point() return self._point.pos end
@@ -60,8 +98,8 @@ function View:set_point(pos, opts)
   local old = self._point.pos
   if opts.extend and not self.mark_active then
     self._mark.pos = old
-    self.mark_active = true
-  elseif not opts.extend then
+    self.mark_active = "shift"
+  elseif not opts.extend and self.mark_active == "shift" then
     self.mark_active = false
   end
   self._point.pos = math.max(0, math.min(pos, self.buf:len()))
@@ -70,7 +108,11 @@ function View:set_point(pos, opts)
 end
 
 function View:mark() return self.mark_active and self._mark.pos or nil end
-function View:set_mark(pos) self._mark.pos = math.max(0, math.min(pos, self.buf:len())); self.mark_active = true end
+function View:raw_mark() return self._mark.pos end
+function View:set_mark(pos, mode)
+  self._mark.pos = math.max(0, math.min(pos, self.buf:len()))
+  self.mark_active = (mode == true) and true or "shift"
+end
 function View:deactivate_mark() self.mark_active = false end
 
 function View:selection()

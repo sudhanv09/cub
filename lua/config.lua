@@ -3,6 +3,7 @@
 -- Fields
 --   font_path      nil = first match of `fc-match monospace`
 --   font_px        number
+--   keys           "emacs" | "cua" (default "cua" in Phase 1; Phase 2 switches to "emacs")
 --   ui             table in core.ui.default_config shape (pad, line_numbers, cursor_style,
 --                  highlight_current_line, show_scrollbar, tab_width, colors = {...})
 --   Editing (read by the command modules):
@@ -18,35 +19,143 @@
 -- API
 --   config.apply() -> pushes font and ui settings to core; a font that fails to load keeps the
 --                     previous font and shows the error on the echo line. Headless: the font
---                     is not touched, only ui is pushed. Each font/ui field is validated: an
---                     invalid one (wrong type, unknown enum value, tab_width < 1, ...) is reset
---                     to its default and all problems are reported in one echo error; the
---                     remaining fields still apply.
+--                     is not touched, only ui is pushed. Each field is validated: an invalid one
+--                     is reset to its default and all problems are reported in one echo error;
+--                     the remaining fields still apply.
 local core = require "core"
 local echo = require "echo"
+local vars = require "vars"
 
-local function deep_copy(t)
-  if type(t) ~= "table" then return t end
-  local c = {}
-  for k, v in pairs(t) do c[k] = deep_copy(v) end
-  return c
+local d = core.ui.default_config
+
+local function default_word_char(ch)
+  return #ch > 1 or ch:find("^[%w_]$") ~= nil
 end
 
-local M = {
-  font_path = nil,
-  font_px = 20,
-  indent_width = 2,
-  indent_with_tabs = false,
-  trim_trailing_whitespace = false,
-  ensure_final_newline = false,
-  word_char = function(ch)
-    return #ch > 1 or ch:find("^[%w_]$") ~= nil
+vars.define("font_path", {
+  default = nil,
+  type = { nullable = "string" },
+  doc = "Font file path (nil uses first match of fc-match monospace).",
+})
+
+vars.define("font_px", {
+  default = 20,
+  type = { number = { min = 0 } },
+  validate = function(v)
+    if v <= 0 then return nil, "must be > 0" end
+    return true
   end,
-  kill_ring_size = 60,
-  autosave_idle_ms = 2000,
-  autosave_keystrokes = 300,
-  ui = deep_copy(core.ui.default_config),
-}
+  doc = "Font size in pixels.",
+})
+
+vars.define("keys", {
+  default = "cua",
+  type = { enum = { "emacs", "cua" } },
+  doc = "Keybinding scheme ('emacs' or 'cua').",
+})
+
+vars.define("indent_width", {
+  default = 2,
+  type = { integer = { min = 1 } },
+  buffer_local = true,
+  doc = "Columns per indent level.",
+})
+
+vars.define("indent_with_tabs", {
+  default = false,
+  type = "boolean",
+  buffer_local = true,
+  doc = "Indent with tab characters instead of spaces.",
+})
+
+vars.define("trim_trailing_whitespace", {
+  default = false,
+  type = "boolean",
+  buffer_local = true,
+  doc = "Strip trailing spaces and tabs on save.",
+})
+
+vars.define("ensure_final_newline", {
+  default = false,
+  type = "boolean",
+  buffer_local = true,
+  doc = "Ensure files end with a newline on save.",
+})
+
+vars.define("word_char", {
+  default = default_word_char,
+  type = "function",
+  buffer_local = true,
+  doc = "Predicate function(ch) -> bool identifying word characters.",
+})
+
+vars.define("kill_ring_size", {
+  default = 60,
+  type = { integer = { min = 1 } },
+  doc = "Maximum number of entries in the kill ring.",
+})
+
+vars.define("autosave_idle_ms", {
+  default = 2000,
+  type = { integer = { min = 0 } },
+  doc = "Autosave delay after last edit in milliseconds (0 disables).",
+})
+
+vars.define("autosave_keystrokes", {
+  default = 300,
+  type = { integer = { min = 0 } },
+  doc = "Autosave after this many edits since last autosave (0 disables).",
+})
+
+vars.define("ui.pad_x", {
+  default = d.pad_x,
+  type = { integer = { min = 0 } },
+  doc = "Horizontal padding in pixels.",
+})
+
+vars.define("ui.pad_y", {
+  default = d.pad_y,
+  type = { integer = { min = 0 } },
+  doc = "Vertical padding in pixels.",
+})
+
+vars.define("ui.line_numbers", {
+  default = d.line_numbers,
+  type = { enum = { "none", "absolute", "relative" } },
+  doc = "Line number display mode ('none', 'absolute', or 'relative').",
+})
+
+vars.define("ui.cursor_style", {
+  default = d.cursor_style,
+  type = { enum = { "bar", "block" } },
+  doc = "Cursor style ('bar' or 'block').",
+})
+
+vars.define("ui.highlight_current_line", {
+  default = d.highlight_current_line,
+  type = "boolean",
+  doc = "Highlight the line containing point.",
+})
+
+vars.define("ui.show_scrollbar", {
+  default = d.show_scrollbar,
+  type = "boolean",
+  doc = "Show the scrollbar.",
+})
+
+vars.define("ui.tab_width", {
+  default = d.tab_width,
+  type = { integer = { min = 1 } },
+  doc = "Display width of tab characters in columns.",
+})
+
+for k, v in pairs(d.colors) do
+  vars.define("ui.colors." .. k, {
+    default = v,
+    type = "color",
+    doc = "UI color for " .. k .. ".",
+  })
+end
 
 local function default_font()
   local p = io.popen("fc-match -f '%{file}' monospace 2>/dev/null")
@@ -56,60 +165,113 @@ local function default_font()
   return path
 end
 
-local function is_int(v, min) return type(v) == "number" and v == math.floor(v) and v >= min and v < 2 ^ 31 end
+-- Proxy tables over vars so cub.config.* and cub.config.ui.* stay compatible with 0.2.
+local raw_overrides = {}
+local bad_extra = {}
 
-local UI_CHECK = {
-  pad_x = function(v) return is_int(v, 0) end,
-  pad_y = function(v) return is_int(v, 0) end,
-  line_numbers = function(v) return v == "none" or v == "absolute" or v == "relative" end,
-  cursor_style = function(v) return v == "bar" or v == "block" end,
-  highlight_current_line = function(v) return type(v) == "boolean" end,
-  show_scrollbar = function(v) return type(v) == "boolean" end,
-  tab_width = function(v) return is_int(v, 1) end,
-}
-
--- Resets invalid font/ui fields to their defaults; returns the problems found.
-local function validate()
-  local bad = {}
-  local function reset(name, v, default)
-    bad[#bad + 1] = name .. " = " .. tostring(v) .. " is invalid"
-    return default
-  end
-  if M.font_path ~= nil and type(M.font_path) ~= "string" then M.font_path = reset("font_path", M.font_path, nil) end
-  if not is_int(M.font_px, 1) then M.font_px = reset("font_px", M.font_px, 20) end
-  local d = core.ui.default_config
-  if type(M.ui) ~= "table" then M.ui = reset("ui", M.ui, deep_copy(d)) end
-  for k, ok in pairs(UI_CHECK) do
-    local v = M.ui[k]
-    if v ~= nil and not ok(v) then M.ui[k] = reset("ui." .. k, v, d[k]) end
-  end
-  if M.ui.colors ~= nil and type(M.ui.colors) ~= "table" then
-    M.ui.colors = reset("ui.colors", M.ui.colors, deep_copy(d.colors))
-  end
-  for k, v in pairs(M.ui.colors or {}) do
-    if d.colors[k] == nil or type(v) ~= "number" or v ~= math.floor(v) or v < 0 or v >= 2 ^ 32 then
-      bad[#bad + 1] = "ui.colors." .. tostring(k) .. " = " .. tostring(v) .. " is invalid"
-      M.ui.colors[k] = d.colors[k]
+local colors_proxy = setmetatable({}, {
+  __index = function(_, k)
+    local name = "ui.colors." .. tostring(k)
+    if vars.info(name) then return vars.get(name) end
+    return nil
+  end,
+  __newindex = function(_, k, v)
+    local name = "ui.colors." .. tostring(k)
+    if vars.info(name) then
+      vars.set_raw(name, v)
+    else
+      bad_extra[#bad_extra + 1] = name .. " = " .. tostring(v) .. " is invalid"
     end
-  end
-  return bad
-end
+  end,
+})
+
+local ui_proxy = setmetatable({}, {
+  __index = function(_, k)
+    if k == "colors" then
+      if raw_overrides.colors ~= nil then return raw_overrides.colors end
+      return colors_proxy
+    end
+    local name = "ui." .. tostring(k)
+    if vars.info(name) then return vars.get(name) end
+    return nil
+  end,
+  __newindex = function(_, k, v)
+    if k == "colors" then
+      if type(v) == "table" then
+        raw_overrides.colors = nil
+        for ck, cv in pairs(v) do colors_proxy[ck] = cv end
+      else
+        raw_overrides.colors = v
+      end
+      return
+    end
+    local name = "ui." .. tostring(k)
+    if vars.info(name) then
+      vars.set_raw(name, v)
+    end
+  end,
+})
+
+local M = {}
 
 function M.apply()
-  local bad = validate()
+  local bad = {}
+  if raw_overrides.ui ~= nil then
+    bad[#bad + 1] = "ui = " .. tostring(raw_overrides.ui) .. " is invalid"
+    raw_overrides.ui = nil
+  end
+  if raw_overrides.colors ~= nil then
+    bad[#bad + 1] = "ui.colors = " .. tostring(raw_overrides.colors) .. " is invalid"
+    raw_overrides.colors = nil
+  end
+  for i = 1, #bad_extra do
+    bad[#bad + 1] = bad_extra[i]
+  end
+  bad_extra = {}
+
+  local vbad = vars.validate_all()
+  for i = 1, #vbad do bad[#bad + 1] = vbad[i] end
+
   if #bad > 0 then echo.error("config: " .. table.concat(bad, "; ") .. " (using defaults)") end
   if not core.sys.headless() then
-    local path = M.font_path or default_font()
+    local path = vars.get("font_path") or default_font()
     if not path or path == "" then
       echo.error("font: no monospace font found")
     else
-      local ok, err = core.ui.set_font(path, M.font_px)
+      local ok, err = core.ui.set_font(path, vars.get("font_px"))
       if not ok then echo.error("font: " .. path .. ": " .. tostring(err)) end
     end
   end
-  core.ui.set_config(M.ui)
+  core.ui.set_config(ui_proxy)
   local v = require("view").current()
   if v then v:invalidate() end -- layout may have changed
 end
+
+setmetatable(M, {
+  __index = function(_, k)
+    if k == "ui" then
+      if raw_overrides.ui ~= nil then return raw_overrides.ui end
+      return ui_proxy
+    end
+    if vars.info(k) then return vars.get(k) end
+    return nil
+  end,
+  __newindex = function(t, k, v)
+    if k == "ui" then
+      if type(v) == "table" then
+        raw_overrides.ui = nil
+        for uk, uv in pairs(v) do ui_proxy[uk] = uv end
+      else
+        raw_overrides.ui = v
+      end
+      return
+    end
+    if vars.info(k) then
+      vars.set_raw(k, v)
+    else
+      rawset(t, k, v)
+    end
+  end,
+})
 
 return M

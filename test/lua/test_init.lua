@@ -7,7 +7,7 @@ local config = require "config"
 H.eq(type(cub), "table", "cub")
 H.eq(cub.config, config, "cub.config")
 for _, k in ipairs { "bind", "command", "hook" } do H.eq(type(cub[k]), "function", "cub." .. k) end
-for _, k in ipairs { "buffer", "view", "edit", "echo" } do H.eq(type(cub[k]), "table", "cub." .. k) end
+for _, k in ipairs { "buffer", "view", "edit", "echo", "vars" } do H.eq(type(cub[k]), "table", "cub." .. k) end
 H.eq(type(init.open), "function", "init.open")
 
 -- config defaults
@@ -23,7 +23,7 @@ assert(core.file.stat(dir) == nil)
 local missing = dir .. "-missing.txt"
 H.eq(init.open(missing), true, "open missing")
 H.eq(H.buf().path, missing, "path set")
-H.eq(H.buf().name, missing, "name set")
+H.eq(H.buf().name, missing:match("[^/]+$"), "name set")
 H.eq(H.text(), "", "empty")
 H.eq(H.echo(), "(New file)", "echo")
 

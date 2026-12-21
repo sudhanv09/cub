@@ -36,9 +36,16 @@ local function record(buf, kind, pos, text, opts)
   require("undo").record(buf, kind, pos, text)
 end
 
+local function check_writable(buf, opts)
+  if buf.read_only and not (opts and opts.force) and not buf._writable_depth then
+    error("Buffer is read-only", 3)
+  end
+end
+
 function M.insert(buf, pos, text, opts)
   local n = #text
   if n == 0 then return pos end
+  check_writable(buf, opts)
   hooks.run("before_change", buf, pos, pos)
   cbuf.insert(buf.id, pos, text)
   buf.gen = (buf.gen or 0) + 1
@@ -55,6 +62,7 @@ end
 
 function M.delete(buf, s, e, opts)
   if s == e then return "" end
+  check_writable(buf, opts)
   hooks.run("before_change", buf, s, e)
   local removed = cbuf.read(buf.id, s, e - s)
   cbuf.delete(buf.id, s, e)

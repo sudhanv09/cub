@@ -1,8 +1,19 @@
--- buffer: Lua buffer objects wrapping a core text buffer id.
+-- buffer: Lua buffer objects wrapping a core text buffer id, with MRU registry,
+-- Emacs naming/uniquify disambiguation, and special/read-only flags.
 --
 -- API
---   buffer.new(name?) -> buf      fields: id, path (nil|string), name (display name), mtime_ns (nil|int64)
---   buffer.current() -> buf       buffer.set_current(buf)
+--   buffer.new(name?, opts?) -> buf
+--     opts = { read_only = bool, special = bool, path = string }
+--     fields: id, name, path, mtime_ns, gen, read_only, special,
+--             major_mode, minor_modes, locals, saved_point, saved_mark,
+--             saved_mark_active, mark_ring, alive
+--   buffer.current() -> buf           buffer.set_current(buf)
+--   buffer.list() -> buf[]            shallow copy in MRU order (newest first)
+--   buffer.get(name) -> buf|nil       exact name match among live buffers
+--   buffer.find_by_path(path) -> buf|nil
+--   buffer.get_or_create(name, opts?) -> buf
+--   buffer.kill(buf) -> bool          frees core buffer, runs buffer_killed hook
+--   buffer.with_writable(buf, fn)     temporarily allows writes to a read_only buffer
 --   Queries (byte offsets, 0-based lines):
 --     buf:len() buf:line_count() buf:line_to_byte(line) buf:byte_to_line(pos)
 --     buf:line_bounds(line) -> start, finish   (finish excludes '\n')
@@ -10,13 +21,8 @@
 --     buf:char_index(pos) buf:char_to_byte(ci) buf:next_char(pos) buf:prev_char(pos)
 --     buf:find(needle, from, opts) -> pos|nil  (opts.backward, opts.case_fold)
 --   Files:
---     buf:load(path) -> true | nil, err         replaces the text, resets undo (clean), sets
---                                               path/name/mtime_ns, moves the buffer's markers to 0;
---                                               on failure (e.g. "not_found") the buffer is unchanged
---     buf:save(path?) -> true | nil, err        runs before_save(buf), writes (path defaults to
---                                               buf.path; nil, "no_path" without either), updates
---                                               path/name/mtime_ns, marks saved, runs after_save(buf).
---                                               On failure nothing is marked and after_save is skipped
+--     buf:load(path) -> true | nil, err
+--     buf:save(path?) -> true | nil, err
 --     buf:is_dirty() -> bool
 -- Mutations never happen here: use the `edit` module.
 local core = require "core"
@@ -27,16 +33,251 @@ local Buffer = {}
 Buffer.__index = Buffer
 
 local M = {}
+local buffers = {} -- MRU order: index 1 is most recently current
 local current = nil
 
-function M.new(name)
-  local b = setmetatable({ id = cbuf.new(), path = nil, name = name or "[scratch]" }, Buffer)
-  if current == nil then current = b end
+local function basename(path)
+  local stripped = path:gsub("/+$", "")
+  if stripped == "" then return "/" end
+  return stripped:match("([^/]+)$") or stripped
+end
+
+local function dir_parts(path)
+  local stripped = path:gsub("/+$", "")
+  local dir = stripped:match("^(.*)/[^/]+$") or ""
+  local parts = {}
+  for p in dir:gmatch("[^/]+") do parts[#parts + 1] = p end
+  return parts
+end
+
+local function name_taken(name, exclude)
+  for _, b in ipairs(buffers) do
+    if b ~= exclude and b.name == name then return true end
+  end
+  return false
+end
+
+local function unique_non_file_name(base, exclude)
+  if not name_taken(base, exclude) then return base end
+  local n = 2
+  while name_taken(base .. "<" .. n .. ">", exclude) do n = n + 1 end
+  return base .. "<" .. n .. ">"
+end
+
+-- Emacs uniquify-style disambiguation for all live buffers that have a path.
+local function recompute_file_names()
+  local groups = {}
+  for _, b in ipairs(buffers) do
+    if b.path then
+      local base = basename(b.path)
+      local g = groups[base]
+      if not g then
+        g = {}
+        groups[base] = g
+      end
+      g[#g + 1] = b
+    end
+  end
+
+  local assigned = {}
+  for base, g in pairs(groups) do
+    if #g == 1 then
+      assigned[g[1]] = base
+    else
+      local info = {}
+      for i, b in ipairs(g) do
+        info[i] = { buf = b, parts = dir_parts(b.path), depth = 1 }
+      end
+      -- Iteratively deepen any colliding suffix group until unique or out of parent dirs.
+      while true do
+        local buckets = {}
+        local changed = false
+        for _, entry in ipairs(info) do
+          local parts = entry.parts
+          local n = #parts
+          local d = math.min(entry.depth, n)
+          local suffix = ""
+          if d > 0 then
+            suffix = table.concat(parts, "/", n - d + 1, n)
+          end
+          entry.suffix = suffix
+          local bk = buckets[suffix]
+          if not bk then
+            bk = {}
+            buckets[suffix] = bk
+          end
+          bk[#bk + 1] = entry
+        end
+        for _, bk in pairs(buckets) do
+          if #bk > 1 then
+            for _, entry in ipairs(bk) do
+              if entry.depth < #entry.parts then
+                entry.depth = entry.depth + 1
+                changed = true
+              end
+            end
+          end
+        end
+        if not changed then break end
+      end
+
+      -- Assign resolved names; if identical paths still collide, fall back to <2>, <3>...
+      local used = {}
+      for _, entry in ipairs(info) do
+        local candidate = entry.suffix ~= "" and (base .. "<" .. entry.suffix .. ">") or base
+        if not used[candidate] then
+          used[candidate] = true
+          assigned[entry.buf] = candidate
+        else
+          local n = 2
+          while used[candidate .. "<" .. n .. ">"] do n = n + 1 end
+          local final = candidate .. "<" .. n .. ">"
+          used[final] = true
+          assigned[entry.buf] = final
+        end
+      end
+    end
+  end
+
+  for b, name in pairs(assigned) do
+    b.name = name
+  end
+end
+
+local function move_to_front(b)
+  for i = 1, #buffers do
+    if buffers[i] == b then
+      if i > 1 then
+        table.remove(buffers, i)
+        table.insert(buffers, 1, b)
+      end
+      return
+    end
+  end
+end
+
+function M.new(name, opts)
+  opts = opts or {}
+  local raw_name = name or "*scratch*"
+  local special
+  if opts.special ~= nil then
+    special = opts.special and true or false
+  elseif name == nil or name == "*scratch*" then
+    special = true
+  else
+    special = false
+  end
+  local b = setmetatable({
+    id = cbuf.new(),
+    name = raw_name,
+    path = opts.path or nil,
+    mtime_ns = nil,
+    gen = 0,
+    read_only = opts.read_only and true or false,
+    special = special,
+    major_mode = nil,
+    minor_modes = {},
+    locals = {},
+    saved_point = 0,
+    saved_mark = 0,
+    saved_mark_active = false,
+    mark_ring = {},
+    alive = true,
+  }, Buffer)
+  if current == nil then
+    current = b
+    table.insert(buffers, 1, b)
+  else
+    buffers[#buffers + 1] = b
+  end
+  if b.path then
+    recompute_file_names()
+  else
+    b.name = unique_non_file_name(raw_name, b)
+  end
   return b
 end
 
 function M.current() return current end
-function M.set_current(b) current = b end
+
+function M.set_current(b)
+  current = b
+  if b and b.alive then move_to_front(b) end
+end
+
+function M.list()
+  local copy = {}
+  for i = 1, #buffers do copy[i] = buffers[i] end
+  return copy
+end
+
+function M.get(name)
+  for _, b in ipairs(buffers) do
+    if b.alive and b.name == name then return b end
+  end
+  return nil
+end
+
+function M.find_by_path(path)
+  if not path then return nil end
+  for _, b in ipairs(buffers) do
+    if b.alive and b.path == path then return b end
+  end
+  return nil
+end
+
+function M.get_or_create(name, opts)
+  local existing = M.get(name)
+  if existing then return existing end
+  return M.new(name, opts)
+end
+
+function M.kill(b)
+  if not b or not b.alive then return false end
+  local was_current = (b == current)
+  for i = 1, #buffers do
+    if buffers[i] == b then
+      table.remove(buffers, i)
+      break
+    end
+  end
+  b.alive = false
+  cbuf.free(b.id)
+  recompute_file_names()
+  hooks.run("buffer_killed", b)
+
+  if was_current then
+    if #buffers > 0 then
+      current = buffers[1]
+    else
+      current = nil
+      M.new()
+    end
+  end
+
+  local vmod = package.loaded["view"]
+  if vmod then
+    local v = vmod.current()
+    if v and v.buf == b and current then
+      v:set_buffer(current)
+    end
+  end
+  return true
+end
+
+function M.with_writable(b, fn)
+  local prev_ro = b.read_only
+  b._writable_depth = (b._writable_depth or 0) + 1
+  b.read_only = false
+  local ok, r1, r2, r3 = pcall(fn)
+  b._writable_depth = b._writable_depth - 1
+  if b._writable_depth == 0 then
+    b._writable_depth = nil
+    b.read_only = prev_ro
+  end
+  if not ok then error(r1, 0) end
+  return r1, r2, r3
+end
 
 function Buffer:len() return cbuf.len(self.id) end
 function Buffer:line_count() return cbuf.line_count(self.id) end
@@ -57,11 +298,16 @@ local function refresh_mtime(self)
   self.mtime_ns = st and st.mtime_ns or nil
 end
 
+function Buffer:set_path(path)
+  self.path = path
+  if path then self.special = false end
+  recompute_file_names()
+end
+
 function Buffer:load(path)
   local ok, err = core.file.load(self.id, path)
   if not ok then return nil, err end
-  self.path = path
-  self.name = path
+  self:set_path(path)
   refresh_mtime(self)
   require("edit").reset_markers(self)
   require("undo").reset(self)
@@ -76,8 +322,7 @@ function Buffer:save(path)
   hooks.run("before_save", self)
   local ok, err = core.file.write(self.id, path)
   if not ok then return nil, err end
-  self.path = path
-  self.name = path
+  self:set_path(path)
   refresh_mtime(self)
   require("undo").mark_saved(self)
   hooks.run("after_save", self)

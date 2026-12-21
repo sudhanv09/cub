@@ -28,10 +28,20 @@
 --                                       commands.run: no hooks, no undo step (prompts)
 --     map.default = function(key)      called for unbound keys of an exclusive map (not for
 --                                       printable keys, whose TEXT event arrives anyway)
---   keymap.key_of(ev) -> string|nil    CubEvent* -> "C-S-x" (nil for non-KEY events)
---   keymap.lookup(keys) -> cmd|map|nil looks up a sequence through the stack; a prefix gives its map
+--   keymap.key_of(ev) -> string|nil    CubEvent* -> "C-S-x" (nil for non-KEY events); resolves
+--                                       US shifted symbols under Ctrl/Alt ("M-S-," -> "M-<")
+--   keymap.lookup(keys) -> cmd|map|nil looks up a sequence through overlay stack, mode maps,
+--                                       then global; a prefix gives its map
+--   keymap.active_bindings(buf?) -> list  flat list of { keys, cmd, source } respecting shadowing
+--   keymap.where_is(cmd, buf?) -> string[] sorted active key sequences bound to cmd
+--   keymap.read_key_sequence() -> seq, binding, owner_name
+--                                       yields inside a command coroutine to read the next key
+--                                       sequence without executing it (reuses KEY/TEXT dedup)
+--   keymap.lossage() -> list            last 100 handled keys/commands, oldest to newest
 --   keymap.pending() -> string|nil     the pending prefix ("C-x") or nil
---   keymap.reset()                     drops the pending prefix and the keystroke de-duplication
+--   keymap.clear_prefix()              clears the pending prefix
+--   keymap.reset()                     drops the pending prefix, read_key_sequence state, and
+--                                       keystroke de-duplication
 --   keymap.handle(ev)                  routes one KEY or TEXT event.
 --     * a KEY with a binding runs it via commands.run; a prefix becomes pending and is echoed
 --       ("C-x-"); an unbound sequence echoes "<keys> is undefined" and resets; "C-g" with a
@@ -68,6 +78,17 @@ for i = 1, 12 do NAMED["f" .. i] = true end
 
 local MOD_ORDER = { "C", "M", "S", "s" }
 
+-- US keyboard shift table: resolves shifted punctuation/digits under Ctrl/Alt
+-- (C3 drops KEY_CHAR when Ctrl or Alt is held, so M-< arrives as M-S-,).
+local US_SHIFT = {
+  [","] = "<", ["."] = ">", ["5"] = "%", ["-"] = "_",
+  ["1"] = "!", ["2"] = "@", ["3"] = "#", ["4"] = "$",
+  ["6"] = "^", ["7"] = "&", ["8"] = "*", ["9"] = "(",
+  ["0"] = ")", ["="] = "+", ["["] = "{", ["]"] = "}",
+  ["\\"] = "|", [";"] = ":", ["'"] = '"', ["/"] = "?",
+  ["`"] = "~",
+}
+
 local function valid_name(name)
   if NAMED[name] then return true end
   if #name ~= 1 then return false end
@@ -75,7 +96,7 @@ local function valid_name(name)
   return b > 32 and b < 127 and not (b >= 65 and b <= 90)
 end
 
--- "S-C-x" -> "C-S-x"; nil, message for an invalid key spec.
+-- "S-C-x" -> "C-S-x"; "M-S-," -> "M-<"; nil, message for an invalid key spec.
 local function parse_key(spec)
   local mods, name = {}, spec
   while true do
@@ -86,6 +107,10 @@ local function parse_key(spec)
     name = rest
   end
   if not valid_name(name) then return nil, "invalid key name '" .. name .. "' in key '" .. spec .. "'" end
+  if mods.S and (mods.C or mods.M) and US_SHIFT[name] then
+    name = US_SHIFT[name]
+    mods.S = nil
+  end
   local out = {}
   for _, m in ipairs(MOD_ORDER) do
     if mods[m] then out[#out + 1] = m .. "-" end
@@ -161,12 +186,21 @@ end
 function M.key_of(ev)
   if ev.kind ~= core.EV.KEY then return nil end
   local mods = ev.mods
+  local name = ffi.string(ev.key, ev.key_len)
+  local has_ctrl = band(mods, MOD_CTRL) ~= 0
+  local has_alt = band(mods, MOD_ALT) ~= 0
+  local has_shift = band(mods, MOD_SHIFT) ~= 0
+  local has_super = band(mods, MOD_SUPER) ~= 0
+  if has_shift and (has_ctrl or has_alt) and US_SHIFT[name] then
+    name = US_SHIFT[name]
+    has_shift = false
+  end
   local out = {}
-  if band(mods, MOD_CTRL) ~= 0 then out[#out + 1] = "C-" end
-  if band(mods, MOD_ALT) ~= 0 then out[#out + 1] = "M-" end
-  if band(mods, MOD_SHIFT) ~= 0 then out[#out + 1] = "S-" end
-  if band(mods, MOD_SUPER) ~= 0 then out[#out + 1] = "s-" end
-  out[#out + 1] = ffi.string(ev.key, ev.key_len)
+  if has_ctrl then out[#out + 1] = "C-" end
+  if has_alt then out[#out + 1] = "M-" end
+  if has_shift then out[#out + 1] = "S-" end
+  if has_super then out[#out + 1] = "s-" end
+  out[#out + 1] = name
   return table.concat(out)
 end
 
@@ -180,16 +214,114 @@ local function walk(map, seq)
   return node
 end
 
--- Searches the stack top-down, then the global map. Returns the binding (command or prefix
--- map) and the map it was found in, or nil and the exclusive map that stopped the search.
-local function find(seq)
+local function current_mode_maps(buf)
+  local modes_mod = package.loaded.modes
+  if not modes_mod or type(modes_mod.keymaps_for) ~= "function" then return nil end
+  if buf == nil then
+    local buf_mod = package.loaded.buffer
+    if not buf_mod or type(buf_mod.current) ~= "function" then return nil end
+    buf = buf_mod.current()
+  end
+  if not buf then return nil end
+  return modes_mod.keymaps_for(buf)
+end
+
+-- Searches the stack top-down, then buffer's mode maps, then the global map.
+-- Returns the binding (command or prefix map) and the map it was found in,
+-- or nil and the exclusive map that stopped the search.
+local function find(seq, buf)
   for i = #stack, 1, -1 do
     local m = stack[i]
     local node = walk(m, seq)
     if node ~= nil then return node, m end
     if m.exclusive then return nil, m end
   end
+  local mode_maps = current_mode_maps(buf)
+  if mode_maps then
+    for i = 1, #mode_maps do
+      local m = mode_maps[i]
+      local node = walk(m, seq)
+      if node ~= nil then return node, m end
+    end
+  end
   return walk(M.global, seq), M.global
+end
+
+local function owner_name(owner)
+  if owner == M.global then return "global" end
+  if owner then return owner.name or "overlay" end
+  return nil
+end
+
+local function active_layers(buf)
+  local layers = {}
+  for i = #stack, 1, -1 do
+    local m = stack[i]
+    layers[#layers + 1] = { map = m, source = m.name or "overlay" }
+    if m.exclusive then return layers end
+  end
+  local mode_maps = current_mode_maps(buf)
+  if mode_maps then
+    for i = 1, #mode_maps do
+      local m = mode_maps[i]
+      layers[#layers + 1] = { map = m, source = m.name or "mode" }
+    end
+  end
+  layers[#layers + 1] = { map = M.global, source = "global" }
+  return layers
+end
+
+local function collect_bindings(node, prefix, source, seen_leaf, seen_prefix, out)
+  if type(node) ~= "table" or type(node.keys) ~= "table" then return end
+  local ks = {}
+  for k in pairs(node.keys) do ks[#ks + 1] = k end
+  table.sort(ks)
+  for i = 1, #ks do
+    local k = ks[i]
+    local v = node.keys[k]
+    local full = prefix == "" and k or (prefix .. " " .. k)
+    if type(v) == "table" then
+      if not seen_leaf[full] then
+        collect_bindings(v, full, source, seen_leaf, seen_prefix, out)
+      end
+    else
+      if not seen_leaf[full] and not seen_prefix[full] then
+        seen_leaf[full] = true
+        -- Mark all ancestor prefixes as occupied so lower-priority leaves there are shadowed.
+        local pos = 1
+        while true do
+          local sp = full:find(" ", pos, true)
+          if not sp then break end
+          seen_prefix[full:sub(1, sp - 1)] = true
+          pos = sp + 1
+        end
+        out[#out + 1] = { keys = full, cmd = v, source = source }
+      end
+    end
+  end
+end
+
+function M.active_bindings(buf)
+  local layers = active_layers(buf)
+  local seen_leaf = {}
+  local seen_prefix = {}
+  local out = {}
+  for i = 1, #layers do
+    collect_bindings(layers[i].map, "", layers[i].source, seen_leaf, seen_prefix, out)
+  end
+  table.sort(out, function(a, b) return a.keys < b.keys end)
+  return out
+end
+
+function M.where_is(cmd, buf)
+  local bindings = M.active_bindings(buf)
+  local out = {}
+  for i = 1, #bindings do
+    if bindings[i].cmd == cmd then
+      out[#out + 1] = bindings[i].keys
+    end
+  end
+  return out
 end
 
 local function first_exclusive()
@@ -213,15 +345,74 @@ end
 -- was consumed as a key: { kind = "KEY"|"TEXT", ch = char, any = shifted (TEXT twins only) }.
 local pending = {}
 local twin = nil
+local rks = nil -- active read_key_sequence state: { co = coroutine, seq = {} }
+
+-- Lossage ring buffer (last 100 handled keys/commands, oldest to newest).
+local LOSSAGE_MAX = 100
+local lossage_buf = {}
+local lossage_head = 0
+local lossage_count = 0
+
+local function record_lossage(key, cmd)
+  lossage_head = (lossage_head % LOSSAGE_MAX) + 1
+  lossage_buf[lossage_head] = { key = key, cmd = cmd }
+  if lossage_count < LOSSAGE_MAX then
+    lossage_count = lossage_count + 1
+  end
+end
+
+function M.lossage()
+  local out = {}
+  local start = lossage_head - lossage_count + 1
+  for i = 0, lossage_count - 1 do
+    local idx = ((start + i - 1) % LOSSAGE_MAX) + 1
+    out[#out + 1] = lossage_buf[idx]
+  end
+  return out
+end
 
 function M.pending()
   if #pending == 0 then return nil end
   return table.concat(pending, " ")
 end
 
+function M.clear_prefix()
+  pending = {}
+end
+
 function M.reset()
   pending = {}
   twin = nil
+  rks = nil
+end
+
+function M.read_key_sequence()
+  local co = commands.running()
+  if not co then
+    error("keymap.read_key_sequence: must be called inside a command", 2)
+  end
+  rks = { co = co, seq = {} }
+  return coroutine.yield()
+end
+
+local function seq_with(base, key)
+  local seq = { unpack(base) }
+  seq[#seq + 1] = key
+  return seq
+end
+
+local function rks_feed(key)
+  local seq = rks.seq
+  seq[#seq + 1] = key
+  local node, owner = find(seq)
+  if type(node) == "table" then
+    echo.show(table.concat(seq, " ") .. "-")
+    return
+  end
+  local co = rks.co
+  local seq_str = table.concat(seq, " ")
+  rks = nil
+  commands.resume(co, seq_str, node, owner_name(owner))
 end
 
 -- A printable key whose keystroke also produces TEXT (no Ctrl/Alt held).
@@ -256,12 +447,14 @@ local function feed(key)
   local node, owner = find(seq)
   if type(node) == "table" then
     pending = seq
+    record_lossage(key, nil)
     echo.show(table.concat(seq, " ") .. "-")
     return
   end
   local was_pending = #pending > 0
   pending = {}
   if node ~= nil then
+    record_lossage(key, node)
     if owner.direct and type(node) == "function" then
       local ok, err = pcall(node, key)
       if not ok then echo.error(tostring(err)) end
@@ -269,8 +462,10 @@ local function feed(key)
       commands.run(node)
     end
   elseif not was_pending and owner.exclusive and owner.default then
+    record_lossage(key, nil)
     owner.default(key)
   else
+    record_lossage(key, nil)
     echo.show(table.concat(seq, " ") .. " is undefined")
   end
 end
@@ -286,8 +481,31 @@ local function handle_key(ev, expect)
     return
   end
 
+  if rks then
+    if key == "C-g" and #rks.seq > 0 then
+      local co = rks.co
+      rks = nil
+      echo.show("Quit")
+      commands.resume(co, nil, nil, nil)
+      return
+    end
+    if ch and band(mods, MOD_SUPER) == 0 and #rks.seq == 0 and not exclusive_binds(key) then
+      return -- plain typing: wait for TEXT
+    end
+    if ch and #rks.seq > 0 and band(mods, MOD_SHIFT) ~= 0 and find(seq_with(rks.seq, key)) == nil then
+      return -- shifted symbol: its TEXT event names the character
+    end
+    rks_feed(key)
+    if ch then twin = { kind = "TEXT", ch = ch, any = band(mods, MOD_SHIFT) ~= 0 } end
+    return
+  end
+
   if key == "C-g" and #pending > 0 then
     pending = {}
+    if type(commands.clear_prefix_arg) == "function" then
+      commands.clear_prefix_arg()
+    end
+    record_lossage("C-g", nil)
     echo.show("Quit")
     return
   end
@@ -312,6 +530,12 @@ local function handle_text(ev, expect)
     return
   end
 
+  if rks then
+    rks_feed(single and key_of_char(text) or text)
+    if single then twin = { kind = "KEY", ch = text } end
+    return
+  end
+
   if #pending > 0 or (single and exclusive_binds(key_of_char(text))) then
     feed(single and key_of_char(text) or text)
     if single then twin = { kind = "KEY", ch = text } end
@@ -326,6 +550,7 @@ local function handle_text(ev, expect)
     end
     if m.exclusive then return end
   end
+  record_lossage(text, "self_insert")
   commands.run("self_insert", text)
 end
 

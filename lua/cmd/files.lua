@@ -147,10 +147,13 @@ hooks.add("after_change", function(buf)
 end)
 
 hooks.add("post_command", function()
-  local buf = buffer.current()
-  local st = buf and autosave_state[buf]
   local keystrokes = config.autosave_keystrokes
-  if st and keystrokes > 0 and st.edits >= keystrokes then autosave(buf) end
+  if keystrokes <= 0 then return end
+  local due = {}
+  for buf, st in pairs(autosave_state) do
+    if st.edits >= keystrokes then due[#due + 1] = buf end
+  end
+  for i = 1, #due do autosave(due[i]) end
 end)
 
 hooks.add("after_save", function(buf)
@@ -261,7 +264,8 @@ local function load_file(buf, path)
   if err ~= "not_found" then return nil, err end
   edit.replace(buf, 0, buf:len(), "", { undo = false })
   undo.reset(buf)
-  buf.path, buf.name, buf.mtime_ns = path, path, nil
+  buf:set_path(path)
+  buf.mtime_ns = nil
   reset_view(buf)
   echo.show("(New file)")
   return true
@@ -342,8 +346,19 @@ commands.define("revert", function()
   echo.show("Reverted " .. buf.path)
 end, "reload the file from disk")
 
+local function any_dirty_buffer()
+  if buffer.list then
+    for _, b in ipairs(buffer.list()) do
+      if not b.special and b:is_dirty() then return true end
+    end
+    return false
+  end
+  local cur = buffer.current()
+  return cur ~= nil and not cur.special and cur:is_dirty()
+end
+
 commands.define("quit", function()
-  if not buffer.current():is_dirty() or commands.last == "quit" then
+  if not any_dirty_buffer() or commands.last == "quit" then
     core.sys.quit()
   else
     echo.error("Unsaved changes! Press Ctrl+Q again to quit")
@@ -358,8 +373,6 @@ function M.bind(map)
   keymap.bind(map, "C-q", "quit")
   keymap.bind(map, "C-S-q", "quit")
   update_title()
-  local buf = buffer.current()
-  if buf and buf.path then commands.run("recover_autosave") end
 end
 
 return M

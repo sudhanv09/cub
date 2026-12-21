@@ -12,6 +12,7 @@ local MODULES = {
   "cmd.search",  -- search, query-replace
   "cmd.nav",     -- go to line, brackets, paragraphs, mark ring, recenter
   "cmd.files",   -- save, save as, open, revert, autosave, quit
+  "cmd.buffers", -- multi-buffer switching, killing, *Messages*, read-only
 }
 
 for _, name in ipairs(MODULES) do
