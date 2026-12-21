@@ -2,20 +2,26 @@
 -- C3 once per normalized event (ev is a CubEvent*).
 --
 -- Routing: KEY/TEXT -> keymap.handle; SCROLL -> view.current():scroll(lines) with
--- lines = -dy * 3 rounded away from zero (wheel up scrolls up); RESIZE -> redraw;
--- CLOSE -> command "quit" (core.sys.quit when undefined); TIMER -> timer.fire();
--- MOUSE_* and FOCUS ignored in 0.2. After every event the current view is synced and a
--- redraw is requested. An error while routing is shown on the echo line.
+-- lines = -dy * 3 rounded away from zero (wheel up scrolls up); RESIZE -> window.layout()
+-- (new rects, every view invalidated); CLOSE -> command "quit" (core.sys.quit when
+-- undefined); TIMER -> timer.fire(); MOUSE_* and FOCUS ignored. After every event every
+-- visible view is synced (window.sync_all) and a redraw is requested. An error while
+-- routing is shown on the echo line.
 local core = require "core"
 local ffi = core.ffi
 
+require "faces" -- face ids (mode_line = 1, mode_line_inactive = 2) exist before the first frame
 require "init"
+require "cmd.windows"
 
 local keymap = require "keymap"
 local commands = require "commands"
 local timer = require "timer"
 local view = require "view"
 local echo = require "echo"
+local window = require "window"
+
+window.init(view.current())
 
 local EV = core.EV
 
@@ -34,8 +40,7 @@ local function route(ev)
     local v = view.current()
     if v and lines ~= 0 then v:scroll(lines) end
   elseif kind == EV.RESIZE then
-    local v = view.current()
-    if v then v:invalidate() end
+    window.layout()
   elseif kind == EV.CLOSE then
     if commands.get("quit") then commands.run("quit") else core.sys.quit() end
   elseif kind == EV.TIMER then
@@ -47,10 +52,7 @@ function cub_dispatch(ev)
   ev = ffi.cast("CubEvent*", ev)
   local ok, err = pcall(route, ev)
   if not ok then echo.error(tostring(err)) end
-  local v = view.current()
-  if v then
-    local sok, serr = pcall(v.sync, v)
-    if not sok then echo.error(tostring(serr)) end
-  end
+  local sok, serr = pcall(window.sync_all)
+  if not sok then echo.error(tostring(serr)) end
   core.ui.redraw()
 end
