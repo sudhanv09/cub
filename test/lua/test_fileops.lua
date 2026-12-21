@@ -6,6 +6,7 @@ local fileops = require "fileops"
 local buffer = require "buffer"
 
 local DIR = "build/test_fileops_tmp"
+local PWD = assert(os.getenv("PWD"))
 os.execute("rm -rf " .. DIR)
 assert(os.execute("mkdir -p " .. DIR) == 0 or true)
 
@@ -119,22 +120,43 @@ local ok, err = pcall(function()
   H.eq(fileops.delete(DIR .. "/empty_dir"), true, "delete empty dir")
   H.eq(fileops.exists(DIR .. "/empty_dir"), false, "empty dir gone")
 
-  -- delete marks open buffers visiting the deleted path modified.
+  -- delete leaves visiting buffers untouched; visiting() finds them.
   write_file(DIR .. "/open.txt", "abc")
   local ob = buffer.new("open.txt", { path = DIR .. "/open.txt" })
   local other = buffer.new("other", { path = DIR .. "/untouched.txt" })
   H.ok(not ob:is_dirty(), "buffer starts clean")
+  local vis = fileops.visiting(DIR .. "/open.txt")
+  H.eq(#vis, 1, "visiting finds the buffer")
+  H.ok(vis[1] == ob, "visiting returns the buffer")
   H.eq(fileops.delete(DIR .. "/open.txt"), true, "delete open file")
-  H.ok(ob:is_dirty(), "open buffer marked modified")
+  H.ok(not ob:is_dirty(), "deleted buffer left clean")
+  H.eq(ob.path, DIR .. "/open.txt", "deleted buffer path unchanged")
   H.eq(ob:text(), "", "text left alone")
-  H.ok(not other:is_dirty(), "unrelated buffer stays clean")
+  H.eq(#fileops.visiting(DIR .. "/open.txt"), 1, "buffer still visits deleted path")
+  local vo = fileops.visiting(DIR .. "/untouched.txt")
+  H.eq(#vo, 1, "visiting finds the untouched buffer")
+  H.ok(vo[1] == other, "visiting returns unrelated buffer")
+
+  -- visiting(dir) returns buffers whose path is the dir or under it.
+  os.execute("mkdir -p " .. DIR .. "/vis/sub")
+  local vf = buffer.new("vis_file", { path = DIR .. "/vis/file" })
+  local vn = buffer.new("vis_nested", { path = DIR .. "/vis/./sub/../sub/nested" })
+  local vd = buffer.new("vis_dir", { path = DIR .. "/vis" })
+  local vx = buffer.new("vis_other", { path = DIR .. "/vis_other/file" })
+  local list = fileops.visiting(DIR .. "/vis")
+  local seen = {}
+  for _, b in ipairs(list) do seen[b] = true end
+  H.eq(#list, 3, "visiting dir returns buffers under it")
+  H.ok(seen[vf] and seen[vn] and seen[vd], "visiting dir includes path and descendants")
+  H.ok(not seen[vx], "visiting dir excludes sibling prefix")
+  H.eq(#fileops.visiting(DIR .. "/vis/"), 3, "visiting ignores trailing slash")
 
   os.execute("mkdir -p " .. DIR .. "/del_dir/sub")
   write_file(DIR .. "/del_dir/sub/inner.txt", "x")
   local dbuf = buffer.new("inner.txt", { path = DIR .. "/del_dir/sub/inner.txt" })
   H.ok(not dbuf:is_dirty(), "nested buffer starts clean")
   H.eq(fileops.delete(DIR .. "/del_dir", { recursive = true }), true, "recursive delete open dir")
-  H.ok(dbuf:is_dirty(), "buffer under deleted dir marked modified")
+  H.ok(not dbuf:is_dirty(), "buffer under deleted dir left clean")
 
   -- move: rename updates open buffer paths, never overwrites.
   write_file(DIR .. "/move_src.txt", "move me")
@@ -142,13 +164,13 @@ local ok, err = pcall(function()
   H.eq(fileops.move(DIR .. "/move_src.txt", DIR .. "/move_dst.txt"), true, "move file")
   H.eq(fileops.exists(DIR .. "/move_src.txt"), false, "move source gone")
   H.eq(read_file(DIR .. "/move_dst.txt"), "move me", "move keeps content")
-  H.eq(mb.path, DIR .. "/move_dst.txt", "open buffer path updated by move")
+  H.eq(mb.path, PWD .. "/" .. DIR .. "/move_dst.txt", "relative buffer path becomes absolute")
 
   write_file(DIR .. "/exists.txt", "other")
   local rx, ex = fileops.move(DIR .. "/exists.txt", DIR .. "/move_dst.txt")
   H.eq(rx, nil, "move refuses existing target")
   H.ok(type(ex) == "string" and ex:find(DIR .. "/move_dst.txt", 1, true), "move error names path")
-  H.eq(mb.path, DIR .. "/move_dst.txt", "failed move leaves buffer path")
+  H.eq(mb.path, PWD .. "/" .. DIR .. "/move_dst.txt", "failed move leaves buffer path")
 
   os.execute("mkdir -p " .. DIR .. "/mvdir/sub")
   write_file(DIR .. "/mvdir/sub/deep.txt", "deep")
@@ -156,7 +178,7 @@ local ok, err = pcall(function()
   H.eq(fileops.move(DIR .. "/mvdir", DIR .. "/mvdir2"), true, "move directory")
   H.eq(fileops.exists(DIR .. "/mvdir"), false, "old dir gone")
   H.eq(read_file(DIR .. "/mvdir2/sub/deep.txt"), "deep", "moved dir content")
-  H.eq(db.path, DIR .. "/mvdir2/sub/deep.txt", "buffer under moved dir updated")
+  H.eq(db.path, PWD .. "/" .. DIR .. "/mvdir2/sub/deep.txt", "buffer under moved dir updated")
 
   -- chmod: numeric, octal string, symbolic specs.
   write_file(DIR .. "/chmod.txt", "x")

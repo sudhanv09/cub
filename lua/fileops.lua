@@ -8,8 +8,9 @@
 --   fileops.copy(from, to)          files: core.file.copy; directories: recursive (symlinks copied
 --                                   as links, never followed); never overwrites
 --   fileops.delete(path, opts?)     files and symlinks: remove; directories: rmdir, or recursive
---                                   when opts.recursive (never follows symlinks); open buffers
---                                   visiting deleted files are left alone but marked modified
+--                                   when opts.recursive (never follows symlinks); open buffers are
+--                                   left untouched (use visiting to find them)
+--   fileops.visiting(path) -> buffers  live buffers whose path is `path` or under `path/`
 --   fileops.mkdir_p(path)           creates missing parents
 --   fileops.symlink(target, link)
 --   fileops.chmod(path, spec)       spec: number (mode) or string "644" / "u+x,go-w"
@@ -23,37 +24,60 @@ local function fail(path, err)
   return nil, path .. ": " .. tostring(err)
 end
 
-local function matches_path(path, prefix_path)
-  return path == prefix_path or path:sub(1, #prefix_path + 1) == prefix_path .. "/"
+-- Lexical absolute form: joins relative paths with PWD, collapses "//", "/./" and "dir/..".
+local function absolute(path)
+  local p = path
+  if p:sub(1, 1) ~= "/" then
+    local cwd = os.getenv("PWD") or "/"
+    if cwd:sub(1, 1) ~= "/" then cwd = "/" .. cwd end
+    p = cwd .. "/" .. p
+  end
+  local parts = {}
+  for seg in p:gmatch("[^/]+") do
+    if seg == "." then
+      -- skip
+    elseif seg == ".." then
+      if #parts > 0 then parts[#parts] = nil end
+    else
+      parts[#parts + 1] = seg
+    end
+  end
+  return "/" .. table.concat(parts, "/")
 end
 
--- Marks a buffer modified without changing its text (an inert empty undo entry).
-local function mark_modified(buf)
-  local undo = require "undo"
-  undo.record(buf, "insert", 0, "")
-  undo.boundary(buf)
+local function is_under(path, dir)
+  if path == dir then return true end
+  if dir == "/" then return path:sub(1, 1) == "/" end
+  return path:sub(1, #dir + 1) == dir .. "/"
 end
 
 local function update_buffer_paths(from, to)
+  local from_abs = absolute(from)
+  local to_abs = absolute(to)
   local buffer = require "buffer"
-  local prefix = from .. "/"
-  local plen = #from
   for _, b in ipairs(buffer.list()) do
     if b.alive and b.path then
-      if b.path == from then
-        b:set_path(to)
-      elseif b.path:sub(1, plen + 1) == prefix then
-        b:set_path(to .. b.path:sub(plen + 1))
+      local bp = absolute(b.path)
+      if bp == from_abs then
+        b:set_path(to_abs)
+      elseif is_under(bp, from_abs) then
+        local suffix = from_abs == "/" and bp or bp:sub(#from_abs + 1)
+        b:set_path(to_abs .. suffix)
       end
     end
   end
 end
 
-local function mark_deleted_buffers(path)
+function M.visiting(path)
+  local target = absolute(path)
   local buffer = require "buffer"
+  local found = {}
   for _, b in ipairs(buffer.list()) do
-    if b.alive and b.path and matches_path(b.path, path) then mark_modified(b) end
+    if b.alive and b.path and is_under(absolute(b.path), target) then
+      found[#found + 1] = b
+    end
   end
+  return found
 end
 
 local function parent_of(path)
@@ -158,10 +182,7 @@ function M.copy(from, to)
 end
 
 function M.delete(path, opts)
-  local ok, err = delete_path(path, opts and opts.recursive)
-  if not ok then return nil, err end
-  mark_deleted_buffers(path)
-  return true
+  return delete_path(path, opts and opts.recursive)
 end
 
 function M.mkdir_p(path)
