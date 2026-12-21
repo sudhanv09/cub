@@ -639,6 +639,7 @@ spit(dir .. "/#gone.txt#", "from the crash\n")
 open_path(gone)
 ask("Recover autosave?")
 H.type("y")
+buf = H.buf()
 H.eq(H.text(), "from the crash\n")
 H.eq(buf.path, gone)
 H.ok(buf:is_dirty())
@@ -664,9 +665,9 @@ H.keys("left")
 H.eq(#titles, n_titles, "unchanged title is not set again")
 H.keys("C-S-s")
 for _ = 1, #o2 do H.keys("backspace") end
-H.type(o1)
+H.type(dir .. "/renamed.txt")
 H.keys("enter")
-H.eq(title(), "o1.txt - cub")
+H.eq(title(), "renamed.txt - cub")
 -- the real ABI accepts the title
 core.sys.set_title = real_set_title
 
