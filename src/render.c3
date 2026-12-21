@@ -51,20 +51,23 @@ struct Renderer
 }
 
 // Replaces the framebuffer. With a window, also creates the blit surface over it.
+// On failure the current framebuffer and surface are kept.
 fn void? Renderer.alloc_fb(&self, int w, int h, GfxWindow* win = null)
 {
-  self.free_fb();
-  char[] pixels = mem::new_array(char, (sz)w * h * 4);
+  char[] pixels = alloc::new_array_try(mem, char, (sz)w * h * 4)!;
+  GfxSurface* surf = null;
   if (win != null)
   {
-    GfxSurface*? surf = gfx::create_surface(pixels.ptr, w, h, BGRA8, win);
-    if (catch err = surf)
+    GfxSurface*? s = gfx::create_surface(pixels.ptr, w, h, BGRA8, win);
+    if (catch err = s)
     {
       free(pixels);
       return err~;
     }
-    self.surf = surf;
+    surf = s;
   }
+  self.free_fb();
+  self.surf = surf;
   self.pixels = pixels;
   self.fb_w = w;
   self.fb_h = h;
@@ -100,7 +103,8 @@ fn void Renderer.sync_size(&self, GfxWindow* win)
 {
   GfxPoint cur = win.get_size();
   if (cur.x <= 0 || cur.y <= 0 || (cur.x == self.fb_w && cur.y == self.fb_h)) return;
-  self.alloc_fb(cur.x, cur.y, win)!!;
+  // On failure keep drawing into the old framebuffer; the size check retries next frame.
+  if (catch self.alloc_fb(cur.x, cur.y, win)) return;
 }
 
 fn bool Renderer.use_font(&self) @inline => self.has_font && !self.headless;
@@ -201,10 +205,25 @@ fn int Renderer.kern(&self, CInt prev, CInt cp)
   return (int)((float)stbtt_get_codepoint_kern_advance(&self.font.info, prev, cp) * self.scale);
 }
 
+// Layout of the 0.2 full-window view.
 fn UiLayout Renderer.layout(&self, UiConfig* cfg, sz total_lines)
 {
   self.ensure_glyph_cache(cfg.font_px);
   return compute_ui_layout(cfg, self.fb_w, self.fb_h, self.line_h, self.advance('0'), total_lines);
+}
+
+fn CubViewRect Renderer.default_rect(&self, UiConfig* cfg)
+{
+  self.ensure_glyph_cache(cfg.font_px);
+  return default_view_rect(self.fb_w, self.fb_h, self.line_h);
+}
+
+// Layout of a view inside `rect`; a non-empty prompt shifts the text origin by its width.
+fn UiLayout Renderer.view_layout(&self, UiConfig* cfg, CubViewRect* rect, sz total_lines, String prompt)
+{
+  int prompt_w = prompt.len > 0 ? self.measure_string(prompt, cfg.font_px) : 0;
+  self.ensure_glyph_cache(cfg.font_px);
+  return compute_view_layout(cfg, rect, self.fb_h, self.line_h, self.advance('0'), total_lines, prompt_w);
 }
 
 // Width in pixels of one tab stop interval.
@@ -214,45 +233,79 @@ fn int Renderer.tab_stop(&self, UiConfig* cfg)
   return stop > 0 ? stop : 1;
 }
 
-// Advances *rx (pixels from the line origin) across one character and returns the
-// x where its cell starts. Tabs run to the next stop measured from the line origin;
-// '\r' has no width. Shared by drawing, point_x and pos_at so they always agree.
-fn int Renderer.step(&self, int* rx, CInt* prev, uint cp, int tab_stop)
+// Walks characters measuring their cells in pixels from the line origin. Tabs run to the
+// next stop measured from the line origin; '\r' and '\n' have no width; glyph advances
+// include kerning against the previous character. draw_view, point_x and pos_in_line all
+// step with it, so drawing, cursor x and hit testing always agree.
+struct LineIter
 {
-  if (cp == '\r') return *rx;
+  Renderer* r;
+  CharIter chars;
+  int tab_stop;
+  CInt prev;
+  uint cp;    // current character
+  sz start;   // its first byte
+  sz n;       // its length in bytes
+  int cell_x; // start of its cell
+  int rx;     // end of its cell
+}
+
+// Starts at `pos`, which must begin a line.
+fn void LineIter.init(&self, Renderer* r, TextBuf* text, sz pos, UiConfig* cfg)
+{
+  r.ensure_glyph_cache(cfg.font_px);
+  *self = { .r = r, .tab_stop = r.tab_stop(cfg) };
+  self.restart(text, pos);
+}
+
+// Continues at the line starting at `pos`.
+fn void LineIter.restart(&self, TextBuf* text, sz pos)
+{
+  self.chars = text.chars_from(pos);
+  self.new_line();
+}
+
+// The next character starts a new line (call after a '\n').
+fn void LineIter.new_line(&self) @inline
+{
+  self.rx = 0;
+  self.prev = -1;
+}
+
+fn bool LineIter.next(&self)
+{
+  if (!self.chars.next(&self.cp, &self.start, &self.n)) return false;
+  uint cp = self.cp;
+  if (cp == '\r' || cp == '\n')
+  {
+    self.cell_x = self.rx;
+    return true;
+  }
   if (cp == '\t')
   {
-    int start = *rx;
-    *rx = (start / tab_stop + 1) * tab_stop;
-    *prev = -1;
-    return start;
+    self.cell_x = self.rx;
+    self.rx = (self.rx / self.tab_stop + 1) * self.tab_stop;
+    self.prev = -1;
+    return true;
   }
-  *rx += self.kern(*prev, (CInt)cp);
-  int start = *rx;
-  *rx += self.advance((CInt)cp);
-  *prev = (CInt)cp;
-  return start;
+  self.rx += self.r.kern(self.prev, (CInt)cp);
+  self.cell_x = self.rx;
+  self.rx += self.r.advance((CInt)cp);
+  self.prev = (CInt)cp;
+  return true;
 }
 
 // Pixel x of byte position `point` measured from the start of its line.
 fn int Renderer.point_x(&self, TextBuf* text, sz point, UiConfig* cfg)
 {
-  self.ensure_glyph_cache(cfg.font_px);
-  int stop = self.tab_stop(cfg);
-
-  LineCol lc   = text.byte_to_line_col(point);
-  int rx       = 0;
-  CInt prev_cp = -1;
-
-  CharIter chars = text.chars_from(point - lc.col);
-  uint cp_u;
-  sz start;
-  sz n;
-  while (chars.next(&cp_u, &start, &n) && start < point)
+  LineCol lc = text.byte_to_line_col(point);
+  LineIter it;
+  it.init(self, text, point - lc.col, cfg);
+  while (it.next())
   {
-    self.step(&rx, &prev_cp, cp_u, stop);
+    if (it.start >= point) return it.cell_x;
   }
-  return rx;
+  return it.rx;
 }
 
 // Byte position of the character boundary nearest to x (pixels from the line
@@ -260,47 +313,37 @@ fn int Renderer.point_x(&self, TextBuf* text, sz point, UiConfig* cfg)
 // past the end of the line -> the line end (before '\n' or at end of text).
 fn sz Renderer.pos_in_line(&self, TextBuf* text, sz line_start, int x, UiConfig* cfg)
 {
-  self.ensure_glyph_cache(cfg.font_px);
-  int stop = self.tab_stop(cfg);
-
-  int rx       = 0;
-  CInt prev_cp = -1;
-  sz pos       = line_start;
-
-  CharIter chars = text.chars_from(line_start);
-  uint cp_u;
-  sz start;
-  sz n;
-  while (chars.next(&cp_u, &start, &n))
+  LineIter it;
+  it.init(self, text, line_start, cfg);
+  sz pos = line_start;
+  while (it.next())
   {
-    if (cp_u == '\n') return start;
-    int cell_x = self.step(&rx, &prev_cp, cp_u, stop);
-    if ((x - cell_x) * 2 < rx - cell_x) return start;
-    pos = start + n;
+    if (it.cp == '\n') return it.start;
+    if ((x - it.cell_x) * 2 < it.rx - it.cell_x) return it.start;
+    pos = it.start + it.n;
   }
   return pos;
 }
 
-fn void Renderer.blit_glyph(&self, CInt cp, int cursor_x, int baseline, char[3] fg_rgb, int min_x = 0, int max_x = -1, int max_y = -1)
+const Clip NO_CLIP = { int::min, int::min, int::max, int::max };
+
+fn Clip Renderer.bound(&self, Clip clip) @inline => clip.meet({ 0, 0, self.fb_w, self.fb_h });
+
+fn void Renderer.blit_glyph(&self, CInt cp, int cursor_x, int baseline, char[3] fg_rgb, Clip clip = NO_CLIP)
 {
   CachedGlyph* g = self.get_glyph(cp);
   if (g.w <= 0 || g.h <= 0) return;
-  if (cursor_x + g.x0 + g.w <= min_x) return; // entirely left of the clip (horizontally scrolled)
 
-  int clip_x1 = max_x < 0 || max_x > self.fb_w ? self.fb_w : max_x;
-  int clip_y1 = max_y < 0 || max_y > self.fb_h ? self.fb_h : max_y;
+  int gx0 = cursor_x + g.x0;
+  int gy0 = baseline + g.y0;
+  Clip c  = self.bound(clip).meet({ gx0, gy0, gx0 + g.w, gy0 + g.h });
 
-  for (int gy = 0; gy < g.h; gy++)
+  for (int dy = c.y0; dy < c.y1; dy++)
   {
-    int dy = baseline + g.y0 + gy;
-    if (dy < 0 || dy >= clip_y1) continue;
-
-    for (int gx = 0; gx < g.w; gx++)
+    int row = (dy - gy0) * g.w - gx0;
+    for (int dx = c.x0; dx < c.x1; dx++)
     {
-      int dx = cursor_x + g.x0 + gx;
-      if (dx < min_x || dx >= clip_x1) continue;
-
-      uint alpha = g.bitmap[(sz)gy * g.w + gx];
+      uint alpha = g.bitmap[(sz)(row + dx)];
       if (alpha == 0) continue;
 
       sz idx   = ((sz)dy * self.fb_w + dx) * 4;
@@ -347,19 +390,12 @@ fn int Renderer.measure_string(&self, String text, float pixel_size)
   return w;
 }
 
-fn void Renderer.draw_rect(&self, int x, int y, int w, int h, char[3] rgb, int min_x = 0, int max_x = -1, int max_y = -1)
+fn void Renderer.draw_rect(&self, int x, int y, int w, int h, char[3] rgb, Clip clip = NO_CLIP)
 {
-  int clip_x1 = max_x < 0 || max_x > self.fb_w ? self.fb_w : max_x;
-  int clip_y1 = max_y < 0 || max_y > self.fb_h ? self.fb_h : max_y;
-
-  int x0 = x < min_x ? min_x : x;
-  int y0 = y < 0 ? 0 : y;
-  int x1 = x + w > clip_x1 ? clip_x1 : x + w;
-  int y1 = y + h > clip_y1 ? clip_y1 : y + h;
-
-  for (int py = y0; py < y1; py++)
+  Clip c = self.bound(clip).meet({ x, y, x + w, y + h });
+  for (int py = c.y0; py < c.y1; py++)
   {
-    for (int px = x0; px < x1; px++)
+    for (int px = c.x0; px < c.x1; px++)
     {
       sz idx = ((sz)py * self.fb_w + px) * 4;
       self.pixels[idx + 0] = rgb[2];
@@ -370,8 +406,8 @@ fn void Renderer.draw_rect(&self, int x, int y, int w, int h, char[3] rgb, int m
   }
 }
 
-// Draws text on one line; does nothing without a font. Used for gutter, mode line, echo.
-fn void Renderer.draw_string(&self, String text, int x, int y, float pixel_size, char[3] fg_rgb, int min_x = 0, int max_x = -1, int max_y = -1)
+// Draws text on one line; does nothing without a font. Used for gutter, prompt, mode line, echo.
+fn void Renderer.draw_string(&self, String text, int x, int y, float pixel_size, char[3] fg_rgb, Clip clip = NO_CLIP)
 {
   self.ensure_glyph_cache(pixel_size);
   if (!self.use_font()) return;
@@ -385,7 +421,7 @@ fn void Renderer.draw_string(&self, String text, int x, int y, float pixel_size,
   {
     CInt cp = (CInt)utf8_next(text, &i);
     cursor_x += self.kern(prev_cp, cp);
-    self.blit_glyph(cp, cursor_x, baseline, fg_rgb, min_x, max_x, max_y);
+    self.blit_glyph(cp, cursor_x, baseline, fg_rgb, clip);
     cursor_x += self.advance(cp);
     prev_cp = cp;
   }
@@ -393,7 +429,7 @@ fn void Renderer.draw_string(&self, String text, int x, int y, float pixel_size,
 
 fn void Renderer.draw_gutter_number(&self, sz line_idx, sz cur_line, int y_top, UiConfig* cfg, UiLayout* layout)
 {
-  if (cfg.line_numbers == NONE || layout.gutter_w <= 0 || !self.use_font()) return;
+  if (layout.gutter_w <= 0 || !self.use_font()) return;
 
   sz display_num = line_idx + 1;
   if (cfg.line_numbers == RELATIVE && line_idx != cur_line)
@@ -405,16 +441,16 @@ fn void Renderer.draw_gutter_number(&self, sz line_idx, sz cur_line, int y_top, 
   {
     String label = string::tformat("%d", display_num);
     int w        = self.measure_string(label, cfg.font_px);
-    int gx       = layout.gutter_w - self.space_adv_px - w;
+    int gx       = layout.x0 + layout.gutter_w - self.space_adv_px - w;
     char[3] col  = line_idx == cur_line ? cfg.gutter_active_fg : cfg.gutter_fg;
-    self.draw_string(label, gx, y_top, cfg.font_px, col, 0, layout.gutter_w, layout.viewport_h);
+    self.draw_string(label, gx, y_top, cfg.font_px, col, layout.clip_gutter);
   };
 }
 
-// Rect clipped to the text area.
+// One line-high rect clipped to the text area.
 fn void Renderer.draw_text_rect(&self, int x, int y, int w, char[3] rgb, UiLayout* layout)
 {
-  self.draw_rect(x, y, w, self.line_h, rgb, layout.text_x, layout.text_max_x, layout.viewport_h);
+  self.draw_rect(x, y, w, self.line_h, rgb, layout.clip_text);
 }
 
 fn void Renderer.draw_cursor(&self, int x, int y_top, int cell_w, UiConfig* cfg, UiLayout* layout)
@@ -423,21 +459,35 @@ fn void Renderer.draw_cursor(&self, int x, int y_top, int cell_w, UiConfig* cfg,
   self.draw_text_rect(x, y_top, w, cfg.cursor, layout);
 }
 
+// Underline under one cell, kept inside the line. LINE is a 1 px row 2 px below the
+// baseline; WAVY a zigzag of 2 px amplitude and 4 px period, phased on window x so
+// adjacent cells join up.
+fn void Renderer.draw_underline(&self, UlStyle style, int x, int w, int y_top, char[3] rgb, UiLayout* layout)
+{
+  int last = y_top + self.line_h - 1;
+  if (style == LINE)
+  {
+    int y = y_top + self.ascent_px + 2;
+    self.draw_rect(x, y < last ? y : last, w, 1, rgb, layout.clip_text);
+    return;
+  }
+  int top = y_top + self.ascent_px + 1;
+  if (top > last - 2) top = last - 2;
+  if (top < y_top) top = y_top;
+  for (int px = x; px < x + w; px++)
+  {
+    int phase = px & 3;
+    self.draw_rect(px, top + (phase <= 2 ? phase : 4 - phase), 1, 1, rgb, layout.clip_text);
+  }
+}
+
 // Current-line background and gutter number for one visible line.
 fn void Renderer.draw_line_chrome(&self, sz line_idx, sz cur_line, int y_top, UiConfig* cfg, UiLayout* layout)
 {
-  if (cfg.highlight_current_line && line_idx == cur_line)
+  if (layout.highlight_line && line_idx == cur_line)
   {
-    self.draw_rect(
-      layout.gutter_w,
-      y_top,
-      layout.text_max_x - layout.gutter_w,
-      self.line_h,
-      cfg.current_line_bg,
-      layout.gutter_w,
-      layout.text_max_x,
-      layout.viewport_h
-    );
+    int x = layout.x0 + layout.gutter_w;
+    self.draw_rect(x, y_top, layout.text_max_x - x, self.line_h, cfg.current_line_bg, layout.clip_line);
   }
   self.draw_gutter_number(line_idx, cur_line, y_top, cfg, layout);
 }
@@ -449,9 +499,13 @@ fn sz clamp_sz(long v, sz lo, sz hi)
   return (sz)v;
 }
 
-// Draws the visible part of a view: line backgrounds, gutter, highlights, selection,
-// text, cursor and scrollbar. `hl` must be sorted by start and non-overlapping.
-fn void Renderer.draw_view(&self, CubViewState* st, TextBuf* text, HlRange[] hl, UiConfig* cfg, UiLayout* layout)
+// Draws the visible part of a view inside its layout: line backgrounds, gutter, legacy
+// highlights, spans, selection, text, cursor (active views only) and scrollbar.
+// `hl` must be sorted by start and non-overlapping.
+//
+// Stacking per cell, bottom to top: current-line highlight, legacy highlight, selection
+// (priority REGION_PRIORITY) or span bg (a span above the region wins), underline, cursor.
+fn void Renderer.draw_view(&self, CubViewState* st, TextBuf* text, HlRange[] hl, SpanSet* spans, UiConfig* cfg, UiLayout* layout)
 {
   self.ensure_glyph_cache(cfg.font_px);
 
@@ -461,20 +515,19 @@ fn void Renderer.draw_view(&self, CubViewState* st, TextBuf* text, HlRange[] hl,
   sz scroll_line = clamp_sz(st.scroll_line, 0, total_lines - 1);
   int scroll_x   = st.scroll_x < 0 ? 0 : st.scroll_x;
   sz cur_line    = text.byte_to_line(point);
+  bool cursor_on = layout.active;
 
   bool sel_active = st.mark_active != 0 && st.mark != st.point;
   sz mark         = clamp_sz(st.mark, 0, len);
   sz sel_start    = point < mark ? point : mark;
   sz sel_end      = point < mark ? mark : point;
 
-  int line_origin = layout.text_x - scroll_x;
-  int stop        = self.tab_stop(cfg);
-  bool glyphs     = self.use_font();
+  int line_origin  = layout.text_x - scroll_x;
+  bool glyphs      = self.use_font();
+  char[3] plain_bg = { cfg.bg[0], cfg.bg[1], cfg.bg[2] };
 
-  sz line_idx  = scroll_line;
-  int y_top    = layout.text_y;
-  int rx       = 0; // pixels from the line origin
-  CInt prev_cp = -1;
+  sz line_idx = scroll_line;
+  int y_top   = layout.text_y;
 
   self.draw_line_chrome(line_idx, cur_line, y_top, cfg, layout);
 
@@ -496,39 +549,41 @@ fn void Renderer.draw_view(&self, CubViewState* st, TextBuf* text, HlRange[] hl,
     }
   }
 
-  bool cursor_drawn = false;
-  CharIter chars    = text.chars_from(byte_pos);
-  uint cp_u;
-  sz start;
-  sz n;
-  while (chars.next(&cp_u, &start, &n))
-  {
-    byte_pos = start + n;
-    if (cp_u == '\r') continue;
+  bool has_spans = !spans.is_empty();
+  SpanCursor sc @noinit;
+  if (has_spans) sc.init(spans, (long)byte_pos);
 
-    // Cursor, selection and highlights are tested at the character's first byte.
-    bool is_cursor = start == point;
+  bool cursor_drawn = false;
+  LineIter it;
+  it.init(self, text, byte_pos, cfg);
+  while (it.next())
+  {
+    sz start = it.start;
+    uint cp  = it.cp;
+    byte_pos = start + it.n;
+    if (cp == '\r') continue;
+
+    // Cursor, selection, highlights and spans are tested at the character's first byte.
+    bool is_cursor = cursor_on && start == point;
     bool selected  = sel_active && start >= sel_start && start < sel_end;
     while (hl_i < hl.len && hl[hl_i].end <= start) hl_i += 1;
     bool matched = hl_i < hl.len && hl[hl_i].start <= start;
 
-    bool newline = cp_u == '\n';
+    Composed* c  = has_spans ? sc.at((long)start) : null;
+    bool span_bg = c != null && c.has_bg && (!selected || c.bg_priority > REGION_PRIORITY);
+    int cell_x   = line_origin + it.cell_x;
+
+    bool newline = cp == '\n';
     if (newline)
     {
-      int cell_x = line_origin + rx;
-      if (selected) self.draw_text_rect(cell_x, y_top, self.space_adv_px / 2, cfg.selection, layout);
-      if (is_cursor)
+      if (span_bg)
       {
-        self.draw_cursor(cell_x, y_top, self.space_adv_px, cfg, layout);
-        cursor_drawn = true;
+        if (c.bg_extend) self.draw_rect(cell_x, y_top, layout.text_max_x - cell_x, self.line_h, c.bg, layout.clip_text);
       }
-    }
-    else if (cp_u == '\t')
-    {
-      int cell_x = line_origin + self.step(&rx, &prev_cp, cp_u, stop);
-      int w      = line_origin + rx - cell_x;
-      if (matched) self.draw_text_rect(cell_x, y_top, w, cfg.match_bg, layout);
-      if (selected) self.draw_text_rect(cell_x, y_top, w, cfg.selection, layout);
+      else if (selected)
+      {
+        self.draw_text_rect(cell_x, y_top, self.space_adv_px / 2, cfg.selection, layout);
+      }
       if (is_cursor)
       {
         self.draw_cursor(cell_x, y_top, self.space_adv_px, cfg, layout);
@@ -537,29 +592,63 @@ fn void Renderer.draw_view(&self, CubViewState* st, TextBuf* text, HlRange[] hl,
     }
     else
     {
-      int cell_x = line_origin + self.step(&rx, &prev_cp, cp_u, stop);
-      int w      = line_origin + rx - cell_x;
-      if (matched) self.draw_text_rect(cell_x, y_top, w, cfg.match_bg, layout);
-      if (selected) self.draw_text_rect(cell_x, y_top, w, cfg.selection, layout);
-
-      char[3] glyph_rgb = cfg.fg;
-      if (is_cursor && cfg.cursor_style == BLOCK)
+      int w       = it.rx - it.cell_x;
+      bool has_bg = span_bg || selected || matched;
+      char[3] bg  = plain_bg;
+      if (span_bg)
       {
-        self.draw_cursor(cell_x, y_top, w, cfg, layout);
-        glyph_rgb = { cfg.bg[0], cfg.bg[1], cfg.bg[2] };
-        cursor_drawn = true;
+        bg = c.bg;
       }
-      if (glyphs) self.blit_glyph((CInt)cp_u, cell_x, y_top + self.ascent_px, glyph_rgb, layout.text_x, layout.text_max_x, layout.viewport_h);
-      if (is_cursor && cfg.cursor_style == BAR)
+      else if (selected)
       {
-        self.draw_cursor(cell_x, y_top, w, cfg, layout);
-        cursor_drawn = true;
+        bg = cfg.selection;
+      }
+      else if (matched)
+      {
+        bg = cfg.match_bg;
+      }
+      char[3] fg = c != null && c.has_fg ? c.fg : cfg.fg;
+      if (c != null && c.inverse)
+      {
+        char[3] swap = fg;
+        fg = bg;
+        bg = swap;
+        has_bg = true;
+      }
+      if (has_bg) self.draw_text_rect(cell_x, y_top, w, bg, layout);
+      if (c != null && c.underline != NONE)
+      {
+        self.draw_underline(c.underline, cell_x, w, y_top, c.has_ul_color ? c.ul_color : fg, layout);
+      }
+
+      if (cp == '\t')
+      {
+        if (is_cursor)
+        {
+          self.draw_cursor(cell_x, y_top, self.space_adv_px, cfg, layout);
+          cursor_drawn = true;
+        }
+      }
+      else
+      {
+        if (is_cursor && cfg.cursor_style == BLOCK)
+        {
+          self.draw_cursor(cell_x, y_top, w, cfg, layout);
+          fg = plain_bg;
+          cursor_drawn = true;
+        }
+        if (glyphs) self.blit_glyph((CInt)cp, cell_x, y_top + self.ascent_px, fg, layout.clip_text);
+        if (is_cursor && cfg.cursor_style == BAR)
+        {
+          self.draw_cursor(cell_x, y_top, w, cfg, layout);
+          cursor_drawn = true;
+        }
       }
     }
 
     // A newline starts the next line; so does running past the right edge, in which
     // case the rest of this line is skipped.
-    bool off_right = !newline && line_origin + rx >= layout.text_max_x;
+    bool off_right = !newline && line_origin + it.rx >= layout.text_max_x;
     if (!newline && !off_right) continue;
 
     line_idx += 1;
@@ -567,22 +656,24 @@ fn void Renderer.draw_view(&self, CubViewState* st, TextBuf* text, HlRange[] hl,
     {
       if (line_idx >= total_lines) break;
       byte_pos = text.line_to_byte(line_idx);
-      chars = text.chars_from(byte_pos);
+      it.restart(text, byte_pos);
     }
-    rx = 0;
-    prev_cp = -1;
+    else
+    {
+      it.new_line();
+    }
     y_top += self.line_h;
-    if (y_top >= layout.viewport_h) break;
+    if (y_top >= layout.text_y1) break;
     self.draw_line_chrome(line_idx, cur_line, y_top, cfg, layout);
   }
 
-  if (!cursor_drawn && byte_pos == point && y_top < layout.viewport_h)
+  if (cursor_on && !cursor_drawn && byte_pos == point && y_top < layout.text_y1)
   {
-    self.draw_cursor(line_origin + rx, y_top, self.space_adv_px, cfg, layout);
+    self.draw_cursor(line_origin + it.rx, y_top, self.space_adv_px, cfg, layout);
   }
 
   // Thin right-edge scrollbar when content exceeds the viewport.
-  if (cfg.show_scrollbar && layout.scrollbar_w > 0 && total_lines > layout.visible_lines && layout.viewport_h > 0)
+  if (layout.scrollbar_w > 0 && total_lines > layout.visible_lines && layout.viewport_h > 0)
   {
     int thumb_h = (int)((sz)layout.viewport_h * layout.visible_lines / total_lines);
     if (thumb_h < 20) thumb_h = 20;
@@ -590,26 +681,80 @@ fn void Renderer.draw_view(&self, CubViewState* st, TextBuf* text, HlRange[] hl,
 
     sz max_scroll = total_lines - layout.visible_lines;
     sz clamped    = scroll_line > max_scroll ? max_scroll : scroll_line;
-    int thumb_y   = max_scroll > 0 ? (int)((sz)(layout.viewport_h - thumb_h) * clamped / max_scroll) : 0;
+    int thumb_y   = layout.y0 + (max_scroll > 0 ? (int)((sz)(layout.viewport_h - thumb_h) * clamped / max_scroll) : 0);
 
-    self.draw_rect(layout.scrollbar_x, thumb_y, layout.scrollbar_w, thumb_h, cfg.scrollbar_fg, layout.scrollbar_x, self.fb_w, layout.viewport_h);
+    self.draw_rect(layout.scrollbar_x, thumb_y, layout.scrollbar_w, thumb_h, cfg.scrollbar_fg, layout.clip_scrollbar);
   }
 }
 
-fn void Renderer.draw_mode_line(&self, String left, String right, UiConfig* cfg, UiLayout* layout)
+// The prompt sits left of the text origin on the first visible line and does not scroll
+// horizontally. Face 0 or an unset face draws it in cfg.fg without a background.
+fn void Renderer.draw_prompt(&self, String prompt, int face_id, UiConfig* cfg, UiLayout* layout)
 {
+  if (prompt.len == 0) return;
   self.ensure_glyph_cache(cfg.font_px);
 
-  self.draw_rect(0, layout.mode_y, self.fb_w, layout.mode_h, cfg.mode_line_bg);
-  self.draw_rect(0, layout.mode_y, self.fb_w, 1, cfg.mode_line_border);
+  char[3] fg = cfg.fg;
+  Face* f    = face_get(face_id);
+  if (f != null)
+  {
+    if ((f.flags & CUB_FACE_HAS_FG) != 0) fg = rgb_of(f.fg);
+    if ((f.flags & CUB_FACE_HAS_BG) != 0)
+    {
+      self.draw_rect(layout.prompt_x, layout.text_y, layout.text_x - layout.prompt_x, self.line_h, rgb_of(f.bg), layout.clip_prompt);
+    }
+  }
+  self.draw_string(prompt, layout.prompt_x, layout.text_y, cfg.font_px, fg, layout.clip_prompt);
+}
+
+// Mode line at the bottom of the view. Colors come from face CUB_FACE_MODE_LINE (active)
+// or CUB_FACE_MODE_LINE_INACTIVE; unset attributes fall back to the CubUiConfig mode-line
+// colors (inactive: bg and gutter_fg).
+fn void Renderer.draw_mode_line(&self, String left, String right, UiConfig* cfg, UiLayout* layout)
+{
+  if (!layout.mode_line) return;
+  self.ensure_glyph_cache(cfg.font_px);
+
+  char[3] bg = cfg.mode_line_bg;
+  char[3] fg = cfg.mode_line_fg;
+  if (!layout.active)
+  {
+    bg = { cfg.bg[0], cfg.bg[1], cfg.bg[2] };
+    fg = cfg.gutter_fg;
+  }
+  Face* f = face_get(layout.active ? CUB_FACE_MODE_LINE : CUB_FACE_MODE_LINE_INACTIVE);
+  if (f != null)
+  {
+    if ((f.flags & CUB_FACE_HAS_BG) != 0) bg = rgb_of(f.bg);
+    if ((f.flags & CUB_FACE_HAS_FG) != 0) fg = rgb_of(f.fg);
+  }
+
+  Clip clip = layout.clip_mode;
+  int w     = layout.x1 - layout.x0;
+  self.draw_rect(layout.x0, layout.mode_y, w, layout.mode_h, bg, clip);
+  self.draw_rect(layout.x0, layout.mode_y, w, 1, cfg.mode_line_border, clip);
 
   int text_y  = layout.mode_y + 4;
+  int left_x  = layout.x0 + cfg.pad_x;
   int right_w = self.measure_string(right, cfg.font_px);
-  int right_x = self.fb_w - cfg.pad_x - right_w;
-  if (right_x < cfg.pad_x) right_x = cfg.pad_x;
+  int right_x = layout.x1 - cfg.pad_x - right_w;
+  if (right_x < left_x) right_x = left_x;
 
-  self.draw_string(left, cfg.pad_x, text_y, cfg.font_px, cfg.mode_line_fg, 0, right_x - cfg.pad_x, layout.mode_y + layout.mode_h);
-  self.draw_string(right, right_x, text_y, cfg.font_px, cfg.mode_line_fg, 0, self.fb_w, layout.mode_y + layout.mode_h);
+  self.draw_string(left, left_x, text_y, cfg.font_px, fg, clip.meet({ int::min, int::min, right_x - cfg.pad_x, int::max }));
+  self.draw_string(right, right_x, text_y, cfg.font_px, fg, clip);
+}
+
+// 1 px divider lines on the rect's left and top edges, over everything else in the view.
+fn void Renderer.draw_dividers(&self, UiConfig* cfg, UiLayout* layout)
+{
+  if ((layout.flags & CUB_VIEW_DIVIDER_LEFT) != 0)
+  {
+    self.draw_rect(layout.x0, layout.y0, 1, layout.y1 - layout.y0, cfg.mode_line_border, layout.clip_view);
+  }
+  if ((layout.flags & CUB_VIEW_DIVIDER_TOP) != 0)
+  {
+    self.draw_rect(layout.x0, layout.y0, layout.x1 - layout.x0, 1, cfg.mode_line_border, layout.clip_view);
+  }
 }
 
 fn void Renderer.draw_echo_line(&self, String text, bool is_error, UiConfig* cfg, UiLayout* layout)
@@ -620,5 +765,5 @@ fn void Renderer.draw_echo_line(&self, String text, bool is_error, UiConfig* cfg
   if (text.len == 0) return;
 
   char[3] col = is_error ? cfg.echo_error_fg : cfg.echo_fg;
-  self.draw_string(text, cfg.pad_x, layout.echo_y + 4, cfg.font_px, col, 0, self.fb_w, self.fb_h);
+  self.draw_string(text, cfg.pad_x, layout.echo_y + 4, cfg.font_px, col);
 }

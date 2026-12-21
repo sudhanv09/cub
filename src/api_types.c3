@@ -258,17 +258,31 @@ struct CubStat
 }
 
 // ---------------------------------------------------------------------------
-// Buffer handle table, shared by text, file and ui code. Ids are slot + 1.
+// Generational handles, shared by the buffer and view tables. A slot's stored
+// generation counts its frees, so its live id carries gen = stored + 1 >= 1.
 // ---------------------------------------------------------------------------
 
-// MAX_BUFFERS slots; id encoding and generations live in api_buf / api_buf_alloc.
+fn long handle_encode(uint[] gens, sz slot) @inline => (((long)gens[slot] + 1) << 16) | (long)(slot + 1);
+
+// Slot of `id` when its generation is current, else -1. Rejects garbage (gen 0,
+// slot out of range) and ids of freed slots. Liveness is the table's own check.
+fn long handle_slot(uint[] gens, long id)
+{
+  if (id <= 0) return -1;
+  long slot = (id & 0xFFFF) - 1;
+  if (slot < 0 || slot >= (long)gens.len) return -1;
+  return (id >> 16) == (long)gens[(sz)slot] + 1 ? slot : -1;
+}
+
+// Buffer handle table, shared by text, file and ui code.
 const sz MAX_BUFFERS = 256;
 TextBuf*[MAX_BUFFERS] g_buffers;
+uint[MAX_BUFFERS] g_buffer_gens;
 
 fn TextBuf* api_buf(long id)
 {
-  if (id <= 0 || id > (long)MAX_BUFFERS) return null;
-  return g_buffers[(sz)id - 1];
+  long slot = handle_slot(&g_buffer_gens, id);
+  return slot < 0 ? null : g_buffers[(sz)slot];
 }
 
 // Returns the new id, or CUB_E_INVALID when the table is full.
@@ -279,7 +293,7 @@ fn long api_buf_alloc()
     if (g_buffers[i] == null)
     {
       g_buffers[i] = mem::new(TextBuf);
-      return (long)i + 1;
+      return handle_encode(&g_buffer_gens, i);
     }
   }
   return CUB_E_INVALID;
@@ -287,11 +301,13 @@ fn long api_buf_alloc()
 
 fn int api_buf_release(long id)
 {
-  TextBuf* t = api_buf(id);
-  if (t == null) return CUB_E_BAD_HANDLE;
+  long slot = handle_slot(&g_buffer_gens, id);
+  if (slot < 0 || g_buffers[(sz)slot] == null) return CUB_E_BAD_HANDLE;
+  TextBuf* t = g_buffers[(sz)slot];
   t.free();
   free(t);
-  g_buffers[(sz)id - 1] = null;
+  g_buffers[(sz)slot] = null;
+  g_buffer_gens[(sz)slot] += 1;
   return CUB_OK;
 }
 
@@ -300,6 +316,6 @@ fn void api_buf_release_all()
 {
   for (sz i = 0; i < MAX_BUFFERS; i++)
   {
-    if (g_buffers[i] != null) api_buf_release((long)i + 1);
+    if (g_buffers[i] != null) api_buf_release(handle_encode(&g_buffer_gens, i));
   }
 }

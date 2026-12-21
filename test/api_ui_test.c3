@@ -176,12 +176,20 @@ fn void test_ui_view_handles() @test
 fn void test_ui_view_table_fills_up() @test
 {
   long buf;
-  open_test_view("x", &buf);
+  long first = open_test_view("x", &buf);
   defer close_test_view(buf);
 
-  // open_test_view created view 1.
-  for (int i = 1; i < MAX_VIEWS; i++) assert(cub_view_new(buf) == (long)i + 1);
+  // Every slot hands out a distinct live id.
+  long[MAX_VIEWS] ids;
+  ids[0] = first;
+  for (int i = 1; i < MAX_VIEWS; i++)
+  {
+    ids[i] = cub_view_new(buf);
+    assert(ids[i] > 0);
+    for (int j = 0; j < i; j++) assert(ids[j] != ids[i]);
+  }
   assert(cub_view_new(buf) == CUB_E_INVALID);
+  foreach (id : ids) assert(ui_view(id) != null);
 }
 
 fn void test_ui_visible_lines_headless() @test
@@ -472,4 +480,467 @@ fn void test_ui_draw_clears_between_frames() @test
   set_view(view, buf, 4, 4, 1); // mark == point is not a selection
   ui_draw(null);
   assert(cell_color(2, 0) == T_BG);
+}
+
+// ---------------------------------------------------------------------------
+// 0.3: generational handles, metrics, multi-view layout, prompts, faces, spans.
+// ---------------------------------------------------------------------------
+
+const uint T_BORDER  = 0x404040;
+const uint T_MODE_BG = 0x202020;
+const uint T_ECHO_BG = 0x181818;
+const uint T_CURSOR  = 0xff0000;
+const uint T_FG      = 0xf0f0f0;
+
+fn void set_rect(long view, int x, int y, int w, int h, uint flags)
+{
+  CubViewRect r = { x, y, w, h, flags };
+  assert(cub_view_set_rect(view, &r) == CUB_OK);
+}
+
+fn void set_views(long[] ids)
+{
+  assert(cub_ui_set_views(ids.ptr, (int)ids.len) == CUB_OK);
+}
+
+fn void set_face(int id, uint flags, uint fg = 0, uint bg = 0, uint ul = 0)
+{
+  CubFace f = { fg, bg, ul, flags };
+  assert(cub_ui_set_face(id, &f) == CUB_OK);
+}
+
+fn void set_spans(long view, CubSpan[] spans)
+{
+  assert(cub_view_set_spans(view, spans.ptr, (int)spans.len) == CUB_OK);
+}
+
+fn void test_ui_generational_handles() @test
+{
+  long buf;
+  long view = open_test_view("abc", &buf);
+  defer close_test_view(buf);
+
+  // Buffers: the slot is reused under a new id; the old one stays stale.
+  long b2 = api_buf_alloc();
+  assert(api_buf_release(b2) == CUB_OK);
+  long b3 = api_buf_alloc();
+  assert(b3 != b2 && (b3 & 0xFFFF) == (b2 & 0xFFFF));
+  assert(api_buf(b2) == null && api_buf(b3) != null);
+  assert(api_buf_release(b2) == CUB_E_BAD_HANDLE);
+  assert(cub_view_new(b2) == CUB_E_BAD_HANDLE);
+  assert(api_buf_release(b3) == CUB_OK);
+
+  // Garbage ids: generation 0, slot 0, slot past the table.
+  assert(api_buf(buf & 0xFFFF) == null);
+  assert(api_buf(buf & ~0xFFFFL) == null);
+  assert(api_buf((1L << 16) | (long)(MAX_BUFFERS + 1)) == null);
+  assert(api_buf(buf) != null);
+
+  // Views behave the same.
+  long v2 = cub_view_new(buf);
+  assert(v2 > 0);
+  assert(cub_view_free(v2) == CUB_OK);
+  assert(cub_view_free(v2) == CUB_E_BAD_HANDLE);
+  long v3 = cub_view_new(buf);
+  assert(v3 != v2 && (v3 & 0xFFFF) == (v2 & 0xFFFF));
+  CubViewState st = { .buf = buf };
+  assert(cub_view_set(v2, &st) == CUB_E_BAD_HANDLE);
+  assert(cub_view_visible_lines(v2) == CUB_E_BAD_HANDLE);
+  assert(cub_view_set(v3, &st) == CUB_OK);
+  assert(cub_view_set(view & 0xFFFF, &st) == CUB_E_BAD_HANDLE);
+  assert(cub_view_set((1L << 16) | (long)(MAX_VIEWS + 1), &st) == CUB_E_BAD_HANDLE);
+}
+
+fn void test_ui_metrics_headless() @test
+{
+  long buf;
+  open_test_view("abc", &buf);
+  defer close_test_view(buf);
+
+  CubUiMetrics m;
+  assert(cub_ui_metrics(&m) == CUB_OK);
+  assert(m.fb_w == 800 && m.fb_h == 600);
+  assert(m.line_h == 20 && m.char_w == 10);
+  assert(m.mode_h == 28 && m.echo_h == 28);
+  assert(cub_ui_metrics(null) == CUB_E_INVALID);
+}
+
+fn void test_ui_default_view_back_compat() @test
+{
+  long buf;
+  long view = open_test_view("abc\n", &buf);
+  defer close_test_view(buf);
+
+  // A second view is not drawn: only the first live one fills the window.
+  long other = cub_view_new(buf);
+  CubViewState sel = { .buf = buf, .point = 3, .mark = 0, .mark_active = 1 };
+  assert(cub_view_set(other, &sel) == CUB_OK);
+  set_view(view, buf, 0);
+  ui_draw(null);
+  assert(cell_color(1, 0) == T_BG);
+  assert(pixel_at(T_TEXT_X, T_TEXT_Y + 10) == T_CURSOR);
+  assert(pixel_at(100, 600 - 56 + 10) == T_MODE_BG);
+  assert(pixel_at(100, 600 - 56) == T_BORDER);
+  assert(pixel_at(100, 590) == T_ECHO_BG);
+
+  // Freeing the first view promotes the next live one.
+  assert(cub_view_free(view) == CUB_OK);
+  ui_draw(null);
+  assert(cell_color(1, 0) == T_SEL);
+}
+
+// Two views side by side on one buffer: 30 lines of 60 'x', everything selected.
+fn void open_split(long* buf, long* left, long* right)
+{
+  @pool()
+  {
+    DString text;
+    for (int i = 0; i < 30; i++)
+    {
+      for (int k = 0; k < 60; k++) text.append_char('x');
+      text.append_char('\n');
+    }
+    *left = open_test_view(text.str_view(), buf);
+  };
+  *right = cub_view_new(*buf);
+  long len = (long)api_buf(*buf).len();
+  CubViewState st = { .buf = *buf, .point = 0, .mark = len, .mark_active = 1 };
+  assert(cub_view_set(*left, &st) == CUB_OK);
+  assert(cub_view_set(*right, &st) == CUB_OK);
+  set_rect(*left, 0, 0, 400, 300, CUB_VIEW_SHOW_MODE_LINE | CUB_VIEW_ACTIVE);
+  set_rect(*right, 400, 0, 400, 300, CUB_VIEW_SHOW_MODE_LINE | CUB_VIEW_DIVIDER_LEFT);
+  set_views({ *left, *right });
+}
+
+fn void test_ui_views_clip_to_their_rects() @test
+{
+  long buf;
+  long left;
+  long right;
+  open_split(&buf, &left, &right);
+  defer close_test_view(buf);
+  ui_draw(null);
+
+  // Left view: text from x 16, cut at its right edge; the active view draws the cursor.
+  assert(pixel_at(17, 22) == T_CURSOR);
+  assert(pixel_at(30, 22) == T_SEL);
+  assert(pixel_at(399, 22) == T_SEL);
+  // Right view: divider, then its own left padding, then its text. No cursor (inactive).
+  assert(pixel_at(400, 22) == T_BORDER);
+  assert(pixel_at(405, 22) == T_BG);
+  assert(pixel_at(417, 22) == T_SEL);
+  assert(pixel_at(799, 22) == T_SEL);
+
+  // Text stops at the mode line (300 - 28 = 272); nothing below the rects but the echo line.
+  assert(pixel_at(100, 271) == T_SEL);
+  assert(pixel_at(100, 272) == T_BORDER);
+  assert(pixel_at(100, 280) == T_MODE_BG);
+  assert(pixel_at(100, 310) == T_BG);
+  assert(pixel_at(500, 310) == T_BG);
+  assert(pixel_at(100, 590) == T_ECHO_BG);
+
+  // Layout queries follow the rect: (272 - 24) / 20 lines, 400 - 2 * 16 px wide.
+  assert(cub_view_visible_lines(left) == 12);
+  assert(cub_view_text_width(left) == 400 - 32);
+  assert(cub_view_pos_at(right, 416 + 25, 12 + 20 + 5) == 61 + 3);
+  assert(cub_view_pos_at(right, 405, 12 + 5) == 0);
+}
+
+fn void test_ui_mode_line_faces() @test
+{
+  long buf;
+  long left;
+  long right;
+  open_split(&buf, &left, &right);
+  defer close_test_view(buf);
+
+  // Unset faces: active uses the config colors, inactive cfg.bg.
+  ui_draw(null);
+  assert(pixel_at(100, 280) == T_MODE_BG);
+  assert(pixel_at(500, 280) == T_BG);
+  assert(pixel_at(500, 272) == T_BORDER);
+
+  set_face(CUB_FACE_MODE_LINE, CUB_FACE_HAS_BG, 0, 0x112233);
+  set_face(CUB_FACE_MODE_LINE_INACTIVE, CUB_FACE_HAS_BG | CUB_FACE_HAS_FG, 0xffffff, 0x445566);
+  ui_draw(null);
+  assert(pixel_at(100, 280) == 0x112233);
+  assert(pixel_at(500, 280) == 0x445566);
+
+  // Swapping the active flag swaps the faces.
+  set_rect(left, 0, 0, 400, 300, CUB_VIEW_SHOW_MODE_LINE);
+  set_rect(right, 400, 0, 400, 300, CUB_VIEW_SHOW_MODE_LINE | CUB_VIEW_ACTIVE);
+  ui_draw(null);
+  assert(pixel_at(100, 280) == 0x445566);
+  assert(pixel_at(500, 280) == 0x112233);
+  assert(pixel_at(17, 22) == T_SEL);  // no cursor in the now inactive view
+  assert(pixel_at(417, 22) == T_CURSOR);
+
+  // Per-view mode line text is stored per view.
+  assert(cub_view_set_mode_line(left, "l", 1, "r", 1) == CUB_OK);
+  assert(cub_view_set_mode_line(left, null, 1, "r", 1) == CUB_E_INVALID);
+  assert(ui_view(left).mode_left == "l" && ui_view(right).mode_left.len == 0);
+
+  // ui_close resets the faces.
+  ui_close();
+  assert(face_get(CUB_FACE_MODE_LINE) == null);
+}
+
+fn void test_ui_divider_top_and_rect_validation() @test
+{
+  long buf;
+  long view = open_test_view("abc\n", &buf);
+  defer close_test_view(buf);
+
+  long below = cub_view_new(buf);
+  set_rect(view, 0, 0, 800, 300, 0);
+  set_rect(below, 0, 300, 800, 272, CUB_VIEW_DIVIDER_TOP);
+  set_views({ view, below });
+  ui_draw(null);
+  assert(pixel_at(100, 299) == T_BG);
+  assert(pixel_at(100, 300) == T_BORDER);
+  assert(pixel_at(100, 301) == T_BG);
+  assert(pixel_at(0, 400) == T_BG); // no left divider
+
+  CubViewRect bad = { 0, 0, -1, 10, 0 };
+  assert(cub_view_set_rect(view, &bad) == CUB_E_INVALID);
+  assert(cub_view_set_rect(view, null) == CUB_E_INVALID);
+  assert(cub_view_set_rect(0, &bad) == CUB_E_BAD_HANDLE);
+
+  // A rect past the framebuffer is clipped at draw time.
+  set_rect(below, 700, 500, 400, 400, CUB_VIEW_DIVIDER_TOP | CUB_VIEW_DIVIDER_LEFT | CUB_VIEW_SHOW_MODE_LINE);
+  ui_draw(null);
+  assert(pixel_at(700, 550) == T_BORDER);
+  assert(pixel_at(799, 500) == T_BORDER);
+}
+
+fn void test_ui_prompt_shifts_text() @test
+{
+  long buf;
+  long view = open_test_view("hello\nworld\n", &buf);
+  defer close_test_view(buf);
+
+  int width = cub_view_text_width(view);
+  assert(cub_view_set_prompt(view, "> ", 2, 0) == CUB_OK);
+  assert(cub_view_text_width(view) == width - 20);
+
+  // point_x stays relative to the text origin; pos_at takes window pixels.
+  set_view(view, buf, 1, 0, 1);
+  assert(cub_view_point_x(view) == 10);
+  int text_x = T_TEXT_X + 20;
+  assert(cub_view_pos_at(view, text_x + 4, T_TEXT_Y + 5) == 0);
+  assert(cub_view_pos_at(view, text_x + 5, T_TEXT_Y + 5) == 1);
+  assert(cub_view_pos_at(view, T_TEXT_X + 5, T_TEXT_Y + 5) == 0); // on the prompt
+  assert(cub_view_pos_at(view, text_x + 15, T_TEXT_Y + 25) == 8);
+
+  ui_draw(null);
+  assert(pixel_at(text_x + 5, T_TEXT_Y + 10) == T_SEL); // 'h' selected, shifted
+  assert(pixel_at(T_TEXT_X + 5, T_TEXT_Y + 10) == T_BG); // prompt, no face
+
+  // A face with a background paints the prompt cell on the first visible line only,
+  // unaffected by horizontal scrolling.
+  set_face(5, CUB_FACE_HAS_BG, 0, 0x00ff00);
+  assert(cub_view_set_prompt(view, "> ", 2, 5) == CUB_OK);
+  set_view(view, buf, 0, 0, 0, 0, 10);
+  ui_draw(null);
+  assert(pixel_at(T_TEXT_X + 5, T_TEXT_Y + 10) == 0x00ff00);
+  assert(pixel_at(T_TEXT_X + 19, T_TEXT_Y + 10) == 0x00ff00);
+  assert(pixel_at(T_TEXT_X + 5, T_TEXT_Y + 30) == T_BG);
+  // The cursor at column 0 scrolled 10 px left is clipped at the text origin, not drawn over the prompt.
+  assert(pixel_at(text_x - 1, T_TEXT_Y + 10) == 0x00ff00);
+  assert(pixel_at(text_x, T_TEXT_Y + 10) == T_BG);
+
+  assert(cub_view_set_prompt(view, "x", 1, 256) == CUB_E_INVALID);
+  assert(cub_view_set_prompt(view, null, 1, 0) == CUB_E_INVALID);
+  assert(cub_view_set_prompt(view, "", 0, 0) == CUB_OK);
+  assert(cub_view_text_width(view) == width);
+}
+
+fn void test_ui_echo_hidden_under_view() @test
+{
+  long buf;
+  long view = open_test_view("abc\n", &buf);
+  defer close_test_view(buf);
+
+  set_rect(view, 0, 0, 800, 572, 0);
+  set_views({ view });
+  ui_draw(null);
+  assert(pixel_at(100, 590) == T_ECHO_BG);
+
+  set_rect(view, 0, 0, 800, 573, 0);
+  ui_draw(null);
+  assert(pixel_at(100, 590) == T_BG);
+
+  // A zero-size rect covers nothing.
+  set_rect(view, 0, 580, 0, 20, 0);
+  ui_draw(null);
+  assert(pixel_at(100, 590) == T_ECHO_BG);
+}
+
+fn void test_ui_set_views_validation() @test
+{
+  long buf;
+  long view = open_test_view("abc\n", &buf);
+  defer close_test_view(buf);
+
+  long other = cub_view_new(buf);
+  set_view(view, buf, 3, 0, 1);
+  set_rect(view, 0, 0, 400, 572, 0);
+  set_rect(other, 400, 0, 400, 572, 0);
+
+  long[2] dup = { view, view };
+  assert(cub_ui_set_views(&dup, 2) == CUB_E_INVALID);
+  long[2] bad = { view, 99 };
+  assert(cub_ui_set_views(&bad, 2) == CUB_E_BAD_HANDLE);
+  assert(cub_ui_set_views(null, 1) == CUB_E_INVALID);
+  assert(cub_ui_set_views(&dup, -1) == CUB_E_INVALID);
+  assert(!g_ui.views_set); // failed calls change nothing
+
+  set_views({ other, view });
+  ui_draw(null);
+  assert(pixel_at(16 + 5, 22) == T_SEL);
+
+  // Count 0: no views at all.
+  assert(cub_ui_set_views(null, 0) == CUB_OK);
+  ui_draw(null);
+  assert(pixel_at(16 + 5, 22) == T_BG);
+  assert(pixel_at(100, 590) == T_ECHO_BG);
+
+  // Freeing a listed view drops it from the order.
+  set_views({ view, other });
+  assert(cub_view_free(view) == CUB_OK);
+  assert(g_ui.order_len == 1);
+  ui_draw(null);
+  assert(pixel_at(16 + 5, 22) == T_BG);
+}
+
+// Span painting. Headless mode draws no glyphs, so colors are probed on cell
+// backgrounds (fg through INVERSE) and underline rows.
+
+fn void test_ui_spans_bg_priority() @test
+{
+  long buf;
+  long view = open_test_view("abcdefgh\n", &buf);
+  defer close_test_view(buf);
+
+  set_face(3, CUB_FACE_HAS_BG, 0, 0xaa0000);
+  set_face(4, CUB_FACE_HAS_BG, 0, 0x0000aa);
+  set_spans(view, { { 0, 4, 3, 10 }, { 2, 6, 4, 20 }, { 6, 7, 4, 5 }, { 6, 7, 3, 5 } });
+  set_view(view, buf, 8);
+  ui_draw(null);
+  assert(cell_color(0, 0) == 0xaa0000);
+  assert(cell_color(1, 0) == 0xaa0000);
+  assert(cell_color(2, 0) == 0x0000aa); // higher priority wins
+  assert(cell_color(5, 0) == 0x0000aa);
+  assert(cell_color(6, 0) == 0xaa0000); // equal priority: the later span wins
+  assert(cell_color(7, 0) == T_BG);
+
+  // Span bg paints over legacy highlights.
+  long[2] hl = { 0, 8 };
+  assert(cub_view_set_highlights(view, &hl, 1) == CUB_OK);
+  ui_draw(null);
+  assert(cell_color(0, 0) == 0xaa0000);
+  assert(cell_color(7, 0) == T_MATCH);
+}
+
+fn void test_ui_spans_region_priority() @test
+{
+  long buf;
+  long view = open_test_view("abcdefgh\n", &buf);
+  defer close_test_view(buf);
+
+  set_face(3, CUB_FACE_HAS_BG, 0, 0xaa0000);
+  set_view(view, buf, 6, 0, 1); // columns 0-5 selected
+
+  // At the region's priority the selection wins; above it the span does.
+  set_spans(view, { { 0, 2, 3, 100 }, { 2, 4, 3, 150 }, { 6, 8, 3, 10 } });
+  ui_draw(null);
+  assert(cell_color(0, 0) == T_SEL);
+  assert(cell_color(1, 0) == T_SEL);
+  assert(cell_color(2, 0) == 0xaa0000);
+  assert(cell_color(3, 0) == 0xaa0000);
+  assert(cell_color(4, 0) == T_SEL);
+  assert(cell_color(6, 0) == 0xaa0000); // outside the selection any priority shows
+
+  // The current-line highlight stays below spans.
+  CubUiConfig cfg = test_cub_config();
+  cfg.highlight_current_line = 1;
+  assert(cub_ui_set_config(&cfg) == CUB_OK);
+  set_view(view, buf, 0);
+  ui_draw(null);
+  assert(cell_color(0, 0) == 0xaa0000);
+  assert(cell_color(5, 0) == T_CUR_ROW);
+}
+
+fn void test_ui_spans_inverse() @test
+{
+  long buf;
+  long view = open_test_view("abcdefgh\n", &buf);
+  defer close_test_view(buf);
+
+  set_face(3, CUB_FACE_INVERSE);
+  set_face(4, CUB_FACE_HAS_FG, 0x00aa00);
+  set_face(5, CUB_FACE_HAS_BG, 0, 0x0000aa);
+  set_spans(view, { { 0, 2, 3, 10 }, { 2, 4, 3, 10 }, { 2, 3, 4, 20 }, { 4, 6, 3, 10 }, { 4, 6, 5, 10 } });
+  set_view(view, buf, 8);
+  ui_draw(null);
+  assert(cell_color(0, 0) == T_FG);     // default fg becomes the bg
+  assert(cell_color(2, 0) == 0x00aa00); // composed fg becomes the bg
+  assert(cell_color(3, 0) == T_FG);
+  assert(cell_color(4, 0) == T_FG);     // bg swaps into the (invisible) glyph color
+  assert(cell_color(6, 0) == T_BG);
+}
+
+fn void test_ui_spans_underline() @test
+{
+  long buf;
+  long view = open_test_view("abcdefgh\n", &buf);
+  defer close_test_view(buf);
+
+  // Headless: ascent 16, so the underline row is 18 px below the line top.
+  set_face(3, CUB_FACE_UNDERLINE | CUB_FACE_HAS_UL_COLOR, 0, 0, 0xff00ff);
+  set_face(4, CUB_FACE_UNDERLINE | CUB_FACE_HAS_FG, 0x00aa00);
+  set_face(5, CUB_FACE_WAVY | CUB_FACE_HAS_UL_COLOR, 0, 0, 0x00ffff);
+  set_spans(view, { { 0, 2, 3, 10 }, { 2, 3, 4, 10 }, { 4, 6, 5, 10 } });
+  set_view(view, buf, 8);
+  ui_draw(null);
+
+  int row = T_TEXT_Y + 18;
+  assert(pixel_at(T_TEXT_X + 3, row) == 0xff00ff);
+  assert(pixel_at(T_TEXT_X + 15, row) == 0xff00ff);
+  assert(pixel_at(T_TEXT_X + 3, row - 1) == T_BG);
+  assert(pixel_at(T_TEXT_X + 3, row + 1) == T_BG);
+  assert(pixel_at(T_TEXT_X + 25, row) == 0x00aa00); // no ul color: the composed fg
+  assert(pixel_at(T_TEXT_X + 35, row) == T_BG);
+
+  // Wavy: one pixel per column across three rows (17..19), period 4.
+  for (int x = T_TEXT_X + 40; x < T_TEXT_X + 60; x++)
+  {
+    int hits = 0;
+    for (int y = T_TEXT_Y + 16; y < T_TEXT_Y + 20; y++)
+    {
+      if (pixel_at(x, y) == 0x00ffff) hits++;
+    }
+    assert(hits == 1);
+    int phase = x & 3;
+    assert(pixel_at(x, T_TEXT_Y + 17 + (phase <= 2 ? phase : 4 - phase)) == 0x00ffff);
+  }
+}
+
+fn void test_ui_spans_extend() @test
+{
+  long buf;
+  long view = open_test_view("ab\ncd\nef\n", &buf);
+  defer close_test_view(buf);
+
+  set_face(3, CUB_FACE_HAS_BG | CUB_FACE_EXTEND, 0, 0x0000aa);
+  set_face(4, CUB_FACE_HAS_BG, 0, 0xaa0000);
+  set_spans(view, { { 0, 3, 3, 10 }, { 3, 6, 4, 10 } });
+  set_view(view, buf, 8);
+  ui_draw(null);
+  assert(cell_color(0, 0) == 0x0000aa);
+  assert(cell_color(2, 0) == 0x0000aa);
+  assert(pixel_at(795, T_TEXT_Y + 10) == 0x0000aa); // up to the text area's right edge
+  assert(pixel_at(797, T_TEXT_Y + 10) == T_BG);     // scrollbar column
+  assert(cell_color(0, 1) == 0xaa0000);
+  assert(cell_color(3, 1) == T_BG);                 // no EXTEND: nothing past the line
 }
