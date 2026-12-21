@@ -28,6 +28,7 @@ const LuaModule[*] LUA_MODULES = {
   { "dired", $embed("../lua/dired.lua") },
   { "fileops", $embed("../lua/fileops.lua") },
   { "window", $embed("../lua/window.lua") },
+  { "mouse", $embed("../lua/mouse.lua") },
   { "minibuffer", $embed("../lua/minibuffer.lua") },
   { "config", $embed("../lua/config.lua") },
   { "vars", $embed("../lua/vars.lua") },
