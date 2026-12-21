@@ -36,7 +36,6 @@ fn CubUiConfig test_cub_config()
     .echo_fg = 0xb0b0b0,
     .echo_error_fg = 0xe07070,
     .scrollbar_fg = 0x505050,
-    .match_bg = T_MATCH,
   };
 }
 
@@ -161,7 +160,6 @@ fn void test_ui_view_handles() @test
   assert(cub_view_text_width(99) == CUB_E_BAD_HANDLE);
   assert(cub_view_point_x(view + 1) == CUB_E_BAD_HANDLE);
   assert(cub_view_pos_at(-3, 0, 0) == CUB_E_BAD_HANDLE);
-  assert(cub_view_set_highlights(0, null, 0) == CUB_E_BAD_HANDLE);
 
   // A view whose buffer was freed reports a stale handle instead of faulting.
   long gone = api_buf_alloc();
@@ -321,85 +319,28 @@ fn void test_ui_pos_at_edges() @test
   assert(cub_view_pos_at(view, 10, T_TEXT_Y + 5) == 4);
 }
 
-fn void test_ui_highlights_draw_under_selection() @test
-{
-  long buf;
-  long view = open_test_view("abcdefgh\n", &buf);
-  defer close_test_view(buf);
-
-  // Unsorted, overlapping and empty ranges are normalized: columns 0-2 and 5-6 match.
-  long[8] ranges = { 5, 7, 0, 2, 1, 3, 4, 4 };
-  assert(cub_view_set_highlights(view, &ranges, 4) == CUB_OK);
-  set_view(view, buf, 3, 2, 1); // selection covers columns 2-3
-  ui_draw(null);
-
-  assert(cell_color(0, 0) == T_MATCH);
-  assert(cell_color(1, 0) == T_MATCH);
-  assert(cell_color(2, 0) == T_SEL); // selection wins where both apply
-  assert(cell_color(3, 0) == T_BG);
-  assert(cell_color(4, 0) == T_BG);
-  assert(cell_color(5, 0) == T_MATCH);
-  assert(cell_color(6, 0) == T_MATCH);
-  assert(cell_color(7, 0) == T_BG);
-
-  assert(cub_view_set_highlights(view, null, 0) == CUB_OK);
-  ui_draw(null);
-  assert(cell_color(0, 0) == T_BG);
-  assert(cell_color(5, 0) == T_BG);
-  assert(cell_color(2, 0) == T_SEL);
-}
-
-fn void test_ui_highlights_span_tabs_and_scroll() @test
+fn void test_ui_spans_tabs_and_scroll() @test
 {
   long buf;
   long view = open_test_view("a\tb\nxx\nyy\nmatch", &buf);
   defer close_test_view(buf);
+  set_face(3, CUB_FACE_HAS_BG, 0, T_MATCH);
 
-  // The tab (bytes [1,2)) is highlighted across its whole cell, columns 1-1 (10..20 px).
-  long[2] tab = { 1, 2 };
-  assert(cub_view_set_highlights(view, &tab, 1) == CUB_OK);
+  // The tab (bytes [1,2)) is painted across its whole cell, columns 1-1 (10..20 px).
+  set_spans(view, { { 1, 2, 3, 10 } });
   ui_draw(null);
   assert(cell_color(0, 0) == T_BG);
   assert(cell_color(1, 0) == T_MATCH);
   assert(cell_color(2, 0) == T_BG);
 
-  // A match below the scroll position draws on the right row.
-  long[2] last = { 10, 15 };
-  assert(cub_view_set_highlights(view, &last, 1) == CUB_OK);
+  // A span below the scroll position draws on the right row.
+  set_spans(view, { { 10, 15, 3, 10 } });
   set_view(view, buf, 0, 0, 0, 2);
   ui_draw(null);
   assert(cell_color(0, 0) == T_BG);  // "yy"
   assert(cell_color(0, 1) == T_MATCH); // "match"
   assert(cell_color(4, 1) == T_MATCH);
   assert(cell_color(5, 1) == T_BG);
-}
-
-fn void test_ui_highlights_validation() @test
-{
-  long buf;
-  long view = open_test_view("abcdefgh\n", &buf);
-  defer close_test_view(buf);
-
-  long[2] good = { 1, 3 };
-  assert(cub_view_set_highlights(view, &good, 1) == CUB_OK);
-
-  long[2] reversed = { 5, 2 };
-  assert(cub_view_set_highlights(view, &reversed, 1) == CUB_E_RANGE);
-  long[2] negative = { -1, 2 };
-  assert(cub_view_set_highlights(view, &negative, 1) == CUB_E_RANGE);
-  assert(cub_view_set_highlights(view, null, 1) == CUB_E_INVALID);
-  assert(cub_view_set_highlights(view, &good, -1) == CUB_E_INVALID);
-
-  // Failed calls keep the previous ranges.
-  ui_draw(null);
-  assert(cell_color(1, 0) == T_MATCH);
-
-  // Ranges past the end of the buffer are harmless.
-  long[2] beyond = { 6, 500 };
-  assert(cub_view_set_highlights(view, &beyond, 1) == CUB_OK);
-  ui_draw(null);
-  assert(cell_color(1, 0) == T_BG);
-  assert(cell_color(7, 0) == T_MATCH);
 }
 
 fn void test_ui_redraw_flag() @test
@@ -833,13 +774,6 @@ fn void test_ui_spans_bg_priority() @test
   assert(cell_color(5, 0) == 0x0000aa);
   assert(cell_color(6, 0) == 0xaa0000); // equal priority: the later span wins
   assert(cell_color(7, 0) == T_BG);
-
-  // Span bg paints over legacy highlights.
-  long[2] hl = { 0, 8 };
-  assert(cub_view_set_highlights(view, &hl, 1) == CUB_OK);
-  ui_draw(null);
-  assert(cell_color(0, 0) == 0xaa0000);
-  assert(cell_color(7, 0) == T_MATCH);
 }
 
 fn void test_ui_spans_region_priority() @test
@@ -943,4 +877,22 @@ fn void test_ui_spans_extend() @test
   assert(pixel_at(797, T_TEXT_Y + 10) == T_BG);     // scrollbar column
   assert(cell_color(0, 1) == 0xaa0000);
   assert(cell_color(3, 1) == T_BG);                 // no EXTEND: nothing past the line
+}
+
+fn void test_ui_short_rect_shrinks_vertical_padding() @test
+{
+  long buf;
+  long view = open_test_view("abc", &buf);
+  defer close_test_view(buf);
+
+  // The minibuffer row: echo height (line_h + 8), no mode line. pad_y 12 shrinks to 4.
+  set_rect(view, 0, 572, 800, 28, CUB_VIEW_ACTIVE);
+  set_views({ view });
+  set_view(view, buf, 0);
+  assert(cub_view_visible_lines(view) == 1);
+  ui_draw(null);
+  assert(pixel_at(16, 576) == T_CURSOR); // the bar cursor spans the text line 576..596
+  assert(pixel_at(16, 595) == T_CURSOR);
+  assert(pixel_at(16, 574) != T_CURSOR);
+  assert(pixel_at(16, 597) != T_CURSOR);
 }

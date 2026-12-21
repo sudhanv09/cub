@@ -28,10 +28,8 @@ fn void test_ui_layout_minimal_disabled_options() @test
   assert(layout.text_x == cfg.pad_x);
   assert(layout.text_max_x == 800);
 }
-fn void test_ui_config_defaults_for_tabs_and_matches() @test
+fn void test_ui_config_default_tab_width() @test
 {
   UiConfig cfg = default_ui_config();
   assert(cfg.tab_width == 2);
-  assert(cfg.match_bg != cfg.selection);
-  assert(cfg.match_bg != (char[3]){ cfg.bg[0], cfg.bg[1], cfg.bg[2] });
 }

@@ -23,7 +23,6 @@ struct UiView
   bool used;
   CubViewState state;
   CubViewRect rect;
-  HlRange[] highlights; // sorted by start, non-overlapping, non-empty
   SpanSet spans;
   String mode_left;
   String mode_right;
@@ -33,7 +32,6 @@ struct UiView
 
 fn void UiView.release(&self)
 {
-  if (self.highlights.len > 0) free(self.highlights);
   self.spans.free();
   if (self.mode_left.len > 0) free(self.mode_left);
   if (self.mode_right.len > 0) free(self.mode_right);
@@ -136,7 +134,7 @@ fn void ui_draw_view(UiState* u, UiView* v, CubViewRect* rect, String mode_left,
   UiLayout layout = u.r.view_layout(&u.cfg, rect, text != null ? text.line_count() : 1, v.prompt);
   if (text != null)
   {
-    u.r.draw_view(&v.state, text, v.highlights, &v.spans, &u.cfg, &layout);
+    u.r.draw_view(&v.state, text, &v.spans, &u.cfg, &layout);
     u.r.draw_prompt(v.prompt, v.prompt_face, &u.cfg, &layout);
   }
   u.r.draw_mode_line(mode_left, mode_right, &u.cfg, &layout);
@@ -250,7 +248,6 @@ fn int cub_ui_set_config(CubUiConfig* c) @export("cub_ui_set_config")
   cfg.echo_fg = rgb_of(c.echo_fg);
   cfg.echo_error_fg = rgb_of(c.echo_error_fg);
   cfg.scrollbar_fg = rgb_of(c.scrollbar_fg);
-  cfg.match_bg = rgb_of(c.match_bg);
   u.redraw = true;
   return CUB_OK;
 }
@@ -345,59 +342,6 @@ fn long cub_view_pos_at(long view, int x, int y) @export("cub_view_pos_at")
 
   int scroll_x = v.state.scroll_x < 0 ? 0 : v.state.scroll_x;
   return (long)u.r.pos_in_line(text, line_start, x - layout.text_x + scroll_x, &u.cfg);
-}
-
-fn int cub_view_set_highlights(long view, long* ranges, int count) @export("cub_view_set_highlights")
-{
-  UiView* v = ui_view(view);
-  if (v == null) return CUB_E_BAD_HANDLE;
-  if (count < 0 || (count > 0 && ranges == null)) return CUB_E_INVALID;
-
-  // Ranges arrive as flat (start, end) pairs. Validate everything before touching state.
-  for (int i = 0; i < count; i++)
-  {
-    long s = ranges[2 * i];
-    long e = ranges[2 * i + 1];
-    if (s < 0 || e < s) return CUB_E_RANGE;
-  }
-
-  if (v.highlights.len > 0) free(v.highlights);
-  v.highlights = {};
-
-  if (count > 0)
-  {
-    HlRange[] sorted = mem::new_array(HlRange, (sz)count);
-    sz n = 0;
-    for (int i = 0; i < count; i++)
-    {
-      if (ranges[2 * i + 1] > ranges[2 * i]) sorted[n++] = { ranges[2 * i], ranges[2 * i + 1] };
-    }
-    sort::quicksort(sorted[:n], fn int(HlRange a, HlRange b) => a.start < b.start ? -1 : (a.start > b.start ? 1 : 0));
-
-    // Merge overlaps so drawing can walk the list with one moving index.
-    sz m = 0;
-    for (sz i = 0; i < n; i++)
-    {
-      if (m > 0 && sorted[i].start <= sorted[m - 1].end)
-      {
-        if (sorted[i].end > sorted[m - 1].end) sorted[m - 1].end = sorted[i].end;
-      }
-      else
-      {
-        sorted[m++] = sorted[i];
-      }
-    }
-    if (m > 0)
-    {
-      v.highlights = sorted[:m];
-    }
-    else
-    {
-      free(sorted);
-    }
-  }
-  ui_state().redraw = true;
-  return CUB_OK;
 }
 
 fn int cub_ui_set_echo(char* text, long len, int is_error) @export("cub_ui_set_echo")
