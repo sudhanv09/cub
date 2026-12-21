@@ -146,6 +146,7 @@ hooks.add("after_change", function(buf)
 end)
 
 hooks.add("post_command", function()
+  if next(autosave_state) == nil then return end
   local keystrokes = config.autosave_keystrokes
   if keystrokes <= 0 then return end
   local due = {}
