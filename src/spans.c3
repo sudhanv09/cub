@@ -27,7 +27,7 @@ import std;
 //   fg        highest span whose face has HAS_FG
 //   bg        highest span whose face has HAS_BG; bg_priority is that span's priority and
 //             bg_extend whether its face has EXTEND
-//   underline highest span whose face has UNDERLINE or WAVY; ul_color is its HAS_UL_COLOR
+//   underline highest span whose face has UNDERLINE or WAVY (WAVY when both); ul_color is its HAS_UL_COLOR
 //             color, else has_ul_color = false (render uses the final fg)
 //   inverse   true when any covering span's face has INVERSE
 // Faces never set (or ids out of range) contribute nothing.
