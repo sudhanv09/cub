@@ -4,12 +4,12 @@ A spiritual successor to Emacs built around **simplicity**, **performance**, and
 
 **cub** pairs a small, fast **C3 core** (text storage, files, window, multi-view rendering, faces/spans) with a hackable **LuaJIT layer** that owns everything with a name: buffers, windows, modes, keymaps, commands, the minibuffer, undo, the kill ring, hooks, variables, faces and configuration.
 
-> **Status:** `v0.3.0`: a multi-buffer, multi-window Emacs-style editor whose every command is Lua, with Emacs default keybindings (opt-in CUA), horizontal/vertical splits, a real nestable minibuffer, major/minor modes, `M-x`, full `C-h` introspection (`describe-*`, `*Help*`, `*Messages*`, `*Buffer List*`), priority-based faces & decorations, Emacs incremental search and query-replace, kill/mark rings, autosave with recovery, and a user `init.lua`.
+> **Status:** `v0.4.0`: native **Dired** and **wdired** (`C-x d`, `C-x C-j`, `C-x C-q` inline batch file renaming), true multi-buffer `find-file` (`C-x C-f`, `C-x 4 f/b/d`), live font zoom (`C-x C-+`/`C--`/`C-0`), basic mouse support (click-to-focus/place point, drag-to-select, shift-click, wheel scroll on hovered window), Wayland + X11 windowing, plus all `0.3` Emacs fundamentals (splits, nestable minibuffer, major/minor modes, faces & decorations, `M-x`, `C-h` introspection, isearch/query-replace, autosave/recovery).
 
 See [DESIGN.md](DESIGN.md) for the architecture, the C3 ↔ Lua boundary and the roadmap.
 
 ## Build & Test
-Requires the C3 compiler (`c3c`), a C compiler and `make`. LuaJIT is vendored in `vendor/luajit` and linked statically.
+Requires the C3 compiler (`c3c`), a C compiler, `make`, and Wayland/X11 client dev libraries (`wayland-client`, `wayland-cursor`, `wayland-egl`, `xkbcommon`, `X11`). LuaJIT is vendored in `vendor/luajit` and linked statically.
 
 ```sh
 scripts/build_luajit.sh                       # once: builds vendor/luajit/src/libluajit.a
@@ -19,7 +19,7 @@ for f in test/lua/test_*.lua; do ./build/cub --batch "$f" || echo "FAIL $f"; don
 ```
 
 ```sh
-./build/cub [path/to/file]                    # a missing file opens empty and is created on save
+./build/cub [path/to/file-or-dir]             # files open directly; directories open in Dired
 ./build/cub --batch script.lua [args...]      # headless: run a Lua script, exit 0 or 1
 ```
 
@@ -50,16 +50,25 @@ The font comes from `cub.config.font_path`, else the first match of `fc-match mo
 | Indent / dedent / newline with auto-indent | `Tab` / `S-Tab` / `Enter` or `C-j` |
 | Incremental search forward / backward | `C-s` / `C-r` (`C-s`/`C-r` repeat, `Enter` accept, `C-g` restore) |
 | Query-replace | `M-%` (`y` replace, `n` skip, `!` all, `q`/`Esc`/`C-g` stop) |
-| Open file / save / save as | `C-x C-f` / `C-x C-s` / `C-x C-w` |
-| Switch buffer / kill buffer / buffer list / read-only | `C-x b` / `C-x k` / `C-x C-b` / `C-x C-q` |
+| Find file / other window / save / save as | `C-x C-f` / `C-x 4 f` / `C-x C-s` / `C-x C-w` |
+| Switch buffer / other window / kill / buffer list / read-only | `C-x b` / `C-x 4 b` / `C-x k` / `C-x C-b` / `C-x C-q` |
+| Dired / jump to current dir / Dired other window | `C-x d` / `C-x C-j` / `C-x 4 d` |
 | Split below / split right / other window | `C-x 2` / `C-x 3` / `C-x o` |
 | Delete window / delete other windows / scroll other window | `C-x 0` / `C-x 1` / `C-M-v` |
+| Font zoom in / out / reset | `C-x C-+` or `C-x C-=` / `C-x C--` / `C-x C-0` |
 | Prefix argument (`C-u`, `C-u 4`, `C-u -`) | `C-u` |
 | Execute named command (`Tab` completes) | `M-x` |
 | Describe key / command / variable / bindings / mode | `C-h k` / `C-h f` / `C-h v` / `C-h b` / `C-h m` |
 | Where-is / apropos / lossage / `*Messages*` | `C-h w` / `C-h a` / `C-h l` / `C-h e` |
 | Quit (asks twice when non-special buffers have unsaved changes) | `C-x C-c` or window close |
-| Scroll | Mouse wheel |
+| Focus window, place point, drag select, shift-click, wheel scroll | Mouse left click / drag / Shift+click / wheel |
+
+### Dired & wdired (`dired-mode`)
+Opening a directory via `C-x d`, `C-x C-j`, `C-x 4 d`, `C-x C-f`, or `./build/cub DIR` opens a customizable Dired buffer (built directly via C3 `lstat`, no `ls` subprocess):
+- **Navigate & open:** `n`/`p`/`SPC`/`S-SPC`, `<`/`>` (prev/next dir), `j` (goto file), `^`/`-` (up), `RET`/`e`/`f` (open), `a` (open & kill Dired buffer), `o`/`C-o` (other window), `v` (read-only view, restored on `q`), `F` (open all marked), `g` (refresh), `q` (quit window).
+- **Mark & flag:** `m`/`u`/`DEL`, `U` (unmark all), `t` (toggle), `* /` (dirs), `* *` (executables), `* @` (symlinks), `* .` (extension), `% m` (Lua pattern), `* c` (change marks), `d`/`~`/`#` (flag delete/backup/autosave).
+- **Operate & view:** `x` (delete flagged), `D` (delete marked/point), `C` (copy), `R` (rename/move — defaults to other Dired window if open), `% R` (pattern rename), `% u`/`% l` (upcase/downcase), `+` (mkdir), `M` (chmod), `S` (symlink), `T` (touch), `w`/`C-u w` (copy names/paths), `k` (hide lines), `y` (file type), `s` (cycle sort), `(` (hide details), `.` (toggle hidden), `M-x dired_create_empty_file`.
+- **wdired (`C-x C-q`):** edit filenames (and symlink targets) directly in the buffer while metadata stays read-only via protected ranges; `C-c C-c` / `C-x C-s` / `C-x C-q` validates conflicts, previews the plan in `*Dired Plan*`, applies cycle-safe renames, and updates open buffer paths; `C-c C-k` aborts.
 
 Prompts run in a real editable minibuffer (motion, kill/yank, undo, `Up`/`Down` or `M-p`/`M-n` per-prompt history, `Tab` completion) and can nest. In `*Help*`, `Tab`/`S-Tab` cycle links, `Enter` follows them (including jumping to Lua source files), and `q` closes the help window. Mode-line strings accept C3-expanded format tokens: `%l` (1-based line), `%c` (column), `%L` (line count), `%%` (literal `%`).
 
@@ -109,12 +118,12 @@ cub.hook("after_save", function(buf) cub.echo.show("wrote " .. buf.path) end)
 | `ui.highlight_current_line`, `ui.show_scrollbar` | `true`, `true` | |
 | `ui.colors.*` | see `lua/core.lua` | `0xRRGGBB` colors (also drives built-in faces) |
 
-All variables are registered in `cub.vars` and inspectable with `C-h v`. Hooks: `before_change`, `after_change`, `pre_command`, `post_command`, `before_save`, `after_save`, `buffer_opened`, `buffer_killed`, `<major-mode>_hook`. The full Lua API is documented at the top of each file in [`lua/`](lua).
+All variables are registered in `cub.vars` and inspectable with `C-h v` (including Dired vars `dired_columns`, `dired_hide_details`, `dired_sort`, `dired_dirs_first`, `dired_show_hidden`, `dired_size_format`, `dired_time_format`, `dired_confirm_renames`, `dired_recursive_delete`, `dired_kill_on_open`). Hooks: `before_change`, `after_change`, `pre_command`, `post_command`, `before_save`, `after_save`, `buffer_opened`, `buffer_killed`, `dired_after_readin`, `dired_before_apply`, `dired_after_apply`, `<major-mode>_hook`. The full Lua API is documented at the top of each file in [`lua/`](lua).
 
 ## Files and autosave
 - Saving writes a temp file, syncs it and renames it over the original: a crash never leaves a half-written file. Symlinks and file permissions are kept.
 - If the file changed on disk since it was opened or saved, saving asks before overwriting.
 - Unsaved changes are autosaved to `#name#` next to the file, readable only by you (`0600`). Opening a file with a newer autosave offers to recover it; declining keeps the autosave untouched until you save, revert or open again. Saving deletes it.
 
-## Limitations in `0.3`
-No mouse selection/focus, vertico/orderless/consult completion UI, LSP, syntax highlighting, regex search, or soft wrap yet.
+## Limitations in `0.4`
+No `*Completions*`/Vertico/Orderless/Consult completion UI, async subprocesses, LSP, syntax highlighting, regex search, or soft wrap yet.

@@ -35,7 +35,7 @@ render ◀── C3: draws from state Lua has set ◀── C3: text · files ·
 | C3 owns four things | Lua owns everything else |
 | :--- | :--- |
 | **Text:** the tree, insert/delete, line/column/char queries, `find`, reading byte ranges | Buffers, window split tree, real minibuffer, modes, variables |
-| **Files:** load, atomic write, stat, directory listing | Command loop, layered keymaps, `M-x`, `describe-*` introspection |
+| **Files:** load, atomic write, stat/lstat, readlink, NUL-separated dir listing, no-overwrite rename, streamed copy, mkdir/rmdir, chmod, symlink, touch, uid/gid lookup | Command loop, layered keymaps, `M-x`, `describe-*` introspection, Dired & wdired |
 | **Platform:** window, normalized events, clipboard, timer, title, quit | Undo (log, grouping, dirty tracking), kill ring, mark ring |
 | **Pixels:** fonts, glyph cache, rect-clipped multi-view drawing, faces & span composition, pixel → position | Prompts (coroutines), decoration namespaces, hooks, settings, `init.lua` |
 
@@ -59,7 +59,9 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | Variables & config | `defcustom`-style `vars.lua` registry (types, defaults, docs, source location, buffer-local overrides). `cub.config` is a metatable proxy over `vars` so `init.lua` stays concise while every setting is validated and inspectable via `C-h v`. |
 | Undo | Entirely Lua: one step per command across all modified buffers (`undo.take_touched`), typed runs merged (up to 20 characters, split at whitespace changes), dirty = undo position ≠ saved position. |
 | Key events | A keystroke may arrive as a KEY and a TEXT event in either order (X11 vs Wayland); `keymap` de-duplicates them. AltGr is not Alt: it produces text and never Meta bindings. |
-| Font | `config.font_path`, else `fc-match monospace`. Invalid fonts are rejected before `stb_truetype` parsing and the previous font keeps drawing; scaled metrics clamp to `>= 1`. |
+| Protected ranges & Dired | `edit.protect` maintains marker-backed read-only ranges so `wdired` allows editing only filenames and symlink targets while keeping columns read-only. Dired listings are built directly in Lua from C3 `lstat` with customizable column/sorter/filter registries, single-line incremental mark/hide updates, and cycle-safe batch renames with open-buffer path updates. |
+| Mouse | `mouse.lua` hit-tests window rects and the minibuffer row: left click selects the window and places point (`cub_view_pos_at`), mode-line click selects without moving point, drag selects a persistent region clamped to the origin window, Shift+click extends, and wheel scrolls the hovered window. |
+| Windowing & font | Built with `std::gfx` Wayland + X11 fallback (`WAYLAND` feature). `config.font_path`, else `fc-match monospace`. Invalid fonts are rejected before `stb_truetype` parsing and the previous font keeps drawing; scaled metrics clamp to `>= 1`. |
 
 ---
 
@@ -84,7 +86,8 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | `events.c3` | Drains and normalizes gfx events into `CubEvent` (KEY/TEXT/mouse/scroll/resize/close/timer/focus) |
 | `lua.c3`, `lua_embed.c3` | `LuaRt`: LuaJIT state, embedded module loader, startup, one `pcall` per event |
 | `api_types.c3` | ABI types, generational handle tables, status codes, rules and the full function list |
-| `api_text.c3`, `api_sys.c3`, `api_ui.c3` | The `cub_*` exports: text and files, platform, pixels/views/faces/spans |
+| `api_text.c3`, `api_sys.c3`, `api_ui.c3` | The `cub_*` exports: text and filesystem operations, platform, pixels/views/faces/spans |
+| `csource/cub_fs.c` | Portable POSIX filesystem helpers (`lstat`, `readlink`, `renameat2`/no-overwrite rename, streamed copy, `mkdir`/`rmdir`, `chmod`, `symlink`, `touch`, `getpwuid`/`getgrgid`) |
 | `rope.c3`, `utf8.c3` | `TextBuf` SumTree and UTF-8 helpers |
 | `spans.c3` | `SpanSet`, overlap validation (`<= 32`), `SpanCursor` boundary-only face composition |
 | `fileio.c3` | Atomic write (`mkstemp` + `fsync` + `rename` + dir `fsync`, symlinks resolved, mode kept or set) |
@@ -95,22 +98,23 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | Module | Role |
 | :--- | :--- |
 | `core` | `ffi.cdef` and thin wrappers (`core.buf`, `core.file`, `core.sys`, `core.ui`) |
-| `main`, `init`, `vars`, `config` | `cub_dispatch`, startup order, variable registry, `cub.config` proxy |
-| `buffer`, `window`, `view`, `edit`, `undo` | Multi-buffer MRU registry, window split tree, per-view state, read-only & marker-aware mutation funnel, multi-buffer undo |
+| `main`, `init`, `mouse`, `vars`, `config` | `cub_dispatch`, startup order (`cub DIR` support), mouse hit-testing/drag/scroll, variable registry, `cub.config` proxy |
+| `buffer`, `window`, `view`, `edit`, `undo` | Multi-buffer MRU registry, window split tree, per-view state, read-only & protected-range mutation funnel, multi-buffer undo |
+| `dired`, `fileops` | Directory listing core (columns/sorters/filters, single-line mark/hide updates, faces) and recursive/EXDEV-safe file operations |
 | `faces`, `decor` | Named faces & theme sync, priority-based decoration namespaces & visible-line slicing |
-| `modes`, `keymap`, `commands`, `minibuffer`, `prompt`, `hooks`, `timer`, `echo` | Major/minor modes, layered keymaps & introspection, coroutine command loop & `C-u` prefix arg, real nestable minibuffer, hooks, timers, echo + `*Messages*` |
+| `modes`, `keymap`, `commands`, `minibuffer`, `prompt`, `hooks`, `timer`, `echo` | Major/minor modes, layered keymaps & introspection, coroutine command loop & `C-u` prefix arg, real nestable minibuffer, hooks (`run` + `run_filter`), timers, echo + `*Messages*` |
 | `bindings`, `keys/{emacs,cua}` | Swappable Emacs (default) and CUA (opt-in) keymap presets |
-| `cmd/*` | Commands: `basic`, `indent`, `kill`, `word`, `line`, `search`, `nav`, `files`, `buffers`, `windows`, `help` |
+| `cmd/*` | Commands: `basic`, `indent`, `kill`, `word`, `line`, `search`, `nav`, `files`, `buffers`, `windows`, `help`, `dired`, `wdired` |
 
 ---
 
 ## 5. Testing & Performance
 
 - `c3c test`: SumTree oracle and stress tests, UTF-8, span composition/overlap tests, multi-view/clipping/prompt/face renderer tests, ABI coverage and all embedded headless Lua tests.
-- `./build/cub --batch test/lua/test_*.lua`: 31 headless Lua test suites driving the real `cub_dispatch` with synthetic events across every module and command.
+- `./build/cub --batch test/lua/test_*.lua`: 37 headless Lua test suites driving the real `cub_dispatch` with synthetic events across every module and command.
 - [bench/bench.c3](bench/bench.c3) measures the C3 core; [bench/dispatch.lua](bench/dispatch.lua) measures the full Lua keystroke path on a 10 MB document.
 
-Measured for `0.3` (10 MB document, JIT on): `Right` **1.7 µs/op**, `Down` **2.5 µs/op**, typing 100k chars onto one line **2.1 µs/op**, `Backspace` 50k chars on that line **3.5 µs/op** — faster than `0.2` (`3–5 µs/op`) and eliminating `0.2`'s long-line slowdown via C3's incremental `point_x` 256-byte checkpoint cache and `%l/%c/%L` mode-line expansion.
+Measured for `0.4` (10 MB document, JIT on): `Right` **1.5 µs/op**, `Down` **2.4 µs/op**, normal typing **2.5 µs/key**, typing 100k chars onto one line **2.3 µs/op**, `Backspace` 50k chars on that line **4.1 µs/op**; Dired on a **10,000-entry directory**: `open` **43 ms**, `refresh` **41 ms**, `set_mark` **0.16 ms**.
 
 ---
 
@@ -119,11 +123,12 @@ Measured for `0.3` (10 MB document, JIT on): `Right` **1.7 µs/op**, `Down` **2.
 - **`0.1` (`v0.1.0`):** a pure-C3 single-buffer editor: SumTree text, full UTF-8, undo/redo, crash-safe atomic save, selection and system clipboard, forward search, configurable minimal UI.
 - **`0.2` (`v0.2.0`):** rebuilt as a C3 core plus LuaJIT. All `0.1` features moved to Lua with word/line/indent editing, backward & smart-case search, query-replace, mark/kill rings, autosave/recovery, and user `init.lua`.
 - **`0.3` (`v0.3.0`):** multi-buffer registry (`*scratch*`, `*Messages*`, `*Help*`, `*Buffer List*`, Emacs uniquify naming, read-only), binary split windows with rect-clipped multi-view rendering, real nestable minibuffer, priority-based faces & decorations (`spans.c3`, `faces.lua`, `decor.lua`), major/minor modes, layered keymaps with shifted Ctrl/Alt resolution, `defcustom`-style `vars.lua` registry, Emacs default bindings (CUA opt-in), Emacs `C-s`/`C-r` isearch, `C-u` prefix arguments, `M-x`, and full `C-h` introspection.
+- **`0.4` (`v0.4.0`):** C3 filesystem ABI (`lstat`, `readlink`, no-overwrite `rename`, streamed `copy`, `mkdir`/`rmdir`, `chmod`, `symlink`, `touch`, user/group names) + `CUB_VIEW_HIDE_CURSOR`, native customizable **Dired** (`dired-mode`, 48 commands, DWIM other-window copy/rename, single-line incremental marks/hide, 10k-entry listings in ~43 ms), **wdired** (`C-x C-q` inline batch renaming backed by `edit.protect` read-only ranges, conflict detection, `*Dired Plan*` preview, cycle-safe temp renames), true multi-buffer `find-file` (`C-x C-f`, `C-x 4 f/b/d`), live font zoom (`C-x C-+`/`C--`/`C-0`), basic mouse support (`mouse.lua`), and native Wayland + X11 windowing.
 
 ---
 
 ## 7. Next
 
-- **`0.4` (Completion):** subprocesses & async I/O events, `input_pending`, bulk line reads, row panels & inline virtual text in C3; native Vertico / Orderless / Consult / Marginalia / Corfu completion stack + Embark-style actions in Lua (and optional mouse click/drag/focus).
-- **`0.5` (LSP):** vendored `lua-cjson`, edit journal + O(log n) UTF-16 positions in `rope.c3`, multi-server LSP client surfacing through diagnostics, capf/Corfu, hover/eldoc, xref, and imenu.
+- **`0.5` (Base Completions & Subprocesses):** shared `completing-read` (`complete.lua`) with classic Emacs `*Completions*` UI (and live vertical toggle) across `C-x C-f`, `C-x b`, `M-x`, `C-h f/v/w`, and Dired; async subprocesses & I/O events in C3 (unlocking Dired shell commands, diff, grep).
+- **`0.6+` (Vertico / Orderless / Consult / Marginalia / Corfu & LSP):** anchored row panels & inline virtual text in C3; native Vertico/Orderless/Consult/Marginalia/Corfu/Embark completion stack; vendored `lua-cjson`, edit journal, UTF-16 positions, and multi-server LSP client.
 - **Later:** tree-sitter / semantic syntax highlighting, regex search, soft wrap, bold/italic font faces.
