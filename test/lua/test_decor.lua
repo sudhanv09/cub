@@ -217,3 +217,19 @@ v.scroll_line = 0
 decor.slice_and_push(v)
 decor.clear(buf, "real")
 decor.slice_and_push(v)
+
+-- forget: buffer_killed drops the buffer's namespaces; the next slice pushes 0
+core.ui.set_spans = function(view_id, arr, n) calls[#calls + 1] = { view = view_id, n = n } end
+decor.set(buf, "k", { { start = 0, finish = 3, face = "match" } }, { on_invalidate = function() return buf end })
+decor.set(v, "kv", { { start = 0, finish = 2, face = "match" } })
+H.eq(push().n, 2, "decorated before kill")
+require("hooks").run("buffer_killed", buf)
+H.eq(#decor.namespaces(buf), 0, "killed buffer forgotten")
+H.eq(push().n, 1, "view namespace remains")
+decor.forget(v)
+H.eq(#decor.namespaces(v), 0, "view forgotten")
+local before = #calls
+decor.slice_and_push(v)
+H.eq(calls[#calls].n, 0, "forgotten memo: pushes 0")
+H.eq(#calls, before + 1, "one push")
+core.ui.set_spans = real_set_spans

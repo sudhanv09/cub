@@ -18,6 +18,11 @@
 --   decor.namespaces(target) -> names      in creation order
 --   decor.spans(target, ns) -> array       copies { start, finish, face, priority } sorted
 --                                          by start (priority nil = namespace default)
+--   decor.forget(target)                   drops every namespace and the push memo of a buffer or
+--                                          view; runs on the buffer_killed hook, view:destroy
+--                                          calls it. Needed because weak keys are not ephemerons:
+--                                          an on_invalidate closure capturing its buffer would
+--                                          otherwise keep the buffer alive
 --   decor.slice_and_push(view)             pushes the spans overlapping the view's lines
 --                                          scroll_line .. scroll_line + visible_lines() to C3
 --
@@ -48,12 +53,20 @@ local states = setmetatable({}, { __mode = "k" })
 -- view -> { buf_id, scroll_line, visible, bgen, vgen, n } of the last push
 local pushed = setmetatable({}, { __mode = "k" })
 
+-- Generations come from one counter so a forgotten-then-recreated target never repeats a
+-- generation a view memo saw.
+local last_gen = 0
+local function bump()
+  last_gen = last_gen + 1
+  return last_gen
+end
+
 local function buf_of(target) return target.buf or target end
 
 local function state_of(target)
   local st = states[target]
   if st == nil then
-    st = { gen = 0, names = {}, by_name = {} }
+    st = { gen = bump(), names = {}, by_name = {} }
     states[target] = st
   end
   return st
@@ -159,7 +172,7 @@ function M.set(target, ns, spans, opts)
     if opts.priority ~= nil then n.priority = opts.priority end
     if opts.on_invalidate ~= nil then n.on_invalidate = opts.on_invalidate end
   end
-  st.gen = st.gen + 1
+  st.gen = bump()
 end
 
 function M.replace_range(target, ns, start, finish, spans)
@@ -182,7 +195,7 @@ function M.replace_range(target, ns, start, finish, spans)
     filter(n.multi, outside, start, finish)
   end
   add_spans(n, buf, spans)
-  st.gen = st.gen + 1
+  st.gen = bump()
 end
 
 function M.clear(target, ns)
@@ -192,8 +205,18 @@ function M.clear(target, ns)
   for i = 1, #st.names do
     if st.names[i] == ns then table.remove(st.names, i); break end
   end
-  st.gen = st.gen + 1
+  st.gen = bump()
 end
+
+function M.forget(target)
+  states[target] = nil
+  -- Invalidate rather than drop the memo: it holds no references, and its n makes the next
+  -- slice push the now-empty set over spans C3 still shows.
+  local last_push = pushed[target]
+  if last_push then last_push.buf_id = nil end
+end
+
+hooks.add("buffer_killed", M.forget)
 
 function M.namespaces(target)
   local st = states[target]
@@ -299,7 +322,7 @@ hooks.add("after_change", function(buf, start, new_finish, old_len)
   for i = 1, #names do
     shift_namespace(by_name[names[i]], start, old_len, delta, st.pre_start_line, dl)
   end
-  st.gen = st.gen + 1
+  st.gen = bump()
   for i = 1, #names do
     local cb = by_name[names[i]].on_invalidate
     if cb then cb(buf, start, new_finish) end
