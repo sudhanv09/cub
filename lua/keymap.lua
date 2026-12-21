@@ -16,7 +16,8 @@
 --                                       on the way is replaced by the prefix map); raises on
 --                                       invalid notation
 --   keymap.unbind(map, keys)           removes the binding, and prefix maps left empty
---   keymap.global                      the default map
+--   keymap.global                      the user override map (survives preset switches)
+--   keymap.preset                      the active keybinding preset map (Emacs or CUA)
 --   keymap.push(map) / keymap.pop(map) overlay maps searched before the global map; pop() without
 --                                       an argument removes the top map
 --   keymap.stack                       the overlay maps, bottom first (read-only for callers)
@@ -31,7 +32,7 @@
 --   keymap.key_of(ev) -> string|nil    CubEvent* -> "C-S-x" (nil for non-KEY events); resolves
 --                                       US shifted symbols under Ctrl/Alt ("M-S-," -> "M-<")
 --   keymap.lookup(keys) -> cmd|map|nil looks up a sequence through overlay stack, mode maps,
---                                       then global; a prefix gives its map
+--                                       global (user), then preset; a prefix gives its map
 --   keymap.active_bindings(buf?) -> list  flat list of { keys, cmd, source } respecting shadowing
 --   keymap.where_is(cmd, buf?) -> string[] sorted active key sequences bound to cmd
 --   keymap.read_key_sequence() -> seq, binding, owner_name
@@ -134,8 +135,18 @@ function M.normalize(keys) return table.concat(parse_seq(keys), " ") end
 
 function M.new() return { keys = {} } end
 M.global = M.new()
+M.preset = M.new()
 M.stack = {}
 local stack = M.stack
+
+local function bump_modes_if_needed(map)
+  if map ~= M.global and map ~= M.preset then
+    local modes_mod = package.loaded.modes
+    if modes_mod and modes_mod.gen ~= nil then
+      modes_mod.gen = modes_mod.gen + 1
+    end
+  end
+end
 
 function M.bind(map, keys, cmd)
   if type(cmd) ~= "string" and type(cmd) ~= "function" then
@@ -152,6 +163,7 @@ function M.bind(map, keys, cmd)
     node = nxt
   end
   node.keys[seq[#seq]] = cmd
+  bump_modes_if_needed(map)
 end
 
 function M.unbind(map, keys)
@@ -169,6 +181,7 @@ function M.unbind(map, keys)
     if next(path[i].keys) ~= nil then break end
     path[i - 1].keys[seq[i - 1]] = nil
   end
+  bump_modes_if_needed(map)
 end
 
 function M.push(map) stack[#stack + 1] = map end
@@ -226,7 +239,7 @@ local function current_mode_maps(buf)
   return modes_mod.keymaps_for(buf)
 end
 
--- Searches the stack top-down, then buffer's mode maps, then the global map.
+-- Searches the stack top-down, then buffer's mode maps, then global (user), then preset.
 -- Returns the binding (command or prefix map) and the map it was found in,
 -- or nil and the exclusive map that stopped the search.
 local function find(seq, buf)
@@ -244,11 +257,13 @@ local function find(seq, buf)
       if node ~= nil then return node, m end
     end
   end
-  return walk(M.global, seq), M.global
+  local node = walk(M.global, seq)
+  if node ~= nil then return node, M.global end
+  return walk(M.preset, seq), M.preset
 end
 
 local function owner_name(owner)
-  if owner == M.global then return "global" end
+  if owner == M.global or owner == M.preset then return "global" end
   if owner then return owner.name or "overlay" end
   return nil
 end
@@ -268,6 +283,7 @@ local function active_layers(buf)
     end
   end
   layers[#layers + 1] = { map = M.global, source = "global" }
+  layers[#layers + 1] = { map = M.preset, source = "global" }
   return layers
 end
 
@@ -334,7 +350,7 @@ local function printable_bound(key)
     if m.exclusive then return false end
   end
   local mode_maps = current_mode_maps()
-  if mode_maps then
+  if mode_maps and #mode_maps > 0 then
     for i = 1, #mode_maps do
       if mode_maps[i].keys[key] ~= nil then return true end
     end
@@ -488,7 +504,7 @@ local function handle_key(ev, expect)
   end
 
   if rks then
-    if key == "C-g" and #rks.seq > 0 then
+    if key == "C-g" then
       local co = rks.co
       rks = nil
       echo.show("Quit")

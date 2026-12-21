@@ -896,3 +896,90 @@ fn void test_ui_short_rect_shrinks_vertical_padding() @test
   assert(pixel_at(16, 574) != T_CURSOR);
   assert(pixel_at(16, 597) != T_CURSOR);
 }
+
+fn void test_ui_tiny_font_clamps_metrics() @test
+{
+  long buf;
+  long view = open_test_view("abc\ndef\nghi\n", &buf);
+  defer close_test_view(buf);
+
+  String good = "build/font_test_tiny.ttf";
+  defer (void)file::delete(good);
+  FontBuilder f;
+  f.build();
+  write_font_file(good, f.data());
+
+  assert(cub_ui_set_font(good.ptr, good.len, 0.5f) == CUB_OK);
+  g_ui.r.headless = false;
+
+  CubUiMetrics m;
+  assert(cub_ui_metrics(&m) == CUB_OK);
+  assert(m.line_h >= 1);
+  assert(m.char_w >= 1);
+  assert(g_ui.r.ascent_px >= 1);
+  assert(g_ui.r.line_h >= 1);
+  assert(g_ui.r.space_adv_px >= 1);
+
+  set_view(view, buf, 0);
+  ui_draw(null);
+}
+
+fn void test_ui_close_invalidates_view_handles() @test
+{
+  long buf;
+  long old_view = open_test_view("abc", &buf);
+  defer close_test_view(buf);
+
+  ui_close();
+  ui_open_headless();
+  long new_view = cub_view_new(buf);
+  assert(new_view > 0);
+  assert(new_view != old_view);
+  assert((new_view & 0xFFFF) == (old_view & 0xFFFF));
+
+  CubViewState st = { .buf = buf };
+  assert(cub_view_set(old_view, &st) == CUB_E_BAD_HANDLE);
+  assert(cub_view_visible_lines(old_view) == CUB_E_BAD_HANDLE);
+  assert(cub_view_free(old_view) == CUB_E_BAD_HANDLE);
+  assert(cub_view_set(new_view, &st) == CUB_OK);
+}
+
+fn void test_ui_extreme_rect_and_mode_line_pos_at() @test
+{
+  long buf;
+  long view;
+  @pool()
+  {
+    DString text;
+    for (int i = 0; i < 30; i++) text.append("xx\n");
+    view = open_test_view(text.str_view(), &buf);
+  };
+  defer close_test_view(buf);
+
+  // Mode-line y clamps to the last visible text row instead of advancing past the viewport.
+  set_rect(view, 0, 0, 800, 300, CUB_VIEW_SHOW_MODE_LINE);
+  set_views({ view });
+  // text_y = 12, text_y1 = 300 - 28 = 272 -> clamped cy = 271 -> row (271 - 12) / 20 = 12 -> byte 36.
+  assert(cub_view_pos_at(view, 0, 271) == 36);
+  assert(cub_view_pos_at(view, 0, 280) == 36);
+  assert(cub_view_pos_at(view, 0, 299) == 36);
+  assert(cub_view_pos_at(view, int::max, 12) == 2);
+  assert(cub_view_pos_at(view, int::min, 12) == 0);
+
+  // Extreme rects must not wrap signed int coordinates.
+  set_rect(view, int::max - 10, int::max - 10, 100, 100, CUB_VIEW_SHOW_MODE_LINE | CUB_VIEW_DIVIDER_LEFT | CUB_VIEW_DIVIDER_TOP);
+  ui_draw(null);
+  assert(pixel_at(100, 590) == T_ECHO_BG);
+  assert(cub_view_visible_lines(view) >= 1);
+  assert(cub_view_text_width(view) == 0);
+  assert(cub_view_pos_at(view, int::max, int::max) >= 0);
+
+  set_rect(view, int::min, int::min, 100, 100, CUB_VIEW_SHOW_MODE_LINE | CUB_VIEW_DIVIDER_LEFT | CUB_VIEW_DIVIDER_TOP);
+  ui_draw(null);
+  assert(pixel_at(100, 590) == T_ECHO_BG);
+
+  // y + h overflow must still recognize the view covers the echo line.
+  set_rect(view, 0, 100, 800, int::max, 0);
+  ui_draw(null);
+  assert(pixel_at(100, 590) == T_BG);
+}

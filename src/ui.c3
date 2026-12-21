@@ -159,6 +159,13 @@ fn UiLayout compute_ui_layout(UiConfig* cfg, int fb_w, int fb_h, int line_h, int
   return compute_view_layout(cfg, &rect, fb_h, line_h, char_w, total_lines, 0);
 }
 
+fn int clamp_int(long v) @inline
+{
+  if (v < int::min) return int::min;
+  if (v > int::max) return int::max;
+  return (int)v;
+}
+
 // Layout of a view inside `rect`. prompt_w is the measured width of the view's prompt,
 // which shifts the text origin right on every line.
 fn UiLayout compute_view_layout(UiConfig* cfg, CubViewRect* rect, int fb_h, int line_h, int char_w, sz total_lines, int prompt_w)
@@ -168,13 +175,14 @@ fn UiLayout compute_view_layout(UiConfig* cfg, CubViewRect* rect, int fb_h, int 
   int bar_h      = bar_height(line_h);
   int x0         = rect.x;
   int y0         = rect.y;
-  int x1         = rect.x + rect.w;
-  int y1         = rect.y + rect.h;
-  int viewport_h = rect.h - (mode_line ? bar_h : 0);
-  if (viewport_h < 0) viewport_h = 0;
-  int text_y1 = y0 + viewport_h;
+  int x1         = clamp_int((long)rect.x + (long)rect.w);
+  int y1         = clamp_int((long)rect.y + (long)rect.h);
+  long vp_h      = (long)rect.h - (mode_line ? (long)bar_h : 0);
+  if (vp_h < 0) vp_h = 0;
+  int viewport_h = clamp_int(vp_h);
+  int text_y1    = clamp_int((long)y0 + (long)viewport_h);
   // Short rects (the minibuffer row) shrink the vertical padding so one line always fits.
-  int pad_y = (viewport_h - line_h) / 2;
+  int pad_y = (int)(((long)viewport_h - (long)line_h) / 2);
   if (pad_y > cfg.pad_y) pad_y = cfg.pad_y;
   if (pad_y < 0) pad_y = 0;
 
@@ -184,16 +192,16 @@ fn UiLayout compute_view_layout(UiConfig* cfg, CubViewRect* rect, int fb_h, int 
   int gutter_w = gutter ? (gutter_digits + 2) * char_w : 0;
 
   int scrollbar_w = (flags & CUB_VIEW_SHOW_SCROLLBAR) != 0 && cfg.show_scrollbar ? 4 : 0;
-  int scrollbar_x = x1 - scrollbar_w;
-  int prompt_x    = x0 + gutter_w + cfg.pad_x;
-  int text_x      = prompt_x + prompt_w;
-  int text_y      = y0 + pad_y;
+  int scrollbar_x = clamp_int((long)x1 - (long)scrollbar_w);
+  int prompt_x    = clamp_int((long)x0 + (long)gutter_w + (long)cfg.pad_x);
+  int text_x      = clamp_int((long)prompt_x + (long)prompt_w);
+  int text_y      = clamp_int((long)y0 + (long)pad_y);
   int text_max_x  = scrollbar_x > text_x ? scrollbar_x : text_x;
-  int usable_w    = text_max_x - text_x - cfg.pad_x;
-  if (usable_w < 0) usable_w = 0;
+  long u_w        = (long)text_max_x - (long)text_x - (long)cfg.pad_x;
+  int usable_w    = u_w > 0 ? clamp_int(u_w) : 0;
 
-  int usable_h     = viewport_h - pad_y * 2;
-  sz visible_lines = line_h > 0 && usable_h > 0 ? (sz)(usable_h / line_h) : 1;
+  long u_h         = (long)viewport_h - (long)pad_y * 2;
+  sz visible_lines = line_h > 0 && u_h > 0 ? (sz)(u_h / (long)line_h) : 1;
 
   Clip view = { x0, y0, x1, y1 };
   return {

@@ -161,21 +161,34 @@ local MARK_RING_MAX = 16
 
 define("set_mark", function()
   local buf, v = buffer.current(), view.current()
+  local pt = v:point()
   if type(commands.prefix_arg) == "table" then
-    local ring = buf.mark_ring
-    if not ring or #ring == 0 then
-      echo.show("Mark ring empty")
+    if not buf._mark_ever_set then
+      echo.show("No mark set in this buffer")
       return
     end
-    local m = table.remove(ring)
-    local pos = m.pos
-    edit.release(m)
-    v:set_point(pos)
+    local cur_mark = v:raw_mark()
+    v:set_point(cur_mark)
+    local ring = buf.mark_ring
+    if ring and #ring > 0 then
+      local m = table.remove(ring)
+      local popped = m.pos
+      edit.release(m)
+      v:set_mark(popped)
+      v:deactivate_mark()
+      table.insert(ring, 1, edit.marker(buf, pt))
+    else
+      v:deactivate_mark()
+    end
     echo.show("Mark popped")
     return
   end
   local old_mark = v:raw_mark()
-  local pt = v:point()
+  if commands.last == "set_mark" and v.mark_active == true and pt == old_mark then
+    v:deactivate_mark()
+    echo.show("Mark deactivated")
+    return
+  end
   if (buf._mark_ever_set or v.mark_active) and old_mark ~= pt then
     buf.mark_ring = buf.mark_ring or {}
     local ring = buf.mark_ring

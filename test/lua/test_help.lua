@@ -10,6 +10,8 @@ local buffer = require "buffer"
 local view = require "view"
 local edit = require "edit"
 local echo = require "echo"
+local hooks = require "hooks"
+local window = require "window"
 require "cmd.help"
 
 local function cleanup_help_buffers()
@@ -45,14 +47,22 @@ do
   H.eq(ran, 1, "M-x ran zz_help_alpha")
   H.eq(seen_prefix, 1, "default numeric prefix is 1")
 
-  -- Prefix-arg preservation (C-u 5 M-x zz_help_alpha)
+  -- Prefix-arg preservation + top-level execution (C-u 5 M-x zz_help_alpha)
+  local hook_log = {}
+  local pre_h = hooks.add("pre_command", function(n) hook_log[#hook_log + 1] = "pre:" .. n end)
+  local post_h = hooks.add("post_command", function(n) hook_log[#hook_log + 1] = "post:" .. n end)
   commands.set_prefix_arg(5)
   commands.run("execute_extended_command")
   H.type("zz_help_alpha")
   H.keys("enter")
+  hooks.remove("pre_command", pre_h)
+  hooks.remove("post_command", post_h)
   H.eq(ran, 2, "M-x ran with prefix arg")
   H.eq(seen_prefix, 5, "M-x preserved prefix_arg = 5")
   H.eq(commands.prefix_arg, nil, "prefix_arg cleared after command finishes")
+  H.eq(commands.last, "zz_help_alpha", "M-x records chosen command as commands.last")
+  H.ok(table.concat(hook_log, ","):find("pre:zz_help_alpha,post:zz_help_alpha", 1, true),
+    "M-x fires pre_command/post_command for chosen command")
 
   -- Unknown command error
   commands.run("execute_extended_command")
@@ -62,12 +72,16 @@ do
   H.eq(echo.last_error, true, "unknown command is an error")
 end
 
--- 2. describe_function + help-mode read-only + source link + decor hook.
+-- 2. describe_function + help-mode read-only + source link + decor hook + window split + stale link clear.
 do
   local captured_spans
+  local cleared_ns
   local fake_decor = {
     set = function(_buf, ns, spans)
       if ns == "help" then captured_spans = spans end
+    end,
+    clear = function(_buf, ns)
+      cleared_ns = ns
     end,
   }
   local old_decor = package.loaded.decor
@@ -77,6 +91,7 @@ do
   view.current():set_buffer(orig)
   buffer.set_current(orig)
   keymap.bind(keymap.global, "f7", "zz_help_alpha")
+  local wins_before = #window.list()
 
   commands.run("describe_function")
   H.type("zz_help_alpha")
@@ -84,6 +99,8 @@ do
 
   local hb = buffer.current()
   H.eq(hb.name, "*Help*", "switched to *Help*")
+  H.eq(#window.list(), wins_before + 1, "*Help* opened in split window")
+  H.eq(view.current():point(), 0, "*Help* point reset to 0")
   H.eq(hb.major_mode, "help-mode", "help-mode set")
   H.eq(hb.special, true, "*Help* is special")
   H.eq(hb.read_only, true, "*Help* is read-only")
@@ -92,10 +109,20 @@ do
   H.ok(hb:text():find("Alpha test command for help", 1, true), "docstring shown")
   H.ok(hb:text():find("Defined in:", 1, true), "source location shown")
   H.ok(captured_spans and #captured_spans > 0, "decor.set called with spans")
+  local info = commands.get("zz_help_alpha")
+  H.ok(info.source_file and not info.source_file:find("...", 1, true), "source_file not truncated")
 
   -- Read-only protection
   local ok_ro = pcall(edit.insert, hb, 0, "x")
   H.ok(not ok_ro, "*Help* blocks direct edit")
+
+  -- External edit after disabling read_only clears stale links and decor
+  H.ok(hb._help_links and #hb._help_links > 0, "links present before edit")
+  hb.read_only = false
+  edit.insert(hb, 0, "!")
+  H.eq(hb._help_links, nil, "after_change cleared stale _help_links")
+  H.eq(cleared_ns, "help", "after_change called decor.clear(buf, 'help')")
+  hb.read_only = true
 
   -- help-mode keymap has q, enter, tab, S-tab
   H.eq(keymap.lookup("q"), "help_quit", "q bound to help_quit in help-mode")
@@ -103,9 +130,15 @@ do
   H.eq(keymap.lookup("tab"), "help_next_link", "tab bound to help_next_link")
   H.eq(keymap.lookup("S-tab"), "help_prev_link", "S-tab bound to help_prev_link")
 
-  -- help_quit restores previous buffer
+  -- help_quit closes split window and restores previous buffer
   commands.run("help_quit")
+  H.eq(#window.list(), wins_before, "help_quit closed split window")
   H.ok(buffer.current() == orig, "help_quit restores orig buffer")
+
+  -- help_quit guard on normal editing buffer
+  commands.run("help_quit")
+  H.eq(echo.last, "Not in a help or menu buffer", "help_quit guarded on normal buffer")
+  H.ok(buffer.current() == orig and orig.alive, "normal buffer untouched by help_quit")
 
   package.loaded.decor = old_decor
   keymap.unbind(keymap.global, "f7")
@@ -138,6 +171,19 @@ do
   H.ok(txt:find("Test buffer-local width variable.", 1, true), "var doc shown")
 
   commands.run("help_quit")
+
+  -- Multi-line string variable value stays on a single line with escaped \n.
+  vars.define("zz_multiline_var", {
+    default = "line1\nline2",
+    type = "string",
+    doc = "Multiline test variable.",
+  })
+  commands.run("describe_variable", "zz_multiline_var")
+  local mtxt = buffer.current():text()
+  H.ok(mtxt:find('Value:        "line1\\nline2"\n', 1, true), "multi-line value escaped on one line")
+  H.ok(mtxt:find('Default:      "line1\\nline2"\n', 1, true), "multi-line default escaped on one line")
+  commands.run("help_quit")
+
   cleanup_help_buffers()
   buffer.kill(b)
 end
@@ -178,6 +224,12 @@ do
   H.keys("f11")
   H.eq(echo.last, "f11 is undefined", "unbound key echoed")
   H.ok(buffer.current() == b, "unbound key stays in orig buffer")
+
+  -- Cancel on first key (C-h k C-g)
+  commands.run("describe_key")
+  H.keys("C-g")
+  H.eq(echo.last, "Quit", "C-g on first key cancels describe_key")
+  H.ok(buffer.current() == b, "C-g on first key stays in orig buffer")
 
   -- Cancel mid-prefix
   commands.run("describe_key")
@@ -225,7 +277,9 @@ do
     end
   end
   H.keys("enter")
-  H.ok(buffer.current():text():find("Alpha test command for help", 1, true), "enter followed command link")
+  local ftxt = buffer.current():text()
+  H.ok(ftxt:find("Alpha test command for help", 1, true), "enter followed command link")
+  H.ok(ftxt:find("f10", 1, true), "following link preserves originating buffer keymaps")
   commands.run("help_quit")
 
   -- describe_mode
@@ -267,10 +321,11 @@ do
   cleanup_help_buffers()
 end
 
--- 7. list_buffers & buffer-menu-mode: flags, sizes, modes, enter visits, d/k kills, q quits.
+-- 7. list_buffers & buffer-menu-mode: flags, sizes, modes, hidden skip, dirty confirm, enter visits, d/k kills, q quits.
 do
   local a = buffer.new("menu-alpha")
   local b = buffer.new("menu-beta", { read_only = true })
+  local hidden = buffer.new(" *Minibuf-1*", { special = true })
   edit.insert(a, 0, "hello")
   modes.set_major(a, "lua-mode")
   view.current():set_buffer(a)
@@ -284,6 +339,8 @@ do
   local txt = mb:text()
   H.ok(txt:find("menu-alpha", 1, true), "lists menu-alpha")
   H.ok(txt:find("menu-beta", 1, true), "lists menu-beta")
+  H.ok(not txt:find(" *Minibuf-1*", 1, true), "hidden leading-space buffer omitted")
+  H.ok(not txt:find("*Buffer List*", 1, true), "*Buffer List* itself omitted (no stale size)")
   H.ok(txt:find("*", 1, true), "dirty flag shown")
   H.ok(txt:find("%", 1, true), "read-only flag shown")
   H.ok(txt:find("Lua", 1, true), "major mode label shown")
@@ -294,6 +351,23 @@ do
   H.eq(keymap.lookup("d"), "buffer_menu_kill", "d kills")
   H.eq(keymap.lookup("k"), "buffer_menu_kill", "k kills")
   H.eq(keymap.lookup("q"), "help_quit", "q quits")
+
+  -- Killing dirty non-special buffer prompts yes/no; n keeps it alive, y kills it.
+  local dirty_line
+  for line, buf in pairs(mb._menu_entries) do
+    if buf == a then dirty_line = line break end
+  end
+  H.ok(dirty_line ~= nil, "menu-alpha line indexed")
+  view.current():set_point(mb:line_to_byte(dirty_line))
+  H.keys("d")
+  H.ok(H.minibuffer() and H.minibuffer():find("Kill modified buffer?", 1, true),
+    "d on dirty buffer prompts yes/no")
+  H.type("n")
+  H.eq(a.alive, true, "answering n keeps dirty buffer alive")
+  H.keys("d")
+  H.type("y")
+  H.eq(a.alive, false, "answering y kills dirty buffer")
+  H.ok(not mb:text():find("menu-alpha", 1, true), "killed dirty buffer removed from list")
 
   -- Move point to menu-beta line and visit it via Enter
   local beta_line
@@ -324,5 +398,5 @@ do
   H.ok(buffer.current() ~= mb, "live 'q' left *Buffer List*")
 
   cleanup_help_buffers()
-  buffer.kill(a)
+  buffer.kill(hidden)
 end

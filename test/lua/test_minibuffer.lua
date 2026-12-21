@@ -204,6 +204,49 @@ H.eq(minibuffer.depth(), 0)
 minibuffer.abort()
 keymap.unbind(keymap.global, "f6")
 
+-- (a) killing prev_buf while minibuffer is open restores live replacement buffer/view
+local doomed = buffer.new("doomed-buf")
+window.set_buffer(window.current(), doomed)
+ask("KillBuf")
+buffer.kill(doomed)
+H.keys("enter")
+H.ok(view.current() == window.current().view, "view matches selected window after prev_buf killed")
+H.ok(buffer.current() == window.current().view.buf, "buffer matches selected window after prev_buf killed")
+H.ok(buffer.current().alive and buffer.current() ~= doomed, "restored buffer is alive and not doomed")
+window.set_buffer(window.current(), main_buf)
+
+-- (b) deleting/switching window while minibuffer is open restores window.current().view
+local w0 = window.current()
+local w2 = window.split("below")
+window.select(w2)
+ask("DelWin")
+window.select(w0)
+window.delete(w2)
+H.keys("escape")
+H.ok(view.current() == w0.view, "deleted prev_view replaced by live window.current().view")
+H.ok(buffer.current() == w0.view.buf, "buffer synced with window.current().view")
+H.ok(pcall(function() return view.current():point() end), "restored view handle is live")
+
+local w3 = window.split("below")
+ask("SwitchWin")
+window.select(w3)
+H.keys("escape")
+H.ok(view.current() == w3.view, "switched window view restored on exit")
+H.ok(buffer.current() == w3.view.buf, "switched window buffer restored on exit")
+window.delete_others(w0)
+
+-- (c) error inside opts.keys printable key binding is caught cleanly via echo.error
+local echo = require "echo"
+ask("ErrKey", {
+  keys = {
+    ["#"] = function() error("kaboom") end,
+  },
+})
+H.type("#")
+H.ok(echo.last and echo.last:find("kaboom", 1, true), "printable key error reported via echo.error")
+H.eq(minibuffer.depth(), 1, "minibuffer stays open after caught key error")
+H.keys("escape")
+
 H.ok(view.current() == main_view and buffer.current() == main_buf)
 for _, b in ipairs(buffer.list()) do H.ok(not b.name:find("Minibuf"), "no minibuffer lingers") end
 H.eq(#keymap.stack, 0)

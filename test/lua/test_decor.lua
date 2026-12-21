@@ -233,3 +233,31 @@ decor.slice_and_push(v)
 H.eq(calls[#calls].n, 0, "forgotten memo: pushes 0")
 H.eq(#calls, before + 1, "one push")
 core.ui.set_spans = real_set_spans
+
+-- failed set / replace_range must not create phantom namespaces
+decor.forget(buf)
+fails("unknown face", function() decor.set(buf, "phantom", { { start = 0, finish = 1, face = "nope" } }) end)
+fails("integer", function() decor.set(buf, "phantom_p", {}, { priority = 1.5 }) end)
+fails("out of range", function() decor.replace_range(buf, "phantom_r", 0, buf:len() + 10, {}) end)
+fails("unknown face", function() decor.replace_range(buf, "phantom_r2", 0, 1, { { start = 0, finish = 1, face = "nope" } }) end)
+H.eq(#decor.namespaces(buf), 0, "failed calls leave no phantom namespaces")
+
+-- decor.clear inside on_invalidate must not index nil or skip siblings
+local inv_order = {}
+decor.set(buf, "c1", { { start = 0, finish = 2, face = "match" } }, {
+  on_invalidate = function()
+    inv_order[#inv_order + 1] = "c1"
+    decor.clear(buf, "c2")
+    decor.clear(buf, "c1")
+  end,
+})
+decor.set(buf, "c2", { { start = 0, finish = 2, face = "error" } }, {
+  on_invalidate = function() inv_order[#inv_order + 1] = "c2" end,
+})
+decor.set(buf, "c3", { { start = 0, finish = 2, face = "link" } }, {
+  on_invalidate = function() inv_order[#inv_order + 1] = "c3" end,
+})
+edit.insert(buf, 0, "!")
+H.eq(table.concat(inv_order, ","), "c1,c3", "cleared sibling skipped, remaining called")
+H.eq(table.concat(decor.namespaces(buf), ","), "c3", "c1 and c2 cleared")
+decor.clear(buf, "c3")

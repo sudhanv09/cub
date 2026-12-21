@@ -281,4 +281,53 @@ qr("a", "aa")
 H.type("!")
 H.eq(H.text(), "aa aa")
 
+-- switching direction from a failing EOF search clears failing and moves to previous match
+H.set_text("foo one foo two foo", 0)
+H.keys("C-f")
+H.type("foo")
+H.eq(H.point(), 3)
+H.keys("C-s")
+H.eq(H.point(), 11)
+H.keys("C-s")
+H.eq(H.point(), 19)
+H.keys("C-s")
+H.eq(label(), "Failing I-search")
+H.eq(st.error, true)
+H.keys("C-r")
+H.eq(label(), "I-search backward", "switching direction clears failing")
+H.eq(st.error, false, "error flag cleared")
+H.eq(H.point(), 16, "point moved to start of current match")
+H.keys("C-r")
+H.eq(label(), "I-search backward", "second C-r does not wrap")
+H.eq(st.error, false)
+H.eq(H.point(), 8, "second C-r moves to previous match")
+H.keys("C-g")
+
+-- decor is cleared even if an error is raised mid-search or mid-query-replace
+local wrapped_read = prompt.read
+H.set_text("alpha beta alpha", 0)
+prompt.read = function(lbl, opts)
+  opts.on_change("alpha", { label = lbl, error = false })
+  H.ok(spans() ~= "", "search spans set before error")
+  error("mid-search boom")
+end
+commands.run("isearch_forward")
+prompt.read = wrapped_read
+H.ok(echo.last_error and echo.last:find("mid-search boom", 1, true), "isearch error reported")
+H.eq(spans(), "", "isearch decor cleared on error")
+
+H.set_text("alpha beta alpha", 0)
+local qr_step = 0
+prompt.read = function(lbl)
+  qr_step = qr_step + 1
+  if qr_step == 1 then return "alpha" end
+  if qr_step == 2 then return "omega" end
+  H.ok(spans() ~= "", "query_replace spans set before error")
+  error("mid-replace boom")
+end
+commands.run("query_replace")
+prompt.read = wrapped_read
+H.ok(echo.last_error and echo.last:find("mid-replace boom", 1, true), "query_replace error reported")
+H.eq(spans(), "", "query_replace decor cleared on error")
+
 prompt.read = real_read

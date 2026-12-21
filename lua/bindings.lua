@@ -34,8 +34,8 @@ function M.apply(scheme)
   if not mod_name then
     error("unknown keybinding scheme: " .. tostring(scheme), 2)
   end
-  keymap.global.keys = {}
-  require(mod_name).apply(keymap.global)
+  keymap.preset.keys = {}
+  require(mod_name).apply(keymap.preset)
   M.active = scheme
 end
 

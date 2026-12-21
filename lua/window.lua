@@ -115,6 +115,8 @@ function M.prev(win)
 end
 
 function M.select(win)
+  if not win or win.deleted then error("window: not a live window", 2) end
+  index_of(M.list(), win)
   selected = win
   dirty = true
   if not minibuffer_view then
@@ -209,6 +211,8 @@ end
 
 function M.delete_others(win)
   win = win or selected
+  if not win or win.deleted then error("window: not a live window", 2) end
+  index_of(M.list(), win)
   for _, w in ipairs(M.list()) do
     if w ~= win then drop(w) end
   end

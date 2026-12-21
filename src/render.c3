@@ -152,6 +152,9 @@ fn void Renderer.ensure_glyph_cache(&self, float pixel_size)
   CInt space_adv, space_lsb;
   stbtt_get_codepoint_hmetrics(&self.font.info, ' ', &space_adv, &space_lsb);
   self.space_adv_px = (int)((float)space_adv * self.scale);
+  if (self.ascent_px < 1) self.ascent_px = 1;
+  if (self.line_h < 1) self.line_h = 1;
+  if (self.space_adv_px < 1) self.space_adv_px = 1;
 }
 
 fn CachedGlyph* Renderer.get_glyph(&self, CInt cp)
@@ -304,7 +307,7 @@ fn int Renderer.point_x(&self, TextBuf* text, sz point, UiConfig* cfg)
 // Byte position of the character boundary nearest to x (pixels from the line
 // origin) on the line starting at line_start. Right half of a glyph -> after it;
 // past the end of the line -> the line end (before '\n' or at end of text).
-fn sz Renderer.pos_in_line(&self, TextBuf* text, sz line_start, int x, UiConfig* cfg)
+fn sz Renderer.pos_in_line(&self, TextBuf* text, sz line_start, long x, UiConfig* cfg)
 {
   LineIter it;
   it.init(self, text, line_start, cfg);
@@ -312,7 +315,7 @@ fn sz Renderer.pos_in_line(&self, TextBuf* text, sz line_start, int x, UiConfig*
   while (it.next())
   {
     if (it.cp == '\n') return it.start;
-    if ((x - it.cell_x) * 2 < it.rx - it.cell_x) return it.start;
+    if ((x - (long)it.cell_x) * 2 < (long)(it.rx - it.cell_x)) return it.start;
     pos = it.start + it.n;
   }
   return pos;
@@ -385,7 +388,7 @@ fn int Renderer.measure_string(&self, String text, float pixel_size)
 
 fn void Renderer.draw_rect(&self, int x, int y, int w, int h, char[3] rgb, Clip clip = NO_CLIP)
 {
-  Clip c = self.bound(clip).meet({ x, y, x + w, y + h });
+  Clip c = self.bound(clip).meet({ x, y, clamp_int((long)x + (long)w), clamp_int((long)y + (long)h) });
   for (int py = c.y0; py < c.y1; py++)
   {
     for (int px = c.x0; px < c.x1; px++)
@@ -480,7 +483,7 @@ fn void Renderer.draw_line_chrome(&self, sz line_idx, sz cur_line, int y_top, Ui
   if (layout.highlight_line && line_idx == cur_line)
   {
     int x = layout.x0 + layout.gutter_w;
-    self.draw_rect(x, y_top, layout.text_max_x - x, self.line_h, cfg.current_line_bg, layout.clip_line);
+    self.draw_rect(x, y_top, clamp_int((long)layout.text_max_x - (long)x), self.line_h, cfg.current_line_bg, layout.clip_line);
   }
   self.draw_gutter_number(line_idx, cur_line, y_top, cfg, layout);
 }
@@ -552,7 +555,7 @@ fn void Renderer.draw_view(&self, CubViewState* st, TextBuf* text, SpanSet* span
     {
       if (span_bg)
       {
-        if (c.bg_extend) self.draw_rect(cell_x, y_top, layout.text_max_x - cell_x, self.line_h, c.bg, layout.clip_text);
+        if (c.bg_extend) self.draw_rect(cell_x, y_top, clamp_int((long)layout.text_max_x - (long)cell_x), self.line_h, c.bg, layout.clip_text);
       }
       else if (selected)
       {
@@ -671,7 +674,7 @@ fn void Renderer.draw_prompt(&self, String prompt, int face_id, UiConfig* cfg, U
     if ((f.flags & CUB_FACE_HAS_FG) != 0) fg = rgb_of(f.fg);
     if ((f.flags & CUB_FACE_HAS_BG) != 0)
     {
-      self.draw_rect(layout.prompt_x, layout.text_y, layout.text_x - layout.prompt_x, self.line_h, rgb_of(f.bg), layout.clip_prompt);
+      self.draw_rect(layout.prompt_x, layout.text_y, clamp_int((long)layout.text_x - (long)layout.prompt_x), self.line_h, rgb_of(f.bg), layout.clip_prompt);
     }
   }
   self.draw_string(prompt, layout.prompt_x, layout.text_y, cfg.font_px, fg, layout.clip_prompt);
@@ -700,7 +703,7 @@ fn void Renderer.draw_mode_line(&self, String left, String right, UiConfig* cfg,
   }
 
   Clip clip = layout.clip_mode;
-  int w     = layout.x1 - layout.x0;
+  int w     = clamp_int((long)layout.x1 - (long)layout.x0);
   self.draw_rect(layout.x0, layout.mode_y, w, layout.mode_h, bg, clip);
   self.draw_rect(layout.x0, layout.mode_y, w, 1, cfg.mode_line_border, clip);
 
@@ -719,11 +722,11 @@ fn void Renderer.draw_dividers(&self, UiConfig* cfg, UiLayout* layout)
 {
   if ((layout.flags & CUB_VIEW_DIVIDER_LEFT) != 0)
   {
-    self.draw_rect(layout.x0, layout.y0, 1, layout.y1 - layout.y0, cfg.mode_line_border, layout.clip_view);
+    self.draw_rect(layout.x0, layout.y0, 1, clamp_int((long)layout.y1 - (long)layout.y0), cfg.mode_line_border, layout.clip_view);
   }
   if ((layout.flags & CUB_VIEW_DIVIDER_TOP) != 0)
   {
-    self.draw_rect(layout.x0, layout.y0, layout.x1 - layout.x0, 1, cfg.mode_line_border, layout.clip_view);
+    self.draw_rect(layout.x0, layout.y0, clamp_int((long)layout.x1 - (long)layout.x0), 1, cfg.mode_line_border, layout.clip_view);
   }
 }
 

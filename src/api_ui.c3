@@ -90,7 +90,11 @@ fn void ui_open_headless()
 
 fn void ui_close()
 {
-  foreach (&v : g_ui.views) v.release();
+  for (sz i = 0; i < MAX_VIEWS; i++)
+  {
+    if (g_ui.views[i].used) g_view_gens[i] += 1;
+    g_ui.views[i].release();
+  }
   faces_reset();
   if (g_ui.echo.len > 0) free(g_ui.echo);
   if (g_ui.mode_left.len > 0) free(g_ui.mode_left);
@@ -157,8 +161,8 @@ fn void ui_draw(GfxWindow* win)
       UiView* v = &u.views[u.order[i]];
       CubViewRect* rc = &v.rect;
       ui_draw_view(u, v, rc, v.mode_left, v.mode_right);
-      bool covers_echo = rc.w > 0 && rc.h > 0 && rc.y < u.r.fb_h && rc.y + rc.h > window.echo_y
-        && rc.x < u.r.fb_w && rc.x + rc.w > 0;
+      bool covers_echo = rc.w > 0 && rc.h > 0 && rc.y < u.r.fb_h && (long)rc.y + (long)rc.h > window.echo_y
+        && rc.x < u.r.fb_w && (long)rc.x + (long)rc.w > 0;
       if (covers_echo) echo_visible = false;
     }
   }
@@ -332,16 +336,27 @@ fn long cub_view_pos_at(long view, int x, int y) @export("cub_view_pos_at")
   sz total_lines  = text.line_count();
   UiLayout layout = ui_view_layout(u, v, text);
 
+  int cy = y;
+  if (layout.text_y1 > layout.text_y)
+  {
+    if (cy < layout.text_y) cy = layout.text_y;
+    if (cy >= layout.text_y1) cy = layout.text_y1 - 1;
+  }
+  else
+  {
+    cy = layout.text_y;
+  }
+
   sz scroll_line = clamp_sz(v.state.scroll_line, 0, total_lines - 1);
   sz line        = scroll_line;
-  if (y > layout.text_y && u.r.line_h > 0) line += (sz)((y - layout.text_y) / u.r.line_h);
+  if (cy > layout.text_y && u.r.line_h > 0) line += (sz)(((long)cy - (long)layout.text_y) / (long)u.r.line_h);
   if (line >= total_lines) return (long)text.len();
 
   sz line_start = text.line_to_byte(line);
   if (x < layout.text_x) return (long)line_start;
 
   int scroll_x = v.state.scroll_x < 0 ? 0 : v.state.scroll_x;
-  return (long)u.r.pos_in_line(text, line_start, x - layout.text_x + scroll_x, &u.cfg);
+  return (long)u.r.pos_in_line(text, line_start, (long)x - (long)layout.text_x + (long)scroll_x, &u.cfg);
 }
 
 fn int cub_ui_set_echo(char* text, long len, int is_error) @export("cub_ui_set_echo")
@@ -401,11 +416,13 @@ fn int cub_ui_metrics(CubUiMetrics* out) @export("cub_ui_metrics")
   UiState* u = ui_state();
   u.r.ensure_glyph_cache(u.cfg.font_px);
   int bar_h = bar_height(u.r.line_h);
+  int char_w = u.r.advance('0');
+  if (char_w < 1) char_w = 1;
   *out = {
     .fb_w = u.r.fb_w,
     .fb_h = u.r.fb_h,
     .line_h = u.r.line_h,
-    .char_w = u.r.advance('0'),
+    .char_w = char_w,
     .mode_h = bar_h,
     .echo_h = bar_h,
   };

@@ -159,6 +159,7 @@ H.eq(commands.prefix_arg, nil, "C-g clears prefix_arg")
 do
   local b2 = buffer.new("touched-test")
   local orig_take = undo.take_touched
+  local orig_done = undo.command_done
   local done_bufs = {}
   undo.take_touched = function() return { b2 } end
   undo.command_done = function(b, n) done_bufs[#done_bufs + 1] = b end
@@ -167,6 +168,31 @@ do
   H.eq(done_bufs[1], b2)
   H.eq(done_bufs[2], buffer.current())
   undo.take_touched = orig_take
+  undo.command_done = orig_done
+end
+
+-- run_after executes queued command as a genuine top-level command preserving prefix_arg
+do
+  local seen_p
+  commands.define("defer_target", function()
+    seen_p = commands.numeric_prefix()
+    add("target:" .. commands.this)
+  end)
+  commands.define("defer_launcher", function()
+    local saved = commands.prefix_arg
+    add("launch:" .. commands.this)
+    commands.run_after("defer_target", saved)
+  end)
+  take()
+  commands.set_prefix_arg(9)
+  commands.run("defer_launcher")
+  H.eq(take(),
+    "pre:defer_launcher,launch:defer_launcher,post:defer_launcher,undo:defer_launcher," ..
+    "pre:defer_target,target:defer_target,post:defer_target,undo:defer_target",
+    "run_after runs target as top-level command")
+  H.eq(seen_p, 9, "run_after preserved prefix_arg")
+  H.eq(commands.last, "defer_target", "commands.last records target command")
+  H.eq(commands.prefix_arg, nil, "prefix_arg cleared after target finishes")
 end
 
 undo.command_done = real_done

@@ -162,10 +162,11 @@ end
 local function outside(s, start, finish) return s.finish <= start or s.start >= finish end
 
 function M.set(target, ns, spans, opts)
-  local st, n = namespace(target, ns)
+  if type(ns) ~= "string" then error("decor: namespace must be a string", 2) end
   if opts and opts.priority ~= nil then check_int(opts.priority, "priority") end
   local buf = buf_of(target)
   validate(buf, spans)
+  local st, n = namespace(target, ns)
   n.seq, n.lines, n.multi = 0, {}, {}
   add_spans(n, buf, spans)
   if opts then
@@ -176,7 +177,7 @@ function M.set(target, ns, spans, opts)
 end
 
 function M.replace_range(target, ns, start, finish, spans)
-  local st, n = namespace(target, ns)
+  if type(ns) ~= "string" then error("decor: namespace must be a string", 2) end
   check_int(start, "start")
   check_int(finish, "finish")
   local buf = buf_of(target)
@@ -185,6 +186,7 @@ function M.replace_range(target, ns, start, finish, spans)
     error(string.format("decor.replace_range: %d..%d out of range (buffer length %d)", start, finish, len), 2)
   end
   validate(buf, spans)
+  local st, n = namespace(target, ns)
   if finish > start then
     -- A single-line span overlapping [start, finish) starts on a line in this range.
     local lines = n.lines
@@ -319,13 +321,16 @@ hooks.add("after_change", function(buf, start, new_finish, old_len)
   local dl = buf:line_count() - st.pre_line_count
   st.pre_line_count = nil
   local names, by_name = st.names, st.by_name
+  local snapshot = {}
   for i = 1, #names do
-    shift_namespace(by_name[names[i]], start, old_len, delta, st.pre_start_line, dl)
+    local name = names[i]
+    snapshot[i] = name
+    shift_namespace(by_name[name], start, old_len, delta, st.pre_start_line, dl)
   end
   st.gen = bump()
-  for i = 1, #names do
-    local cb = by_name[names[i]].on_invalidate
-    if cb then cb(buf, start, new_finish) end
+  for i = 1, #snapshot do
+    local n = by_name[snapshot[i]]
+    if n and n.on_invalidate then n.on_invalidate(buf, start, new_finish) end
   end
 end)
 
@@ -380,7 +385,7 @@ local function collect(n, first, last, lo, hi)
     for i = from, ncol do k = k + 1; seg[k] = col[i] end
     for i = #seg, k + 1, -1 do seg[i] = nil end
     table.sort(seg, seq_less)
-    for i = 1, k do col[from + i - 1] = seg[i] end
+    for i = 1, k do col[from + i - 1] = seg[i]; seg[i] = nil end
   end
   local p = n.priority
   for i = from, ncol do

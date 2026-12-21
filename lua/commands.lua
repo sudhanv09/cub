@@ -27,6 +27,9 @@
 --   commands.frame() -> info|nil       active command execution frame (with info.data = {})
 --   commands.busy() -> bool            a command is suspended (waiting in a prompt)
 --   commands.running() -> co|nil       the coroutine of the command executing right now
+--   commands.run_after(cmd, prefix_arg?) queues cmd to run as a top-level command after the
+--                                      current command finishes (preserving prefix_arg); used by
+--                                      M-x so hooks, commands.last, undo, and lossage record cmd
 --   commands.resume(co, ...)           for prompt.lua: resumes a suspended command coroutine,
 --                                       passing the values back as the result of its yield
 -- Errors inside a command are shown with echo.error and never propagate; the completion steps
@@ -85,7 +88,7 @@ function M.define(name, fn, doc)
     name = name,
     fn = fn,
     doc = doc,
-    source_file = dbg and dbg.short_src or nil,
+    source_file = dbg and dbg.source and dbg.source:gsub("^@", "") or nil,
     source_line = dbg and dbg.currentline or nil,
   }
 end
@@ -169,6 +172,7 @@ local function finish(info)
   M.this = info.outer
   active_frame = info.outer_frame
   guarded("view", sync_view)
+  return info.next_cmd
 end
 
 local function step(info, ...)
@@ -182,14 +186,33 @@ local function step(info, ...)
   if not resumed then
     -- The worker itself failed (not the command): drop it.
     echo.error(tostring(tag))
-    finish(info)
+    local next_cmd = finish(info)
+    if next_cmd then
+      M.prefix_arg = next_cmd.prefix_arg
+      M.run(next_cmd.cmd)
+    end
   elseif tag == DONE then
     if not ok then echo.error(tostring(err)) end
-    finish(info)
+    local next_cmd = finish(info)
     idle[#idle + 1] = info.co
+    if next_cmd then
+      M.prefix_arg = next_cmd.prefix_arg
+      M.run(next_cmd.cmd)
+    end
   else
     info.waiting = true
     waiting = waiting + 1
+  end
+end
+
+function M.run_after(cmd, prefix_arg)
+  local co = coroutine.running()
+  local info = (co and live[co]) or active_frame
+  if info then
+    info.next_cmd = { cmd = cmd, prefix_arg = prefix_arg }
+  else
+    M.prefix_arg = prefix_arg
+    M.run(cmd)
   end
 end
 

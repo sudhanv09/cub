@@ -10,6 +10,7 @@
 --   join_line            C-j        joins the next line onto this one with a single space
 --                                   (trailing whitespace of this line and leading whitespace of
 --                                   the next line removed)
+--   open_line            C-o        inserts a newline at point, leaving point before it
 --   open_line_below      C-enter    new empty line below, point on it
 --   open_line_above      C-S-enter  new empty line above, point on it
 -- M.bind(map)
@@ -125,6 +126,13 @@ commands.define("join_line", function()
   edit.replace(buf, finish, nstart + indent, sep)
   v:set_point(finish)
 end, "Join the next line onto this one with a single space")
+
+commands.define("open_line", function()
+  local buf, v = buffer.current(), view.current()
+  local pos = v:point()
+  edit.insert(buf, pos, "\n")
+  v:set_point(pos)
+end, "Insert a newline at point, leaving point before it")
 
 commands.define("open_line_below", function()
   local buf, v = buffer.current(), view.current()

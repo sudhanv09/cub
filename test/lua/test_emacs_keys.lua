@@ -84,8 +84,23 @@ H.type("X")
 H.eq(H.text(), "aXdef", "typing replaced persistent region")
 H.eq(sel(), "none", "typing deactivated persistent mark")
 
--- Mark ring: C-u C-space pops previously set marks.
+-- Mark ring: C-u C-space jumps to current mark first, then pops/cycles previous marks.
 H.set_text("0123456789abcdefghij", 2)
+H.buf().mark_ring = {}
+H.buf()._mark_ever_set = nil
+H.keys("C-u C-space")
+H.eq(H.echo(), "No mark set in this buffer", "C-u C-space with no mark ever set")
+
+-- Repro: C-space at 2, C-f x3 (point 5), C-u C-space -> point 2, mark inactive.
+H.keys("C-space")
+H.keys("C-f C-f C-f")
+H.eq(H.point(), 5)
+H.keys("C-u C-space")
+H.eq(H.echo(), "Mark popped", "C-u C-space jumps to mark")
+H.eq(H.point(), 2, "C-u C-space jumps to current mark first")
+H.eq(H.view().mark_active, false, "C-u C-space deactivates mark")
+
+-- Multi-mark cycle: mark at 2, then mark at 7, move to 10 -> C-u C-space visits 7 then 2.
 H.buf().mark_ring = {}
 H.buf()._mark_ever_set = nil
 H.keys("C-space")
@@ -95,10 +110,21 @@ H.keys("C-space")
 H.keys("C-f C-f C-f")
 H.eq(H.point(), 10)
 H.keys("C-u C-space")
-H.eq(H.echo(), "Mark popped", "C-u C-space pops mark")
-H.eq(H.point(), 2, "C-u C-space jumps to previous mark")
+H.eq(H.echo(), "Mark popped", "first C-u C-space pops")
+H.eq(H.point(), 7, "first C-u C-space jumps to current mark (7)")
+H.eq(H.view().mark_active, false, "mark inactive after first pop")
 H.keys("C-u C-space")
-H.eq(H.echo(), "Mark ring empty", "empty mark ring echo")
+H.eq(H.echo(), "Mark popped", "second C-u C-space pops")
+H.eq(H.point(), 2, "second C-u C-space jumps to previous mark (2)")
+H.eq(H.view().mark_active, false, "mark inactive after second pop")
+
+-- C-space C-space toggles mark off without pushing a duplicate.
+H.set_text("abcdef", 1)
+H.keys("C-space")
+H.eq(H.view().mark_active, true, "first C-space activates mark")
+H.keys("C-space")
+H.eq(H.view().mark_active, false, "second C-space deactivates mark")
+H.eq(H.echo(), "Mark deactivated", "C-space C-space echoes Mark deactivated")
 
 -- C-w / M-w / C-y / M-y.
 H.set_text("alpha beta gamma", 0)
@@ -185,15 +211,28 @@ H.keys("C-g")
 H.eq(sel(), "none", "C-g deactivates mark")
 H.eq(H.echo(), "Quit", "C-g echoes Quit on deactivate")
 
--- Switching to CUA via cub.config.keys = "cua" updates keymap immediately.
+-- C-o (open_line) inserts newline and leaves point before it; C-S-backspace kills whole line.
+H.set_text("hello", 2)
+H.keys("C-o")
+H.eq(H.text(), "he\nllo", "C-o inserts newline at point")
+H.eq(H.point(), 2, "C-o leaves point before newline")
+H.eq(keymap.lookup("C-o"), "open_line", "C-o bound to open_line")
+H.eq(keymap.lookup("C-k"), "kill_line", "C-k stays kill_line")
+H.eq(keymap.lookup("C-S-backspace"), "kill_whole_line", "C-S-backspace bound to kill_whole_line")
+
+-- Switching to CUA via cub.config.keys = "cua" updates keymap immediately and keeps user bindings.
+cub.bind("f5", "save")
 cub.config.keys = "cua"
 H.eq(bindings.active, "cua", "cub.config.keys = 'cua' switches active keymap")
 H.eq(keymap.lookup("C-a"), "select_all", "CUA C-a is select_all")
 H.eq(keymap.lookup("C-z"), "undo", "CUA C-z is undo")
 H.eq(keymap.lookup("C-x"), "cut", "CUA C-x is cut")
+H.eq(keymap.lookup("f5"), "save", "user binding survives switch to cua")
 
 -- Switch back to Emacs.
 cub.config.keys = "emacs"
 H.eq(bindings.active, "emacs", "switching back to emacs works")
 H.eq(keymap.lookup("C-a"), "line_start", "Emacs C-a is line_start")
 H.eq(keymap.lookup("C-f"), "forward_char", "Emacs C-f is forward_char")
+H.eq(keymap.lookup("f5"), "save", "user binding survives switch back to emacs")
+keymap.unbind(keymap.global, "f5")

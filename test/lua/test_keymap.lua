@@ -331,13 +331,14 @@ H.eq(rks_result.binding, "save")
 H.eq(rks_result.owner, "global")
 H.eq(take(), "", "read_key_sequence must not execute binding")
 
--- C-g as first key describes C-g
+-- C-g as first key cancels read_key_sequence
 rks_result = nil
 commands.run("capture_key")
 H.keys("C-g")
-H.eq(rks_result.seq, "C-g")
-H.eq(rks_result.binding, "a_cmd")
-H.eq(rks_result.owner, "global")
+H.eq(echo.last, "Quit")
+H.eq(rks_result.seq, nil)
+H.eq(rks_result.binding, nil)
+H.eq(rks_result.owner, nil)
 
 -- C-g mid-prefix cancels read_key_sequence
 rks_result = nil
@@ -398,3 +399,11 @@ H.eq(loss[1].key, string.char(97 + (20 % 26)), "oldest kept entry")
 H.eq(loss[1].cmd, "self_insert")
 H.eq(loss[100].key, string.char(97 + (119 % 26)), "newest entry")
 H.eq(loss[100].cmd, "self_insert")
+
+-- keymap.global survives preset switches via bindings.apply
+keymap.bind(keymap.global, "f11", "save")
+require("bindings").apply("emacs")
+H.eq(keymap.lookup("f11"), "save", "user binding in keymap.global survives emacs preset")
+require("bindings").apply("cua")
+H.eq(keymap.lookup("f11"), "save", "user binding in keymap.global survives cua preset")
+keymap.unbind(keymap.global, "f11")

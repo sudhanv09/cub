@@ -250,28 +250,7 @@ function M.apply()
   end
   core.ui.set_config(ui_proxy)
   local faces = package.loaded.faces
-  if faces and faces.define then
-    faces.define("mode_line", { fg = colors_proxy.mode_line_fg, bg = colors_proxy.mode_line_bg },
-      "Mode line of the selected window.")
-    faces.define("mode_line_inactive", { fg = colors_proxy.gutter_fg, bg = colors_proxy.current_line_bg },
-      "Mode line of the other windows.")
-    faces.define("default", { fg = colors_proxy.fg, bg = colors_proxy.bg },
-      "Plain text colors.")
-    faces.define("minibuffer_prompt", { fg = colors_proxy.cursor },
-      "Prompt text in front of minibuffer input.")
-    faces.define("match", { bg = colors_proxy.match_bg },
-      "Search matches other than the current one.")
-    faces.define("isearch", { fg = colors_proxy.bg, bg = colors_proxy.cursor },
-      "Current incremental search match.")
-    faces.define("heading", { fg = colors_proxy.gutter_active_fg, underline = true },
-      "Section headings, e.g. in *Help*.")
-    faces.define("error", { fg = colors_proxy.echo_error_fg },
-      "Error messages.")
-    faces.define("code", { bg = colors_proxy.current_line_bg },
-      "Inline code and key names in documentation.")
-    faces.define("shadow", { fg = colors_proxy.gutter_fg },
-      "Dimmed, less important text.")
-  end
+  if faces and faces.apply_theme then faces.apply_theme(colors_proxy) end
   local win = package.loaded.window
   if win and win.layout and win.current and win.current() then
     win.layout()

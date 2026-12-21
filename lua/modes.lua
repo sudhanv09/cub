@@ -38,7 +38,7 @@ local global_minor_set = {}  -- name -> true
 local function capture_source()
   local info = debug.getinfo(3, "Sl")
   if not info then return nil, nil end
-  return info.short_src, info.currentline
+  return info.source and info.source:gsub("^@", "") or nil, info.currentline
 end
 
 local function safe_call(label, fn, buf)
@@ -243,12 +243,19 @@ function M.auto_mode(buf)
   return chosen
 end
 
+local keymap_cache = setmetatable({}, { __mode = "k" }) -- buf -> { gen = n, maps = map[] }
+local EMPTY_MAPS = {}
+
 local function non_empty_map(map)
   return map ~= nil and type(map.keys) == "table" and next(map.keys) ~= nil
 end
 
 function M.keymaps_for(buf)
-  if not buf then return {} end
+  if not buf then return EMPTY_MAPS end
+  local cached = keymap_cache[buf]
+  if cached and cached.gen == M.gen then
+    return cached.maps
+  end
   local maps = {}
   local seen = {}
   -- Buffer-local minor modes, most recently enabled first.
@@ -278,6 +285,12 @@ function M.keymaps_for(buf)
       seen[spec.keymap] = true
       maps[#maps + 1] = spec.keymap
     end
+  end
+  if cached then
+    cached.gen = M.gen
+    cached.maps = maps
+  else
+    keymap_cache[buf] = { gen = M.gen, maps = maps }
   end
   return maps
 end

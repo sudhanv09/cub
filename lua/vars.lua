@@ -116,7 +116,7 @@ function M.define(name, spec)
     buffer_local = spec.buffer_local and true or false,
     on_change = spec.on_change,
     validate = spec.validate,
-    source_file = dbg and dbg.short_src or nil,
+    source_file = dbg and dbg.source and dbg.source:gsub("^@", "") or nil,
     source_line = dbg and dbg.currentline or nil,
   }
 end

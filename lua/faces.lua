@@ -153,31 +153,41 @@ function M.list()
   return out
 end
 
--- Built-ins, colored from the 0.2 theme.
-local c = core.ui.default_config.colors
-M.define("mode_line", { fg = c.mode_line_fg, bg = c.mode_line_bg },
-  "Mode line of the selected window.")
-M.define("mode_line_inactive", { fg = c.gutter_fg, bg = c.current_line_bg },
-  "Mode line of the other windows.")
-M.define("default", { fg = c.fg, bg = c.bg },
-  "Plain text colors.")
-M.define("minibuffer_prompt", { fg = c.cursor },
-  "Prompt text in front of minibuffer input.")
-M.define("match", { bg = c.match_bg },
-  "Search matches other than the current one.")
-M.define("isearch", { fg = c.bg, bg = c.cursor },
-  "Current incremental search match.")
-M.define("link", { fg = 0x78aae6, underline = true },
-  "Followable references, e.g. in *Help*.")
-M.define("heading", { fg = c.gutter_active_fg, underline = true },
-  "Section headings, e.g. in *Help*.")
-M.define("error", { fg = c.echo_error_fg },
-  "Error messages.")
-M.define("warning", { fg = 0xe6b450 },
-  "Warnings.")
-M.define("code", { bg = c.current_line_bg },
-  "Inline code and key names in documentation.")
-M.define("shadow", { fg = c.gutter_fg },
-  "Dimmed, less important text.")
+-- Built-ins, colored from the given theme (missing fields fall back to default_config).
+function M.apply_theme(colors)
+  local d = core.ui.default_config.colors
+  local c = colors or {}
+  local function col(k) return c[k] or d[k] end
+  M.define("mode_line", { fg = col("mode_line_fg"), bg = col("mode_line_bg") },
+    "Mode line of the selected window.")
+  M.define("mode_line_inactive", { fg = col("gutter_fg"), bg = col("current_line_bg") },
+    "Mode line of the other windows.")
+  M.define("default", { fg = col("fg"), bg = col("bg") },
+    "Plain text colors.")
+  M.define("minibuffer_prompt", { fg = col("cursor") },
+    "Prompt text in front of minibuffer input.")
+  M.define("match", { bg = col("match_bg") },
+    "Search matches other than the current one.")
+  M.define("isearch", { fg = col("bg"), bg = col("cursor") },
+    "Current incremental search match.")
+  if by_name["link"] == nil then
+    M.define("link", { fg = 0x78aae6, underline = true },
+      "Followable references, e.g. in *Help*.")
+  end
+  M.define("heading", { fg = col("gutter_active_fg"), underline = true },
+    "Section headings, e.g. in *Help*.")
+  M.define("error", { fg = col("echo_error_fg") },
+    "Error messages.")
+  if by_name["warning"] == nil then
+    M.define("warning", { fg = 0xe6b450 },
+      "Warnings.")
+  end
+  M.define("code", { bg = col("current_line_bg") },
+    "Inline code and key names in documentation.")
+  M.define("shadow", { fg = col("gutter_fg") },
+    "Dimmed, less important text.")
+end
+
+M.apply_theme(core.ui.default_config.colors)
 
 return M

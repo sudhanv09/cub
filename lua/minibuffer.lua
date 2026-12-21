@@ -115,9 +115,17 @@ function finish(s, value)
   keymap.pop(s.map)
   local outer = sessions[#sessions]
   if outer then keymap.push(outer.map) end
-  view.set_current(s.prev_view)
-  if s.prev_buf.alive then buffer.set_current(s.prev_buf) end
-  require("window").set_minibuffer(outer and outer.view or nil)
+  local window = require("window")
+  if outer then
+    view.set_current(outer.view)
+    if outer.buf.alive then buffer.set_current(outer.buf) end
+  else
+    local win = window.current()
+    local target = win and win.view or s.prev_view
+    view.set_current(target)
+    if target and target.buf.alive then buffer.set_current(target.buf) end
+  end
+  window.set_minibuffer(outer and outer.view or nil)
   s.view:destroy()
   buffer.kill(s.buf)
   echo.clear()
@@ -193,7 +201,12 @@ local function build_map(s, opts)
     map.text = function(text)
       local key = key_of_text(text)
       local fn = key and map.keys[key]
-      if type(fn) == "function" then fn(key) else commands.run("self_insert", text) end
+      if type(fn) == "function" then
+        local ok, err = pcall(fn, key)
+        if not ok then echo.error(tostring(err)) end
+      else
+        commands.run("self_insert", text)
+      end
     end
   end
   return map

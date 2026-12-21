@@ -164,6 +164,7 @@ local function isearch(backward)
         return
       end
       if switched and ms then
+        failing = false
         show_match()
         relabel(state)
         return
@@ -186,7 +187,7 @@ local function isearch(backward)
     end
   end
 
-  local result = prompt.read(backward and "I-search backward" or "I-search", {
+  local ok, result = pcall(prompt.read, backward and "I-search backward" or "I-search", {
     on_change = on_change,
     keys = {
       ["C-s"] = step(false),
@@ -194,6 +195,7 @@ local function isearch(backward)
     },
   })
   decor.clear(v, NS)
+  if not ok then error(result, 0) end
   if result == nil then
     v:set_point(origin)
     v.mark_active = saved.mark_active
@@ -261,18 +263,21 @@ commands.define("query_replace", function()
     state.accept()
   end
 
-  if next_match() then
-    prompt.read("Query replacing " .. from .. " with " .. to .. " (y/n/!/q)", {
-      exclusive = true,
-      keys = {
-        y = yes,
-        n = skip,
-        ["!"] = all,
-        q = function(state) state.cancel() end,
-      },
-    })
-  end
+  local ok, err = pcall(function()
+    if next_match() then
+      prompt.read("Query replacing " .. from .. " with " .. to .. " (y/n/!/q)", {
+        exclusive = true,
+        keys = {
+          y = yes,
+          n = skip,
+          ["!"] = all,
+          q = function(state) state.cancel() end,
+        },
+      })
+    end
+  end)
   decor.clear(v, NS)
+  if not ok then error(err, 0) end
   v:set_point(last_end or origin)
   v:deactivate_mark()
   echo.show("Replaced " .. count .. " occurrences")
