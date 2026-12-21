@@ -84,8 +84,9 @@ function M.apply(map)
   bind("C-?", "redo")
   bind("M-_", "redo")
 
-  -- Search (C-r wired to isearch_backward at Phase 2 join).
-  bind("C-s", "search")
+  -- Search.
+  bind("C-s", "isearch_forward")
+  bind("C-r", "isearch_backward")
   bind("M-%", "query_replace")
 
   -- Files & buffers.

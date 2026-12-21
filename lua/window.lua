@@ -218,20 +218,31 @@ function M.delete_others(win)
   M.select(win)
 end
 
--- The most recently used live buffer other than `except` (*scratch* when there is none).
-local function other_buffer(except)
-  for _, b in ipairs(buffer.list()) do
-    if b ~= except and b.alive then return b end
-  end
-  return buffer.get_or_create("*scratch*")
-end
-
 local function window_showing(buf)
-  if selected.view.buf == buf then return selected end
+  if selected and selected.view.buf == buf then return selected end
   for _, w in ipairs(M.list()) do
     if w.view.buf == buf then return w end
   end
   return nil
+end
+
+-- The most recently used live buffer other than `except`, preferring a non-special
+-- buffer not already shown in another window (*scratch* when there is none).
+local function other_buffer(except)
+  local list = buffer.list()
+  for _, b in ipairs(list) do
+    if b ~= except and b.alive and not b.special and not window_showing(b) then return b end
+  end
+  for _, b in ipairs(list) do
+    if b ~= except and b.alive and not b.special then return b end
+  end
+  for _, b in ipairs(list) do
+    if b ~= except and b.alive and not window_showing(b) then return b end
+  end
+  for _, b in ipairs(list) do
+    if b ~= except and b.alive then return b end
+  end
+  return buffer.get_or_create("*scratch*")
 end
 
 function M.display_buffer(buf, opts)

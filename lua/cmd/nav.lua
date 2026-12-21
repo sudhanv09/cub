@@ -26,7 +26,9 @@ local M = {}
 
 local RING_SIZE = 16
 local JUMPS = {
-  buffer_start = true, buffer_end = true, search = true, goto_line = true, matching_bracket = true,
+  buffer_start = true, buffer_end = true, search = true,
+  isearch_forward = true, isearch_backward = true,
+  goto_line = true, matching_bracket = true,
 }
 
 local ring = {}
@@ -41,7 +43,8 @@ local function origin_store()
 end
 
 hooks.add("pre_command", function(name)
-  local from = JUMPS[name] and view.current():point() or nil
+  if not JUMPS[name] then return end
+  local from = view.current():point()
   local store = origin_store()
   if store then
     store.nav_before = from
@@ -53,6 +56,7 @@ end)
 local function drop(m) edit.release(m) end
 
 hooks.add("post_command", function(name)
+  if not JUMPS[name] then return end
   local from
   local store = origin_store()
   if store then
@@ -62,7 +66,7 @@ hooks.add("post_command", function(name)
     from = before
     before = nil
   end
-  if not from or not JUMPS[name] then return end
+  if not from then return end
   if view.current():point() == from then return end
   ring[#ring + 1] = edit.marker(buffer.current(), from)
   if #ring > RING_SIZE then drop(table.remove(ring, 1)) end

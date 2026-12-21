@@ -89,7 +89,7 @@ end
 local function show_special_buffer(buf)
   local win = package.loaded.window
   if win and type(win.display_buffer) == "function" then
-    win.display_buffer(buf, { other_window = true })
+    win.display_buffer(buf, { other_window = true, select = true })
     return
   end
   local cur = buffer.current()

@@ -38,8 +38,6 @@
 --                     command is one undo step. At the end the echo line shows
 --                     "Replaced N occurrences"; point is left after the last replacement (where
 --                     it started when nothing was replaced) and the mark is inactive.
--- M.bind(map)
-local keymap = require "keymap"
 local commands = require "commands"
 local prompt = require "prompt"
 local view = require "view"
@@ -279,11 +277,5 @@ commands.define("query_replace", function()
   v:deactivate_mark()
   echo.show("Replaced " .. count .. " occurrences")
 end, "replace text interactively")
-
-function M.bind(map)
-  keymap.bind(map, "C-f", "search")
-  keymap.bind(map, "C-S-f", "search")
-  keymap.bind(map, "C-h", "query_replace")
-end
 
 return M
