@@ -13,6 +13,10 @@ local commands = require "commands"
 local vars = require "vars"
 local window = require "window"
 local wdired = require "cmd.wdired"
+local modes = require "modes"
+
+-- Leaving wdired returns to dired-mode when cmd/dired.lua defines it, else fundamental-mode.
+local function dired_major() return modes.get_major("dired-mode") and "dired-mode" or "fundamental-mode" end
 
 local ROOT = "build/test_wdired_" .. tostring(os.time()) .. "_" .. tostring(math.random(100000, 999999))
 local function sh(cmd) assert(os.execute(cmd) == 0, "command failed: " .. cmd) end
@@ -141,7 +145,7 @@ local ok, err = pcall(function()
     H.ok(H.minibuffer() ~= nil, "prompt active")
     H.type("y")
     H.eq(H.echo(), "Renamed 1 file(s)", "rename echo")
-    H.eq(buf.major_mode, "fundamental-mode", "back to fundamental (no dired-mode)")
+    H.eq(buf.major_mode, dired_major(), "back to the Dired major mode")
     H.eq(buf.read_only, true, "read_only restored")
     H.eq(fileops.exists(dir .. "/one.txt"), false, "old name gone")
     H.eq(read_file(dir .. "/renamed.txt"), "one", "new name content")
@@ -444,7 +448,7 @@ local ok, err = pcall(function()
     replace_name(buf, "orig.txt", "changed.txt")
     H.keys("C-c C-k")
     H.eq(H.echo(), "Changes aborted", "abort echo")
-    H.eq(buf.major_mode, "fundamental-mode", "abort back to fundamental")
+    H.eq(buf.major_mode, dired_major(), "abort back to the Dired major mode")
     H.eq(buf.read_only, true, "abort read_only restored")
     H.ok(buf:text():find("orig.txt", 1, true) ~= nil, "abort restores listing")
     H.eq(buf:text():find("changed.txt", 1, true), nil, "abort drops edited name")
