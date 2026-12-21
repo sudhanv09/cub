@@ -513,3 +513,44 @@ fn void test_delete_merges_sparse_leaves() @test
   sz leaves_after = count_leaves(buf.root);
   assert(leaves_after < leaves_before / 2, "expected sparse deletes to merge leaves");
 }
+fn void test_edit_tracking() @test
+{
+  TextBuf buf;
+  defer buf.free();
+  assert(buf.edits == 0);
+  assert(buf.last_edit_pos == 0);
+
+  buf.load_bytes("abc");
+  assert(buf.edits == 1 && buf.last_edit_pos == 0);
+
+  buf.insert_bytes(1, "xy");
+  assert(buf.edits == 2 && buf.last_edit_pos == 1);
+
+  buf.insert(4, "z");
+  assert(buf.edits == 3 && buf.last_edit_pos == 4);
+
+  buf.insert_char(0, '!');
+  assert(buf.edits == 4 && buf.last_edit_pos == 0);
+
+  buf.append_bytes("qq");
+  assert(buf.edits == 5 && buf.last_edit_pos == 7);
+
+  buf.append("w");
+  assert(buf.edits == 6 && buf.last_edit_pos == 9);
+
+  buf.append_char('e');
+  assert(buf.edits == 7 && buf.last_edit_pos == 10);
+
+  buf.delete(2, 4);
+  assert(buf.edits == 8 && buf.last_edit_pos == 2);
+
+  // No-op edits leave the counters alone.
+  buf.delete(2, 2);
+  buf.insert_bytes(2, {});
+  buf.insert(2, "");
+  assert(buf.edits == 8 && buf.last_edit_pos == 2);
+
+  // A load counts as one mutation at position 0, even when it empties the buffer.
+  buf.load_bytes("");
+  assert(buf.edits == 9 && buf.last_edit_pos == 0);
+}

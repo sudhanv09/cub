@@ -45,6 +45,8 @@ struct InternalNode
 struct TextBuf
 {
   Node* root;
+  ulong edits;      // incremented by every mutation
+  sz last_edit_pos; // start byte of the most recent mutation (0 for load)
 }
 
 fn LeafNode* as_leaf(Node* n) @inline => (LeafNode*)n;
@@ -244,6 +246,8 @@ fn void TextBuf.free(&self)
 
 fn void TextBuf.load_bytes(&self, char[] bytes)
 {
+  self.edits += 1;
+  self.last_edit_pos = 0;
   self.free();
   if (bytes.len == 0) return;
 
@@ -527,6 +531,8 @@ fn void TextBuf.insert_bytes(&self, sz byte_pos, char[] text)
   if (text.len == 0) return;
   if (self.root == null) self.root = new_leaf();
   if (byte_pos > self.root.summary.bytes) byte_pos = self.root.summary.bytes;
+  self.edits += 1;
+  self.last_edit_pos = byte_pos;
 
   sz pos = 0;
   while (pos < text.len)
@@ -679,6 +685,8 @@ fn void TextBuf.delete(&self, sz start, sz end)
   if (self.root == null) return;
   if (end > self.root.summary.bytes) end = self.root.summary.bytes;
   if (start >= end) return;
+  self.edits += 1;
+  self.last_edit_pos = start;
 
   delete_node(self.root, start, end);
 
