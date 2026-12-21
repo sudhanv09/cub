@@ -144,9 +144,9 @@ H.keys("C-]"); H.eq(H.point(), 1)
 
 -- 7d: find history
 H.set_text("alpha beta", 0)
-H.keys("C-f"); H.type("beta"); H.keys("escape")
+H.keys("C-f"); H.type("beta"); H.keys("enter"); H.view():set_point(0)
 H.keys("C-f"); H.keys("up")
-H.eq(echo.last, "find: beta", "history recalls the query")
+H.eq(echo.last, "I-search: beta", "history recalls the query")
 H.keys("escape")
 
 os.execute("rm -rf " .. dir)

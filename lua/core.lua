@@ -52,7 +52,6 @@ typedef struct {
   unsigned int echo_fg;
   unsigned int echo_error_fg;
   unsigned int scrollbar_fg;
-  unsigned int match_bg;
 } CubUiConfig;
 
 typedef struct {
@@ -132,7 +131,6 @@ int     cub_view_visible_lines(int64_t view);
 int     cub_view_text_width(int64_t view);
 int     cub_view_point_x(int64_t view);
 int64_t cub_view_pos_at(int64_t view, int x, int y);
-int     cub_view_set_highlights(int64_t view, const int64_t* ranges, int count);
 int     cub_ui_set_echo(const char* text, int64_t len, int is_error);
 int     cub_ui_set_mode_line(const char* left, int64_t left_len, const char* right, int64_t right_len);
 void    cub_ui_redraw(void);
@@ -364,7 +362,8 @@ function ui.set_config(cfg)
   cfg_out.show_scrollbar = get("show_scrollbar") and 1 or 0
   cfg_out.tab_width = get("tab_width")
   for name, value in pairs(d.colors) do
-    cfg_out[name] = colors[name] or value
+    -- match_bg is Lua-only: faces.lua builds the "match" face from it.
+    if name ~= "match_bg" then cfg_out[name] = colors[name] or value end
   end
   check(C.cub_ui_set_config(cfg_out), "ui.set_config")
 end
@@ -387,17 +386,6 @@ function ui.visible_lines(view) return check(C.cub_view_visible_lines(view), "ui
 function ui.text_width(view) return check(C.cub_view_text_width(view), "ui.text_width") end
 function ui.point_x(view) return check(C.cub_view_point_x(view), "ui.point_x") end
 function ui.pos_at(view, x, y) return check(C.cub_view_pos_at(view, x, y), "ui.pos_at") end
-
--- ranges: array of { start, finish } pairs (byte offsets).
-function ui.set_highlights(view, ranges)
-  local n = #ranges
-  local arr = ffi.new("int64_t[?]", math.max(n * 2, 1))
-  for i, r in ipairs(ranges) do
-    arr[(i - 1) * 2] = r[1]
-    arr[(i - 1) * 2 + 1] = r[2]
-  end
-  check(C.cub_view_set_highlights(view, arr, n), "ui.set_highlights")
-end
 
 function ui.echo(text, is_error)
   text = text or ""

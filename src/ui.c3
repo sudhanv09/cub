@@ -39,7 +39,6 @@ struct UiConfig
   char[3] echo_fg;
   char[3] echo_error_fg;
   char[3] scrollbar_fg;
-  char[3] match_bg; // search highlight ranges, drawn under the selection
 }
 
 fn UiConfig default_ui_config()
@@ -67,7 +66,6 @@ fn UiConfig default_ui_config()
     .echo_fg = { 185, 188, 200 },
     .echo_error_fg = { 230, 120, 120 },
     .scrollbar_fg = { 78, 82, 100 },
-    .match_bg = { 84, 72, 44 },
   };
 }
 
@@ -175,6 +173,10 @@ fn UiLayout compute_view_layout(UiConfig* cfg, CubViewRect* rect, int fb_h, int 
   int viewport_h = rect.h - (mode_line ? bar_h : 0);
   if (viewport_h < 0) viewport_h = 0;
   int text_y1 = y0 + viewport_h;
+  // Short rects (the minibuffer row) shrink the vertical padding so one line always fits.
+  int pad_y = (viewport_h - line_h) / 2;
+  if (pad_y > cfg.pad_y) pad_y = cfg.pad_y;
+  if (pad_y < 0) pad_y = 0;
 
   int gutter_digits = count_digits(total_lines > 0 ? total_lines : 1);
   if (gutter_digits < 2) gutter_digits = 2;
@@ -185,12 +187,12 @@ fn UiLayout compute_view_layout(UiConfig* cfg, CubViewRect* rect, int fb_h, int 
   int scrollbar_x = x1 - scrollbar_w;
   int prompt_x    = x0 + gutter_w + cfg.pad_x;
   int text_x      = prompt_x + prompt_w;
-  int text_y      = y0 + cfg.pad_y;
+  int text_y      = y0 + pad_y;
   int text_max_x  = scrollbar_x > text_x ? scrollbar_x : text_x;
   int usable_w    = text_max_x - text_x - cfg.pad_x;
   if (usable_w < 0) usable_w = 0;
 
-  int usable_h     = viewport_h - cfg.pad_y * 2;
+  int usable_h     = viewport_h - pad_y * 2;
   sz visible_lines = line_h > 0 && usable_h > 0 ? (sz)(usable_h / line_h) : 1;
 
   Clip view = { x0, y0, x1, y1 };

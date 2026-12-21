@@ -21,13 +21,6 @@ struct CachedGlyph
   char[] bitmap;
 }
 
-// A half-open byte range [start, end) to paint with UiConfig.match_bg.
-struct HlRange
-{
-  long start;
-  long end;
-}
-
 // BGRA8 software renderer. Draws into an owned framebuffer; `surf` is the optional
 // window surface over it. Without a font (or in headless mode) text takes fixed
 // metrics and no glyphs are drawn, only backgrounds.
@@ -499,13 +492,12 @@ fn sz clamp_sz(long v, sz lo, sz hi)
   return (sz)v;
 }
 
-// Draws the visible part of a view inside its layout: line backgrounds, gutter, legacy
-// highlights, spans, selection, text, cursor (active views only) and scrollbar.
-// `hl` must be sorted by start and non-overlapping.
+// Draws the visible part of a view inside its layout: line backgrounds, gutter, spans,
+// selection, text, cursor (active views only) and scrollbar.
 //
-// Stacking per cell, bottom to top: current-line highlight, legacy highlight, selection
-// (priority REGION_PRIORITY) or span bg (a span above the region wins), underline, cursor.
-fn void Renderer.draw_view(&self, CubViewState* st, TextBuf* text, HlRange[] hl, SpanSet* spans, UiConfig* cfg, UiLayout* layout)
+// Stacking per cell, bottom to top: current-line highlight, selection (priority
+// REGION_PRIORITY) or span bg (a span above the region wins), underline, cursor.
+fn void Renderer.draw_view(&self, CubViewState* st, TextBuf* text, SpanSet* spans, UiConfig* cfg, UiLayout* layout)
 {
   self.ensure_glyph_cache(cfg.font_px);
 
@@ -533,22 +525,6 @@ fn void Renderer.draw_view(&self, CubViewState* st, TextBuf* text, HlRange[] hl,
 
   sz byte_pos = text.line_to_byte(scroll_line);
 
-  // First highlight that ends after the first visible byte.
-  sz hl_i = 0;
-  sz hl_hi = hl.len;
-  while (hl_i < hl_hi)
-  {
-    sz mid = (hl_i + hl_hi) / 2;
-    if (hl[mid].end <= byte_pos)
-    {
-      hl_i = mid + 1;
-    }
-    else
-    {
-      hl_hi = mid;
-    }
-  }
-
   bool has_spans = !spans.is_empty();
   SpanCursor sc @noinit;
   if (has_spans) sc.init(spans, (long)byte_pos);
@@ -563,11 +539,9 @@ fn void Renderer.draw_view(&self, CubViewState* st, TextBuf* text, HlRange[] hl,
     byte_pos = start + it.n;
     if (cp == '\r') continue;
 
-    // Cursor, selection, highlights and spans are tested at the character's first byte.
+    // Cursor, selection and spans are tested at the character's first byte.
     bool is_cursor = cursor_on && start == point;
     bool selected  = sel_active && start >= sel_start && start < sel_end;
-    while (hl_i < hl.len && hl[hl_i].end <= start) hl_i += 1;
-    bool matched = hl_i < hl.len && hl[hl_i].start <= start;
 
     Composed* c  = has_spans ? sc.at((long)start) : null;
     bool span_bg = c != null && c.has_bg && (!selected || c.bg_priority > REGION_PRIORITY);
@@ -593,7 +567,7 @@ fn void Renderer.draw_view(&self, CubViewState* st, TextBuf* text, HlRange[] hl,
     else
     {
       int w       = it.rx - it.cell_x;
-      bool has_bg = span_bg || selected || matched;
+      bool has_bg = span_bg || selected;
       char[3] bg  = plain_bg;
       if (span_bg)
       {
@@ -602,10 +576,6 @@ fn void Renderer.draw_view(&self, CubViewState* st, TextBuf* text, HlRange[] hl,
       else if (selected)
       {
         bg = cfg.selection;
-      }
-      else if (matched)
-      {
-        bg = cfg.match_bg;
       }
       char[3] fg = c != null && c.has_fg ? c.fg : cfg.fg;
       if (c != null && c.inverse)

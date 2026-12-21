@@ -65,7 +65,6 @@ import std;
 //   int     cub_view_text_width(int64_t view);
 //   int     cub_view_point_x(int64_t view);
 //   int64_t cub_view_pos_at(int64_t view, int x, int y);
-//   int     cub_view_set_highlights(int64_t view, const int64_t* ranges, int count);
 //   int     cub_ui_set_echo(const char* text, int64_t len, int is_error);
 //   int     cub_ui_set_mode_line(const char* left, int64_t left_len, const char* right, int64_t right_len);
 //   void    cub_ui_redraw(void);
@@ -181,7 +180,6 @@ struct CubUiConfig
   uint echo_fg;
   uint echo_error_fg;
   uint scrollbar_fg;
-  uint match_bg;              // search highlight ranges
 }
 
 // Pixel metrics for laying out views (cub_ui_metrics).

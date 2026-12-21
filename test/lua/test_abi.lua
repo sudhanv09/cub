@@ -12,7 +12,7 @@ local function n(x) return tonumber(x) end
 eq(ffi.sizeof("CubEvent"), 80, "CubEvent size")
 eq(ffi.sizeof("CubViewState"), 40, "CubViewState size")
 eq(ffi.sizeof("CubStat"), 32, "CubStat size")
-eq(ffi.sizeof("CubUiConfig"), 22 * 4, "CubUiConfig size")
+eq(ffi.sizeof("CubUiConfig"), 21 * 4, "CubUiConfig size")
 eq(ffi.sizeof("CubUiMetrics"), 24, "CubUiMetrics size")
 eq(ffi.sizeof("CubViewRect"), 20, "CubViewRect size")
 eq(ffi.sizeof("CubFace"), 16, "CubFace size")
@@ -136,11 +136,6 @@ local checks = {
     local p = n(C.cub_view_pos_at(view, 0, 0))
     assert(p >= 0 and p <= n(C.cub_buf_len(b)))
   end,
-  cub_view_set_highlights = function()
-    local r = ffi.new("int64_t[2]", { 0, 3 })
-    eq(C.cub_view_set_highlights(view, r, 1), 0)
-    eq(C.cub_view_set_highlights(view, nil, 0), 0)
-  end,
   cub_ui_set_echo = function() eq(C.cub_ui_set_echo("hi", 2, 0), 0) end,
   cub_ui_set_mode_line = function() eq(C.cub_ui_set_mode_line("l", 1, "r", 1), 0) end,
   cub_ui_redraw = function() C.cub_ui_redraw() end,
@@ -237,7 +232,7 @@ local run_order = {
   "cub_buf_byte_to_line", "cub_buf_char_index", "cub_buf_char_to_byte", "cub_buf_next_char",
   "cub_buf_prev_char", "cub_buf_read", "cub_buf_find",
   "cub_ui_set_font", "cub_ui_set_config", "cub_view_new", "cub_view_set", "cub_view_visible_lines",
-  "cub_view_text_width", "cub_view_point_x", "cub_view_pos_at", "cub_view_set_highlights",
+  "cub_view_text_width", "cub_view_point_x", "cub_view_pos_at",
   "cub_ui_set_echo", "cub_ui_set_mode_line", "cub_ui_redraw",
   "cub_ui_metrics", "cub_view_set_rect", "cub_view_set_mode_line", "cub_view_set_prompt",
   "cub_ui_set_views", "cub_ui_set_face", "cub_view_set_spans", "cub_view_free",
