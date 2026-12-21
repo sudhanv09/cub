@@ -11,6 +11,38 @@ import libc;
 extern fn CInt cub_fs_stat(ZString path, CInt* is_dir, CInt* mode, long* size, long* mtime_ns) @cname("cub_fs_stat");
 extern fn CInt cub_fs_remove(ZString path) @cname("cub_fs_remove");
 extern fn CInt cub_fs_list_dir(ZString path, char** out, long* len) @cname("cub_fs_list_dir");
+extern fn CInt cub_fs_lstat(ZString path, CInt* type, CInt* mode, CInt* nlink, CInt* uid, CInt* gid,
+  CInt* target_is_dir, long* size, long* mtime_ns) @cname("cub_fs_lstat");
+extern fn CInt cub_fs_readlink(ZString path, char* out, long cap, long* len) @cname("cub_fs_readlink");
+extern fn CInt cub_fs_rename(ZString from, ZString to) @cname("cub_fs_rename");
+extern fn CInt cub_fs_copy(ZString from, ZString to) @cname("cub_fs_copy");
+extern fn CInt cub_fs_mkdir(ZString path, CInt mode) @cname("cub_fs_mkdir");
+extern fn CInt cub_fs_rmdir(ZString path) @cname("cub_fs_rmdir");
+extern fn CInt cub_fs_chmod(ZString path, CInt mode) @cname("cub_fs_chmod");
+extern fn CInt cub_fs_symlink(ZString target, ZString link) @cname("cub_fs_symlink");
+extern fn CInt cub_fs_touch(ZString path) @cname("cub_fs_touch");
+extern fn CInt cub_fs_user_name(CInt uid, char* out, long cap, long* len) @cname("cub_fs_user_name");
+extern fn CInt cub_fs_group_name(CInt gid, char* out, long cap, long* len) @cname("cub_fs_group_name");
+
+const CInt FS_EINVAL = 22; // errno EINVAL
+
+// Maps a C helper's errno to CUB_E_* per the api_types.c3 contract.
+fn int fs_rc(CInt e)
+{
+  switch (e)
+  {
+    case 0: return CUB_OK;
+    case 1: return CUB_E_PERM; // EPERM
+    case 2: return CUB_E_NOT_FOUND; // ENOENT
+    case 13: return CUB_E_PERM; // EACCES
+    case 17: return CUB_E_EXISTS; // EEXIST
+    case 18: return CUB_E_XDEV; // EXDEV
+    case 20: return CUB_E_NOT_FOUND; // ENOTDIR
+    case 21: return CUB_E_IS_DIR; // EISDIR
+    case 39: return CUB_E_NOT_EMPTY; // ENOTEMPTY
+    default: return CUB_E_IO;
+  }
+}
 
 // Borrowed (ptr, len) -> slice. Null with len 0 is the empty slice.
 fn char[] api_bytes(char* p, long len) @inline
@@ -233,8 +265,8 @@ fn int cub_file_remove(char* path, long path_len) @export("cub_file_remove")
   }
 }
 
-// Entries sorted by name, '\n'-separated, directories suffixed '/', no . or .., no
-// trailing newline. Returns the full length; copies only when it fits in cap.
+// Entries sorted by name, NUL-separated, directories suffixed '/', no . or .., no
+// trailing separator. Returns the full length; copies only when it fits in cap.
 // Missing path -> CUB_E_NOT_FOUND; a path that is not a directory -> CUB_E_IS_DIR.
 fn long cub_dir_list(char* path, long path_len, char* out, long cap) @export("cub_dir_list")
 {
@@ -249,6 +281,7 @@ fn long cub_dir_list(char* path, long path_len, char* out, long cap) @export("cu
     case 0: break;
     case 1: return CUB_E_NOT_FOUND;
     case 2: return CUB_E_IS_DIR;
+    case 3: return CUB_E_PERM;
     default: return CUB_E_IO;
   }
   if (len <= cap && len > 0 && out != null) mem::copy(out, list, (sz)len);
@@ -263,65 +296,144 @@ fn long cub_dir_list(char* path, long path_len, char* out, long cap) @export("cu
 fn int cub_file_lstat(char* path, long len, CubLstat* out) @export("cub_file_lstat")
 {
   if (path == null || len <= 0 || out == null) return CUB_E_INVALID;
-  return CUB_E_IO;
+  String p = (String)api_bytes(path, len);
+  *out = {};
+  CInt type, mode, nlink, uid, gid, target_is_dir, rc;
+  long size, mtime_ns;
+  @pool()
+  {
+    rc = cub_fs_lstat(p.zstr_tcopy(), &type, &mode, &nlink, &uid, &gid, &target_is_dir, &size, &mtime_ns);
+  };
+  if (rc != 0) return fs_rc(rc);
+  out.type = type;
+  out.mode = mode;
+  out.nlink = nlink;
+  out.uid = uid;
+  out.gid = gid;
+  out.target_is_dir = target_is_dir;
+  out.size = size;
+  out.mtime_ns = mtime_ns;
+  return CUB_OK;
 }
 
 fn long cub_file_readlink(char* path, long len, char* out, long cap) @export("cub_file_readlink")
 {
   if (path == null || len <= 0 || cap < 0) return CUB_E_INVALID;
-  return CUB_E_IO;
+  String p = (String)api_bytes(path, len);
+  CInt rc;
+  long n;
+  @pool()
+  {
+    rc = cub_fs_readlink(p.zstr_tcopy(), out, cap, &n);
+  };
+  if (rc != 0) return fs_rc(rc);
+  return n;
 }
 
 fn int cub_file_rename(char* from, long flen, char* to, long tlen) @export("cub_file_rename")
 {
   if (from == null || flen <= 0 || to == null || tlen <= 0) return CUB_E_INVALID;
-  return CUB_E_IO;
+  String a = (String)api_bytes(from, flen);
+  String b = (String)api_bytes(to, tlen);
+  CInt rc;
+  @pool()
+  {
+    rc = cub_fs_rename(a.zstr_tcopy(), b.zstr_tcopy());
+  };
+  return fs_rc(rc);
 }
 
 fn int cub_file_copy(char* from, long flen, char* to, long tlen) @export("cub_file_copy")
 {
   if (from == null || flen <= 0 || to == null || tlen <= 0) return CUB_E_INVALID;
-  return CUB_E_IO;
+  String a = (String)api_bytes(from, flen);
+  String b = (String)api_bytes(to, tlen);
+  CInt rc;
+  @pool()
+  {
+    rc = cub_fs_copy(a.zstr_tcopy(), b.zstr_tcopy());
+  };
+  if (rc == FS_EINVAL) return CUB_E_INVALID; // source is not a regular file
+  return fs_rc(rc);
 }
 
 fn int cub_dir_create(char* path, long len, int mode) @export("cub_dir_create")
 {
   if (path == null || len <= 0 || mode < 0 || mode > 0o7777) return CUB_E_INVALID;
-  return CUB_E_IO;
+  String p = (String)api_bytes(path, len);
+  CInt rc;
+  @pool()
+  {
+    rc = cub_fs_mkdir(p.zstr_tcopy(), mode);
+  };
+  return fs_rc(rc);
 }
 
 fn int cub_dir_remove(char* path, long len) @export("cub_dir_remove")
 {
   if (path == null || len <= 0) return CUB_E_INVALID;
-  return CUB_E_IO;
+  String p = (String)api_bytes(path, len);
+  CInt rc;
+  @pool()
+  {
+    rc = cub_fs_rmdir(p.zstr_tcopy());
+  };
+  return fs_rc(rc);
 }
 
 fn int cub_file_chmod(char* path, long len, int mode) @export("cub_file_chmod")
 {
   if (path == null || len <= 0 || mode < 0 || mode > 0o7777) return CUB_E_INVALID;
-  return CUB_E_IO;
+  String p = (String)api_bytes(path, len);
+  CInt rc;
+  @pool()
+  {
+    rc = cub_fs_chmod(p.zstr_tcopy(), mode);
+  };
+  return fs_rc(rc);
 }
 
 fn int cub_file_symlink(char* target, long tlen, char* link, long llen) @export("cub_file_symlink")
 {
   if (target == null || tlen <= 0 || link == null || llen <= 0) return CUB_E_INVALID;
-  return CUB_E_IO;
+  String a = (String)api_bytes(target, tlen);
+  String b = (String)api_bytes(link, llen);
+  CInt rc;
+  @pool()
+  {
+    rc = cub_fs_symlink(a.zstr_tcopy(), b.zstr_tcopy());
+  };
+  return fs_rc(rc);
 }
 
 fn int cub_file_touch(char* path, long len) @export("cub_file_touch")
 {
   if (path == null || len <= 0) return CUB_E_INVALID;
-  return CUB_E_IO;
+  String p = (String)api_bytes(path, len);
+  CInt rc;
+  @pool()
+  {
+    rc = cub_fs_touch(p.zstr_tcopy());
+  };
+  return fs_rc(rc);
 }
 
 fn long cub_user_name(int uid, char* out, long cap) @export("cub_user_name")
 {
   if (cap < 0) return CUB_E_INVALID;
-  return CUB_E_NOT_FOUND;
+  CInt rc;
+  long n;
+  rc = cub_fs_user_name(uid, out, cap, &n);
+  if (rc != 0) return fs_rc(rc);
+  return n;
 }
 
 fn long cub_group_name(int gid, char* out, long cap) @export("cub_group_name")
 {
   if (cap < 0) return CUB_E_INVALID;
-  return CUB_E_NOT_FOUND;
+  CInt rc;
+  long n;
+  rc = cub_fs_group_name(gid, out, cap, &n);
+  if (rc != 0) return fs_rc(rc);
+  return n;
 }

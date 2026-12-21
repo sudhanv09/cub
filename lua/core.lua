@@ -320,7 +320,7 @@ function file.list(path)
   local s, rc = copy_out(function(out, cap) return C.cub_dir_list(path, #path, out, cap) end)
   if not s then return nil, err_name(rc) end
   local names = {}
-  for name in s:gmatch("[^\n]+") do names[#names + 1] = name end
+  for name in s:gmatch("[^%z]+") do names[#names + 1] = name end
   return names
 end
 

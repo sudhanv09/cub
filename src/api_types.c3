@@ -48,6 +48,7 @@ import std;
 //   int     cub_file_stat(const char* path, int64_t path_len, CubStat* out);
 //   int     cub_file_remove(const char* path, int64_t path_len);
 //   int64_t cub_dir_list(const char* path, int64_t path_len, char* out, int64_t cap);
+//           NUL-separated entries sorted by name, dirs suffixed '/', no trailing separator
 // File operations (0.4) [src/api_text.c3]. All synchronous; paths are (ptr, len).
 //   int     cub_file_lstat(const char* path, int64_t len, CubLstat* out);   CUB_E_NOT_FOUND when missing
 //   int64_t cub_file_readlink(const char* path, int64_t len, char* out, int64_t cap);

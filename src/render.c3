@@ -697,7 +697,7 @@ fn void Renderer.draw_view(&self, CubViewState* st, TextBuf* text, SpanSet* span
   sz scroll_line = clamp_sz(st.scroll_line, 0, total_lines - 1);
   int scroll_x   = st.scroll_x < 0 ? 0 : st.scroll_x;
   sz cur_line    = text.byte_to_line(point);
-  bool cursor_on = layout.active;
+  bool cursor_on = layout.active && (layout.flags & CUB_VIEW_HIDE_CURSOR) == 0;
 
   bool sel_active = st.mark_active != 0 && st.mark != st.point;
   sz mark         = clamp_sz(st.mark, 0, len);

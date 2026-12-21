@@ -553,6 +553,23 @@ fn void open_split(long* buf, long* left, long* right)
   set_views({ *left, *right });
 }
 
+fn void test_ui_hide_cursor_flag() @test
+{
+  long buf;
+  long view = open_test_view("abc\n", &buf);
+  defer close_test_view(buf);
+  set_view(view, buf, 0);
+  set_rect(view, 0, 0, 400, 300, CUB_VIEW_SHOW_MODE_LINE | CUB_VIEW_ACTIVE);
+  set_views({ view });
+  ui_draw(null);
+  // No gutter flag on this rect: text starts at pad_x (16), pad_y (12).
+  assert(pixel_at(17, 22) == T_CURSOR);
+
+  set_rect(view, 0, 0, 400, 300, CUB_VIEW_SHOW_MODE_LINE | CUB_VIEW_ACTIVE | CUB_VIEW_HIDE_CURSOR);
+  ui_draw(null);
+  assert(pixel_at(17, 22) == T_BG, "no cursor when hidden");
+}
+
 fn void test_ui_views_clip_to_their_rects() @test
 {
   long buf;
