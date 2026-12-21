@@ -5,6 +5,7 @@ local dired = require "dired"
 local decor = require "decor"
 local faces = require "faces"
 local buffer = require "buffer"
+local window = require "window"
 local hooks = require "hooks"
 
 local dir = "build/t_dired_core_" .. tostring(os.time()) .. "_" .. tostring(math.random(100000, 999999))
@@ -285,6 +286,35 @@ dired.set_option(buf, "sort", "name")
 H.ok(dired.line_of(buf, "zeta.md"), "restored columns/filter")
 
 ---------------------------------------------------------------------------
+-- non-ASCII column padding (display width, not byte length)
+---------------------------------------------------------------------------
+local function dsp_width(text)
+  local n = 0
+  for i = 1, #text do
+    local b = text:byte(i)
+    if b < 0x80 or b >= 0xC0 then n = n + 1 end
+  end
+  return n
+end
+dired.columns.accent = function(entry)
+  if entry.name == "alpha.txt" then return "\195\169" end
+  return "x"
+end
+dired.set_option(buf, "columns", { "mark", "accent", "name" })
+local function name_prefix(name)
+  local line = dired.line_of(buf, name)
+  local start = dired.name_range(buf, line)
+  local line_start = buf:line_to_byte(line)
+  return buf:read(line_start, start - line_start)
+end
+local p_alpha = name_prefix("alpha.txt")
+local p_beta = name_prefix("beta.lua")
+H.ok(p_alpha:find("\195\169", 1, true), "non-ASCII column rendered")
+H.eq(dsp_width(p_alpha), dsp_width(p_beta), "display width aligned with non-ASCII column")
+dired.columns.accent = nil
+dired.set_option(buf, "columns", { "mark", "mode", "nlink", "owner", "group", "size", "mtime", "name" })
+
+---------------------------------------------------------------------------
 -- marks
 ---------------------------------------------------------------------------
 dired.set_mark(buf, alpha, "*")
@@ -379,6 +409,27 @@ H.eq(rok, nil, "refresh error returns nil")
 H.ok(rerr2 ~= nil and rerr2:find("not_found", 1, true), "refresh err: " .. tostring(rerr2))
 H.eq(gone_buf:text(), gone_text, "old listing kept on error")
 buffer.kill(gone_buf)
+
+---------------------------------------------------------------------------
+-- two windows on one Dired buffer: refresh keeps each view's point
+---------------------------------------------------------------------------
+do
+  local main_win = window.current()
+  local prev_buf = main_win.view.buf
+  window.set_buffer(main_win, buf)
+  local w2 = window.split("below")
+  local v1, v2 = main_win.view, w2.view
+  H.ok(v1.buf == buf and v2.buf == buf, "two windows show dired buffer")
+  v1:set_point(buf:line_to_byte(dired.line_of(buf, "alpha.txt")))
+  v2:set_point(buf:line_to_byte(dired.line_of(buf, "link")))
+  buf.saved_point = buf:line_to_byte(dired.line_of(buf, "beta.lua"))
+  H.eq(dired.refresh(buf), true, "refresh with two views")
+  H.eq(v1:point(), buf:line_to_byte(dired.line_of(buf, "alpha.txt")), "view 1 point kept by name")
+  H.eq(v2:point(), buf:line_to_byte(dired.line_of(buf, "link")), "view 2 point kept by name")
+  H.eq(buf.saved_point, buf:line_to_byte(dired.line_of(buf, "beta.lua")), "saved_point kept by name")
+  window.delete(w2)
+  window.set_buffer(main_win, prev_buf)
+end
 
 ---------------------------------------------------------------------------
 -- cleanup

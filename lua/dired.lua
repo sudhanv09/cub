@@ -441,6 +441,50 @@ local function set_point(buf, pos)
   if v then v:set_point(pos) end
 end
 
+-- Every view currently showing buf: all window views plus the current view (which may be
+-- independent of the window tree, e.g. the minibuffer).
+local function views_showing(buf)
+  local out = {}
+  local seen = {}
+  local ok, window = pcall(require, "window")
+  if ok then
+    local ok_list, wins = pcall(window.list)
+    if ok_list and wins then
+      for _, w in ipairs(wins) do
+        local v = w.view or w
+        if v and v.buf == buf and not seen[v] then
+          seen[v] = true
+          out[#out + 1] = v
+        end
+      end
+    end
+  end
+  local v = current_view_for(buf)
+  if v and not seen[v] then
+    seen[v] = true
+    out[#out + 1] = v
+  end
+  return out
+end
+
+-- Display width in characters: one per UTF-8 lead byte.
+local function display_width(s)
+  local w = 0
+  for i = 1, #s do
+    local b = s:byte(i)
+    if b < 0x80 or b >= 0xC0 then w = w + 1 end
+  end
+  return w
+end
+
+local function restore_line(state, old_name, old_line, max_line)
+  local target_line = old_name and state.line_by_name[old_name]
+  if not target_line then
+    target_line = math.min(old_line, max_line)
+  end
+  return target_line
+end
+
 -- Which columns to render for the current options.
 local function shown_columns(options)
   local shown = {}
@@ -457,12 +501,19 @@ local function render(buf)
   local options = state.options
   local entries = display_entries(state)
 
-  -- Remember point before the text changes.
-  local old_pos = point_of(buf)
-  if old_pos < 0 then old_pos = 0 elseif old_pos > buf:len() then old_pos = buf:len() end
-  local old_line = buf:byte_to_line(old_pos)
-  local old_entry = state.lines and state.lines[old_line]
-  local old_name = old_entry and old_entry.name
+  -- Remember the point of every view (and saved_point) before the text changes: the
+  -- whole-buffer replace collapses every view marker to 0.
+  local targets = {}
+  local function remember(view, pos)
+    if pos < 0 then pos = 0 elseif pos > buf:len() then pos = buf:len() end
+    local old_line = buf:byte_to_line(pos)
+    local old_entry = state.lines and state.lines[old_line]
+    targets[#targets + 1] = {
+      view = view, old_line = old_line, old_name = old_entry and old_entry.name,
+    }
+  end
+  for _, v in ipairs(views_showing(buf)) do remember(v, v:point()) end
+  remember(nil, buf.saved_point or 0)
 
   local cols = shown_columns(options)
   local ctx = { buf = buf, now_ns = os.time() * 1e9, options = options }
@@ -481,7 +532,7 @@ local function render(buf)
       local text, face = M.columns[colname](entry, ctx)
       text = tostring(text or "")
       cells[ci] = { text = text, face = face }
-      local w = #text
+      local w = display_width(text)
       if (widths[ci] or 0) < w then widths[ci] = w end
     end
     rows[i] = cells
@@ -523,8 +574,9 @@ local function render(buf)
     for ci, colname in ipairs(cols) do
       local cell = cells[ci]
       local text = cell.text
-      if ci < #cols and widths[ci] > #text then
-        text = text .. string.rep(" ", widths[ci] - #text)
+      if ci < #cols then
+        local pad = widths[ci] - display_width(text)
+        if pad > 0 then text = text .. string.rep(" ", pad) end
       end
       parts[ci] = text
       local face = cell.face
@@ -563,12 +615,15 @@ local function render(buf)
 
   decor.set(buf, "dired", spans)
 
-  local target_line = old_name and state.line_by_name[old_name]
-  if not target_line then
-    local max_line = math.max(0, buf:line_count() - 1)
-    target_line = math.min(old_line, max_line)
+  local max_line = math.max(0, buf:line_count() - 1)
+  for _, t in ipairs(targets) do
+    local pos = buf:line_to_byte(restore_line(state, t.old_name, t.old_line, max_line))
+    if t.view then
+      t.view:set_point(pos)
+    else
+      buf.saved_point = pos
+    end
   end
-  set_point(buf, buf:line_to_byte(target_line))
 end
 
 local function refresh_with(buf, raw_entries)
