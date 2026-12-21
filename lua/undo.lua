@@ -27,6 +27,7 @@ local hooks = require "hooks"
 local M = {}
 
 local MAX_RUN = 20 -- characters merged into one step of typed text
+local MAX_RECORD = 256 -- bytes merged into one insert record (keeps concatenation cheap)
 
 -- A step is a list of entries { kind, pos, text }. State per buffer:
 --   done, redo   stacks of steps
@@ -34,21 +35,32 @@ local MAX_RUN = 20 -- characters merged into one step of typed text
 --   saved        the step on top of `done` when last saved (EMPTY when `done` was empty)
 --   run          { step, chars, class } of the typed text being merged, or nil
 --   cmd_mark     entries the open step held before the current command's first edit (nil: no edit yet)
+--   cmd_merged   bytes the current command appended to the entry before cmd_mark
 local EMPTY = {}
+local EMPTY_TOUCHED = {}
 local states = setmetatable({}, { __mode = "k" })
 local touched = {}
+local touched_next = {}
 local touched_set = {}
+
+local function drop_touched(buf)
+  for i = #touched, 1, -1 do
+    if touched[i] == buf then table.remove(touched, i) end
+  end
+  for i = #touched_next, 1, -1 do
+    if touched_next[i] == buf then table.remove(touched_next, i) end
+  end
+end
 
 hooks.add("buffer_killed", function(buf)
   states[buf] = nil
   touched_set[buf] = nil
-  for i = #touched, 1, -1 do
-    if touched[i] == buf then table.remove(touched, i) end
-  end
+  drop_touched(buf)
 end)
 
 local function fresh()
-  return { done = {}, redo = {}, open = false, saved = EMPTY, run = nil, cmd_mark = nil }
+  return { done = {}, redo = {}, open = false, saved = EMPTY, run = nil, cmd_mark = nil,
+    cmd_merged = 0 }
 end
 
 local function state(buf)
@@ -64,6 +76,7 @@ local function end_step(st)
   st.open = false
   st.run = nil
   st.cmd_mark = nil
+  st.cmd_merged = 0
 end
 
 function M.record(buf, kind, pos, text)
@@ -74,22 +87,41 @@ function M.record(buf, kind, pos, text)
   end
   if #st.redo > 0 then st.redo = {} end
   local top = st.done[#st.done]
+  local last
   if st.open and top then
-    if st.cmd_mark == nil then st.cmd_mark = #top end
+    if st.cmd_mark == nil then
+      st.cmd_mark = #top
+      st.cmd_merged = 0
+    end
+    last = top[#top]
   else
     top = {}
     st.done[#st.done + 1] = top
     st.open = true
     st.cmd_mark = 0
+    st.cmd_merged = 0
+  end
+  -- Consecutive inserts in one step share a record, so typing allocates no table
+  -- per character; the cap keeps the string concatenation cheap.
+  if kind == "insert" and last and last.kind == "insert"
+      and pos == last.pos + #last.text and #last.text + #text <= MAX_RECORD then
+    last.text = last.text .. text
+    if #top == st.cmd_mark then st.cmd_merged = st.cmd_merged + #text end
+    return
   end
   top[#top + 1] = { kind = kind, pos = pos, text = text }
 end
 
+-- Callers consume the returned list before the next take, so rotate two reusable lists.
 function M.take_touched()
-  if #touched == 0 then return {} end
+  if #touched == 0 then return EMPTY_TOUCHED end
   local list = touched
-  touched = {}
-  touched_set = {}
+  local spare = touched_next
+  -- Clear the list from the previous take before it collects the next batch.
+  for i = #spare, 1, -1 do spare[i] = nil end
+  touched_next = list
+  touched = spare
+  for b in pairs(touched_set) do touched_set[b] = nil end
   return list
 end
 
@@ -112,10 +144,16 @@ local function char_count(text)
   return n
 end
 
--- Class and character count of the text the current command inserted (entries after `mark`).
+-- Class and character count of the text the current command inserted (entries after `mark`,
+-- plus the bytes it appended to the entry before `mark`).
 -- A command mixing classes counts as "word" if any inserted text has a non-space.
-local function command_run(top, mark)
+local function command_run(top, mark, merged)
   local class, chars = "space", 0
+  if merged > 0 then
+    local text = top[mark].text:sub(-merged)
+    if class_of(text) == "word" then class = "word" end
+    chars = chars + char_count(text)
+  end
   for i = mark + 1, #top do
     local en = top[i]
     if en.kind == "insert" then
@@ -129,11 +167,21 @@ end
 -- Moves the entries the current command added to the open step into a step of their own.
 local function split_command(st, top)
   local fresh_step = {}
-  for i = st.cmd_mark + 1, #top do
+  local mark = st.cmd_mark
+  local merged = st.cmd_merged
+  if merged > 0 then
+    local en = top[mark]
+    local base = #en.text - merged
+    local suffix = en.text:sub(base + 1)
+    en.text = en.text:sub(1, base)
+    fresh_step[1] = { kind = "insert", pos = en.pos + base, text = suffix }
+  end
+  for i = mark + 1, #top do
     fresh_step[#fresh_step + 1] = top[i]
     top[i] = nil
   end
   st.done[#st.done + 1] = fresh_step
+  st.cmd_merged = 0
   return fresh_step
 end
 
@@ -150,24 +198,17 @@ function M.command_done(buf, name)
     return
   end
   if st.cmd_mark == nil then return end -- the command changed nothing
-  local class, chars = command_run(top, st.cmd_mark)
+  local class, chars = command_run(top, st.cmd_mark, st.cmd_merged)
   if st.cmd_mark > 0 and not (continues and run.chars < MAX_RUN and run.class == class) then
     top, continues = split_command(st, top), false
   end
   if continues then
     run.chars = run.chars + chars
-    -- A keystroke that extends the previous insert merges into its entry: typing a word
-    -- costs one entry instead of one per character.
-    local prev, cur = top[st.cmd_mark], top[st.cmd_mark + 1]
-    if #top == st.cmd_mark + 1 and prev and prev.kind == "insert" and cur.kind == "insert"
-        and cur.pos == prev.pos + #prev.text then
-      prev.text = prev.text .. cur.text
-      top[#top] = nil
-    end
   else
     st.run = { step = top, chars = chars, class = class }
   end
   st.cmd_mark = nil
+  st.cmd_merged = 0
 end
 
 function M.undo(buf)

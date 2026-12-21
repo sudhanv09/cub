@@ -104,3 +104,36 @@ buf.is_dirty = function() return true end
 v:sync()
 H.eq(H.mode_line(), "* " .. buf.name, "dirty left")
 buf.is_dirty = orig
+
+-- mode line is pushed only when its templates change
+H.set_text("one\ntwo\nthree", 0)
+require("window").layout()
+v:sync()
+do
+  local real_mode_line = core.ui.view_mode_line
+  local calls = 0
+  core.ui.view_mode_line = function(...) calls = calls + 1; return real_mode_line(...) end
+  local ok, err = pcall(function()
+    H.keys("right")
+    H.keys("down")
+    H.eq(calls, 0, "pure motion does not push the mode line")
+    H.type("x")
+    H.eq(calls, 1, "becoming dirty pushes the mode line once")
+  end)
+  core.ui.view_mode_line = real_mode_line
+  if not ok then error(err, 0) end
+end
+
+-- a buffer name containing % is escaped in the mode line template
+do
+  local buffer = require "buffer"
+  local named = buffer.new("50% done")
+  v:set_buffer(named)
+  buffer.set_current(named)
+  v:sync()
+  H.eq(v.mode_left, "  50%% done", "template escapes percent")
+  H.eq(v.mode_right, "Ln %l, Col %c   %L lines   (Fundamental)", "template keeps format codes")
+  local left, right = H.mode_line()
+  H.eq(left, "  50% done", "expanded left")
+  H.eq(right, "Ln 1, Col 1   1 lines   (Fundamental)", "expanded right")
+end

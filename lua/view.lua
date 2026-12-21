@@ -23,17 +23,21 @@
 --   v:visible_lines()               cached line count from core; drops on v:invalidate()
 --   v:ensure_visible()              scrolls so point is on screen
 --   v:sync()                        ensure_visible when following point, push state to core,
---                                    push the view's mode line ("* name" /
---                                    "Ln L, Col C   N lines   (Mode)") and its decorations
---                                    (decor.slice_and_push, on every sync: it is memoized)
+--                                    push the view's mode line templates ("* name" /
+--                                    "Ln %l, Col %c   %L lines   (Mode)") and its decorations
+--                                    (decor.slice_and_push, on every sync: it is memoized).
+--                                    The mode line is pushed only when its templates change;
+--                                    C3 expands %l (line), %c (column), %L (line count) and
+--                                    %% (literal %) at draw time.
 --   v.follow                        true while the view scrolls to keep point visible
 --                                    (set_point resumes it, scroll() stops it)
---   v.mode_left, v.mode_right       the mode line strings of the last sync()
---   v:invalidate()                  forces the next sync to redo everything and drops the
---                                    cached visible line count (window resize, config change);
---                                    otherwise sync skips work when point, mark, scroll, text
---                                    (buf.gen), name, dirty state and modes.gen are unchanged
---                                    since the last sync
+--   v.mode_left, v.mode_right       the mode line templates of the last sync()
+--   v:invalidate()                  forces the next sync to redo everything (including
+--                                    pushing the mode line) and drops the cached visible
+--                                    line count (window resize, config change); otherwise
+--                                    sync skips work when point, mark, scroll, text
+--                                    (buf.gen), name, dirty state and modes.gen are
+--                                    unchanged since the last sync
 local core = require "core"
 local edit = require "edit"
 local decor = require "decor"
@@ -193,6 +197,7 @@ end
 function View:invalidate()
   if self._synced then self._synced.gen = false end -- never equal to buf.gen
   self._visible = nil
+  self._pushed_left, self._pushed_right = nil, nil -- force the next sync to push the mode line
 end
 
 -- What the last sync showed; sync is a no-op while all of it is unchanged.
@@ -214,26 +219,41 @@ function View:sync()
   end
   local prev = self._synced
   local mode_gen = modes.gen
-  local mode = prev and prev.mode_gen == mode_gen and prev.mode_buf == buf and prev.mode
-    or modes.mode_line(buf)
+  local mode, mode_changed
+  if prev and prev.mode_gen == mode_gen and prev.mode_buf == buf and prev.mode then
+    mode = prev.mode
+  else
+    mode = modes.mode_line(buf)
+    mode_changed = true
+  end
+
+  local left, right
+  if prev and prev.left and prev.name == buf.name and prev.dirty == dirty then
+    left = prev.left
+  else
+    left = (dirty and "* " or "  ") .. buf.name:gsub("%%", "%%%%")
+  end
+  if prev and prev.right and not mode_changed then
+    right = prev.right
+  else
+    right = "Ln %l, Col %c   %L lines   " .. mode
+  end
+  self.mode_left, self.mode_right = left, right
 
   local pos = self._point.pos
-  local line = buf:byte_to_line(pos)
-  local pushed = self.follow and self:ensure_visible(line)
+  local pushed = self.follow and self:ensure_visible()
   if not pushed then self:push() end
   decor.slice_and_push(self)
-
-  local line_start = buf:line_to_byte(line)
-  local col = buf:char_index(pos) - buf:char_index(line_start)
-  self.mode_left = (dirty and "* " or "  ") .. buf.name
-  self.mode_right = string.format("Ln %d, Col %d   %d lines   %s", line + 1, col + 1,
-    buf:line_count(), mode)
-  core.ui.view_mode_line(self.id, self.mode_left, self.mode_right)
+  if self._pushed_left ~= left or self._pushed_right ~= right then
+    self._pushed_left, self._pushed_right = left, right
+    core.ui.view_mode_line(self.id, left, right)
+  end
 
   local s = prev or {}
   s.gen, s.point, s.mark, s.mark_active = buf.gen, pos, self._mark.pos, self.mark_active
   s.scroll_line, s.scroll_x, s.follow = self.scroll_line, self.scroll_x, self.follow
   s.name, s.dirty, s.mode, s.mode_gen, s.mode_buf = buf.name, dirty, mode, mode_gen, buf
+  s.left, s.right = left, right
   self._synced = s
 end
 

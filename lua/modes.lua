@@ -70,6 +70,7 @@ function M.define_major(name, spec)
   if s.keymap.name == nil then
     s.keymap.name = name
   end
+  s.keymap.mode_owner = name
   if not majors[name] then
     major_order[#major_order + 1] = name
   end
@@ -88,8 +89,11 @@ function M.define_minor(name, spec)
   local s = copy_spec(spec)
   s.name = name
   s.source_file, s.source_line = capture_source()
-  if s.keymap and s.keymap.name == nil then
-    s.keymap.name = name
+  if s.keymap then
+    if s.keymap.name == nil then
+      s.keymap.name = name
+    end
+    s.keymap.mode_owner = name
   end
   minors[name] = s
   M.gen = M.gen + 1

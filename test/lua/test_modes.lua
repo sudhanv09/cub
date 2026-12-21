@@ -202,3 +202,29 @@ local km_c5 = modes.keymaps_for(b1)
 H.ok(km_c5 ~= km_c4, "keymaps_for invalidates cache on dynamic mode keymap bind")
 H.eq(#km_c5, 1, "text-mode map now included after bind")
 keymap.unbind(modes.get_major("text-mode").keymap, "f10")
+
+-- Only mode-owned maps bump modes.gen: prompt overlays must not invalidate caches.
+do
+  local commands = require "commands"
+  local prompt = require "prompt"
+  local before = modes.gen
+  commands.run(function() prompt.read("perf") end)
+  H.eq(prompt.active(), true)
+  H.eq(modes.gen, before, "opening a prompt does not bump modes.gen")
+  H.keys("C-g")
+  H.eq(prompt.active(), false)
+  H.eq(modes.gen, before, "cancelling a prompt does not bump modes.gen")
+end
+
+do
+  local bm = buffer.new("minor-lookup")
+  local mperf = keymap.new()
+  modes.define_minor("zz-keymap-perf-minor", { keymap = mperf })
+  modes.enable_minor(bm, "zz-keymap-perf-minor")
+  buffer.set_current(bm)
+  H.eq(keymap.lookup("f7"), nil, "unbound minor key")
+  local before = modes.gen
+  keymap.bind(mperf, "f7", "perf_cmd")
+  H.ok(modes.gen > before, "binding a minor mode map bumps modes.gen")
+  H.eq(keymap.lookup("f7"), "perf_cmd", "new minor binding is found through lookup")
+end

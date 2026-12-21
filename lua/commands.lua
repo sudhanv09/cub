@@ -10,8 +10,9 @@
 --                                       in a coroutine with the given arguments, and when it
 --                                       finishes the post_command hook, undo.command_done on every
 --                                       touched buffer (and buffer.current()), clears prefix_arg
---                                       (unless keep_prefix() was called), commands.last = name and
---                                       view.current():sync(). A command suspended in a prompt
+--                                       (unless keep_prefix() was called) and commands.last = name.
+--                                       Views are synced by the caller (main.lua after every
+--                                       event). A command suspended in a prompt
 --                                       makes run return early; those steps happen when the
 --                                       prompt resumes it and it finishes. Called from inside a
 --                                       command, run just calls the command directly (same
@@ -45,11 +46,11 @@ local live = {}       -- coroutine -> info, for commands that have not finished
 local waiting = 0     -- commands suspended in a prompt
 local active_frame = nil
 
--- Resolved on first use: undo, buffer, view and keymap require modules that require this one.
-local undo_mod, buffer_mod, view_mod, core_mod, keymap_mod
+-- Resolved on first use: undo and buffer require modules that require this one.
+local undo_mod, buffer_mod, core_mod, keymap_mod
 local function late()
   if not undo_mod then
-    undo_mod, buffer_mod, view_mod = require "undo", require "buffer", require "view"
+    undo_mod, buffer_mod = require "undo", require "buffer"
   end
 end
 
@@ -139,8 +140,9 @@ local function guarded(what, fn, a, b)
   if not ok then echo.error(what .. ": " .. tostring(err)) end
 end
 
+local seen = {}
+
 local function finish_undo(name)
-  local seen = {}
   if undo_mod.take_touched then
     local touched = undo_mod.take_touched()
     for i = 1, #touched do
@@ -155,11 +157,7 @@ local function finish_undo(name)
   if cur and not seen[cur] then
     undo_mod.command_done(cur, name)
   end
-end
-
-local function sync_view()
-  local v = view_mod.current()
-  if v then v:sync() end
+  for b in pairs(seen) do seen[b] = nil end
 end
 
 local function finish(info)
@@ -171,7 +169,6 @@ local function finish(info)
   M.last = info.name
   M.this = info.outer
   active_frame = info.outer_frame
-  guarded("view", sync_view)
   return info.next_cmd
 end
 
