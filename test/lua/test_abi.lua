@@ -12,6 +12,7 @@ local function n(x) return tonumber(x) end
 eq(ffi.sizeof("CubEvent"), 80, "CubEvent size")
 eq(ffi.sizeof("CubViewState"), 40, "CubViewState size")
 eq(ffi.sizeof("CubStat"), 32, "CubStat size")
+eq(ffi.sizeof("CubLstat"), 40, "CubLstat size")
 eq(ffi.sizeof("CubUiConfig"), 21 * 4, "CubUiConfig size")
 eq(ffi.sizeof("CubUiMetrics"), 24, "CubUiMetrics size")
 eq(ffi.sizeof("CubViewRect"), 20, "CubViewRect size")
@@ -85,10 +86,165 @@ local checks = {
   end,
   cub_dir_list = function()
     os.execute("mkdir -p " .. tmp .. "/sub")
-    eq(n(C.cub_dir_list(tmp, #tmp, nil, 0)), #"f.txt\nsub/", "size query")
+    eq(n(C.cub_dir_list(tmp, #tmp, nil, 0)), #"f.txt\0sub/", "size query")
     local out = ffi.new("char[64]")
     local len = n(C.cub_dir_list(tmp, #tmp, out, 64))
-    eq(ffi.string(out, len), "f.txt\nsub/")
+    eq(ffi.string(out, len), "f.txt\0sub/")
+  end,
+  cub_file_lstat = function()
+    local st = ffi.new("CubLstat")
+    local p = tmp .. "/lstat_file"
+    local f = assert(io.open(p, "wb"))
+    f:write("abc")
+    f:close()
+    eq(C.cub_file_lstat(p, #p, st), 0)
+    eq(st.type, 1)
+    eq(n(st.size), 3)
+    assert(st.mode > 0 and st.nlink >= 1)
+    assert(st.mtime_ns > 0)
+    eq(st.target_is_dir, 0)
+    os.remove(p)
+    local missing = tmp .. "/nope_lstat"
+    eq(C.cub_file_lstat(missing, #missing, st), -4)
+    local dir = tmp .. "/lstat_dir"
+    os.execute("mkdir -p " .. dir)
+    local l1 = tmp .. "/lstat_link"
+    local l2 = tmp .. "/lstat_dangle"
+    os.remove(l1)
+    os.remove(l2)
+    eq(C.cub_file_symlink("lstat_dir", 9, l1, #l1), 0)
+    local t2 = tmp .. "/no_such_target"
+    eq(C.cub_file_symlink(t2, #t2, l2, #l2), 0)
+    eq(C.cub_file_lstat(l1, #l1, st), 0)
+    eq(st.type, 3)
+    eq(st.target_is_dir, 1)
+    eq(C.cub_file_lstat(l2, #l2, st), 0)
+    eq(st.type, 3)
+    eq(st.target_is_dir, -1)
+  end,
+  cub_file_readlink = function()
+    local dir = "lstat_dir"
+    local l1 = tmp .. "/lstat_link"
+    local out = ffi.new("char[128]")
+    eq(n(C.cub_file_readlink(l1, #l1, out, 128)), #dir)
+    eq(ffi.string(out, #dir), dir)
+    local small = ffi.new("char[4]")
+    ffi.fill(small, 4, 90)
+    eq(n(C.cub_file_readlink(l1, #l1, small, 4)), #dir)
+    eq(small[0], 90)
+    local missing = tmp .. "/nope_link"
+    eq(n(C.cub_file_readlink(missing, #missing, out, 128)), -4)
+  end,
+  cub_file_rename = function()
+    local src = tmp .. "/ren_src"
+    local dst = tmp .. "/ren_dst"
+    local f = assert(io.open(src, "wb"))
+    f:write("r")
+    f:close()
+    os.remove(dst)
+    eq(C.cub_file_rename(src, #src, dst, #dst), 0)
+    eq(C.cub_file_rename(src, #src, dst, #dst), -4)
+    local other = tmp .. "/ren_other"
+    local g = assert(io.open(other, "wb"))
+    g:write("o")
+    g:close()
+    eq(C.cub_file_rename(other, #other, dst, #dst), -8)
+    os.remove(other)
+    os.remove(dst)
+  end,
+  cub_file_copy = function()
+    local src = tmp .. "/cp_src"
+    local dst = tmp .. "/cp_dst"
+    local f = assert(io.open(src, "wb"))
+    f:write("copy me")
+    f:close()
+    os.execute("chmod 600 " .. src)
+    os.remove(dst)
+    eq(C.cub_file_copy(src, #src, dst, #dst), 0)
+    local st = core.file.stat(dst)
+    eq(bit.band(st.mode, tonumber("777", 8)), tonumber("600", 8), "mode kept")
+    local g = assert(io.open(dst, "rb"))
+    eq(g:read("*a"), "copy me")
+    g:close()
+    eq(C.cub_file_copy(src, #src, dst, #dst), -8)
+    local missing = tmp .. "/cp_missing"
+    eq(C.cub_file_copy(missing, #missing, dst, #dst), -4)
+    eq(C.cub_file_copy(tmp, #tmp, tmp .. "/cp_dir", #(tmp .. "/cp_dir")), -7)
+    os.remove(src)
+    os.remove(dst)
+  end,
+  cub_dir_create = function()
+    local d = tmp .. "/newdir"
+    os.execute("rmdir " .. d .. " 2>/dev/null")
+    eq(C.cub_dir_create(d, #d, tonumber("755", 8)), 0)
+    eq(C.cub_dir_create(d, #d, tonumber("755", 8)), -8)
+    local nested = tmp .. "/newdir/a/b"
+    eq(C.cub_dir_create(nested, #nested, tonumber("755", 8)), -4)
+    eq(C.cub_dir_create(d, #d, -1), -7)
+    eq(C.cub_dir_remove(d, #d), 0)
+  end,
+  cub_dir_remove = function()
+    local d = tmp .. "/rmdir_me"
+    os.execute("rm -rf " .. d)
+    eq(C.cub_dir_create(d, #d, tonumber("755", 8)), 0)
+    eq(C.cub_dir_remove(d, #d), 0)
+    eq(C.cub_dir_remove(d, #d), -4)
+    eq(C.cub_dir_create(d, #d, tonumber("755", 8)), 0)
+    local f = assert(io.open(d .. "/x", "wb"))
+    f:close()
+    eq(C.cub_dir_remove(d, #d), -9)
+    os.remove(d .. "/x")
+    eq(C.cub_dir_remove(d, #d), 0)
+  end,
+  cub_file_chmod = function()
+    local p = tmp .. "/chmod_me"
+    local f = assert(io.open(p, "wb"))
+    f:close()
+    eq(C.cub_file_chmod(p, #p, tonumber("640", 8)), 0)
+    eq(core.file.stat(p).mode, tonumber("640", 8))
+    eq(C.cub_file_chmod(p, #p, -1), -7)
+    local missing = tmp .. "/chmod_missing"
+    eq(C.cub_file_chmod(missing, #missing, tonumber("600", 8)), -4)
+    os.remove(p)
+  end,
+  cub_file_symlink = function()
+    local link = tmp .. "/sym_abi"
+    os.remove(link)
+    eq(C.cub_file_symlink("target_xyz", 10, link, #link), 0)
+    eq(C.cub_file_symlink("target_xyz", 10, link, #link), -8)
+    local missing = tmp .. "/no_dir/sym"
+    eq(C.cub_file_symlink("t", 1, missing, #missing), -4)
+    os.remove(link)
+  end,
+  cub_file_touch = function()
+    local p = tmp .. "/touched"
+    os.remove(p)
+    eq(C.cub_file_touch(p, #p), 0)
+    local st = core.file.lstat(p)
+    eq(st.type, "file")
+    eq(st.size, 0)
+    eq(C.cub_file_touch(p, #p), 0)
+    local missing = tmp .. "/no_dir/touched"
+    eq(C.cub_file_touch(missing, #missing), -4)
+    os.remove(p)
+  end,
+  cub_user_name = function()
+    local st = core.file.lstat(tmp .. "/lstat_dir")
+    local out = ffi.new("char[64]")
+    local len = n(C.cub_user_name(st.uid, out, 64))
+    assert(len >= 1 and #ffi.string(out, len) == len)
+    local small = ffi.new("char[2]")
+    eq(n(C.cub_user_name(st.uid, small, 2)), len)
+    eq(n(C.cub_user_name(2147483647, out, 64)), -4)
+  end,
+  cub_group_name = function()
+    local st = core.file.lstat(tmp .. "/lstat_dir")
+    local out = ffi.new("char[64]")
+    local len = n(C.cub_group_name(st.gid, out, 64))
+    assert(len >= 1 and #ffi.string(out, len) == len)
+    local small = ffi.new("char[2]")
+    eq(n(C.cub_group_name(st.gid, small, 2)), len)
+    eq(n(C.cub_group_name(2147483647, out, 64)), -4)
   end,
   cub_file_remove = function()
     local p = tmp .. "/f.txt"
@@ -237,7 +393,10 @@ local run_order = {
   "cub_ui_metrics", "cub_view_set_rect", "cub_view_set_mode_line", "cub_view_set_prompt",
   "cub_ui_set_views", "cub_ui_set_face", "cub_view_set_spans", "cub_view_free",
   "cub_buf_delete", "cub_file_write", "cub_file_load", "cub_file_stat", "cub_dir_list",
-  "cub_file_remove", "cub_sys_now_ms", "cub_sys_set_timer", "cub_sys_set_title", "cub_sys_headless",
+  "cub_file_remove", "cub_file_lstat", "cub_file_readlink", "cub_file_rename", "cub_file_copy",
+  "cub_dir_create", "cub_dir_remove", "cub_file_chmod", "cub_file_symlink", "cub_file_touch",
+  "cub_user_name", "cub_group_name",
+  "cub_sys_now_ms", "cub_sys_set_timer", "cub_sys_set_title", "cub_sys_headless",
   "cub_clip_set", "cub_clip_get", "cub_buf_free", "cub_sys_quit",
 }
 eq(#run_order, #order, "run order covers every declared function")
