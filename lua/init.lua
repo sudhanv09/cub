@@ -26,6 +26,7 @@ local commands = require "commands"
 local hooks = require "hooks"
 local echo = require "echo"
 local core = require "core"
+local modes = require "modes"
 
 local M = {}
 
@@ -34,8 +35,7 @@ function M.open(path)
   local ok, err = buf:load(path)
   if ok then return true end
   if err == "not_found" then
-    buf.path = path
-    buf.name = path
+    buf:set_path(path)
     echo.show("(New file)")
     return true
   end
@@ -52,6 +52,8 @@ require "bindings"
 
 cub = {
   config = config,
+  vars = require "vars",
+  modes = modes,
   bind = function(keys, cmd) keymap.bind(keymap.global, keys, cmd) end,
   command = commands.define,
   hook = hooks.add,
@@ -78,6 +80,9 @@ local ok, err = pcall(config.apply)
 if not ok then echo.error("config: " .. tostring(err)) end
 
 hooks.run("buffer_opened", buf)
+if commands.get("recover_autosave") and buf.path then
+  commands.run("recover_autosave")
+end
 view.current():sync()
 
 return M

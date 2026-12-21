@@ -1,0 +1,327 @@
+-- Multi-buffer registry, uniquify, read-only, *Messages*, undo.take_touched,
+-- view:set_buffer / 3-state mark_active / raw_mark, cmd.buffers, and buffer-aware mark ring.
+local H = dofile("test/lua/helpers.lua")
+jit.off()
+
+local buffer = require "buffer"
+local edit = require "edit"
+local undo = require "undo"
+local echo = require "echo"
+local view = require "view"
+local commands = require "commands"
+local hooks = require "hooks"
+require "cmd.buffers"
+require "cmd.nav"
+
+local DIR = "build/slice2_tmp"
+os.execute("rm -rf " .. DIR)
+assert(os.execute("mkdir -p " .. DIR .. "/a/sub " .. DIR .. "/b/sub") == 0 or true)
+
+local function write_file(path, content)
+  local f = assert(io.open(path, "wb"))
+  f:write(content)
+  f:close()
+end
+
+local ok, err = pcall(function()
+  -- 1. MRU ordering, get, find_by_path, get_or_create, buffer fields.
+  do
+    local b1 = buffer.new("mru-one")
+    local b2 = buffer.new("mru-two")
+    H.eq(b1.gen, 0, "gen starts at 0")
+    H.eq(b1.read_only, false, "read_only default false")
+    H.eq(b1.special, false, "special default false")
+    H.eq(b1.major_mode, nil, "major_mode nil")
+    H.eq(type(b1.minor_modes), "table", "minor_modes table")
+    H.eq(type(b1.locals), "table", "locals table")
+    H.eq(b1.saved_point, 0, "saved_point 0")
+    H.eq(b1.saved_mark, 0, "saved_mark 0")
+    H.eq(b1.saved_mark_active, false, "saved_mark_active false")
+    H.eq(type(b1.mark_ring), "table", "mark_ring table")
+    H.eq(b1.alive, true, "alive true")
+
+    local orig_cur = buffer.current()
+    buffer.set_current(b1)
+    H.ok(buffer.list()[1] == b1, "b1 at MRU front")
+    buffer.set_current(b2)
+    local lst = buffer.list()
+    H.ok(lst[1] == b2 and lst[2] == b1, "MRU order after set_current")
+    -- Shallow copy: mutating returned list does not affect registry.
+    lst[1] = nil
+    H.ok(buffer.list()[1] == b2, "buffer.list returns shallow copy")
+
+    H.ok(buffer.get("mru-one") == b1, "buffer.get exact match")
+    H.eq(buffer.get("mru-missing"), nil, "buffer.get miss")
+    H.ok(buffer.get_or_create("mru-one") == b1, "get_or_create returns existing")
+    local b3 = buffer.get_or_create("mru-three", { special = true })
+    H.ok(b3.special, "get_or_create forwards opts")
+
+    buffer.set_current(orig_cur)
+    buffer.kill(b1); buffer.kill(b2); buffer.kill(b3)
+  end
+
+  -- 2. Non-file disambiguation (<2>, <3>).
+  do
+    local d1 = buffer.new("dup")
+    local d2 = buffer.new("dup")
+    local d3 = buffer.new("dup")
+    H.eq(d1.name, "dup", "first non-file name")
+    H.eq(d2.name, "dup<2>", "second non-file name")
+    H.eq(d3.name, "dup<3>", "third non-file name")
+    buffer.kill(d1); buffer.kill(d2); buffer.kill(d3)
+  end
+
+  -- 3. File basename + Emacs uniquify disambiguation + un-disambiguation on kill.
+  do
+    local p1 = DIR .. "/a/sub/item.lua"
+    local p2 = DIR .. "/b/sub/item.lua"
+    local p3 = DIR .. "/a/item.lua"
+    write_file(p1, "one")
+    write_file(p2, "two")
+    write_file(p3, "three")
+
+    local f1 = buffer.new()
+    H.eq(f1:load(p1), true, "load p1")
+    H.eq(f1.name, "item.lua", "bare basename without collision")
+    H.ok(buffer.find_by_path(p1) == f1, "find_by_path")
+
+    local f2 = buffer.new()
+    H.eq(f2:load(p2), true, "load p2")
+    H.eq(f1.name, "item.lua<a/sub>", "deepened unique suffix f1")
+    H.eq(f2.name, "item.lua<b/sub>", "deepened unique suffix f2")
+
+    local f3 = buffer.new()
+    H.eq(f3:load(p3), true, "load p3")
+    H.eq(f3.name, "item.lua<a>", "unique 1-dir suffix f3")
+
+    buffer.kill(f2)
+    H.eq(f1.name, "item.lua<sub>", "f1 simplifies after f2 killed")
+    H.eq(f3.name, "item.lua<a>", "f3 stays unique")
+
+    buffer.kill(f3)
+    H.eq(f1.name, "item.lua", "f1 simplifies back to bare basename")
+    H.eq(f2.alive, false, "killed buffer marked dead")
+    H.eq(buffer.find_by_path(p2), nil, "find_by_path skips killed buffer")
+    buffer.kill(f1)
+  end
+
+  -- 4. buffer.kill switches current & view to next MRU; killing last spawns *scratch*.
+  do
+    local v = view.current()
+    local a = buffer.new("kill-a")
+    local b = buffer.new("kill-b")
+    v:set_buffer(a); buffer.set_current(a)
+    v:set_buffer(b); buffer.set_current(b)
+    buffer.kill(b)
+    H.ok(buffer.current() == a, "current moved to next MRU")
+    H.ok(v.buf == a, "view moved to next MRU")
+    buffer.kill(a)
+  end
+
+  -- 5. Read-only enforcement & with_writable (including error recovery).
+  do
+    local ro = buffer.new("ro-test", { read_only = true })
+    local ok_ins, err_ins = pcall(edit.insert, ro, 0, "x")
+    H.ok(not ok_ins, "insert blocked on read_only")
+    H.ok(tostring(err_ins):find("Buffer is read%-only"), "read-only error message")
+
+    edit.insert(ro, 0, "forced", { force = true })
+    H.eq(ro:text(), "forced", "opts.force bypasses read_only")
+
+    local ok_del = pcall(edit.delete, ro, 0, 2)
+    H.ok(not ok_del, "delete blocked on read_only")
+
+    buffer.with_writable(ro, function()
+      edit.insert(ro, ro:len(), "!")
+    end)
+    H.eq(ro:text(), "forced!", "with_writable permits edits")
+    H.eq(ro.read_only, true, "with_writable restores read_only")
+
+    local ok_boom = pcall(buffer.with_writable, ro, function()
+      edit.insert(ro, ro:len(), "?")
+      error("boom")
+    end)
+    H.ok(not ok_boom, "with_writable propagates error")
+    H.eq(ro.read_only, true, "with_writable restores read_only after error")
+    H.eq(ro:text(), "forced!?", "edit inside failed with_writable ran")
+    buffer.kill(ro)
+  end
+
+  -- 6. *Messages* logging, clear does not log, line cap at 1000.
+  do
+    local old_msg = buffer.get("*Messages*")
+    if old_msg then buffer.kill(old_msg) end
+    echo.show("hello world")
+    local msg = buffer.get("*Messages*")
+    H.ok(msg ~= nil, "*Messages* lazily created")
+    H.ok(msg.special and msg.read_only, "*Messages* is special and read_only")
+    H.eq(msg:text(), "hello world\n", "message appended")
+    echo.error("bad thing")
+    H.eq(msg:text(), "hello world\nbad thing\n", "error appended")
+    echo.clear()
+    H.eq(echo.last, "", "echo cleared")
+    H.eq(msg:text(), "hello world\nbad thing\n", "clear does not log")
+
+    for i = 1, 1005 do
+      echo.show("msg " .. i)
+    end
+    H.eq(msg:line_count(), 1001, "capped at 1000 lines (+ trailing empty)")
+    H.eq(msg:line_text(0), "msg 6", "oldest lines dropped (2 initial + 1005 = 1007 -> drop 7: 2 initial + msg 1..5)")
+    H.eq(msg:line_text(999), "msg 1005", "newest line kept")
+    echo.clear()
+  end
+
+  -- 7. undo.take_touched & cleanup on buffer_killed.
+  do
+    undo.take_touched() -- drain any prior edits
+    local u1 = buffer.new("u1")
+    local u2 = buffer.new("u2")
+    edit.insert(u1, 0, "a")
+    edit.insert(u2, 0, "b")
+    edit.insert(u1, 1, "c")
+    local t = undo.take_touched()
+    H.eq(#t, 2, "two distinct touched buffers")
+    H.ok((t[1] == u1 and t[2] == u2) or (t[1] == u2 and t[2] == u1), "touched buffers match")
+    H.eq(#undo.take_touched(), 0, "take_touched clears list")
+
+    edit.insert(u1, 0, "z")
+    edit.insert(u2, 0, "y")
+    buffer.kill(u1)
+    local t2 = undo.take_touched()
+    H.eq(#t2, 1, "killed buffer removed from touched")
+    H.ok(t2[1] == u2, "surviving buffer kept")
+    buffer.kill(u2)
+  end
+
+  -- 8. view:set_buffer marker migration, raw_mark, and 3-state mark_active.
+  do
+    local v = view.current()
+    local a = buffer.new("va")
+    local b = buffer.new("vb")
+    edit.insert(a, 0, "abcdef")
+    edit.insert(b, 0, "0123456789")
+
+    v:set_buffer(a); buffer.set_current(a)
+    v:set_mark(1, true)
+    v:set_point(4)
+    H.eq(v.mark_active, true, "persistent mark stays active across plain motion")
+    H.eq(v:raw_mark(), 1, "raw_mark returns active mark")
+    v:deactivate_mark()
+    H.eq(v:mark(), nil, "mark() nil when inactive")
+    H.eq(v:raw_mark(), 1, "raw_mark returns mark even when inactive")
+
+    v:set_mark(2) -- default "shift"
+    H.eq(v.mark_active, "shift", "default set_mark mode is shift")
+    v:set_point(3)
+    H.eq(v.mark_active, false, "plain motion clears shift mark")
+
+    v:set_mark(2, true)
+    v:set_point(5)
+    v:set_buffer(b); buffer.set_current(b)
+    H.eq(a.saved_point, 5, "saved_point saved on old buffer")
+    H.eq(a.saved_mark, 2, "saved_mark saved on old buffer")
+    H.eq(a.saved_mark_active, true, "saved_mark_active saved on old buffer")
+    H.eq(v:point(), 0, "new buffer starts at saved_point 0")
+
+    v:set_point(7)
+    v:set_buffer(a); buffer.set_current(a)
+    H.eq(v:point(), 5, "restored saved_point")
+    H.eq(v:raw_mark(), 2, "restored saved_mark")
+    H.eq(v.mark_active, true, "restored saved_mark_active")
+
+    -- Marker follows edits on current buffer, not old buffer.
+    edit.insert(b, 0, "XXX")
+    H.eq(v:point(), 5, "unaffected by edits in old buffer")
+    edit.insert(a, 0, "YY")
+    H.eq(v:point(), 7, "point marker tracks edits in new buffer")
+
+    buffer.kill(a); buffer.kill(b)
+  end
+
+  -- 9. cmd.buffers: read_only_mode, view_messages, switch_to_buffer, kill_buffer.
+  do
+    local v = view.current()
+    local b = buffer.new("cmd-buf")
+    v:set_buffer(b); buffer.set_current(b)
+    commands.run("read_only_mode")
+    H.eq(b.read_only, true, "read_only enabled")
+    H.eq(echo.last, "Read-only mode enabled", "read_only echo on")
+    commands.run("read_only_mode")
+    H.eq(b.read_only, false, "read_only disabled")
+    H.eq(echo.last, "Read-only mode disabled", "read_only echo off")
+
+    commands.run("view_messages")
+    H.eq(buffer.current().name, "*Messages*", "view_messages switches to *Messages*")
+    H.ok(v.buf == buffer.current(), "view updated to *Messages*")
+
+    commands.run("switch_to_buffer")
+    H.eq(echo.last, "switch to buffer: ", "switch prompt shown")
+    H.type("cmd-b")
+    H.keys("tab")
+    H.eq(echo.last, "switch to buffer: cmd-buf", "tab completion")
+    H.keys("enter")
+    H.ok(buffer.current() == b, "switched back to cmd-buf")
+
+    -- Empty enter switches to 2nd MRU (*Messages*).
+    commands.run("switch_to_buffer")
+    H.keys("enter")
+    H.eq(buffer.current().name, "*Messages*", "empty input switches to 2nd MRU")
+
+    -- Non-existent name creates a new non-special buffer.
+    commands.run("switch_to_buffer")
+    H.type("brand-new-buf")
+    H.keys("enter")
+    H.eq(buffer.current().name, "brand-new-buf", "created new buffer")
+    H.eq(buffer.current().special, false, "created buffer is non-special")
+
+    -- kill_buffer on dirty non-special prompts.
+    edit.insert(buffer.current(), 0, "dirty")
+    local bn = buffer.current()
+    commands.run("kill_buffer")
+    H.eq(echo.last, "Kill modified buffer? (y/n)", "prompts on dirty buffer")
+    H.type("n")
+    H.eq(bn.alive, true, "n cancels kill")
+    commands.run("kill_buffer")
+    H.type("y")
+    H.eq(bn.alive, false, "y kills buffer")
+
+    buffer.kill(b)
+  end
+
+  -- 10. Buffer-aware mark ring (switches buffer, skips killed buffers).
+  do
+    local v = view.current()
+    -- Drain any prior ring entries.
+    for _ = 1, 20 do
+      commands.run("jump_back")
+      if echo.last == "Mark ring empty" then break end
+    end
+    H.eq(echo.last, "Mark ring empty", "mark ring drained")
+
+    local a = buffer.new("ring-a")
+    local b = buffer.new("ring-b")
+    edit.insert(a, 0, "one\ntwo\nthree")
+    edit.insert(b, 0, "alpha\nbeta\ngamma")
+
+    v:set_buffer(a); buffer.set_current(a)
+    v:set_point(4)
+    commands.run("buffer_end")
+    H.eq(v:point(), a:len(), "jumped in a")
+
+    v:set_buffer(b); buffer.set_current(b)
+    v:set_point(6)
+    commands.run("buffer_start")
+    H.eq(v:point(), 0, "jumped in b")
+
+    -- Kill b; jump_back should skip b's entry and jump back to a!
+    buffer.kill(b)
+    commands.run("jump_back")
+    H.ok(buffer.current() == a, "jump_back skipped dead b and switched to a")
+    H.eq(v:point(), 4, "restored point in a")
+
+    buffer.kill(a)
+  end
+end)
+
+os.execute("rm -rf " .. DIR)
+if not ok then error(err, 0) end

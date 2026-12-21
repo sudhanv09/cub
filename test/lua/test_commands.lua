@@ -92,4 +92,80 @@ H.eq(echo.last, "late")
 keymap.bind(keymap.global, "f6", "one")
 H.keys("f6")
 H.eq(take(), "pre:one,run:0:nil,post:one,undo:one")
+
+-- source metadata & commands.list()
+local info = commands.get("one")
+H.ok(type(info.source_file) == "string" and info.source_file:find("test_commands.lua", 1, true), "source_file")
+H.ok(type(info.source_line) == "number" and info.source_line > 0, "source_line")
+local clist = commands.list()
+H.ok(#clist > 0, "list non-empty")
+for i = 2, #clist do
+  H.ok(clist[i - 1] < clist[i], "list sorted")
+end
+
+-- prefix_arg helpers & frame().data
+H.eq(commands.prefix_arg, nil)
+H.eq(commands.numeric_prefix(), 1)
+H.eq(commands.numeric_prefix(4), 4)
+commands.set_prefix_arg({ 4 })
+H.eq(commands.numeric_prefix(), 4)
+commands.set_prefix_arg({ 16 })
+H.eq(commands.numeric_prefix(), 16)
+commands.set_prefix_arg("-")
+H.eq(commands.numeric_prefix(), -1)
+commands.set_prefix_arg(7)
+H.eq(commands.numeric_prefix(), 7)
+commands.clear_prefix_arg()
+H.eq(commands.prefix_arg, nil)
+
+local seen_prefix, seen_frame_data
+commands.define("use_prefix", function()
+  seen_prefix = commands.numeric_prefix()
+  local f = commands.frame()
+  H.ok(type(f) == "table" and type(f.data) == "table", "frame.data exists")
+  f.data.tag = "ok"
+  seen_frame_data = f.data.tag
+end)
+commands.set_prefix_arg(5)
+commands.run("use_prefix")
+H.eq(seen_prefix, 5)
+H.eq(seen_frame_data, "ok")
+H.eq(commands.prefix_arg, nil, "cleared after command finishes")
+
+-- universal_argument: C-u -> {4}, C-u C-u -> {16}, digits, minus, and re-dispatch
+commands.run("universal_argument")
+H.eq(commands.prefix_arg[1], 4, "first universal_argument gives {4}")
+H.keys("C-u")
+H.eq(commands.prefix_arg[1], 16, "second C-u multiplies to {16}")
+H.type("23")
+H.eq(commands.prefix_arg, 23, "digits set integer prefix")
+commands.define("capture_prefix", function() seen_prefix = commands.numeric_prefix() end)
+keymap.bind(keymap.global, "f7", "capture_prefix")
+H.keys("f7")
+H.eq(seen_prefix, 23, "re-dispatched key sees prefix_arg")
+H.eq(commands.prefix_arg, nil, "cleared after target command")
+
+-- universal_argument with minus sign
+commands.run("universal_argument")
+H.type("-")
+H.eq(commands.prefix_arg, "-", "minus sets '-'")
+H.type("3")
+H.eq(commands.prefix_arg, -3, "minus + digit sets negative integer")
+H.keys("C-g")
+H.eq(commands.prefix_arg, nil, "C-g clears prefix_arg")
+
+-- multi-buffer undo.take_touched()
+do
+  local b2 = buffer.new("touched-test")
+  local orig_take = undo.take_touched
+  local done_bufs = {}
+  undo.take_touched = function() return { b2 } end
+  undo.command_done = function(b, n) done_bufs[#done_bufs + 1] = b end
+  commands.run("one")
+  H.eq(#done_bufs, 2, "command_done called for touched buffer and current buffer")
+  H.eq(done_bufs[1], b2)
+  H.eq(done_bufs[2], buffer.current())
+  undo.take_touched = orig_take
+end
+
 undo.command_done = real_done

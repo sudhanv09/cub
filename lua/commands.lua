@@ -2,12 +2,15 @@
 --
 -- API
 --   commands.define(name, fn, doc)     fn(...) runs inside a coroutine and may call prompt.read
---   commands.get(name) -> { name, fn, doc } | nil
+--                                      captures source_file and source_line via debug.getinfo
+--   commands.get(name) -> { name, fn, doc, source_file, source_line } | nil
+--   commands.list() -> { name, ... }   sorted array of registered command names
 --   commands.run(cmd, ...)             cmd = name or function (function commands are named
 --                                       "<anonymous>"). Runs the pre_command hook, then the command
 --                                       in a coroutine with the given arguments, and when it
---                                       finishes the post_command hook, undo.command_done(
---                                       buffer.current(), name), commands.last = name and
+--                                       finishes the post_command hook, undo.command_done on every
+--                                       touched buffer (and buffer.current()), clears prefix_arg
+--                                       (unless keep_prefix() was called), commands.last = name and
 --                                       view.current():sync(). A command suspended in a prompt
 --                                       makes run return early; those steps happen when the
 --                                       prompt resumes it and it finishes. Called from inside a
@@ -15,6 +18,13 @@
 --                                       coroutine, no hooks, errors propagate to the caller).
 --   commands.this / commands.last      name of the running (or prompt-suspended) command /
 --                                       previously finished command
+--   commands.prefix_arg                nil, {4}, {16}, integer, or "-"
+--   commands.set_prefix_arg(val)       sets prefix_arg
+--   commands.clear_prefix_arg()        clears prefix_arg to nil
+--   commands.keep_prefix()             marks current command as a prefix builder so finish()
+--                                      does not clear prefix_arg
+--   commands.numeric_prefix(default?)  returns integer (nil -> default or 1, {n} -> n, "-" -> -1)
+--   commands.frame() -> info|nil       active command execution frame (with info.data = {})
 --   commands.busy() -> bool            a command is suspended (waiting in a prompt)
 --   commands.running() -> co|nil       the coroutine of the command executing right now
 --   commands.resume(co, ...)           for prompt.lua: resumes a suspended command coroutine,
@@ -26,16 +36,23 @@
 local hooks = require "hooks"
 local echo = require "echo"
 
-local M = { this = nil, last = nil }
+local M = { this = nil, last = nil, prefix_arg = nil }
 local registry = {}
 local live = {}       -- coroutine -> info, for commands that have not finished
 local waiting = 0     -- commands suspended in a prompt
+local active_frame = nil
 
--- Resolved on first use: undo, buffer and view require modules that require this one.
-local undo_mod, buffer_mod, view_mod
+-- Resolved on first use: undo, buffer, view and keymap require modules that require this one.
+local undo_mod, buffer_mod, view_mod, core_mod, keymap_mod
 local function late()
   if not undo_mod then
     undo_mod, buffer_mod, view_mod = require "undo", require "buffer", require "view"
+  end
+end
+
+local function late_keymap()
+  if not keymap_mod then
+    core_mod, keymap_mod = require "core", require "keymap"
   end
 end
 
@@ -63,10 +80,48 @@ function M.define(name, fn, doc)
   if type(name) ~= "string" or type(fn) ~= "function" then
     error("commands.define: expects a name and a function", 2)
   end
-  registry[name] = { name = name, fn = fn, doc = doc }
+  local dbg = debug.getinfo(2, "Sl")
+  registry[name] = {
+    name = name,
+    fn = fn,
+    doc = doc,
+    source_file = dbg and dbg.short_src or nil,
+    source_line = dbg and dbg.currentline or nil,
+  }
 end
 
 function M.get(name) return registry[name] end
+
+function M.list()
+  local names = {}
+  for name in pairs(registry) do names[#names + 1] = name end
+  table.sort(names)
+  return names
+end
+
+function M.set_prefix_arg(val) M.prefix_arg = val end
+function M.clear_prefix_arg() M.prefix_arg = nil end
+
+function M.keep_prefix()
+  local co = coroutine.running()
+  local info = (co and live[co]) or active_frame
+  if info then info.keep_prefix = true end
+end
+
+function M.numeric_prefix(default)
+  local p = M.prefix_arg
+  if p == nil then return default == nil and 1 or default end
+  if p == "-" then return -1 end
+  if type(p) == "table" then return p[1] or 1 end
+  if type(p) == "number" then return math.floor(p) end
+  return default == nil and 1 or default
+end
+
+function M.frame()
+  local co = coroutine.running()
+  if co and live[co] then return live[co] end
+  return active_frame
+end
 
 function M.busy() return waiting > 0 end
 
@@ -81,6 +136,24 @@ local function guarded(what, fn, a, b)
   if not ok then echo.error(what .. ": " .. tostring(err)) end
 end
 
+local function finish_undo(name)
+  local seen = {}
+  if undo_mod.take_touched then
+    local touched = undo_mod.take_touched()
+    for i = 1, #touched do
+      local b = touched[i]
+      if b and not seen[b] then
+        seen[b] = true
+        undo_mod.command_done(b, name)
+      end
+    end
+  end
+  local cur = buffer_mod.current()
+  if cur and not seen[cur] then
+    undo_mod.command_done(cur, name)
+  end
+end
+
 local function sync_view()
   local v = view_mod.current()
   if v then v:sync() end
@@ -90,9 +163,11 @@ local function finish(info)
   live[info.co] = nil
   hooks.run("post_command", info.name)
   late()
-  guarded("undo", undo_mod.command_done, buffer_mod.current(), info.name)
+  guarded("undo", finish_undo, info.name)
+  if not info.keep_prefix then M.prefix_arg = nil end
   M.last = info.name
   M.this = info.outer
+  active_frame = info.outer_frame
   guarded("view", sync_view)
 end
 
@@ -102,6 +177,7 @@ local function step(info, ...)
     waiting = waiting - 1
   end
   M.this = info.name
+  active_frame = info
   local resumed, tag, ok, err = coroutine.resume(info.co, ...)
   if not resumed then
     -- The worker itself failed (not the command): drop it.
@@ -143,11 +219,126 @@ function M.run(cmd, ...)
   else
     co = coroutine.create(worker)
   end
-  local info = { name = entry.name, co = co, outer = M.this, waiting = false }
+  local info = {
+    name = entry.name,
+    co = co,
+    outer = M.this,
+    outer_frame = active_frame,
+    waiting = false,
+    data = {},
+  }
   live[co] = info
   M.this = info.name
+  active_frame = info
   hooks.run("pre_command", info.name)
   step(info, entry.fn, select("#", ...), ...)
 end
+
+---------------------------------------------------------------------------
+-- Universal argument (C-u)
+---------------------------------------------------------------------------
+
+local function format_prefix(p)
+  if type(p) == "table" then return "C-u (" .. tostring(p[1]) .. ")-" end
+  return "C-u " .. tostring(p) .. "-"
+end
+
+local function make_key_event(key)
+  late_keymap()
+  local mods = 0
+  local name = key
+  while true do
+    local m, rest = name:match("^([CMSs])%-(.+)$")
+    if not m then break end
+    if m == "C" then mods = bit.bor(mods, core_mod.MOD.CTRL)
+    elseif m == "M" then mods = bit.bor(mods, core_mod.MOD.ALT)
+    elseif m == "S" then mods = bit.bor(mods, core_mod.MOD.SHIFT)
+    elseif m == "s" then mods = bit.bor(mods, core_mod.MOD.SUPER)
+    end
+    name = rest
+  end
+  local ev = core_mod.ffi.new("CubEvent")
+  ev.kind = core_mod.EV.KEY
+  ev.mods = mods
+  ev.key_len = #name
+  core_mod.ffi.copy(ev.key, name, math.min(#name, 15))
+  return ev
+end
+
+local function make_text_event(text)
+  late_keymap()
+  local ev = core_mod.ffi.new("CubEvent")
+  ev.kind = core_mod.EV.TEXT
+  ev.mods = 0
+  ev.text_len = #text
+  core_mod.ffi.copy(ev.text, text, math.min(#text, 15))
+  return ev
+end
+
+M.define("universal_argument", function()
+  late_keymap()
+  M.keep_prefix()
+  if type(M.prefix_arg) == "table" then
+    M.prefix_arg = { (M.prefix_arg[1] or 1) * 4 }
+  else
+    M.prefix_arg = { 4 }
+  end
+  echo.show(format_prefix(M.prefix_arg))
+
+  local digit_mode = false
+  local neg = false
+  local digits = ""
+
+  local u_map = keymap_mod.new()
+  u_map.exclusive = true
+  u_map.direct = true
+
+  local function finish_map()
+    keymap_mod.pop(u_map)
+  end
+
+  keymap_mod.bind(u_map, "C-u", function()
+    if type(M.prefix_arg) == "table" then
+      M.prefix_arg = { (M.prefix_arg[1] or 1) * 4 }
+    else
+      M.prefix_arg = { 4 }
+    end
+    digit_mode = false
+    neg = false
+    digits = ""
+    echo.show(format_prefix(M.prefix_arg))
+  end)
+
+  u_map.text = function(text)
+    if #text == 1 and text:byte() >= 48 and text:byte() <= 57 then
+      digit_mode = true
+      digits = digits .. text
+      M.prefix_arg = (neg and -1 or 1) * tonumber(digits)
+      echo.show(format_prefix(M.prefix_arg))
+      return
+    elseif text == "-" and not digit_mode then
+      digit_mode = true
+      neg = true
+      digits = ""
+      M.prefix_arg = "-"
+      echo.show(format_prefix(M.prefix_arg))
+      return
+    end
+    finish_map()
+    keymap_mod.handle(make_text_event(text))
+  end
+
+  u_map.default = function(key)
+    finish_map()
+    if key == "C-g" then
+      M.clear_prefix_arg()
+      echo.show("Quit")
+      return
+    end
+    keymap_mod.handle(make_key_event(key))
+  end
+
+  keymap_mod.push(u_map)
+end, "set or multiply the numeric prefix argument")
 
 return M

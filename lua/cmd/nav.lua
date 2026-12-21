@@ -30,17 +30,38 @@ local JUMPS = {
 }
 
 local ring = {}
-local before -- point recorded before the running jump command
+local before -- fallback point when commands.frame is unavailable
+
+local function origin_store()
+  if commands.frame then
+    local f = commands.frame()
+    if f and f.data then return f.data end
+  end
+  return nil
+end
 
 hooks.add("pre_command", function(name)
-  before = JUMPS[name] and view.current():point() or nil
+  local from = JUMPS[name] and view.current():point() or nil
+  local store = origin_store()
+  if store then
+    store.nav_before = from
+  else
+    before = from
+  end
 end)
 
 local function drop(m) edit.release(m) end
 
 hooks.add("post_command", function(name)
-  local from = before
-  before = nil
+  local from
+  local store = origin_store()
+  if store then
+    from = store.nav_before
+    store.nav_before = nil
+  else
+    from = before
+    before = nil
+  end
   if not from or not JUMPS[name] then return end
   if view.current():point() == from then return end
   ring[#ring + 1] = edit.marker(buffer.current(), from)
@@ -155,14 +176,21 @@ commands.define("backward_paragraph", function()
 end, "Move to the previous blank line")
 
 commands.define("jump_back", function()
-  if #ring == 0 then
-    echo.show("Mark ring empty")
-    return
+  while #ring > 0 do
+    local m = table.remove(ring)
+    local target_buf = m.buf
+    local pos = m.pos
+    drop(m)
+    if target_buf and target_buf.alive ~= false then
+      if target_buf ~= buffer.current() then
+        view.current():set_buffer(target_buf)
+        buffer.set_current(target_buf)
+      end
+      view.current():set_point(pos)
+      return
+    end
   end
-  local m = table.remove(ring)
-  local pos = m.pos
-  drop(m)
-  view.current():set_point(pos)
+  echo.show("Mark ring empty")
 end, "Return to the position before the last jump")
 
 commands.define("recenter", function()

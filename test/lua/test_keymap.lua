@@ -188,3 +188,212 @@ keymap.push(tm); text("é"); H.eq(got, "é"); keymap.pop(tm)
 text("é"); H.eq(take(), "ins:é")
 keymap.pop(overlay)
 H.eq(#keymap.stack, 0)
+
+-- Shifted Ctrl/Alt symbol resolution (US shift table)
+H.eq(keymap.normalize("M-S-,"), "M-<")
+H.eq(keymap.normalize("M-S-."), "M->")
+H.eq(keymap.normalize("M-S-5"), "M-%")
+H.eq(keymap.normalize("C-S--"), "C-_")
+H.eq(keymap.normalize("M-S-1"), "M-!")
+H.eq(keymap.normalize("M-S-2"), "M-@")
+H.eq(keymap.normalize("M-S-3"), "M-#")
+H.eq(keymap.normalize("M-S-4"), "M-$")
+H.eq(keymap.normalize("M-S-6"), "M-^")
+H.eq(keymap.normalize("M-S-7"), "M-&")
+H.eq(keymap.normalize("M-S-8"), "M-*")
+H.eq(keymap.normalize("M-S-9"), "M-(")
+H.eq(keymap.normalize("M-S-0"), "M-)")
+H.eq(keymap.normalize("M-S-="), "M-+")
+H.eq(keymap.normalize("M-S-["), "M-{")
+H.eq(keymap.normalize("M-S-]"), "M-}")
+H.eq(keymap.normalize("M-S-\\"), "M-|")
+H.eq(keymap.normalize("M-S-;"), "M-:")
+H.eq(keymap.normalize("M-S-'"), 'M-"')
+H.eq(keymap.normalize("M-S-/"), "M-?")
+H.eq(keymap.normalize("M-S-`"), "M-~")
+H.eq(keymap.normalize("M-<"), "M-<")
+H.eq(keymap.normalize("C-_"), "C-_")
+H.eq(keymap.normalize("C-S-a"), "C-S-a", "letters keep S- modifier")
+H.eq(keymap.normalize("S-9"), "S-9", "bare S- without C/M stays S-9")
+
+H.eq(keymap.key_of(H.key_event("M-S-,")), "M-<")
+H.eq(keymap.key_of(H.key_event("M-S-.")), "M->")
+H.eq(keymap.key_of(H.key_event("M-S-5")), "M-%")
+H.eq(keymap.key_of(H.key_event("C-S--")), "C-_")
+H.eq(keymap.key_of(H.key_event("C-S-a")), "C-S-a")
+
+-- Binding with M-< matches arriving M-S-, event
+commands.define("beg_buf", rec("beg_buf"))
+keymap.bind(g, "M-<", "beg_buf")
+H.keys("M-S-,")
+H.eq(take(), "beg_buf")
+keymap.unbind(g, "M-<")
+
+-- Layered lookup & shadowing (overlay > minor > major > global)
+local modes = require "modes"
+local buffer = require "buffer"
+local test_buf = buffer.new("layered.test")
+buffer.set_current(test_buf)
+
+local major_map = keymap.new()
+local minor_map = keymap.new()
+local ov_map = keymap.new()
+ov_map.name = "test-overlay"
+
+commands.define("from_global", rec("global"))
+commands.define("from_major", rec("major"))
+commands.define("from_minor", rec("minor"))
+commands.define("from_overlay", rec("overlay"))
+
+keymap.bind(g, "f6", "from_global")
+keymap.bind(g, "C-c a", "from_global")
+keymap.bind(g, "C-c b", "from_global")
+keymap.bind(major_map, "f6", "from_major")
+keymap.bind(major_map, "C-c a", "from_major")
+keymap.bind(minor_map, "f6", "from_minor")
+keymap.bind(minor_map, "C-c", "from_minor") -- leaf shadows C-c a / C-c b prefix in lower layers!
+keymap.bind(ov_map, "f6", "from_overlay")
+
+modes.define_major("layer-major-mode", { label = "LM", keymap = major_map })
+modes.define_minor("layer-minor-mode", { lighter = "lm", keymap = minor_map })
+
+modes.set_major(test_buf, "layer-major-mode")
+H.keys("f6")
+H.eq(take(), "major")
+
+modes.enable_minor(test_buf, "layer-minor-mode")
+H.keys("f6")
+H.eq(take(), "minor")
+
+keymap.push(ov_map)
+H.keys("f6")
+H.eq(take(), "overlay")
+
+-- active_bindings & where_is respect shadowing (including prefix vs leaf collision)
+local active = keymap.active_bindings(test_buf)
+local by_key = {}
+for _, b in ipairs(active) do by_key[b.keys] = b end
+H.eq(by_key["f6"].cmd, "from_overlay")
+H.eq(by_key["f6"].source, "test-overlay")
+H.eq(by_key["C-c"].cmd, "from_minor")
+H.eq(by_key["C-c"].source, "layer-minor-mode")
+H.eq(by_key["C-c a"], nil, "prefix shadowed by higher-priority leaf C-c")
+H.eq(by_key["C-c b"], nil, "prefix shadowed by higher-priority leaf C-c")
+
+H.eq(table.concat(keymap.where_is("from_overlay", test_buf), ","), "f6")
+H.eq(table.concat(keymap.where_is("from_major", test_buf), ","), "", "major completely shadowed")
+H.eq(table.concat(keymap.where_is("from_global", test_buf), ","), "", "global f6 and C-c * shadowed")
+
+-- Clean up layered test state
+keymap.pop(ov_map)
+modes.disable_minor(test_buf, "layer-minor-mode")
+modes.set_major(test_buf, "fundamental-mode")
+keymap.unbind(g, "f6")
+keymap.unbind(g, "C-c a")
+keymap.unbind(g, "C-c b")
+
+-- Prefix shadowing leaf in lower layer: higher map has C-x C-s, lower has C-x
+local leaf_low = keymap.new()
+local pfx_high = keymap.new()
+keymap.bind(leaf_low, "C-k", "from_global")
+keymap.bind(pfx_high, "C-k a", "from_overlay")
+modes.define_major("pfx-test-major", { label = "PM", keymap = leaf_low })
+modes.set_major(test_buf, "pfx-test-major")
+keymap.push(pfx_high)
+local pfx_active = {}
+for _, b in ipairs(keymap.active_bindings(test_buf)) do pfx_active[b.keys] = b end
+H.eq(pfx_active["C-k"], nil, "lower leaf shadowed by higher prefix map")
+H.eq(pfx_active["C-k a"].cmd, "from_overlay")
+keymap.pop(pfx_high)
+modes.set_major(test_buf, "fundamental-mode")
+
+-- read_key_sequence: single key, multi-key prefix, shifted key, unbound key, C-g as first key, KEY/TEXT dedup
+H.ok(not pcall(keymap.read_key_sequence), "read_key_sequence must run inside a command")
+
+local rks_result
+commands.define("capture_key", function()
+  local seq, binding, owner = keymap.read_key_sequence()
+  rks_result = { seq = seq, binding = binding, owner = owner }
+end)
+
+-- Multi-key prefix C-x C-s (does NOT execute save)
+rks_result = nil
+commands.run("capture_key")
+H.eq(commands.busy(), true)
+H.keys("C-x")
+H.eq(commands.busy(), true)
+H.eq(echo.last, "C-x-")
+H.keys("C-s")
+H.eq(commands.busy(), false)
+H.eq(rks_result.seq, "C-x C-s")
+H.eq(rks_result.binding, "save")
+H.eq(rks_result.owner, "global")
+H.eq(take(), "", "read_key_sequence must not execute binding")
+
+-- C-g as first key describes C-g
+rks_result = nil
+commands.run("capture_key")
+H.keys("C-g")
+H.eq(rks_result.seq, "C-g")
+H.eq(rks_result.binding, "a_cmd")
+H.eq(rks_result.owner, "global")
+
+-- C-g mid-prefix cancels read_key_sequence
+rks_result = nil
+commands.run("capture_key")
+H.keys("C-x C-g")
+H.eq(echo.last, "Quit")
+H.eq(rks_result.seq, nil)
+H.eq(rks_result.binding, nil)
+
+-- Shifted key M-S-, resolved to M-<
+keymap.bind(g, "M-<", "beg_buf")
+rks_result = nil
+commands.run("capture_key")
+H.keys("M-S-,")
+H.eq(rks_result.seq, "M-<")
+H.eq(rks_result.binding, "beg_buf")
+keymap.unbind(g, "M-<")
+
+-- Unbound key
+rks_result = nil
+commands.run("capture_key")
+H.keys("f9")
+H.eq(rks_result.seq, "f9")
+H.eq(rks_result.binding, nil)
+H.eq(rks_result.owner, "global")
+
+-- KEY/TEXT twin dedup (Wayland order: KEY first then TEXT)
+rks_result = nil
+commands.run("capture_key")
+key("z"); text("z")
+H.eq(rks_result.seq, "z")
+H.eq(take(), "", "TEXT twin swallowed after read_key_sequence")
+
+-- KEY/TEXT twin dedup (X11 order: TEXT first then KEY)
+rks_result = nil
+commands.run("capture_key")
+text("w"); key("w")
+H.eq(rks_result.seq, "w")
+H.eq(take(), "", "KEY twin swallowed after read_key_sequence")
+
+-- clear_prefix
+H.keys("C-x")
+H.eq(keymap.pending(), "C-x")
+keymap.clear_prefix()
+H.eq(keymap.pending(), nil)
+
+-- Lossage ring: chronological order and 100-entry cap
+keymap.reset()
+for i = 1, 120 do
+  local ch = string.char(97 + ((i - 1) % 26))
+  text(ch)
+end
+local loss = keymap.lossage()
+H.eq(#loss, 100, "lossage capped at 100 entries")
+-- Item 21 (oldest kept) is 97 + (20 % 26) = 97 + 20 = 'u'
+-- Item 120 (newest) is 97 + (119 % 26) = 97 + 15 = 'p'
+H.eq(loss[1].key, string.char(97 + (20 % 26)), "oldest kept entry")
+H.eq(loss[1].cmd, "self_insert")
+H.eq(loss[100].key, string.char(97 + (119 % 26)), "newest entry")
+H.eq(loss[100].cmd, "self_insert")

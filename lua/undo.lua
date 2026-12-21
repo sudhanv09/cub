@@ -22,6 +22,8 @@
 --                                       reset forgets all history and marks the buffer clean.
 -- Undo and redo apply their inverse edits through `edit` with { undo = false}, so markers and
 -- change hooks keep working.
+local hooks = require "hooks"
+
 local M = {}
 
 local MAX_RUN = 20 -- characters merged into one step of typed text
@@ -34,6 +36,16 @@ local MAX_RUN = 20 -- characters merged into one step of typed text
 --   cmd_mark     entries the open step held before the current command's first edit (nil: no edit yet)
 local EMPTY = {}
 local states = setmetatable({}, { __mode = "k" })
+local touched = {}
+local touched_set = {}
+
+hooks.add("buffer_killed", function(buf)
+  states[buf] = nil
+  touched_set[buf] = nil
+  for i = #touched, 1, -1 do
+    if touched[i] == buf then table.remove(touched, i) end
+  end
+end)
 
 local function fresh()
   return { done = {}, redo = {}, open = false, saved = EMPTY, run = nil, cmd_mark = nil }
@@ -56,6 +68,10 @@ end
 
 function M.record(buf, kind, pos, text)
   local st = state(buf)
+  if not touched_set[buf] then
+    touched_set[buf] = true
+    touched[#touched + 1] = buf
+  end
   if #st.redo > 0 then st.redo = {} end
   local top = st.done[#st.done]
   if st.open and top then
@@ -67,6 +83,14 @@ function M.record(buf, kind, pos, text)
     st.cmd_mark = 0
   end
   top[#top + 1] = { kind = kind, pos = pos, text = text }
+end
+
+function M.take_touched()
+  if #touched == 0 then return {} end
+  local list = touched
+  touched = {}
+  touched_set = {}
+  return list
 end
 
 function M.boundary(buf)
