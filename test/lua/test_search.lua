@@ -7,6 +7,11 @@ local decor = require "decor"
 local faces = require "faces"
 local commands = require "commands"
 
+-- The searched buffer and its view (view.current() is the minibuffer while a prompt is open).
+local main_buf, main_view = H.buf(), H.view()
+H.buf = function() return main_buf end
+H.view = function() return main_view end
+
 -- Captures the prompt state handed to the search callbacks (labels are asserted on it).
 local st, st_label
 local real_read = prompt.read

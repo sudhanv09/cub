@@ -21,11 +21,13 @@
 --   modes.auto_mode(buf) -> name
 --   modes.keymaps_for(buf) -> map[]   ordered { minor_maps..., major_map }, highest priority first
 --   modes.mode_line(buf) -> string    e.g. "(Fundamental)" or "(Lua RO)"
+--   modes.gen  bumped on every mode change; cheap change check for mode lines
 local keymap = require "keymap"
 local hooks = require "hooks"
 local echo = require "echo"
 
 local M = {}
+M.gen = 0
 
 local majors = {}
 local major_order = {} -- registration order for auto_mode matching
@@ -72,6 +74,7 @@ function M.define_major(name, spec)
     major_order[#major_order + 1] = name
   end
   majors[name] = s
+  M.gen = M.gen + 1
   return s
 end
 
@@ -89,6 +92,7 @@ function M.define_minor(name, spec)
     s.keymap.name = name
   end
   minors[name] = s
+  M.gen = M.gen + 1
   return s
 end
 
@@ -125,6 +129,7 @@ function M.set_major(buf, name)
     end
   end
   buf.major_mode = name
+  M.gen = M.gen + 1
   if spec.init then
     safe_call("mode init " .. name, spec.init, buf)
   end
@@ -159,6 +164,7 @@ function M.enable_minor(buf, name)
     if global_minor_set[name] then return false end
     global_minor_set[name] = true
     global_minors[#global_minors + 1] = name
+    M.gen = M.gen + 1
     if spec.on_enable then
       safe_call("minor mode enable " .. name, spec.on_enable, buf)
     end
@@ -170,6 +176,7 @@ function M.enable_minor(buf, name)
   if not buf.minor_modes then buf.minor_modes = {} end
   if find_in_list(buf.minor_modes, name) then return false end
   buf.minor_modes[#buf.minor_modes + 1] = name
+  M.gen = M.gen + 1
   if spec.on_enable then
     safe_call("minor mode enable " .. name, spec.on_enable, buf)
   end
@@ -186,6 +193,7 @@ function M.disable_minor(buf, name)
     global_minor_set[name] = nil
     local idx = find_in_list(global_minors, name)
     if idx then table.remove(global_minors, idx) end
+    M.gen = M.gen + 1
     if spec.on_disable then
       safe_call("minor mode disable " .. name, spec.on_disable, buf)
     end
@@ -195,6 +203,7 @@ function M.disable_minor(buf, name)
   local idx = find_in_list(buf.minor_modes, name)
   if not idx then return false end
   table.remove(buf.minor_modes, idx)
+  M.gen = M.gen + 1
   if spec.on_disable then
     safe_call("minor mode disable " .. name, spec.on_disable, buf)
   end

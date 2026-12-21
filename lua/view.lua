@@ -20,7 +20,8 @@
 --   v:pos_at_column(line, col) -> byte position, clamped to the line end
 --   v.goal_col                      goal column for vertical motion (nil = use current column)
 --   v.scroll_line, v.scroll_x       v:scroll(lines) (positive = down, stops following point)
---   v:visible_lines()               v:ensure_visible()   (scrolls so point is on screen)
+--   v:visible_lines()               cached line count from core; drops on v:invalidate()
+--   v:ensure_visible()              scrolls so point is on screen
 --   v:sync()                        ensure_visible when following point, push state to core,
 --                                    push the view's mode line ("* name" /
 --                                    "Ln L, Col C   N lines   (Mode)") and its decorations
@@ -28,10 +29,11 @@
 --   v.follow                        true while the view scrolls to keep point visible
 --                                    (set_point resumes it, scroll() stops it)
 --   v.mode_left, v.mode_right       the mode line strings of the last sync()
---   v:invalidate()                  forces the next sync to redo everything (window resize,
---                                    config change); otherwise sync skips work when point,
---                                    mark, scroll, text (buf.gen), name, dirty state and modes
---                                    are unchanged since the last sync
+--   v:invalidate()                  forces the next sync to redo everything and drops the
+--                                    cached visible line count (window resize, config change);
+--                                    otherwise sync skips work when point, mark, scroll, text
+--                                    (buf.gen), name, dirty state and modes.gen are unchanged
+--                                    since the last sync
 local core = require "core"
 local edit = require "edit"
 local decor = require "decor"
@@ -147,7 +149,10 @@ function View:scroll(lines)
   self.follow = false
 end
 
-function View:visible_lines() return core.ui.visible_lines(self.id) end
+function View:visible_lines()
+  if not self._visible then self._visible = core.ui.visible_lines(self.id) end
+  return self._visible
+end
 
 function View:push()
   core.ui.view_set(self.id, {
@@ -187,26 +192,30 @@ end
 
 function View:invalidate()
   if self._synced then self._synced.gen = false end -- never equal to buf.gen
+  self._visible = nil
 end
 
 -- What the last sync showed; sync is a no-op while all of it is unchanged.
-local function same_as_last(self, dirty, mode)
+local function same_as_last(self, dirty)
   local s = self._synced
   local buf = self.buf
   return s ~= nil and s.gen == buf.gen and s.point == self._point.pos and s.mark == self._mark.pos
     and s.mark_active == self.mark_active and s.scroll_line == self.scroll_line
     and s.scroll_x == self.scroll_x and s.follow == self.follow and s.name == buf.name
-    and s.dirty == dirty and s.mode == mode
+    and s.dirty == dirty and s.mode_gen == modes.gen
 end
 
 function View:sync()
   local buf = self.buf
   local dirty = buf:is_dirty()
-  local mode = modes.mode_line(buf)
-  if same_as_last(self, dirty, mode) then
+  if same_as_last(self, dirty) then
     decor.slice_and_push(self)
     return
   end
+  local prev = self._synced
+  local mode_gen = modes.gen
+  local mode = prev and prev.mode_gen == mode_gen and prev.mode_buf == buf and prev.mode
+    or modes.mode_line(buf)
 
   local pos = self._point.pos
   local line = buf:byte_to_line(pos)
@@ -221,10 +230,10 @@ function View:sync()
     buf:line_count(), mode)
   core.ui.view_mode_line(self.id, self.mode_left, self.mode_right)
 
-  local s = self._synced or {}
+  local s = prev or {}
   s.gen, s.point, s.mark, s.mark_active = buf.gen, pos, self._mark.pos, self.mark_active
   s.scroll_line, s.scroll_x, s.follow = self.scroll_line, self.scroll_x, self.follow
-  s.name, s.dirty, s.mode = buf.name, dirty, mode
+  s.name, s.dirty, s.mode, s.mode_gen, s.mode_buf = buf.name, dirty, mode, mode_gen, buf
   self._synced = s
 end
 

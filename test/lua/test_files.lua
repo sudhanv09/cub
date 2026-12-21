@@ -32,7 +32,7 @@ append("hello")
 H.ok(buf:is_dirty(), "dirty after typing")
 H.keys("C-s")
 H.ok(prompt.active(), "C-s without a path opens save-as")
-H.eq(echo.last, "save as: ")
+H.eq(H.minibuffer(), "save as: ")
 local p1 = dir .. "/a.txt"
 H.type(p1)
 H.keys("enter")
@@ -52,7 +52,7 @@ H.ok(not buf:is_dirty())
 
 -- save as: initial text is the current path; Escape and empty answer cancel.
 H.keys("C-S-s")
-H.eq(echo.last, "save as: " .. p1)
+H.eq(H.minibuffer(), "save as: " .. p1)
 H.keys("escape")
 H.eq(echo.last, "Save cancelled")
 H.keys("C-S-s")
@@ -140,7 +140,7 @@ local function spit(path, text)
 end
 local function old(path) sh("touch -d '2001-01-01 00:00:00' " .. path) end
 local function exists(path) return slurp(path) ~= nil end
-local function ask(text) H.ok(prompt.active(), "a question is open"); H.eq(echo.last, text .. " (y/n)") end
+local function ask(text) H.ok(prompt.active(), "a question is open"); H.eq(H.minibuffer(), text .. " (y/n): ") end
 
 local titles = {}
 local real_set_title = core.sys.set_title
@@ -166,13 +166,13 @@ sh("mkdir -p " .. dir .. "/sub")
 H.ok(not buf:is_dirty())
 H.keys("C-o")
 H.ok(prompt.active())
-H.eq(echo.last, "open: " .. dir .. "/")
+H.eq(H.minibuffer(), "open: " .. dir .. "/")
 H.type("o")
 H.keys("tab")
 H.ok(echo.last:find("o  [", 1, true) and echo.last:find("o1.txt", 1, true) and echo.last:find("other.txt", 1, true), "ambiguous: candidates listed")
 H.type("1")
 H.keys("tab")
-H.eq(echo.last, "open: " .. o1, "unique match completes the name")
+H.eq(H.minibuffer(), "open: " .. o1, "unique match completes the name")
 H.keys("enter")
 H.ok(not prompt.active())
 H.eq(buf.path, o1)
@@ -186,16 +186,16 @@ H.eq(title(), "o1.txt - cub")
 H.keys("C-o")
 H.type("su")
 H.keys("tab")
-H.eq(echo.last, "open: " .. dir .. "/sub/")
+H.eq(H.minibuffer(), "open: " .. dir .. "/sub/")
 H.keys("backspace backspace backspace backspace")
-H.eq(echo.last, "open: " .. dir .. "/")
+H.eq(H.minibuffer(), "open: " .. dir .. "/")
 H.type("ot")
 H.keys("tab")
-H.eq(echo.last, "open: " .. dir .. "/other.txt")
+H.eq(H.minibuffer(), "open: " .. dir .. "/other.txt")
 H.keys("backspace")
 H.type("zz")
 H.keys("tab")
-H.eq(echo.last, "open: " .. dir .. "/other.tx" .. "zz", "no match leaves the text")
+H.eq(H.minibuffer(), "open: " .. dir .. "/other.tx" .. "zz", "no match leaves the text")
 for _ = 1, 10 do H.keys("backspace") end
 H.type("caf")
 H.keys("tab")
@@ -208,7 +208,7 @@ H.eq(H.text(), "one\n")
 -- empty answer cancels
 H.keys("C-o")
 for _ = 1, #dir + 1 do H.keys("backspace") end
-H.eq(echo.last, "open: ")
+H.eq(H.minibuffer(), "open: ")
 H.keys("enter")
 H.eq(echo.last, "Open cancelled")
 
@@ -217,7 +217,7 @@ H.keys("C-o")
 for _ = 1, #dir + 1 do H.keys("backspace") end
 H.type("proje")
 H.keys("tab")
-H.eq(echo.last, "open: project.json")
+H.eq(H.minibuffer(), "open: project.json")
 H.keys("escape")
 
 -- a dirty buffer asks first: no / Escape keep everything
@@ -240,7 +240,7 @@ H.ok(buf:is_dirty())
 -- yes: then the open prompt; a bare file name is relative to the working directory
 H.keys("C-o")
 H.type("y")
-H.eq(echo.last, "open: " .. dir .. "/")
+H.eq(H.minibuffer(), "open: " .. dir .. "/")
 H.type("o2.txt")
 H.keys("enter")
 H.eq(buf.path, o2)

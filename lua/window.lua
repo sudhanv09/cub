@@ -59,6 +59,7 @@ local root = nil
 local selected = nil
 local minibuffer_view = nil
 local dirty = true
+local leaves = nil -- cached M.list() leaves; nil when the tree changed
 
 local VIEW = core.ui.VIEW
 local WINDOW_FLAGS = VIEW.SHOW_GUTTER + VIEW.SHOW_SCROLLBAR + VIEW.SHOW_MODE_LINE + VIEW.HIGHLIGHT_LINE
@@ -69,6 +70,7 @@ function M.init(v)
   root = leaf(v)
   selected = root
   dirty = true
+  leaves = nil
 end
 
 function M.current() return selected end
@@ -83,7 +85,17 @@ local function collect(node, out)
   return out
 end
 
-function M.list() return collect(root, {}) end
+local function leaf_list()
+  if not leaves then leaves = collect(root, {}) end
+  return leaves
+end
+
+function M.list()
+  local out = {}
+  local list = leaf_list()
+  for i = 1, #list do out[i] = list[i] end
+  return out
+end
 
 local function index_of(list, win)
   for i = 1, #list do
@@ -156,6 +168,7 @@ function M.split(dir, win)
   node.a, node.b = win, new
   win.parent, new.parent = node, node
   dirty = true
+  leaves = nil
   return new
 end
 
@@ -191,6 +204,7 @@ function M.delete(win)
   end
   drop(win)
   dirty = true
+  leaves = nil
 end
 
 function M.delete_others(win)
@@ -200,6 +214,7 @@ function M.delete_others(win)
   end
   root = win
   win.parent = nil
+  leaves = nil
   M.select(win)
 end
 
@@ -348,11 +363,13 @@ function M.layout()
   end
   core.ui.set_views(ids)
   dirty = false
+  leaves = nil
 end
 
 function M.sync_all()
   if dirty then M.layout() end
-  for _, w in ipairs(M.list()) do w.view:sync() end
+  local list = leaf_list()
+  for i = 1, #list do list[i].view:sync() end
   if minibuffer_view then minibuffer_view:sync() end
 end
 

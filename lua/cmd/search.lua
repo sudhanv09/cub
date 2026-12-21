@@ -18,7 +18,8 @@
 --                     empty query they reuse the last accepted search string.
 --       A search without a match fails: label "Failing I-search" (state.error = true), point
 --       stays at the last match. C-s / C-r on a failing search wrap to the buffer start / end:
---       label "Wrapped I-search" (kept for the rest of the search). " backward" is appended to
+--       label "Wrapped I-search" (kept for the rest of the search; "Failing wrapped I-search"
+--       when it fails again). " backward" is appended to
 --       the label for backward searches.
 --       enter         accepts: point stays, the mark is set (inactive) where the search began,
 --                     a non-empty query becomes the last search string and enters the prompt
@@ -265,8 +266,6 @@ commands.define("query_replace", function()
   if next_match() then
     prompt.read("Query replacing " .. from .. " with " .. to .. " (y/n/!/q)", {
       exclusive = true,
-      -- Without single-key support typed characters must not collect in the prompt.
-      on_change = function(_, state) state.text = "" end,
       keys = {
         y = yes,
         n = skip,
