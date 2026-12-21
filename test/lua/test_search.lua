@@ -4,6 +4,11 @@ local H = dofile("test/lua/helpers.lua")
 local echo = require "echo"
 local prompt = require "prompt"
 
+-- The searched buffer and its view (view.current() is the minibuffer while a prompt is open).
+local main_buf, main_view = H.buf(), H.view()
+function H.buf() return main_buf end
+function H.view() return main_view end
+
 local function sel()
   local s, e = H.selection()
   return s, e
@@ -12,9 +17,9 @@ end
 H.set_text("one two three two one", 0)
 H.keys("C-f")
 H.ok(prompt.active())
-H.eq(echo.last, "find: ")
+H.eq(H.minibuffer(), "find: ")
 H.type("t")
-H.eq(echo.last, "find: t")
+H.eq(H.minibuffer(), "find: t")
 do local s, e = sel(); H.eq(s, 4); H.eq(e, 5) end
 H.type("w")
 do local s, e = sel(); H.eq(s, 4); H.eq(e, 6) end
@@ -24,11 +29,11 @@ H.eq(H.point(), 7)
 
 -- a miss shows the prompt as an error and keeps the last match
 H.type("x")
-H.eq(echo.last, "find: twox")
-H.eq(echo.last_error, true)
+H.eq(H.minibuffer(), "find: twox")
+H.eq(H.minibuffer_error(), true)
 do local s, e = sel(); H.eq(s, 4); H.eq(e, 7) end
 H.keys("backspace")
-H.eq(echo.last_error, false)
+H.eq(H.minibuffer_error(), false)
 
 -- next match, then wrap around
 H.keys("enter")
@@ -166,7 +171,7 @@ H.keys("escape")
 H.set_text("foo bar", 0)
 H.keys("C-f")
 H.type("Foo")
-H.eq(echo.last_error, true, "Foo does not match foo")
+H.eq(H.minibuffer_error(), true, "Foo does not match foo")
 H.keys("escape")
 
 -- highlights: every visible match while searching, cleared afterwards
@@ -230,10 +235,10 @@ core.ui.set_highlights = real_hl
 local undo = require "undo"
 local function qr(from, to)
   H.keys("C-h")
-  H.eq(echo.last, "replace: ")
+  H.eq(H.minibuffer(), "replace: ")
   H.type(from)
   H.keys("enter")
-  H.eq(echo.last, "with: ")
+  H.eq(H.minibuffer(), "with: ")
   H.type(to)
   H.keys("enter")
 end
@@ -242,7 +247,7 @@ end
 H.set_text("a1 a2 a3 a4", 0)
 qr("a", "bb")
 H.ok(prompt.active())
-H.eq(echo.last, "replace? (y/n/!/q): ")
+H.eq(H.minibuffer(), "replace? (y/n/!/q): ")
 do local s, e = sel(); H.eq(s, 0); H.eq(e, 1) end
 H.type("y")
 H.eq(H.text(), "bb1 a2 a3 a4")
@@ -250,7 +255,7 @@ do local s, e = sel(); H.eq(s, 4); H.eq(e, 5) end
 H.type("n")
 do local s, e = sel(); H.eq(s, 7); H.eq(e, 8) end
 H.type("z")
-H.eq(echo.last, "replace? (y/n/!/q): ", "other keys are ignored")
+H.eq(H.minibuffer(), "replace? (y/n/!/q): ", "other keys are ignored")
 H.eq(H.text(), "bb1 a2 a3 a4")
 H.type("y")
 H.eq(H.text(), "bb1 a2 bb3 a4")

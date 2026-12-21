@@ -2,8 +2,9 @@
 local H = dofile("test/lua/helpers.lua")
 jit.off()
 
+local main_view = H.view() -- view.current() is the minibuffer while a prompt is open
 local function sel()
-  local s, e = H.selection()
+  local s, e = main_view:selection()
   return s and (s .. "-" .. e) or "none"
 end
 
@@ -16,7 +17,7 @@ end
 -- goto_line
 H.set_text("aa\nbb\ncc\ndd", 0)
 H.keys("M-g")
-H.eq(H.echo(), "goto line: ", "prompt shown")
+H.eq(H.minibuffer(), "goto line: ", "prompt shown")
 H.type("3")
 H.keys("enter")
 H.eq(H.point(), 6, "line 3")

@@ -197,8 +197,7 @@ commands.define("query_replace", function()
 
   if select_next() then
     prompt.read("replace? (y/n/!/q)", {
-      -- Typed characters that are not commands do not collect in the prompt.
-      on_change = function(_, state) state.text = "" end,
+      exclusive = true,
       keys = {
         y = yes,
         n = skip,

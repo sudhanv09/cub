@@ -72,6 +72,16 @@ function H.set_text(s, point)
   H.view():set_point(point or 0)
 end
 
+-- The innermost minibuffer as "label: text" (nil when none is open), and its error state.
+function H.minibuffer()
+  local s = require("minibuffer").active()
+  return s and (s.label .. ": " .. s.buf:text())
+end
+function H.minibuffer_error()
+  local s = require("minibuffer").active()
+  return s and s.state.error
+end
+
 function H.selection() return H.view():selection() end
 function H.echo() return require("echo").last end
 function H.mode_line()
