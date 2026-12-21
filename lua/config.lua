@@ -58,6 +58,12 @@ vars.define("keys", {
   doc = "Keybinding scheme ('emacs' or 'cua').",
 })
 
+vars.define("source_dir", {
+  default = nil,
+  type = { nullable = "string" },
+  doc = "Optional root directory used to resolve built-in Lua source links in *Help*.",
+})
+
 vars.define("indent_width", {
   default = 2,
   type = { integer = { min = 1 } },

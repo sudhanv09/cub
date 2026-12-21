@@ -73,7 +73,6 @@ local function state_of(target)
 end
 
 local function namespace(target, ns)
-  if type(ns) ~= "string" then error("decor: namespace must be a string", 3) end
   local st = state_of(target)
   local n = st.by_name[ns]
   if n == nil then

@@ -400,3 +400,37 @@ do
   cleanup_help_buffers()
   buffer.kill(hidden)
 end
+
+-- 8. Source link resolution: follow real source link & non-followable (built-in) fallback.
+do
+  commands.run("describe_function", "execute_extended_command")
+  local hb = buffer.current()
+  H.eq(hb.name, "*Help*", "opened *Help* for execute_extended_command")
+  local src_link
+  for _, l in ipairs(hb._help_links or {}) do
+    if l.kind == "source" then src_link = l break end
+  end
+  H.ok(src_link ~= nil, "real repo source link is clickable")
+  view.current():set_point(src_link.start)
+  H.keys("enter")
+  local opened = buffer.current()
+  H.eq(opened.path, src_link.target, "following source link opened lua/cmd/help.lua")
+  H.eq(opened:byte_to_line(view.current():point()) + 1, src_link.line, "jumped to exact source line")
+  buffer.kill(opened)
+
+  -- A command whose source file does not exist on disk renders (built-in) without a broken link.
+  local info = commands.get("zz_help_alpha")
+  local saved_file = info.source_file
+  info.source_file = "nonexistent/builtin_only.lua"
+  commands.run("describe_function", "zz_help_alpha")
+  hb = buffer.current()
+  H.ok(hb:text():find("nonexistent/builtin_only.lua", 1, true), "source path shown")
+  H.ok(hb:text():find("(built-in)", 1, true), "unresolvable source marked (built-in)")
+  local bad_src = nil
+  for _, l in ipairs(hb._help_links or {}) do
+    if l.kind == "source" then bad_src = l end
+  end
+  H.eq(bad_src, nil, "unresolvable source is not a clickable link")
+  info.source_file = saved_file
+  cleanup_help_buffers()
+end

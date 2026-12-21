@@ -230,8 +230,9 @@ local function window_showing(buf)
   return nil
 end
 
--- The most recently used live buffer other than `except`, preferring a non-special
--- buffer not already shown in another window (*scratch* when there is none).
+-- The most recently used live non-special buffer other than `except`, preferring one not
+-- already shown in another window (*scratch* when there is none). Never picks special
+-- buffers such as *Buffer List*, *Help* or *Messages*.
 local function other_buffer(except)
   local list = buffer.list()
   for _, b in ipairs(list) do
@@ -240,13 +241,9 @@ local function other_buffer(except)
   for _, b in ipairs(list) do
     if b ~= except and b.alive and not b.special then return b end
   end
-  for _, b in ipairs(list) do
-    if b ~= except and b.alive and not window_showing(b) then return b end
-  end
-  for _, b in ipairs(list) do
-    if b ~= except and b.alive then return b end
-  end
-  return buffer.get_or_create("*scratch*")
+  local scratch = buffer.get("*scratch*")
+  if scratch and scratch ~= except and scratch.alive then return scratch end
+  return buffer.new("*scratch*")
 end
 
 function M.display_buffer(buf, opts)

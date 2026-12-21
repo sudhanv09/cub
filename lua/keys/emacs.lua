@@ -24,7 +24,6 @@ function M.apply(map)
   bind("C-l", "recenter")
   bind("M-{", "backward_paragraph")
   bind("M-}", "forward_paragraph")
-  bind("C-]", "matching_bracket")
   bind("M-,", "jump_back")
 
   -- Arrows + Shift-selection preserved.
@@ -97,7 +96,6 @@ function M.apply(map)
   bind("C-x k", "kill_buffer")
   bind("C-x C-q", "read_only_mode")
   bind("C-x C-c", "quit")
-  bind("C-x C-r", "revert")
   bind("C-x C-b", "list_buffers")
 
   -- Windows (commands defined in Phase 2 Track A).

@@ -284,3 +284,24 @@ H.eq(#window.list(), 2, "windows untouched after bad delete_others")
 H.ok(window.current() == w0 and not keep.deleted, "selection and sibling untouched")
 window.delete_others(w0)
 H.eq(#window.list(), list_before, "back to single root")
+
+-- Killing a buffer shown in w0 while w_menu shows a special buffer (*Buffer List*)
+-- never replaces w0 with the special buffer; falls back to *scratch* when no other
+-- non-special buffer exists.
+do
+  local doomed = buffer.new("only-normal")
+  local menu = buffer.get_or_create("*Buffer List*", { special = true, read_only = true })
+  window.set_buffer(w0, doomed)
+  local w_menu = window.split("below")
+  window.set_buffer(w_menu, menu)
+  window.select(w_menu)
+  -- Kill any extra non-special buffers left from earlier tests so only doomed + special exist.
+  for _, b in ipairs(buffer.list()) do
+    if b ~= doomed and not b.special then buffer.kill(b) end
+  end
+  buffer.kill(doomed)
+  H.ok(w0.view.buf ~= menu, "killed buffer window never replaced by special *Buffer List*")
+  H.eq(w0.view.buf.name, "*scratch*", "falls back to *scratch* instead of special buffer")
+  window.delete_others(w0)
+  buffer.kill(menu)
+end

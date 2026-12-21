@@ -116,16 +116,29 @@ function finish(s, value)
   local outer = sessions[#sessions]
   if outer then keymap.push(outer.map) end
   local window = require("window")
+  window.set_minibuffer(outer and outer.view or nil)
   if outer then
     view.set_current(outer.view)
     if outer.buf.alive then buffer.set_current(outer.buf) end
   else
-    local win = window.current()
-    local target = win and win.view or s.prev_view
-    view.set_current(target)
-    if target and target.buf.alive then buffer.set_current(target.buf) end
+    local prev_win = nil
+    if s.prev_view then
+      for _, w in ipairs(window.list()) do
+        if w.view == s.prev_view then
+          prev_win = w
+          break
+        end
+      end
+    end
+    if prev_win then
+      window.select(prev_win)
+    else
+      local win = window.current()
+      local target = win and win.view or s.prev_view
+      view.set_current(target)
+      if target and target.buf.alive then buffer.set_current(target.buf) end
+    end
   end
-  window.set_minibuffer(outer and outer.view or nil)
   s.view:destroy()
   buffer.kill(s.buf)
   echo.clear()

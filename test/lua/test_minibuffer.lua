@@ -228,11 +228,13 @@ H.ok(buffer.current() == w0.view.buf, "buffer synced with window.current().view"
 H.ok(pcall(function() return view.current():point() end), "restored view handle is live")
 
 local w3 = window.split("below")
+window.select(w0)
 ask("SwitchWin")
 window.select(w3)
 H.keys("escape")
-H.ok(view.current() == w3.view, "switched window view restored on exit")
-H.ok(buffer.current() == w3.view.buf, "switched window buffer restored on exit")
+H.ok(view.current() == w0.view, "live prev_view restored on exit")
+H.ok(window.current() == w0, "window selection matches restored prev_view")
+H.ok(buffer.current() == w0.view.buf, "buffer matches restored prev_view")
 window.delete_others(w0)
 
 -- (c) error inside opts.keys printable key binding is caught cleanly via echo.error

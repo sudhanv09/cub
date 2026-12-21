@@ -15,6 +15,7 @@
 -- Major modes
 --   help-mode          read-only *Help* buffer: q quit, enter follow link, tab/S-tab cycle links
 --   buffer-menu-mode   read-only *Buffer List*: enter visit, d/k kill and refresh, q quit
+local core = require "core"
 local commands = require "commands"
 local vars = require "vars"
 local modes = require "modes"
@@ -217,6 +218,44 @@ end
 -- *Help* buffer builder
 ---------------------------------------------------------------------------
 
+local function normalize_path(path)
+  if type(path) ~= "string" then return path end
+  local is_abs = path:sub(1, 1) == "/"
+  local parts = {}
+  for seg in path:gmatch("[^/]+") do
+    if seg == ".." then
+      if #parts > 0 and parts[#parts] ~= ".." then
+        parts[#parts] = nil
+      elseif not is_abs then
+        parts[#parts + 1] = seg
+      end
+    elseif seg ~= "." then
+      parts[#parts + 1] = seg
+    end
+  end
+  local out = table.concat(parts, "/")
+  if is_abs then return "/" .. out end
+  return out == "" and "." or out
+end
+
+local function is_readable_file(path)
+  local st = core.file.stat(path)
+  return st ~= nil and not st.is_dir
+end
+
+local function resolve_source_path(source_file)
+  if type(source_file) ~= "string" or source_file == "" then return nil end
+  local raw = strip_at(source_file)
+  local norm = normalize_path(raw)
+  if is_readable_file(norm) then return norm end
+  local root = vars.get("source_dir")
+  if type(root) == "string" and root ~= "" and norm:sub(1, 1) ~= "/" then
+    local joined = normalize_path(root .. "/" .. norm)
+    if is_readable_file(joined) then return joined end
+  end
+  return nil
+end
+
 local function new_builder()
   local b = { parts = {}, pos = 0, spans = {}, links = {} }
 
@@ -250,8 +289,13 @@ local function new_builder()
   function b:add_source_line(source_file, source_line)
     local label = format_source_label(source_file, source_line)
     if not label then return end
+    local resolved = resolve_source_path(source_file)
     self:add("Defined in: ")
-    self:add_link(label, "source", strip_at(source_file), source_line or 1)
+    if resolved then
+      self:add_link(label, "source", resolved, source_line or 1)
+    else
+      self:add(label .. " (built-in)")
+    end
     self:add("\n")
   end
 
@@ -330,26 +374,6 @@ end
 ---------------------------------------------------------------------------
 -- help-mode navigation and link following
 ---------------------------------------------------------------------------
-
-local function normalize_path(path)
-  if type(path) ~= "string" then return path end
-  local is_abs = path:sub(1, 1) == "/"
-  local parts = {}
-  for seg in path:gmatch("[^/]+") do
-    if seg == ".." then
-      if #parts > 0 and parts[#parts] ~= ".." then
-        parts[#parts] = nil
-      elseif not is_abs then
-        parts[#parts + 1] = seg
-      end
-    elseif seg ~= "." then
-      parts[#parts + 1] = seg
-    end
-  end
-  local out = table.concat(parts, "/")
-  if is_abs then return "/" .. out end
-  return out == "" and "." or out
-end
 
 local function open_source_link(path, line)
   if not path or path == "" then return end
