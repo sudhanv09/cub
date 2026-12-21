@@ -115,6 +115,45 @@ fn int cub_ui_set_face(int id, CubFace* face) @export("cub_ui_set_face")
 fn int SpanSet.set(&self, CubSpan* spans, int count)
 {
   if (count < 0 || (count > 0 && spans == null)) return CUB_E_INVALID;
+  sz kept = 0;
+  for (int i = 0; i < count; i++)
+  {
+    CubSpan* s = &spans[i];
+    if (s.face < 0 || s.face >= MAX_FACES) return CUB_E_INVALID;
+    if (s.start < 0 || s.end < s.start) return CUB_E_RANGE;
+    if (s.end > s.start && s.face != 0) kept++;
+  }
+  if (kept == 0)
+  {
+    self.free();
+    return CUB_OK;
+  }
+  Span[] out = mem::new_array(Span, kept);
+  sz n = 0;
+  for (int i = 0; i < count; i++)
+  {
+    CubSpan* s = &spans[i];
+    if (s.end == s.start || s.face == 0) continue;
+    out[n++] = { .start = s.start, .end = s.end, .face = s.face, .priority = s.priority, .order = i };
+  }
+  sort::quicksort(out, fn int(Span a, Span b) => a.start != b.start ? (a.start < b.start ? -1 : 1) : (a.order < b.order ? -1 : (a.order > b.order ? 1 : 0)));
+  // Sweep: ends of spans covering the current start; more than MAX_SPAN_OVERLAP is invalid.
+  long[MAX_SPAN_OVERLAP] ends;
+  int live = 0;
+  foreach (&sp : out)
+  {
+    int w = 0;
+    for (int j = 0; j < live; j++) if (ends[j] > sp.start) ends[w++] = ends[j];
+    live = w;
+    if (live == MAX_SPAN_OVERLAP)
+    {
+      free(out);
+      return CUB_E_INVALID;
+    }
+    ends[live++] = sp.end;
+  }
+  self.free();
+  self.spans = out;
   return CUB_OK;
 }
 
@@ -126,12 +165,85 @@ fn void SpanSet.free(&self)
 
 fn bool SpanSet.is_empty(&self) @inline => self.spans.len == 0;
 
+fn void rgb3(char[3]* out, uint c) @inline
+{
+  (*out)[0] = (char)(c >> 16);
+  (*out)[1] = (char)(c >> 8);
+  (*out)[2] = (char)c;
+}
+
+// Activates every span with start <= pos and end > pos from `next` on, keeping `active`
+// sorted by (priority, order), then recomposes `cur` and next_boundary.
+fn void SpanCursor.advance(&self, long pos)
+{
+  Span[] sp = self.set.spans;
+  int w = 0;
+  for (int j = 0; j < self.active_len; j++)
+  {
+    if (sp[self.active[j]].end > pos) self.active[w++] = self.active[j];
+  }
+  self.active_len = w;
+  while (self.next < sp.len && sp[self.next].start <= pos)
+  {
+    int idx = (int)self.next++;
+    Span* s = &sp[idx];
+    if (s.end <= pos) continue;
+    int k = self.active_len;
+    while (k > 0)
+    {
+      Span* p = &sp[self.active[k - 1]];
+      if (p.priority < s.priority || (p.priority == s.priority && p.order < s.order)) break;
+      self.active[k] = self.active[k - 1];
+      k--;
+    }
+    self.active[k] = idx;
+    self.active_len++;
+  }
+  long nb = self.next < sp.len ? sp[self.next].start : long::max;
+  Composed c;
+  bool has_ul = false;
+  for (int j = self.active_len - 1; j >= 0; j--)
+  {
+    Span* s = &sp[self.active[j]];
+    if (s.end < nb) nb = s.end;
+    Face* f = face_get(s.face);
+    if (!f) continue;
+    if (f.flags & CUB_FACE_INVERSE) c.inverse = true;
+    if (!c.has_fg && (f.flags & CUB_FACE_HAS_FG))
+    {
+      c.has_fg = true;
+      rgb3(&c.fg, f.fg);
+    }
+    if (!c.has_bg && (f.flags & CUB_FACE_HAS_BG))
+    {
+      c.has_bg = true;
+      c.bg_priority = s.priority;
+      c.bg_extend = (f.flags & CUB_FACE_EXTEND) != 0;
+      rgb3(&c.bg, f.bg);
+    }
+    if (!has_ul && (f.flags & (CUB_FACE_UNDERLINE | CUB_FACE_WAVY)))
+    {
+      has_ul = true;
+      c.underline = (f.flags & CUB_FACE_WAVY) ? UlStyle.WAVY : UlStyle.LINE;
+      if (f.flags & CUB_FACE_HAS_UL_COLOR)
+      {
+        c.has_ul_color = true;
+        rgb3(&c.ul_color, f.ul_color);
+      }
+    }
+  }
+  self.cur = c;
+  self.next_boundary = nb;
+}
+
 fn void SpanCursor.init(&self, SpanSet* set, long pos)
 {
   *self = { .set = set, .next_boundary = long::max };
+  self.advance(pos);
 }
 
 fn Composed* SpanCursor.at(&self, long pos)
 {
+  if (pos >= self.next_boundary) self.advance(pos);
   return &self.cur;
 }
