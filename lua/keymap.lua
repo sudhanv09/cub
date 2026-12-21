@@ -477,6 +477,7 @@ local function feed(key)
   local was_pending = #pending > 0
   pending = {}
   if node ~= nil then
+    if was_pending then echo.clear() end
     record_lossage(key, node)
     if owner.direct and type(node) == "function" then
       local ok, err = pcall(node, key)

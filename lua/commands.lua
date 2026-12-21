@@ -315,6 +315,7 @@ M.define("universal_argument", function()
 
   local function finish_map()
     keymap_mod.pop(u_map)
+    echo.clear()
   end
 
   keymap_mod.bind(u_map, "C-u", function()
