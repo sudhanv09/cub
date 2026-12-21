@@ -5,6 +5,8 @@ import std::core::dstring;
 extern fn CInt t_mkdir(ZString path, uint mode) @cname("mkdir");
 extern fn CInt t_rmdir(ZString path) @cname("rmdir");
 extern fn CInt t_chmod(ZString path, uint mode) @cname("chmod");
+extern fn CInt t_system(char* cmd) @cname("system");
+extern fn CInt t_geteuid() @cname("geteuid");
 
 fn long t_ins(long b, long pos, String s) => cub_buf_insert(b, pos, s.ptr, (long)s.len);
 fn long t_find(long b, String needle, long from, int flags) => cub_buf_find(b, needle.ptr, (long)needle.len, from, flags);
@@ -350,7 +352,7 @@ fn void test_api_files() @test
   // Directory listing: sorted by name, dirs suffixed, no . / .. / temp files.
   char[256] out;
   long n = cub_dir_list(dir.ptr, (long)dir.len, &out, 256);
-  String want = "a.txt\nb.txt\nmode.txt\nsub/";
+  String want = "a.txt\0b.txt\0mode.txt\0sub/";
   assert(n == (long)want.len, "len %d", n);
   assert((String)out[:(sz)n] == want);
   char[4] small = { 'Z', 'Z', 'Z', 'Z' };
@@ -371,6 +373,187 @@ fn void test_api_files() @test
   assert(cub_file_remove(fm.ptr, (long)fm.len) == CUB_OK);
   assert(t_rmdir("build/api_text_test_tmp/sub") == 0);
   assert(t_rmdir("build/api_text_test_tmp") == 0);
+}
+
+fn void test_dir_list_newline_name() @test
+{
+  String dir = "build/api_text_test_tmp2";
+  assert(t_system("rm -rf build/api_text_test_tmp2") == 0);
+  assert(t_mkdir("build/api_text_test_tmp2", 0o755) == 0);
+  long b = cub_buf_new();
+  defer cub_buf_free(b);
+  assert(t_ins(b, 0, "x") == CUB_OK);
+  String a = "build/api_text_test_tmp2/a";
+  String nl = "build/api_text_test_tmp2/new\nline.txt";
+  assert(cub_file_write(b, a.ptr, (long)a.len, -1) == CUB_OK);
+  assert(cub_file_write(b, nl.ptr, (long)nl.len, -1) == CUB_OK);
+  char[128] out;
+  String want = "a\0new\nline.txt";
+  long n = cub_dir_list(dir.ptr, (long)dir.len, &out, 128);
+  assert(n == (long)want.len, "len %d", n);
+  assert((String)out[:(sz)n] == want);
+  assert(t_system("rm -rf build/api_text_test_tmp2") == 0);
+}
+
+fn void test_api_file_operations() @test
+{
+  assert(t_system("rm -rf build/api_fsops_tmp") == 0);
+  assert(t_mkdir("build/api_fsops_tmp", 0o700) == 0);
+  defer assert(t_system("rm -rf build/api_fsops_tmp") == 0);
+
+  long b = cub_buf_new();
+  defer cub_buf_free(b);
+  assert(t_ins(b, 0, "hello world\n") == CUB_OK);
+
+  String f = "build/api_fsops_tmp/f.txt";
+  assert(cub_file_write(b, f.ptr, (long)f.len, 0o640) == CUB_OK);
+
+  // lstat: regular file.
+  CubLstat st;
+  assert(cub_file_lstat(f.ptr, (long)f.len, &st) == CUB_OK);
+  assert(st.type == CUB_FT_FILE);
+  assert(st.mode == 0o640, "mode %o", st.mode);
+  assert(st.nlink == 1);
+  assert(st.uid >= 0 && st.gid >= 0);
+  assert(st.size == 12);
+  assert(st.mtime_ns > 0);
+  assert(st.target_is_dir == 0);
+
+  String nope = "build/api_fsops_tmp/nope";
+  assert(cub_file_lstat(nope.ptr, (long)nope.len, &st) == CUB_E_NOT_FOUND);
+  assert(cub_file_lstat(null, 1, &st) == CUB_E_INVALID);
+  assert(cub_file_lstat(f.ptr, (long)f.len, null) == CUB_E_INVALID);
+  assert(cub_file_lstat(f.ptr, 0, &st) == CUB_E_INVALID);
+
+  // Directories and symlinks.
+  String sub = "build/api_fsops_tmp/sub";
+  assert(cub_dir_create(sub.ptr, (long)sub.len, 0o755) == CUB_OK);
+  assert(cub_dir_create(sub.ptr, (long)sub.len, 0o755) == CUB_E_EXISTS);
+  String bad = "build/api_fsops_tmp/no_parent/x";
+  assert(cub_dir_create(bad.ptr, (long)bad.len, 0o755) == CUB_E_NOT_FOUND);
+  assert(cub_dir_create(sub.ptr, (long)sub.len, -1) == CUB_E_INVALID);
+  assert(cub_file_lstat(sub.ptr, (long)sub.len, &st) == CUB_OK);
+  assert(st.type == CUB_FT_DIR && st.target_is_dir == 0);
+
+  String linkdir = "build/api_fsops_tmp/linkdir";
+  String linkfile = "build/api_fsops_tmp/linkfile";
+  String dangle = "build/api_fsops_tmp/dangle";
+  String t_sub = "sub";
+  String t_file = "f.txt";
+  String t_missing = "missing";
+  assert(cub_file_symlink(t_sub.ptr, (long)t_sub.len, linkdir.ptr, (long)linkdir.len) == CUB_OK);
+  assert(cub_file_symlink(t_file.ptr, (long)t_file.len, linkfile.ptr, (long)linkfile.len) == CUB_OK);
+  assert(cub_file_symlink(t_missing.ptr, (long)t_missing.len, dangle.ptr, (long)dangle.len) == CUB_OK);
+  assert(cub_file_symlink(t_sub.ptr, (long)t_sub.len, linkdir.ptr, (long)linkdir.len) == CUB_E_EXISTS);
+  assert(cub_file_symlink(t_sub.ptr, (long)t_sub.len, bad.ptr, (long)bad.len) == CUB_E_NOT_FOUND);
+
+  assert(cub_file_lstat(linkdir.ptr, (long)linkdir.len, &st) == CUB_OK);
+  assert(st.type == CUB_FT_SYMLINK && st.target_is_dir == 1);
+  assert(cub_file_lstat(linkfile.ptr, (long)linkfile.len, &st) == CUB_OK);
+  assert(st.type == CUB_FT_SYMLINK && st.target_is_dir == 0);
+  assert(cub_file_lstat(dangle.ptr, (long)dangle.len, &st) == CUB_OK);
+  assert(st.type == CUB_FT_SYMLINK && st.target_is_dir == -1);
+
+  // readlink: full length, copy only when it fits.
+  char[64] lo;
+  assert(cub_file_readlink(linkfile.ptr, (long)linkfile.len, &lo, 64) == (long)t_file.len);
+  assert((String)lo[:(sz)t_file.len] == t_file);
+  char[2] tiny = { 'Z', 'Z' };
+  assert(cub_file_readlink(linkfile.ptr, (long)linkfile.len, &tiny, 2) == (long)t_file.len);
+  assert(tiny[0] == 'Z' && tiny[1] == 'Z');
+  assert(cub_file_readlink(linkfile.ptr, (long)linkfile.len, null, 0) == (long)t_file.len);
+  assert(cub_file_readlink(nope.ptr, (long)nope.len, &lo, 64) == CUB_E_NOT_FOUND);
+  assert(cub_file_readlink(linkfile.ptr, (long)linkfile.len, &lo, -1) == CUB_E_INVALID);
+
+  // rename: never overwrites.
+  String r1 = "build/api_fsops_tmp/r1.txt";
+  String r2 = "build/api_fsops_tmp/r2.txt";
+  String r3 = "build/api_fsops_tmp/r3.txt";
+  assert(cub_file_write(b, r1.ptr, (long)r1.len, 0o600) == CUB_OK);
+  assert(cub_file_rename(r1.ptr, (long)r1.len, r2.ptr, (long)r2.len) == CUB_OK);
+  assert(cub_file_lstat(r1.ptr, (long)r1.len, &st) == CUB_E_NOT_FOUND);
+  assert(cub_file_lstat(r2.ptr, (long)r2.len, &st) == CUB_OK);
+  assert(cub_file_write(b, r3.ptr, (long)r3.len, 0o600) == CUB_OK);
+  assert(cub_file_rename(r3.ptr, (long)r3.len, r2.ptr, (long)r2.len) == CUB_E_EXISTS);
+  assert(cub_file_lstat(r3.ptr, (long)r3.len, &st) == CUB_OK);
+  assert(cub_file_rename(nope.ptr, (long)nope.len, r2.ptr, (long)r2.len) == CUB_E_NOT_FOUND);
+  assert(cub_file_remove(r2.ptr, (long)r2.len) == CUB_OK);
+  assert(cub_file_remove(r3.ptr, (long)r3.len) == CUB_OK);
+
+  // copy: regular files only, keeps mode, never overwrites.
+  String cp = "build/api_fsops_tmp/copy.txt";
+  assert(cub_file_copy(f.ptr, (long)f.len, cp.ptr, (long)cp.len) == CUB_OK);
+  assert(cub_file_lstat(cp.ptr, (long)cp.len, &st) == CUB_OK);
+  assert(st.type == CUB_FT_FILE && st.size == 12 && st.mode == 0o640);
+  long cb = cub_buf_new();
+  defer cub_buf_free(cb);
+  assert(cub_file_load(cb, cp.ptr, (long)cp.len) == CUB_OK);
+  assert(t_read_all(cb) == "hello world\n");
+  assert(cub_file_copy(f.ptr, (long)f.len, cp.ptr, (long)cp.len) == CUB_E_EXISTS);
+  assert(cub_file_copy(nope.ptr, (long)nope.len, cp.ptr, (long)cp.len) == CUB_E_NOT_FOUND);
+  String cdir = "build/api_fsops_tmp/copy_dir";
+  assert(cub_file_copy(sub.ptr, (long)sub.len, cdir.ptr, (long)cdir.len) == CUB_E_INVALID);
+  String clink = "build/api_fsops_tmp/copy_link";
+  assert(cub_file_copy(linkfile.ptr, (long)linkfile.len, clink.ptr, (long)clink.len) == CUB_E_INVALID);
+  assert(cub_file_lstat(cdir.ptr, (long)cdir.len, &st) == CUB_E_NOT_FOUND);
+  assert(cub_file_lstat(clink.ptr, (long)clink.len, &st) == CUB_E_NOT_FOUND);
+
+  // rmdir: empty only.
+  String empty = "build/api_fsops_tmp/empty";
+  assert(cub_dir_create(empty.ptr, (long)empty.len, 0o755) == CUB_OK);
+  assert(cub_dir_remove(empty.ptr, (long)empty.len) == CUB_OK);
+  assert(cub_dir_remove(empty.ptr, (long)empty.len) == CUB_E_NOT_FOUND);
+  String child = "build/api_fsops_tmp/sub/child.txt";
+  assert(cub_file_write(b, child.ptr, (long)child.len, 0o600) == CUB_OK);
+  assert(cub_dir_remove(sub.ptr, (long)sub.len) == CUB_E_NOT_EMPTY);
+  assert(cub_file_remove(child.ptr, (long)child.len) == CUB_OK);
+  assert(cub_file_lstat(linkdir.ptr, (long)linkdir.len, &st) == CUB_OK);
+  assert(cub_file_lstat(dangle.ptr, (long)dangle.len, &st) == CUB_OK);
+
+  // chmod.
+  assert(cub_file_chmod(f.ptr, (long)f.len, 0o600) == CUB_OK);
+  assert(cub_file_lstat(f.ptr, (long)f.len, &st) == CUB_OK && st.mode == 0o600);
+  assert(cub_file_chmod(f.ptr, (long)f.len, 0x1000) == CUB_E_INVALID);
+  assert(cub_file_chmod(nope.ptr, (long)nope.len, 0o600) == CUB_E_NOT_FOUND);
+
+  // touch: create when missing, update when present.
+  String tf = "build/api_fsops_tmp/touched.txt";
+  assert(cub_file_touch(tf.ptr, (long)tf.len) == CUB_OK);
+  assert(cub_file_lstat(tf.ptr, (long)tf.len, &st) == CUB_OK);
+  assert(st.type == CUB_FT_FILE && st.size == 0);
+  assert(cub_file_touch(tf.ptr, (long)tf.len) == CUB_OK);
+  assert(cub_file_touch(f.ptr, (long)f.len) == CUB_OK);
+  assert(cub_file_lstat(f.ptr, (long)f.len, &st) == CUB_OK && st.size == 12);
+  assert(cub_file_touch(bad.ptr, (long)bad.len) == CUB_E_NOT_FOUND);
+
+  // User and group names: full length, copy only when it fits, unknown -> NOT_FOUND.
+  assert(cub_file_lstat(f.ptr, (long)f.len, &st) == CUB_OK);
+  char[64] name;
+  long nl = cub_user_name(st.uid, &name, 64);
+  assert(nl > 0);
+  assert(cub_user_name(st.uid, &name, 64) == nl);
+  assert(cub_user_name(st.uid, &name, -1) == CUB_E_INVALID);
+  assert(cub_user_name(2147483647, &name, 64) == CUB_E_NOT_FOUND);
+  long gl = cub_group_name(st.gid, &name, 64);
+  assert(gl > 0);
+  assert(cub_group_name(st.gid, &name, 64) == gl);
+  assert(cub_group_name(st.gid, &name, -1) == CUB_E_INVALID);
+  assert(cub_group_name(2147483647, &name, 64) == CUB_E_NOT_FOUND);
+
+  // Permission denied (only meaningful when not root).
+  if (t_geteuid() != 0)
+  {
+    String np = "build/api_fsops_tmp/noperm";
+    assert(cub_dir_create(np.ptr, (long)np.len, 0o700) == CUB_OK);
+    assert(cub_file_chmod(np.ptr, (long)np.len, 0) == CUB_OK);
+    String inside = "build/api_fsops_tmp/noperm/x";
+    assert(cub_dir_create(inside.ptr, (long)inside.len, 0o755) == CUB_E_PERM);
+    assert(cub_file_lstat(inside.ptr, (long)inside.len, &st) == CUB_E_PERM);
+    char[64] lout;
+    assert(cub_dir_list(np.ptr, (long)np.len, &lout, 64) == CUB_E_PERM);
+    assert(cub_file_chmod(np.ptr, (long)np.len, 0o700) == CUB_OK);
+    assert(cub_dir_remove(np.ptr, (long)np.len) == CUB_OK);
+  }
 }
 
 // Backward find searches doubling windows ending at `from`, overlapping by needle.len - 1.
