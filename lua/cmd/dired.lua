@@ -761,6 +761,17 @@ local function perform_deletes(buf, targets)
       if ok then
         deleted = deleted + 1
         results[#results + 1] = { op = "delete", path = e.path, ok = true }
+        if fileops.visiting then
+          local visiting = fileops.visiting(e.path)
+          for j = 1, #visiting do
+            local vb = visiting[j]
+            if vb.alive and vb ~= buf then
+              if prompt.yes_no("Kill buffer of " .. vb.name .. ", too?") then
+                buffer.kill(vb)
+              end
+            end
+          end
+        end
       else
         local msg = tostring(err or ("failed to delete " .. e.path))
         errors[#errors + 1] = msg

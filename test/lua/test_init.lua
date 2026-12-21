@@ -35,12 +35,13 @@ H.eq(H.text(), "héllo\nworld\n", "text loaded")
 H.eq(H.buf().path, path, "loaded path")
 os.remove(path)
 
--- directory: error echoed
-local ok, err = init.open("/tmp")
-H.eq(ok, nil, "dir fails")
-H.ok(err ~= nil, "error name")
-H.ok(H.echo():find("^cannot open /tmp: "), "echo: " .. H.echo())
-H.eq(require("echo").last_error, true, "error flag")
+-- directory: opens in Dired
+local prev_buf = H.buf()
+H.eq(init.open("/tmp"), true, "dir opens in Dired")
+H.ok(H.buf().dired ~= nil, "dired state set")
+H.eq(H.buf().major_mode, "dired-mode", "dired-mode active")
+H.view():set_buffer(prev_buf)
+require("buffer").set_current(prev_buf)
 
 -- config.apply headless pushes ui, never touches fonts
 H.ok(core.sys.headless(), "headless")
