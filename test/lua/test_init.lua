@@ -35,11 +35,16 @@ H.eq(H.text(), "héllo\nworld\n", "text loaded")
 H.eq(H.buf().path, path, "loaded path")
 os.remove(path)
 
--- directory: opens in Dired
+-- directory: opens in Dired with point on the first entry (when non-empty)
 local prev_buf = H.buf()
-H.eq(init.open("/tmp"), true, "dir opens in Dired")
+local tmp_dired = os.tmpname(); os.remove(tmp_dired)
+assert(os.execute("mkdir -p " .. tmp_dired .. " && touch " .. tmp_dired .. "/item.txt"))
+H.eq(init.open(tmp_dired), true, "dir opens in Dired")
 H.ok(H.buf().dired ~= nil, "dired state set")
 H.eq(H.buf().major_mode, "dired-mode", "dired-mode active")
+local e0 = require("dired").entry_at(H.buf(), H.point())
+H.ok(e0 ~= nil and e0.name == "item.txt", "init.open places point on first entry")
+os.execute("rm -rf " .. tmp_dired)
 H.view():set_buffer(prev_buf)
 require("buffer").set_current(prev_buf)
 

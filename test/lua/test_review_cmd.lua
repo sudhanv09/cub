@@ -115,6 +115,9 @@ while prompt.active() do H.keys("escape") end
 local quits = 0
 local rq = core.sys.quit
 core.sys.quit = function() quits = quits + 1 end
+for _, b in ipairs(require("buffer").list()) do
+  if b ~= H.buf() and b.alive and not b.special then require("buffer").kill(b) end
+end
 H.set_text("clean", 0)
 H.keys("C-S-q")
 H.eq(quits, 1, "C-S-q quits")

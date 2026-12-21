@@ -349,6 +349,20 @@ local function do_open_file(other_window)
       return
     end
     display_target(dbuf, other_window)
+    if dbuf.dired and dbuf.dired.lines and dired.name_range then
+      local v = view.current()
+      local cur_line = dbuf:byte_to_line(v and v:point() or dbuf.saved_point or 0)
+      if cur_line < 2 then
+        for l = 2, dbuf:line_count() - 1 do
+          if dbuf.dired.lines[l] then
+            local pos = dired.name_range(dbuf, l) or dbuf:line_to_byte(l)
+            dbuf.saved_point = pos
+            if v and v.buf == dbuf then v:set_point(pos) end
+            break
+          end
+        end
+      end
+    end
     update_title()
     return
   end

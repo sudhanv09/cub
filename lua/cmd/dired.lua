@@ -50,6 +50,11 @@ modes.define_major("dired-mode", {
 
 if not commands.get("quit_window") then
   commands.define("quit_window", function()
+    local cur = buffer.current()
+    if cur and cur._dired_view_restore_ro ~= nil then
+      cur.read_only = cur._dired_view_restore_ro
+      cur._dired_view_restore_ro = nil
+    end
     window.quit_window()
   end, "Quit the current window")
 end
@@ -303,9 +308,9 @@ local function summarize_results(verb, count, errors)
 end
 
 local function run_before_apply(plan)
-  hooks.run("dired_before_apply", plan)
-  if plan.cancel then return nil end
-  return plan
+  local res = hooks.run_filter("dired_before_apply", plan)
+  if res == false or (type(res) == "table" and res.cancel) then return nil end
+  return type(res) == "table" and res or plan
 end
 
 local function run_after_apply(results)
@@ -348,6 +353,9 @@ local function open_file_or_dir(entry, opts)
     hooks.run("buffer_opened", target)
   end
   if opts.read_only then
+    if not target.read_only and target._dired_view_restore_ro == nil then
+      target._dired_view_restore_ro = false
+    end
     target.read_only = true
   end
   if opts.other_window then
@@ -622,15 +630,26 @@ end, "Re-read the directory listing")
 
 local function mark_and_step(buf, mark_char, count)
   if count == 0 then return end
-  local step = count > 0 and 1 or -1
   local n = math.abs(count)
+  if count < 0 then
+    -- Emacs semantics: negative prefix to m/u/d steps backward and unmarks.
+    for _ = 1, n do
+      local nxt = step_entry_line(buf, current_line(buf), -1)
+      if nxt then
+        move_point_to_line(buf, nxt)
+        local entry = buf.dired.lines and buf.dired.lines[nxt]
+        if entry then dired.set_mark(buf, entry, nil) end
+      end
+    end
+    return
+  end
   for _ = 1, n do
     local line = current_line(buf)
     local entry = buf.dired.lines and buf.dired.lines[line]
     if entry then
       dired.set_mark(buf, entry, mark_char)
     end
-    local nxt = step_entry_line(buf, line, step)
+    local nxt = step_entry_line(buf, line, 1)
     if nxt then move_point_to_line(buf, nxt) end
   end
 end
@@ -804,7 +823,7 @@ local function perform_deletes(buf, targets)
 
   local plan = {}
   for i = 1, #targets do
-    plan[i] = { op = "delete", path = targets[i].path, name = targets[i].name, type = targets[i].type }
+    plan[i] = { op = "delete", from = targets[i].path, to = nil, name = targets[i].name, type = targets[i].type }
   end
   plan = run_before_apply(plan)
   if not plan then
@@ -820,6 +839,7 @@ local function perform_deletes(buf, targets)
 
   for i = 1, #plan do
     local e = plan[i]
+    local target_path = e.from or e.path
     local del_opts = nil
     local skip = false
     -- Only real directories trigger recursive handling; symlinks are never followed.
@@ -829,35 +849,37 @@ local function perform_deletes(buf, targets)
       elseif rec_mode == "never" then
         del_opts = { recursive = false }
       else
-        if prompt.yes_no("Recursively delete directory " .. e.name .. "?") then
+        if prompt.yes_no("Recursively delete directory " .. (e.name or basename_of(target_path)) .. "?") then
           del_opts = { recursive = true }
         else
           skip = true
           skipped = skipped + 1
-          results[#results + 1] = { op = "delete", path = e.path, ok = false, skipped = true }
+          results[#results + 1] = { op = "delete", from = target_path, to = nil, ok = false, err = "skipped" }
         end
       end
     end
     if not skip then
-      local ok, err = fileops.delete(e.path, del_opts)
+      local ok, err = fileops.delete(target_path, del_opts)
       if ok then
         deleted = deleted + 1
-        results[#results + 1] = { op = "delete", path = e.path, ok = true }
+        results[#results + 1] = { op = "delete", from = target_path, to = nil, ok = true }
         if fileops.visiting then
-          local visiting = fileops.visiting(e.path)
+          local visiting = fileops.visiting(target_path)
           for j = 1, #visiting do
             local vb = visiting[j]
             if vb.alive and vb ~= buf then
               if prompt.yes_no("Kill buffer of " .. vb.name .. ", too?") then
-                buffer.kill(vb)
+                if not vb:is_dirty() or prompt.yes_no("Buffer " .. vb.name .. " is modified; kill anyway?") then
+                  buffer.kill(vb)
+                end
               end
             end
           end
         end
       else
-        local msg = tostring(err or ("failed to delete " .. e.path))
+        local msg = tostring(err or ("failed to delete " .. target_path))
         errors[#errors + 1] = msg
-        results[#results + 1] = { op = "delete", path = e.path, ok = false, error = msg }
+        results[#results + 1] = { op = "delete", from = target_path, to = nil, ok = false, err = msg }
       end
     end
   end
@@ -923,7 +945,13 @@ end, "Delete marked entries (or the entry at point)")
 -- File operation commands
 ---------------------------------------------------------------------------
 
-local function compute_dest_paths(buf, targets, raw_dest)
+local function is_same_or_under(path, dir)
+  if path == dir then return true end
+  if dir == "/" then return path:sub(1, 1) == "/" end
+  return path:sub(1, #dir + 1) == dir .. "/"
+end
+
+local function compute_dest_paths(buf, targets, raw_dest, op_name)
   local dest = resolve_dest(buf.dired.dir, raw_dest)
   local st = core.file.stat(dest)
   local dest_is_dir = (st ~= nil and st.is_dir)
@@ -942,6 +970,18 @@ local function compute_dest_paths(buf, targets, raw_dest)
     refresh_target_dir = (pdir ~= "" and dired.normalize(pdir) or buf.dired.dir)
     mapping[1] = { entry = targets[1], to = dest }
   end
+  if op_name == "copy" or op_name == "rename" then
+    for i = 1, #mapping do
+      local e = mapping[i].entry
+      if e.type == "dir" then
+        local src = dired.normalize(e.path)
+        local dst = dired.normalize(mapping[i].to)
+        if is_same_or_under(dst, src) then
+          return nil, "Cannot " .. op_name .. " directory into itself: " .. e.name
+        end
+      end
+    end
+  end
   return mapping, nil, refresh_target_dir
 end
 
@@ -958,7 +998,7 @@ local function do_transfer(buf, op_name, prompt_verb, done_verb, fn)
   })
   if raw == nil or raw == "" then return end
 
-  local mapping, err, dest_dir = compute_dest_paths(buf, targets, raw)
+  local mapping, err, dest_dir = compute_dest_paths(buf, targets, raw, op_name)
   if not mapping then
     echo.error(err)
     return
@@ -986,7 +1026,7 @@ local function do_transfer(buf, op_name, prompt_verb, done_verb, fn)
     else
       local msg = tostring(oerr or (op_name .. " failed for " .. m.from))
       errors[#errors + 1] = msg
-      results[#results + 1] = { op = op_name, from = m.from, to = m.to, ok = false, error = msg }
+      results[#results + 1] = { op = op_name, from = m.from, to = m.to, ok = false, err = msg }
     end
   end
 
@@ -1035,7 +1075,7 @@ local function run_rename_plan(buf, plan, errors, extra_dirs)
     else
       local msg = tostring(oerr or ("rename failed for " .. m.from))
       errors[#errors + 1] = msg
-      results[#results + 1] = { op = "rename", from = m.from, to = m.to, ok = false, error = msg }
+      results[#results + 1] = { op = "rename", from = m.from, to = m.to, ok = false, err = msg }
     end
   end
   run_after_apply(results)
@@ -1145,7 +1185,13 @@ commands.define("dired_create_empty_file", function()
     echo.error("File already exists: " .. path)
     return
   end
+  local plan = run_before_apply({ { op = "touch", from = path, to = nil } })
+  if not plan then
+    echo.show("Cancelled")
+    return
+  end
   local ok, err = fileops.touch(path)
+  run_after_apply({ { op = "touch", from = path, to = nil, ok = ok and true or false, err = not ok and tostring(err) or nil } })
   if not ok then
     echo.error(err or ("Failed to create file: " .. path))
     return
@@ -1169,7 +1215,13 @@ commands.define("dired_create_directory", function()
   })
   if raw == nil or raw == "" then return end
   local path = resolve_dest(buf.dired.dir, raw)
+  local plan = run_before_apply({ { op = "mkdir", from = path, to = nil } })
+  if not plan then
+    echo.show("Cancelled")
+    return
+  end
   local ok, err = fileops.mkdir_p(path)
+  run_after_apply({ { op = "mkdir", from = path, to = nil, ok = ok and true or false, err = not ok and tostring(err) or nil } })
   if not ok then
     echo.error(err or ("Failed to create directory: " .. path))
     return
@@ -1195,17 +1247,32 @@ commands.define("dired_do_chmod", function()
   local spec = prompt.read("Change mode of " .. describe_targets(targets) .. " to")
   if spec == nil or spec == "" then return end
 
+  local plan = {}
+  for i = 1, #targets do
+    plan[i] = { op = "chmod", from = targets[i].path, to = spec }
+  end
+  plan = run_before_apply(plan)
+  if not plan then
+    echo.show("Cancelled")
+    return
+  end
+
   local count = 0
   local errors = {}
-  for i = 1, #targets do
-    local e = targets[i]
-    local ok, err = fileops.chmod(e.path, spec)
+  local results = {}
+  for i = 1, #plan do
+    local m = plan[i]
+    local ok, err = fileops.chmod(m.from, m.to)
     if ok then
       count = count + 1
+      results[#results + 1] = { op = "chmod", from = m.from, to = m.to, ok = true }
     else
-      errors[#errors + 1] = tostring(err or ("chmod failed for " .. e.path))
+      local msg = tostring(err or ("chmod failed for " .. m.from))
+      errors[#errors + 1] = msg
+      results[#results + 1] = { op = "chmod", from = m.from, to = m.to, ok = false, err = msg }
     end
   end
+  run_after_apply(results)
   dired.refresh(buf)
   summarize_results("Changed mode of", count, errors)
 end, "Change permissions on marked entries (or the entry at point)")
@@ -1224,20 +1291,34 @@ commands.define("dired_do_touch", function()
     echo.show("No file on this line")
     return
   end
+  local plan = {}
+  for i = 1, #targets do
+    plan[i] = { op = "touch", from = targets[i].path, to = nil }
+  end
+  plan = run_before_apply(plan)
+  if not plan then
+    echo.show("Cancelled")
+    return
+  end
   local count = 0
   local errors = {}
-  for i = 1, #targets do
-    local e = targets[i]
-    local ok, err = fileops.touch(e.path)
+  local results = {}
+  for i = 1, #plan do
+    local m = plan[i]
+    local ok, err = fileops.touch(m.from)
     if ok then
       count = count + 1
+      results[#results + 1] = { op = "touch", from = m.from, to = nil, ok = true }
     else
-      errors[#errors + 1] = tostring(err or ("touch failed for " .. e.path))
+      local msg = tostring(err or ("touch failed for " .. m.from))
+      errors[#errors + 1] = msg
+      results[#results + 1] = { op = "touch", from = m.from, to = nil, ok = false, err = msg }
     end
   end
+  run_after_apply(results)
   dired.refresh(buf)
   summarize_results("Touched", count, errors)
-end, "Update modification time on marked entries (or the entry at point)")
+end, "Update modification time to now on marked entries (or the entry at point) without prompting")
 
 commands.define("dired_copy_filename_as_kill", function()
   local buf = require_dired_buf()

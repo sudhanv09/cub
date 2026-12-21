@@ -31,6 +31,29 @@ end
 local function exists(path) return core.file.lstat(path) ~= nil end
 
 local root = "build/test_dired_cmd_tmp"
+-- 11. End-to-end wdired via C-x C-q and g on vanished directory.
+local wdir = root .. "/wd_smoke"
+sh("mkdir -p " .. wdir)
+spit(wdir .. "/before.txt", "wd")
+local wbuf = cmd_dired.open_dir(wdir)
+H.eq(wbuf.major_mode, "dired-mode")
+H.keys("C-x C-q")
+H.eq(wbuf.major_mode, "wdired-mode", "C-x C-q enters wdired-mode")
+local wl = dired.line_of(wbuf, "before.txt")
+local ws, we = dired.name_range(wbuf, wl)
+require("edit").replace(wbuf, ws, we, "after.txt")
+H.keys("C-c C-c")
+H.type("y")
+H.eq(wbuf.major_mode, "dired-mode", "wdired finish returns to dired-mode")
+H.ok(exists(wdir .. "/after.txt") and not exists(wdir .. "/before.txt"), "wdired renamed file")
+
+-- g on a vanished directory reports error and keeps old listing.
+sh("rm -rf " .. wdir)
+H.type("g")
+H.eq(echo.last_error, true, "g on vanished dir reports error")
+H.ok(dired.line_of(wbuf, "after.txt") ~= nil, "g on vanished dir preserves old listing")
+buffer.kill(wbuf)
+
 sh("rm -rf " .. root)
 sh("mkdir -p " .. root .. "/dir_a " .. root .. "/dir_b " .. root .. "/other_dir")
 spit(root .. "/alpha.txt", "alpha content\n")
@@ -247,7 +270,7 @@ H.keys("enter")
 local st = core.file.lstat(root .. "/alpha_moved.txt")
 H.eq(bit.band(st.mode, tonumber("777", 8)), tonumber("755", 8), "M changed mode to 0755")
 
--- Symlink (S)
+-- Symlink (S) — verify link target
 goto_name("alpha_moved.txt")
 H.type("S")
 H.ok(prompt.active(), "S prompts for symlink destination")
@@ -255,11 +278,15 @@ H.type("moved_link")
 H.keys("enter")
 local lst = core.file.lstat(root .. "/moved_link")
 H.ok(lst ~= nil and lst.type == "symlink", "S created symlink")
+H.eq(core.file.readlink(root .. "/moved_link"), dired.join(dbuf.dired.dir, "alpha_moved.txt"), "S symlink points to target")
 
--- Touch (T)
+-- Touch (T) — verify mtime actually advances
+sh("touch -d '2001-01-01 00:00:00' " .. root .. "/alpha_moved.txt")
+local old_mtime = core.file.lstat(root .. "/alpha_moved.txt").mtime_ns
 goto_name("alpha_moved.txt")
 H.type("T")
-H.ok(echo.last ~= "", "T echoed result")
+local new_mtime = core.file.lstat(root .. "/alpha_moved.txt").mtime_ns
+H.ok(new_mtime > old_mtime, "T advanced mtime on alpha_moved.txt")
 
 -- DWIM copy into another Dired window (C-x 4 d opens other_dir, C defaults to other_dir/).
 H.keys("C-x 4 d")
@@ -305,6 +332,66 @@ H.ok(prompt.active(), "offers to kill visiting buffer")
 H.ok(H.minibuffer():find("Kill buffer of vis.txt, too?", 1, true) ~= nil, "kill visiting buffer prompt")
 H.type("y")
 H.ok(not vbuf.alive, "visiting buffer killed after confirming yes")
+
+-- Delete a file with a DIRTY open visiting buffer: asks extra confirmation before killing.
+spit(root .. "/dirty_vis.txt", "orig\n")
+H.type("g")
+goto_name("dirty_vis.txt")
+H.keys("enter")
+local dvbuf = H.buf()
+H.type("EDITED")
+H.ok(dvbuf:is_dirty(), "dirty_vis.txt buffer is dirty")
+H.keys("C-x C-j")
+goto_name("dirty_vis.txt")
+H.type("D")
+H.type("y") -- confirm delete
+H.ok(not exists(root .. "/dirty_vis.txt"), "dirty_vis.txt deleted")
+H.ok(prompt.active() and H.minibuffer():find("Kill buffer of dirty_vis.txt, too?", 1, true) ~= nil)
+H.type("y") -- yes kill buffer
+H.ok(prompt.active() and H.minibuffer():find("is modified; kill anyway?", 1, true) ~= nil, "dirty visiting buffer asks second confirmation")
+H.type("n") -- decline killing dirty buffer
+H.ok(dvbuf.alive and dvbuf:text():find("EDITED", 1, true) ~= nil, "declining preserves dirty visiting buffer")
+buffer.kill(dvbuf)
+
+-- Declining delete confirmation keeps file intact.
+goto_name("alpha.txt")
+H.type("D")
+H.ok(prompt.active(), "D prompts confirmation")
+H.type("n")
+H.ok(exists(root .. "/alpha.txt"), "declining D keeps alpha.txt")
+
+-- Copy directory into itself rejected cleanly before copying.
+goto_name("created_dir")
+H.type("C")
+H.type("created_dir/inside")
+H.keys("enter")
+H.ok(echo.last_error and echo.last:find("into itself", 1, true) ~= nil, "copy dir into itself rejected: " .. tostring(echo.last))
+
+-- Multi-file C and R with marks into a destination directory.
+sh("mkdir -p " .. root .. "/multi_dst")
+spit(root .. "/m1.txt", "1")
+spit(root .. "/m2.txt", "2")
+H.type("g")
+goto_name("m1.txt"); H.type("m")
+goto_name("m2.txt"); H.type("m")
+H.type("C")
+H.type("multi_dst")
+H.keys("enter")
+H.eq(slurp(root .. "/multi_dst/m1.txt"), "1", "multi C copied m1.txt")
+H.eq(slurp(root .. "/multi_dst/m2.txt"), "2", "multi C copied m2.txt")
+sh("mkdir -p " .. root .. "/multi_mv")
+H.type("R")
+H.type("multi_mv")
+H.keys("enter")
+H.ok(not exists(root .. "/m1.txt") and exists(root .. "/multi_mv/m1.txt"), "multi R moved m1.txt")
+H.ok(not exists(root .. "/m2.txt") and exists(root .. "/multi_mv/m2.txt"), "multi R moved m2.txt")
+H.type("U")
+
+-- Negative prefix to m unmarks moving backward (Emacs semantics).
+goto_name("alpha.txt"); H.type("m")
+H.eq(dbuf.dired.marks["alpha.txt"], "*")
+H.keys("C-u"); H.type("-1m")
+H.eq(dbuf.dired.marks["alpha.txt"], nil, "negative prefix to m unmarks moving up")
 
 -- Recursive directory delete policy: "ask" asks second confirmation.
 vars.set("dired_recursive_delete", "ask")
@@ -366,11 +453,14 @@ H.keys("C-x C-j")
 H.eq(H.buf(), dbuf, "C-x C-j jumped back to dired buffer")
 H.eq(cur_name(), "alpha.txt", "C-x C-j positioned point on alpha.txt")
 
--- v opens read-only.
+-- v opens read-only and q restores previous writable state.
 goto_name("beta.txt")
 H.type("v")
-H.eq(H.buf().read_only, true, "v opens file read-only")
-H.keys("C-x C-j")
+local vtarget = H.buf()
+H.eq(vtarget.read_only, true, "v opens file read-only")
+commands.run("quit_window")
+H.eq(vtarget.read_only, false, "quit_window restores writable state after v")
+window.set_buffer(window.current(), dbuf)
 
 -- C-o displays in other window without selecting it.
 goto_name("beta.txt")
@@ -442,7 +532,7 @@ goto_name("one.lua")
 H.type("m")
 goto_name("two.lua")
 H.type("m")
-H.keys("S-f")
+H.type("F")
 H.ok(H.buf().path and (H.buf().path:sub(-7) == "one.lua" or H.buf().path:sub(-7) == "two.lua"),
   "F switched window to an opened marked file")
 H.ok(buffer.find_by_path(dired.join(ebuf.dired.dir, "one.lua")) ~= nil, "F opened one.lua")
@@ -561,5 +651,28 @@ goto_name("sub.txt")
 H.type("a")
 H.ok(H.buf().dired and H.buf().dired.dir:sub(-7) == "sub.txt", "a opened subdir at point")
 H.ok(not ebuf2.alive, "a killed previous dired buffer on dir open")
+
+-- 11. End-to-end wdired via C-x C-q and g on vanished directory.
+local wdir = root .. "/wd_smoke"
+sh("mkdir -p " .. wdir)
+spit(wdir .. "/before.txt", "wd")
+local wbuf = cmd_dired.open_dir(wdir)
+H.eq(wbuf.major_mode, "dired-mode")
+H.keys("C-x C-q")
+H.eq(wbuf.major_mode, "wdired-mode", "C-x C-q enters wdired-mode")
+local wl = dired.line_of(wbuf, "before.txt")
+local ws, we = dired.name_range(wbuf, wl)
+require("edit").replace(wbuf, ws, we, "after.txt")
+H.keys("C-c C-c")
+H.type("y")
+H.eq(wbuf.major_mode, "dired-mode", "wdired finish returns to dired-mode")
+H.ok(exists(wdir .. "/after.txt") and not exists(wdir .. "/before.txt"), "wdired renamed file")
+
+-- g on a vanished directory reports error and keeps old listing.
+sh("rm -rf " .. wdir)
+H.type("g")
+H.eq(echo.last_error, true, "g on vanished dir reports error")
+H.ok(dired.line_of(wbuf, "after.txt") ~= nil, "g on vanished dir preserves old listing")
+buffer.kill(wbuf)
 
 sh("rm -rf " .. root)

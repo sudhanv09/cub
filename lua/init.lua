@@ -48,6 +48,19 @@ function M.open(path)
     local v = view.current()
     if v then v:set_buffer(dbuf) end
     buffer.set_current(dbuf)
+    if dbuf.dired and dbuf.dired.lines and dired.name_range then
+      local cur_line = dbuf:byte_to_line(v and v:point() or dbuf.saved_point or 0)
+      if cur_line < 2 then
+        for l = 2, dbuf:line_count() - 1 do
+          if dbuf.dired.lines[l] then
+            local pos = dired.name_range(dbuf, l) or dbuf:line_to_byte(l)
+            dbuf.saved_point = pos
+            if v then v:set_point(pos) end
+            break
+          end
+        end
+      end
+    end
     if buf and buf ~= dbuf and not buf.path and buf:len() == 0 and not buf:is_dirty() then
       buffer.kill(buf)
     end
