@@ -14,7 +14,9 @@
 --   edit.protect(buf, start, finish) -> h     read-only range [start, finish) tracked by markers;
 --                                              an insert strictly inside it or a delete overlapping
 --                                              it raises "Text is read-only" (inserting at either
---                                              boundary is allowed); opts.force bypasses it
+--                                              boundary is allowed); opts.force and
+--                                              opts.undo == false (undo/redo replaying history)
+--                                              bypass protection
 --   edit.unprotect(h) / edit.unprotect_all(buf)
 -- Empty edits (empty insert text, start == finish delete) do nothing: no hooks, no undo entry.
 -- Markers are held weakly: one nobody references any more is dropped by the GC.
@@ -34,6 +36,13 @@ local M = {}
 
 -- buf -> set of markers (weak keys); the outer table is weak so buffers can be collected.
 local marker_sets = setmetatable({}, { __mode = "k" })
+-- buf -> array of protected ranges { start = marker, finish = marker }; weak keys. The list
+-- keeps markers (and so the buffer) alive, so buffer_killed clears it explicitly.
+local protect_sets = setmetatable({}, { __mode = "k" })
+
+hooks.add("buffer_killed", function(buf)
+  M.unprotect_all(buf)
+end)
 
 local function record(buf, kind, pos, text, opts)
   if opts and opts.undo == false then return end
@@ -47,10 +56,36 @@ local function check_writable(buf, opts)
   end
 end
 
+-- Undo and redo apply inverse edits with opts.undo == false; they must be able to revert
+-- history recorded before a range was protected, so that flag also bypasses protection.
+local function check_unprotected(buf, opts, insert_pos, del_s, del_e)
+  if opts and (opts.force or opts.undo == false) then return end
+  local list = protect_sets[buf]
+  if not list then return end
+  if insert_pos then
+    for i = 1, #list do
+      local r = list[i]
+      local s, e = r.start.pos, r.finish.pos
+      if s < e and insert_pos > s and insert_pos < e then
+        error("Text is read-only", 3)
+      end
+    end
+  else
+    for i = 1, #list do
+      local r = list[i]
+      local s, e = r.start.pos, r.finish.pos
+      if s < e and del_s < e and s < del_e then
+        error("Text is read-only", 3)
+      end
+    end
+  end
+end
+
 function M.insert(buf, pos, text, opts)
   local n = #text
   if n == 0 then return pos end
   check_writable(buf, opts)
+  check_unprotected(buf, opts, pos)
   hooks.run("before_change", buf, pos, pos)
   cbuf.insert(buf.id, pos, text)
   buf.gen = (buf.gen or 0) + 1
@@ -68,6 +103,7 @@ end
 function M.delete(buf, s, e, opts)
   if s == e then return "" end
   check_writable(buf, opts)
+  check_unprotected(buf, opts, nil, s, e)
   hooks.run("before_change", buf, s, e)
   local removed = cbuf.read(buf.id, s, e - s)
   cbuf.delete(buf.id, s, e)
@@ -117,10 +153,44 @@ function M.reset_markers(buf)
 end
 
 function M.protect(buf, start, finish)
-  error("edit.protect: not implemented (0.4 Wave 1)", 2)
+  -- The start marker advances: an insert at the start stays before the range. The finish
+  -- marker does not: an insert at the end stays after it.
+  local r = {
+    start = M.marker(buf, start, true),
+    finish = M.marker(buf, finish),
+  }
+  local list = protect_sets[buf]
+  if not list then
+    list = {}
+    protect_sets[buf] = list
+  end
+  list[#list + 1] = r
+  return r
 end
 
-function M.unprotect(h) end
-function M.unprotect_all(buf) end
+function M.unprotect(h)
+  local buf = h and h.start and h.start.buf
+  local list = buf and protect_sets[buf]
+  if not list then return end
+  for i = 1, #list do
+    if list[i] == h then
+      table.remove(list, i)
+      if #list == 0 then protect_sets[buf] = nil end
+      M.release(h.start)
+      M.release(h.finish)
+      return
+    end
+  end
+end
+
+function M.unprotect_all(buf)
+  local list = protect_sets[buf]
+  if not list then return end
+  protect_sets[buf] = nil
+  for i = 1, #list do
+    M.release(list[i].start)
+    M.release(list[i].finish)
+  end
+end
 
 return M
