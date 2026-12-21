@@ -255,3 +255,73 @@ fn long cub_dir_list(char* path, long path_len, char* out, long cap) @export("cu
   libc::free(list);
   return len;
 }
+
+// ---------------------------------------------------------------------------
+// File operations (0.4). Contract and error mapping in api_types.c3.
+// ---------------------------------------------------------------------------
+
+fn int cub_file_lstat(char* path, long len, CubLstat* out) @export("cub_file_lstat")
+{
+  if (path == null || len <= 0 || out == null) return CUB_E_INVALID;
+  return CUB_E_IO;
+}
+
+fn long cub_file_readlink(char* path, long len, char* out, long cap) @export("cub_file_readlink")
+{
+  if (path == null || len <= 0 || cap < 0) return CUB_E_INVALID;
+  return CUB_E_IO;
+}
+
+fn int cub_file_rename(char* from, long flen, char* to, long tlen) @export("cub_file_rename")
+{
+  if (from == null || flen <= 0 || to == null || tlen <= 0) return CUB_E_INVALID;
+  return CUB_E_IO;
+}
+
+fn int cub_file_copy(char* from, long flen, char* to, long tlen) @export("cub_file_copy")
+{
+  if (from == null || flen <= 0 || to == null || tlen <= 0) return CUB_E_INVALID;
+  return CUB_E_IO;
+}
+
+fn int cub_dir_create(char* path, long len, int mode) @export("cub_dir_create")
+{
+  if (path == null || len <= 0 || mode < 0 || mode > 0o7777) return CUB_E_INVALID;
+  return CUB_E_IO;
+}
+
+fn int cub_dir_remove(char* path, long len) @export("cub_dir_remove")
+{
+  if (path == null || len <= 0) return CUB_E_INVALID;
+  return CUB_E_IO;
+}
+
+fn int cub_file_chmod(char* path, long len, int mode) @export("cub_file_chmod")
+{
+  if (path == null || len <= 0 || mode < 0 || mode > 0o7777) return CUB_E_INVALID;
+  return CUB_E_IO;
+}
+
+fn int cub_file_symlink(char* target, long tlen, char* link, long llen) @export("cub_file_symlink")
+{
+  if (target == null || tlen <= 0 || link == null || llen <= 0) return CUB_E_INVALID;
+  return CUB_E_IO;
+}
+
+fn int cub_file_touch(char* path, long len) @export("cub_file_touch")
+{
+  if (path == null || len <= 0) return CUB_E_INVALID;
+  return CUB_E_IO;
+}
+
+fn long cub_user_name(int uid, char* out, long cap) @export("cub_user_name")
+{
+  if (cap < 0) return CUB_E_INVALID;
+  return CUB_E_NOT_FOUND;
+}
+
+fn long cub_group_name(int gid, char* out, long cap) @export("cub_group_name")
+{
+  if (cap < 0) return CUB_E_INVALID;
+  return CUB_E_NOT_FOUND;
+}

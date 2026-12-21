@@ -1,0 +1,46 @@
+-- dired: directory listings as buffers (core; commands live in cmd/dired.lua, wdired in
+-- cmd/wdired.lua). No key bindings here.
+--
+-- Frozen interface (0.4 contract):
+--   dired.normalize(dir) -> abs        expands "~", makes absolute (cwd), removes "." / ".." / "//"
+--                                      and the trailing "/" (except for "/")
+--   dired.join(dir, name) -> path
+--   dired.read(dir) -> entries | nil, err
+--     entry: { name, path, type ("file"|"dir"|"symlink"|"fifo"|"socket"|"char"|"block"|"other"),
+--              mode, nlink, uid, gid, size, mtime_ns, target (symlinks), target_is_dir
+--              (symlinks: true|false|nil = dangling), hidden (name starts with ".") }
+--   dired.open(dir, opts?) -> buf      reuses the live buffer listing `dir`, else creates one:
+--                                      name = basename .. "/" (uniquified by buffer.lua), special,
+--                                      read_only, major mode "dired-mode" when defined, buf.dired
+--                                      state set; opts.select = name puts saved_point on that line
+--   dired.refresh(buf)                 re-reads and re-renders; keeps marks, hidden lines dropped,
+--                                      point stays on the same entry name (else same line)
+--   dired.buffer_for(dir) -> buf|nil
+--   dired.entries(buf) -> entries      in display order (after filters and sort)
+--   dired.entry_at(buf, pos) -> entry|nil, line
+--   dired.line_of(buf, name) -> line|nil
+--   dired.name_range(buf, line) -> start, finish   byte range of the (escaped) name on that line
+--   dired.marked(buf, char?) -> entries   entries with mark `char` (default "*"); none marked:
+--                                      the entry at point (C/R/D semantics)
+--   dired.set_mark(buf, entry, char|nil)   " " / nil unmarks; "*" mark, "D" flag, any char
+--   dired.hide(buf, entry)             removes the line until the next refresh (k)
+--   dired.set_option(buf, key, value)  buffer-local view option ("sort", "dirs_first",
+--                                      "show_hidden", "hide_details", "columns"); re-renders
+--   dired.escape_name(name) -> text, editable   "\n" -> "\\n", invalid UTF-8 -> "\\xNN";
+--                                      editable = false when anything was escaped
+--   Registries (users add their own):
+--     dired.columns[name] = fn(entry, ctx) -> text, face|nil   ctx = { buf, now_ns, options }
+--       built-ins: mark, mode, nlink, owner, group, size, mtime, name
+--     dired.sorters[name] = fn(a, b) -> bool          built-ins: name, time, size, extension
+--     dired.filters[name] = fn(entry, options) -> keep   built-in: hidden
+--   Hooks: "dired_after_readin"(buf)
+--   Vars: dired_columns, dired_hide_details, dired_sort, dired_dirs_first, dired_show_hidden,
+--         dired_size_format ("human"|"bytes"), dired_time_format
+--   Faces: dired_directory, dired_symlink, dired_broken_symlink, dired_executable, dired_hidden,
+--          dired_marked, dired_flagged, dired_header, dired_details
+--   Buffer layout: line 0 "  <dir>:", line 1 "  total <n>", then one line per entry:
+--          "<mark> <columns separated by one space, padded per column> <name>[ -> <target>]"
+--   buf.dired = { dir, options, entries, lines (line -> entry), marks (name -> char), ... }
+local M = {}
+
+return M

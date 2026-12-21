@@ -64,6 +64,17 @@ typedef struct {
 } CubStat;
 
 typedef struct {
+  int type;
+  int mode;
+  int nlink;
+  int uid;
+  int gid;
+  int target_is_dir;
+  int64_t size;
+  int64_t mtime_ns;
+} CubLstat;
+
+typedef struct {
   int fb_w;
   int fb_h;
   int line_h;
@@ -114,6 +125,17 @@ int     cub_file_write(int64_t buf, const char* path, int64_t path_len, int mode
 int     cub_file_stat(const char* path, int64_t path_len, CubStat* out);
 int     cub_file_remove(const char* path, int64_t path_len);
 int64_t cub_dir_list(const char* path, int64_t path_len, char* out, int64_t cap);
+int     cub_file_lstat(const char* path, int64_t len, CubLstat* out);
+int64_t cub_file_readlink(const char* path, int64_t len, char* out, int64_t cap);
+int     cub_file_rename(const char* from, int64_t flen, const char* to, int64_t tlen);
+int     cub_file_copy(const char* from, int64_t flen, const char* to, int64_t tlen);
+int     cub_dir_create(const char* path, int64_t len, int mode);
+int     cub_dir_remove(const char* path, int64_t len);
+int     cub_file_chmod(const char* path, int64_t len, int mode);
+int     cub_file_symlink(const char* target, int64_t tlen, const char* link, int64_t llen);
+int     cub_file_touch(const char* path, int64_t len);
+int64_t cub_user_name(int uid, char* out, int64_t cap);
+int64_t cub_group_name(int gid, char* out, int64_t cap);
 
 double  cub_sys_now_ms(void);
 void    cub_sys_quit(void);
@@ -166,7 +188,8 @@ M.MOD = { SHIFT = 1, CTRL = 2, ALT = 4, SUPER = 8 }
 
 local ERR = {
   [-1] = "bad_handle", [-2] = "range", [-3] = "io", [-4] = "not_found",
-  [-5] = "is_dir", [-6] = "font", [-7] = "invalid",
+  [-5] = "is_dir", [-6] = "font", [-7] = "invalid", [-8] = "exists", [-9] = "not_empty",
+  [-10] = "xdev", [-11] = "perm",
 }
 M.ERR = ERR
 
@@ -301,6 +324,59 @@ function file.list(path)
   return names
 end
 
+-- 0.4 file operations (contract: src/api_types.c3). Status calls return true or nil, err name.
+file.TYPE = { [1] = "file", [2] = "dir", [3] = "symlink", [4] = "fifo", [5] = "socket",
+  [6] = "char", [7] = "block", [8] = "other" }
+
+local lstat_out = ffi.new("CubLstat")
+-- { type = "file"|"dir"|"symlink"|..., mode, nlink, uid, gid, size, mtime_ns (int64 cdata),
+--   target_is_dir = true|false|nil (symlinks; nil = dangling) } or nil, err name.
+function file.lstat(path)
+  local rc = C.cub_file_lstat(path, #path, lstat_out)
+  if rc < 0 then return nil, err_name(rc) end
+  local o = lstat_out
+  local t = file.TYPE[o.type] or "other"
+  local target_is_dir
+  if t == "symlink" and o.target_is_dir >= 0 then target_is_dir = o.target_is_dir == 1 end
+  return {
+    type = t, mode = o.mode, nlink = o.nlink, uid = o.uid, gid = o.gid,
+    size = tonumber(o.size), mtime_ns = o.mtime_ns + 0LL, target_is_dir = target_is_dir,
+  }
+end
+
+function file.readlink(path)
+  local s, rc = copy_out(function(out, cap) return C.cub_file_readlink(path, #path, out, cap) end)
+  if not s then return nil, err_name(rc) end
+  return s
+end
+
+function file.rename(from, to) return status(C.cub_file_rename(from, #from, to, #to)) end
+function file.copy(from, to) return status(C.cub_file_copy(from, #from, to, #to)) end
+function file.mkdir(path, mode) return status(C.cub_dir_create(path, #path, mode or 493)) end -- 0o755
+function file.rmdir(path) return status(C.cub_dir_remove(path, #path)) end
+function file.chmod(path, mode) return status(C.cub_file_chmod(path, #path, mode)) end
+function file.symlink(target, link) return status(C.cub_file_symlink(target, #target, link, #link)) end
+function file.touch(path) return status(C.cub_file_touch(path, #path)) end
+
+local user_names, group_names = {}, {}
+-- Name for a uid/gid, cached; the number as a string when unknown.
+function file.user_name(uid)
+  local n = user_names[uid]
+  if not n then
+    n = copy_out(function(out, cap) return C.cub_user_name(uid, out, cap) end) or tostring(uid)
+    user_names[uid] = n
+  end
+  return n
+end
+function file.group_name(gid)
+  local n = group_names[gid]
+  if not n then
+    n = copy_out(function(out, cap) return C.cub_group_name(gid, out, cap) end) or tostring(gid)
+    group_names[gid] = n
+  end
+  return n
+end
+
 ---------------------------------------------------------------------------
 -- Platform
 ---------------------------------------------------------------------------
@@ -402,7 +478,7 @@ function ui.redraw() C.cub_ui_redraw() end
 
 ui.VIEW = {
   SHOW_GUTTER = 1, SHOW_SCROLLBAR = 2, SHOW_MODE_LINE = 4, HIGHLIGHT_LINE = 8,
-  ACTIVE = 16, DIVIDER_LEFT = 32, DIVIDER_TOP = 64,
+  ACTIVE = 16, DIVIDER_LEFT = 32, DIVIDER_TOP = 64, HIDE_CURSOR = 128,
 }
 ui.FACE = {
   HAS_FG = 1, HAS_BG = 2, HAS_UL_COLOR = 4, UNDERLINE = 8, WAVY = 16, INVERSE = 32, EXTEND = 64,

@@ -48,6 +48,22 @@ import std;
 //   int     cub_file_stat(const char* path, int64_t path_len, CubStat* out);
 //   int     cub_file_remove(const char* path, int64_t path_len);
 //   int64_t cub_dir_list(const char* path, int64_t path_len, char* out, int64_t cap);
+// File operations (0.4) [src/api_text.c3]. All synchronous; paths are (ptr, len).
+//   int     cub_file_lstat(const char* path, int64_t len, CubLstat* out);   CUB_E_NOT_FOUND when missing
+//   int64_t cub_file_readlink(const char* path, int64_t len, char* out, int64_t cap);
+//   int     cub_file_rename(const char* from, int64_t flen, const char* to, int64_t tlen);
+//           never overwrites: CUB_E_EXISTS when `to` exists, CUB_E_XDEV across filesystems
+//   int     cub_file_copy(const char* from, int64_t flen, const char* to, int64_t tlen);
+//           regular files only (CUB_E_INVALID otherwise), keeps the mode, CUB_E_EXISTS when `to` exists
+//   int     cub_dir_create(const char* path, int64_t len, int mode);       no parents; CUB_E_EXISTS
+//   int     cub_dir_remove(const char* path, int64_t len);                 empty only; CUB_E_NOT_EMPTY
+//   int     cub_file_chmod(const char* path, int64_t len, int mode);       mode 0..0o7777
+//   int     cub_file_symlink(const char* target, int64_t tlen, const char* link, int64_t llen);
+//   int     cub_file_touch(const char* path, int64_t len);                 creates when missing, else mtime = now
+//   int64_t cub_user_name(int uid, char* out, int64_t cap);                CUB_E_NOT_FOUND when unknown
+//   int64_t cub_group_name(int gid, char* out, int64_t cap);
+// Errors map errno: ENOENT/ENOTDIR -> NOT_FOUND, EEXIST -> EXISTS, ENOTEMPTY -> NOT_EMPTY,
+// EXDEV -> XDEV, EACCES/EPERM -> PERM, EISDIR -> IS_DIR, anything else -> IO.
 // Platform [src/api_sys.c3]
 //   double  cub_sys_now_ms(void);
 //   void    cub_sys_quit(void);
@@ -101,6 +117,20 @@ const int CUB_E_NOT_FOUND  = -4;
 const int CUB_E_IS_DIR     = -5;
 const int CUB_E_FONT       = -6;
 const int CUB_E_INVALID    = -7;
+const int CUB_E_EXISTS     = -8;  // target already exists (rename, copy, mkdir)
+const int CUB_E_NOT_EMPTY  = -9;  // directory not empty (rmdir)
+const int CUB_E_XDEV       = -10; // rename across filesystems; callers copy + delete
+const int CUB_E_PERM       = -11; // permission denied
+
+// CubLstat.type
+const int CUB_FT_FILE    = 1;
+const int CUB_FT_DIR     = 2;
+const int CUB_FT_SYMLINK = 3;
+const int CUB_FT_FIFO    = 4;
+const int CUB_FT_SOCKET  = 5;
+const int CUB_FT_CHAR    = 6;
+const int CUB_FT_BLOCK   = 7;
+const int CUB_FT_OTHER   = 8;
 
 // cub_buf_find flags. Forward: first match starting at >= from.
 // Backward: last match starting at < from. CASE_FOLD folds ASCII letters only.
@@ -206,6 +236,7 @@ const uint CUB_VIEW_HIGHLIGHT_LINE = 1 << 3;
 const uint CUB_VIEW_ACTIVE         = 1 << 4; // draws the cursor; mode line uses face 1 (else 2)
 const uint CUB_VIEW_DIVIDER_LEFT   = 1 << 5; // 1 px line on the rect's left edge
 const uint CUB_VIEW_DIVIDER_TOP    = 1 << 6; // 1 px line on the rect's top edge
+const uint CUB_VIEW_HIDE_CURSOR    = 1 << 7; // no cursor even when ACTIVE (full-line highlight UIs)
 
 struct CubViewRect
 {
@@ -247,6 +278,19 @@ struct CubSpan
   long end;
   int face;
   int priority;
+}
+
+// lstat(2) of a path (does not follow a final symlink).
+struct CubLstat
+{
+  int type;          // CUB_FT_*
+  int mode;          // permission bits (0o7777)
+  int nlink;
+  int uid;
+  int gid;
+  int target_is_dir; // symlinks: 1 target is a directory, 0 not, -1 dangling; 0 for others
+  long size;
+  long mtime_ns;
 }
 
 struct CubStat

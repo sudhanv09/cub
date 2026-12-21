@@ -11,6 +11,11 @@
 --   edit.release(m)                           stops tracking m (m.pos is left as it was)
 --   edit.reset_markers(buf)                   moves every marker of buf to 0; called by
 --                                              buffer:load, which replaces the whole text
+--   edit.protect(buf, start, finish) -> h     read-only range [start, finish) tracked by markers;
+--                                              an insert strictly inside it or a delete overlapping
+--                                              it raises "Text is read-only" (inserting at either
+--                                              boundary is allowed); opts.force bypasses it
+--   edit.unprotect(h) / edit.unprotect_all(buf)
 -- Empty edits (empty insert text, start == finish delete) do nothing: no hooks, no undo entry.
 -- Markers are held weakly: one nobody references any more is dropped by the GC.
 -- Marker rules for an insert of n bytes at pos: m.pos > pos moves by +n; m.pos == pos moves
@@ -110,5 +115,12 @@ function M.reset_markers(buf)
     for m in pairs(set) do m.pos = 0 end
   end
 end
+
+function M.protect(buf, start, finish)
+  error("edit.protect: not implemented (0.4 Wave 1)", 2)
+end
+
+function M.unprotect(h) end
+function M.unprotect_all(buf) end
 
 return M

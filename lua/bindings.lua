@@ -15,6 +15,8 @@ local MODULES = {
   "cmd.buffers", -- multi-buffer switching, killing, *Messages*, read-only
   "cmd.windows", -- splits, window focus, scroll-other-window
   "cmd.help",    -- M-x, help-mode, describe-*, where-is, apropos, lossage, list-buffers
+  "cmd.dired",   -- Dired browse commands, dired-mode
+  "cmd.wdired",  -- editable Dired file names
 }
 
 for _, name in ipairs(MODULES) do

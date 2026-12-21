@@ -25,6 +25,8 @@ const LuaModule[*] LUA_MODULES = {
   { "view", $embed("../lua/view.lua") },
   { "faces", $embed("../lua/faces.lua") },
   { "decor", $embed("../lua/decor.lua") },
+  { "dired", $embed("../lua/dired.lua") },
+  { "fileops", $embed("../lua/fileops.lua") },
   { "window", $embed("../lua/window.lua") },
   { "minibuffer", $embed("../lua/minibuffer.lua") },
   { "config", $embed("../lua/config.lua") },
@@ -45,4 +47,6 @@ const LuaModule[*] LUA_MODULES = {
   { "cmd.indent", $embed("../lua/cmd/indent.lua") },
   { "cmd.nav", $embed("../lua/cmd/nav.lua") },
   { "cmd.windows", $embed("../lua/cmd/windows.lua") },
+  { "cmd.dired", $embed("../lua/cmd/dired.lua") },
+  { "cmd.wdired", $embed("../lua/cmd/wdired.lua") },
 };
