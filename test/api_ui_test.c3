@@ -983,3 +983,196 @@ fn void test_ui_extreme_rect_and_mode_line_pos_at() @test
   ui_draw(null);
   assert(pixel_at(100, 590) == T_BG);
 }
+
+fn int point_x_uncached(long buf, long pos)
+{
+  TextBuf* t = api_buf(buf);
+  return g_ui.r.point_x(t, clamp_sz((sz)pos, 0, t.len()), &g_ui.cfg);
+}
+
+fn void check_point_x(long view, long buf, long pos)
+{
+  set_view(view, buf, pos);
+  assert(cub_view_point_x(view) == point_x_uncached(buf, pos));
+}
+
+fn void test_ui_point_x_cache() @test
+{
+  long buf;
+  long view = open_test_view("", &buf);
+  defer close_test_view(buf);
+  TextBuf* t = api_buf(buf);
+
+  // "é" is 2 bytes; tab stops every 20 px (tab_width 2). Point 5 is 'c'.
+  String base = "éa\tbcdefgh\nxyz\n";
+  t.load_bytes(base);
+  set_view(view, buf, 5);
+  assert(cub_view_point_x(view) == 50);
+  assert(cub_view_point_x(view) == point_x_uncached(buf, 5));
+
+  // Every byte position agrees with a fresh walk (tabs, multibyte, newlines).
+  for (long pos = 0; pos <= (long)t.len(); pos++) check_point_x(view, buf, pos);
+  check_point_x(view, buf, 5);
+  check_point_x(view, buf, 3);  // backward: no reuse
+  check_point_x(view, buf, 0);
+  check_point_x(view, buf, 11); // other line: no reuse
+  check_point_x(view, buf, 13);
+
+  // Typing repeatedly at point.
+  set_view(view, buf, 5);
+  assert(cub_view_point_x(view) == 50);
+  long p = 5;
+  for (int i = 0; i < 4; i++)
+  {
+    t.insert_char((sz)p, 'Z');
+    p += 1;
+    check_point_x(view, buf, p);
+  }
+
+  // Carriage returns have no width and leave the kerning predecessor unchanged.
+  t.load_bytes("ab\rcd\r\nef\n");
+  for (long pos = 0; pos <= (long)t.len(); pos++) check_point_x(view, buf, pos);
+  check_point_x(view, buf, 4);
+  check_point_x(view, buf, 6);
+
+  // Insert at the cached position: the single edit is reused (new bytes start there).
+  t.load_bytes(base);
+  set_view(view, buf, 5);
+  assert(cub_view_point_x(view) == 50);
+  t.insert_char(5, 'W');
+  check_point_x(view, buf, 6);
+  assert(cub_view_point_x(view) == 60);
+
+  // Insert before the cached position: bytes before it changed, no stale rx.
+  t.load_bytes(base);
+  set_view(view, buf, 5);
+  assert(cub_view_point_x(view) == 50);
+  t.insert(0, "Z");
+  check_point_x(view, buf, 6);
+  assert(cub_view_point_x(view) == 50);
+
+  // Delete before the cached position.
+  t.load_bytes(base);
+  set_view(view, buf, 5);
+  assert(cub_view_point_x(view) == 50);
+  t.delete(3, 4); // removes the tab
+  check_point_x(view, buf, 6);
+  assert(cub_view_point_x(view) == 50);
+
+  // Two edits since the cache: one before and one after the cached position. The
+  // earlier edit invalidates even though last_edit_pos is past the cache.
+  t.load_bytes(base);
+  set_view(view, buf, 5);
+  assert(cub_view_point_x(view) == 50);
+  t.delete(3, 4);
+  t.insert_char(5, 'Q');
+  check_point_x(view, buf, 6);
+  assert(cub_view_point_x(view) == 50);
+
+  // Tab width change invalidates cached rx.
+  t.load_bytes("\tabc\n");
+  set_view(view, buf, 1);
+  assert(cub_view_point_x(view) == 20);
+  CubUiConfig cfg = test_cub_config();
+  cfg.tab_width = 4;
+  assert(cub_ui_set_config(&cfg) == CUB_OK);
+  check_point_x(view, buf, 1);
+  assert(cub_view_point_x(view) == 40);
+
+  // Font change invalidates cached glyph advances.
+  t.load_bytes("abcdefgh\n");
+  set_view(view, buf, 5);
+  assert(cub_view_point_x(view) == 50);
+  String good = "build/font_test_point_x.ttf";
+  defer (void)file::delete(good);
+  FontBuilder f;
+  f.build();
+  write_font_file(good, f.data());
+  assert(cub_ui_set_font(good.ptr, good.len, 20.0f) == CUB_OK);
+  g_ui.r.headless = false;
+  check_point_x(view, buf, 5);
+  assert(cub_view_point_x(view) == 60);
+}
+
+fn void test_mode_line_expand() @test
+{
+  TextBuf text;
+  defer text.free();
+  text.load_bytes("é\tx\nsec");
+
+  char[64] out;
+  assert(expand_mode_line(out[..], "plain", &text, 0) == "plain");
+  assert(expand_mode_line(out[..], "L%l C%c T%L 100%%", &text, 4) == "L1 C4 T2 100%");
+  assert(expand_mode_line(out[..], "%l:%c/%L", &text, 8) == "2:4/2");
+  assert(expand_mode_line(out[..], "%q % %x", &text, 0) == "%q % %x");
+  assert(expand_mode_line(out[..], "%l %q", &text, 0) == "1 %q");
+  assert(expand_mode_line(out[..], "%l %c %L", null, 0) == "1 1 1");
+
+  // Truncation stops on a UTF-8 character boundary.
+  char[3] small;
+  assert(expand_mode_line(small[..], "%l é", &text, 0) == "1 ");
+  char[4] fits;
+  assert(expand_mode_line(fits[..], "%l é", &text, 0) == "1 é");
+}
+
+fn void snapshot_rows(uint* out, int y0, int y1)
+{
+  Renderer* r = &g_ui.r;
+  int i = 0;
+  for (int y = y0; y < y1; y++)
+  {
+    for (int x = 0; x < r.fb_w; x++) out[i++] = pixel_at(x, y);
+  }
+}
+
+fn void test_ui_mode_line_format_pixels() @test
+{
+  long buf;
+  long view = open_test_view("alpha\nbeta\ngamma\n", &buf);
+  defer close_test_view(buf);
+  set_rect(view, 0, 0, 800, 300, CUB_VIEW_SHOW_MODE_LINE | CUB_VIEW_ACTIVE);
+  set_views({ view });
+  set_view(view, buf, 8); // line 2, column 3
+
+  String lt = "L%l C%c T%L 100%%";
+  String rt = "R%l:%c/%%";
+  assert(cub_view_set_mode_line(view, lt.ptr, (long)lt.len, rt.ptr, (long)rt.len) == CUB_OK);
+  ui_draw(null);
+  uint[] got  = mem::new_array(uint, 800 * 28);
+  defer free(got);
+  uint[] want = mem::new_array(uint, 800 * 28);
+  defer free(want);
+  snapshot_rows(got.ptr, 272, 300);
+
+  String lt_lit = "L2 C3 T4 100%";
+  String rt_lit = "R2:3/%";
+  assert(cub_view_set_mode_line(view, lt_lit.ptr, (long)lt_lit.len, rt_lit.ptr, (long)rt_lit.len) == CUB_OK);
+  ui_draw(null);
+  snapshot_rows(want.ptr, 272, 300);
+
+  for (int i = 0; i < 800 * 28; i++) assert(got[i] == want[i]);
+
+  // The legacy global mode line expands the same codes.
+  long buf2;
+  long view2 = open_test_view("one\ntwo\n", &buf2);
+  defer close_test_view(buf2);
+  set_view(view2, buf2, 5); // line 2, column 2
+
+  String gl = "G%l,%c/%L %%";
+  String gr = "R%l";
+  assert(cub_ui_set_mode_line(gl.ptr, (long)gl.len, gr.ptr, (long)gr.len) == CUB_OK);
+  ui_draw(null);
+  UiLayout lay = g_ui.r.layout(&g_ui.cfg, 3);
+  uint[] got2  = mem::new_array(uint, 800 * 32);
+  defer free(got2);
+  uint[] want2 = mem::new_array(uint, 800 * 32);
+  defer free(want2);
+  snapshot_rows(got2.ptr, lay.mode_y, lay.mode_y + lay.mode_h);
+
+  String gl_lit = "G2,2/3 %";
+  String gr_lit = "R2";
+  assert(cub_ui_set_mode_line(gl_lit.ptr, (long)gl_lit.len, gr_lit.ptr, (long)gr_lit.len) == CUB_OK);
+  ui_draw(null);
+  snapshot_rows(want2.ptr, lay.mode_y, lay.mode_y + lay.mode_h);
+  for (int i = 0; i < 800 * lay.mode_h; i++) assert(got2[i] == want2[i]);
+}

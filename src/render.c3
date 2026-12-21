@@ -261,6 +261,15 @@ fn void LineIter.restart(&self, TextBuf* text, sz pos)
   self.new_line();
 }
 
+// Starts mid-line at `pos`, continuing with the accumulated rx and kerning
+// predecessor of a previous walk that stopped there.
+fn void LineIter.init_at(&self, Renderer* r, TextBuf* text, sz pos, int rx, CInt prev, UiConfig* cfg)
+{
+  r.ensure_glyph_cache(cfg.font_px);
+  *self = { .r = r, .tab_stop = r.tab_stop(cfg), .prev = prev, .rx = rx };
+  self.chars = text.chars_from(pos);
+}
+
 // The next character starts a new line (call after a '\n').
 fn void LineIter.new_line(&self) @inline
 {
@@ -301,6 +310,78 @@ fn int Renderer.point_x(&self, TextBuf* text, sz point, UiConfig* cfg)
   {
     if (it.start >= point) return it.cell_x;
   }
+  return it.rx;
+}
+
+// Walk state cached at byte `pos` on the line starting at `line_start`: the next
+// character starts at `pos`, with rx and kerning predecessor `prev`.
+struct PointXCache
+{
+  TextBuf* text;
+  ulong edits;
+  ulong layout_gen;
+  sz line_start;
+  sz pos;
+  int rx;
+  CInt prev;
+}
+
+// Incremental point_x. Reuses `cache` when the text and layout are unchanged (or
+// exactly one edit moved bytes at or after the cached position) and the new point
+// is on the same line at or after the cached position; otherwise walks from the
+// line start. Always stores the new walk state in `cache`.
+fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ulong layout_gen, PointXCache* cache)
+{
+  LineCol lc    = text.byte_to_line_col(point);
+  sz line_start = point - lc.col;
+
+  LineIter it;
+  bool reuse = cache.text == text
+    && cache.layout_gen == layout_gen
+    && cache.line_start == line_start
+    && point >= cache.pos
+    && (cache.edits == text.edits
+      || (cache.edits < text.edits && text.edits - cache.edits == 1 && text.last_edit_pos >= cache.pos));
+
+  sz resume_pos;
+  if (reuse)
+  {
+    it.init_at(self, text, cache.pos, cache.rx, cache.prev, cfg);
+    resume_pos = cache.pos;
+  }
+  else
+  {
+    it.init(self, text, line_start, cfg);
+    resume_pos = line_start;
+  }
+
+  sz pos = resume_pos;
+  while (true)
+  {
+    int rx_before    = it.rx;
+    CInt prev_before = it.prev;
+    if (!it.next()) break;
+    if (it.start >= point)
+    {
+      cache.text = text;
+      cache.edits = text.edits;
+      cache.layout_gen = layout_gen;
+      cache.line_start = line_start;
+      cache.pos = it.start;
+      cache.rx = rx_before;
+      cache.prev = prev_before;
+      return it.cell_x;
+    }
+    pos = it.start + it.n;
+  }
+
+  cache.text = text;
+  cache.edits = text.edits;
+  cache.layout_gen = layout_gen;
+  cache.line_start = line_start;
+  cache.pos = pos;
+  cache.rx = it.rx;
+  cache.prev = it.prev;
   return it.rx;
 }
 
@@ -680,13 +761,130 @@ fn void Renderer.draw_prompt(&self, String prompt, int face_id, UiConfig* cfg, U
   self.draw_string(prompt, layout.prompt_x, layout.text_y, cfg.font_px, fg, layout.clip_prompt);
 }
 
+const sz MODE_LINE_MAX = 512;
+
+// Appends decimal `v` to out[*w]; false when the whole number does not fit.
+fn bool append_mode_uint(char[] out, sz* w, sz v)
+{
+  char[24] digits;
+  sz n = 0;
+  while (true)
+  {
+    digits[n] = (char)('0' + (int)(v % 10));
+    n += 1;
+    v /= 10;
+    if (v == 0) break;
+  }
+  if (*w + n > out.len) return false;
+  while (n > 0)
+  {
+    n -= 1;
+    out[*w] = digits[n];
+    *w += 1;
+  }
+  return true;
+}
+
+// Expands mode-line format codes in `tmpl` into `out` without allocating: %l point
+// line (1-based), %c point column (1-based, characters from the line start), %L
+// total line count, %% a literal '%'. Any other %x is literal. A template with no
+// code is returned as is; otherwise the result is truncated to fit `out` without
+// splitting a UTF-8 sequence.
+fn String expand_mode_line(char[] out, String tmpl, TextBuf* text, long point)
+{
+  bool has_code = false;
+  for (sz i = 0; i + 1 < tmpl.len; i++)
+  {
+    if (tmpl[i] != '%') continue;
+    char n = tmpl[i + 1];
+    if (n == 'l' || n == 'c' || n == 'L' || n == '%')
+    {
+      has_code = true;
+      break;
+    }
+  }
+  if (!has_code) return tmpl;
+
+  sz pos = 0;
+  if (text != null && point > 0)
+  {
+    sz len = text.len();
+    pos = (sz)point < len ? (sz)point : len;
+  }
+
+  sz line         = 1;
+  sz col          = 1;
+  bool have_lc    = false;
+  sz total        = 1;
+  bool have_total = false;
+  sz w            = 0;
+
+  for (sz i = 0; i < tmpl.len; i++)
+  {
+    char c = tmpl[i];
+    if (c == '%' && i + 1 < tmpl.len)
+    {
+      char n = tmpl[i + 1];
+      if (n == '%')
+      {
+        if (w >= out.len) break;
+        out[w] = '%';
+        w += 1;
+        i += 1;
+        continue;
+      }
+      if (n == 'l' || n == 'c' || n == 'L')
+      {
+        if (!have_lc && (n == 'l' || n == 'c'))
+        {
+          if (text != null)
+          {
+            LineCol lc    = text.byte_to_line_col(pos);
+            sz line_start = pos - lc.col;
+            line = lc.line + 1;
+            col = text.char_index(pos) - text.char_index(line_start) + 1;
+          }
+          have_lc = true;
+        }
+        if (!have_total && n == 'L')
+        {
+          if (text != null) total = text.line_count();
+          have_total = true;
+        }
+        sz val = n == 'l' ? line : (n == 'c' ? col : total);
+        if (!append_mode_uint(out, &w, val)) break;
+        i += 1;
+        continue;
+      }
+    }
+    if (w >= out.len) break;
+    out[w] = c;
+    w += 1;
+  }
+
+  // Drop a UTF-8 sequence cut short by the end of `out`.
+  if (w > 0)
+  {
+    sz last = w;
+    while (last > 0 && is_utf8_cont(out[last - 1])) last -= 1;
+    if (last > 0 && w - (last - 1) < utf8_seq_len(out[last - 1])) w = last - 1;
+  }
+  return (String)out[:w];
+}
+
 // Mode line at the bottom of the view. Colors come from face CUB_FACE_MODE_LINE (active)
 // or CUB_FACE_MODE_LINE_INACTIVE; unset attributes fall back to the CubUiConfig mode-line
-// colors (inactive: bg and gutter_fg).
-fn void Renderer.draw_mode_line(&self, String left, String right, UiConfig* cfg, UiLayout* layout)
+// colors (inactive: bg and gutter_fg). left/right are format templates expanded with
+// the view's text and point.
+fn void Renderer.draw_mode_line(&self, String left, String right, TextBuf* text, long point, UiConfig* cfg, UiLayout* layout)
 {
   if (!layout.mode_line) return;
   self.ensure_glyph_cache(cfg.font_px);
+
+  char[MODE_LINE_MAX] left_buf;
+  char[MODE_LINE_MAX] right_buf;
+  left = expand_mode_line(left_buf[..], left, text, point);
+  right = expand_mode_line(right_buf[..], right, text, point);
 
   char[3] bg = cfg.mode_line_bg;
   char[3] fg = cfg.mode_line_fg;
