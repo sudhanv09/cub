@@ -14,7 +14,9 @@
 --   edit.protect(buf, start, finish) -> h     read-only range [start, finish) tracked by markers;
 --                                              an insert strictly inside it or a delete overlapping
 --                                              it raises "Text is read-only" (inserting at either
---                                              boundary is allowed); opts.force bypasses it
+--                                              boundary is allowed); opts.force and
+--                                              opts.undo == false (undo/redo replaying history)
+--                                              bypass protection
 --   edit.unprotect(h) / edit.unprotect_all(buf)
 -- Empty edits (empty insert text, start == finish delete) do nothing: no hooks, no undo entry.
 -- Markers are held weakly: one nobody references any more is dropped by the GC.
@@ -34,8 +36,13 @@ local M = {}
 
 -- buf -> set of markers (weak keys); the outer table is weak so buffers can be collected.
 local marker_sets = setmetatable({}, { __mode = "k" })
--- buf -> array of protected ranges { buf, start = marker, finish = marker }; weak keys.
+-- buf -> array of protected ranges { start = marker, finish = marker }; weak keys. The list
+-- keeps markers (and so the buffer) alive, so buffer_killed clears it explicitly.
 local protect_sets = setmetatable({}, { __mode = "k" })
+
+hooks.add("buffer_killed", function(buf)
+  M.unprotect_all(buf)
+end)
 
 local function record(buf, kind, pos, text, opts)
   if opts and opts.undo == false then return end
@@ -149,7 +156,6 @@ function M.protect(buf, start, finish)
   -- The start marker advances: an insert at the start stays before the range. The finish
   -- marker does not: an insert at the end stays after it.
   local r = {
-    buf = buf,
     start = M.marker(buf, start, true),
     finish = M.marker(buf, finish),
   }
@@ -163,7 +169,7 @@ function M.protect(buf, start, finish)
 end
 
 function M.unprotect(h)
-  local buf = h and h.buf
+  local buf = h and h.start and h.start.buf
   local list = buf and protect_sets[buf]
   if not list then return end
   for i = 1, #list do

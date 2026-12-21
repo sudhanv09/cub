@@ -160,3 +160,17 @@ do
   H.eq(h.start.pos, start_pos, "start marker unchanged")
   H.eq(h.finish.pos, finish_pos, "finish marker unchanged")
 end
+
+-- Killing a buffer drops its protected range list.
+do
+  local b = fresh("abcdef")
+  local h = edit.protect(b, 2, 4)
+  hooks.run("buffer_killed", b)
+  edit.unprotect(h) -- stale handle is a no-op
+  edit.unprotect_all(b)
+  H.eq(edit.insert(b, 3, "X"), 4, "killed buffer range gone")
+  H.eq(b:text(), "abcXdef", "edit on killed buffer allowed")
+  local c = fresh("abcdef")
+  edit.protect(c, 2, 4)
+  refused(function() edit.insert(c, 3, "Y") end, "new buffer still protected")
+end
