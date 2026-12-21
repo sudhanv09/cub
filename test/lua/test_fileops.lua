@@ -39,6 +39,7 @@ local ok, err = pcall(function()
   H.eq(fileops.exists(DIR), true, "dir exists")
   os.execute("ln -s missing_target " .. DIR .. "/dangle")
   H.eq(fileops.exists(DIR .. "/dangle"), true, "dangling symlink exists")
+  H.eq(fileops.exists(DIR .. "/dangle/"), true, "dangling symlink with trailing slash exists")
 
   -- symlink.
   local r1, e1 = fileops.symlink("plain.txt", DIR .. "/slink")
@@ -93,6 +94,40 @@ local ok, err = pcall(function()
   H.eq(rcd, nil, "copy dir refuses existing target")
   H.ok(type(ecd) == "string" and ecd:find(DIR .. "/tree_copy", 1, true), "dir copy error names path")
 
+  -- copy of a read-only directory succeeds and keeps its mode.
+  os.execute("mkdir -p " .. DIR .. "/ro_dir")
+  write_file(DIR .. "/ro_dir/file.txt", "ro")
+  H.eq(core.file.chmod(DIR .. "/ro_dir", tonumber("555", 8)), true, "chmod ro dir 555")
+  H.eq(fileops.copy(DIR .. "/ro_dir", DIR .. "/ro_copy"), true, "copy read-only dir")
+  H.eq(read_file(DIR .. "/ro_copy/file.txt"), "ro", "read-only dir child copied")
+  H.eq(mode(DIR .. "/ro_copy"), tonumber("555", 8), "read-only dir mode kept")
+  H.eq(core.file.chmod(DIR .. "/ro_dir", tonumber("755", 8)), true, "restore ro dir")
+  H.eq(core.file.chmod(DIR .. "/ro_copy", tonumber("755", 8)), true, "restore ro copy")
+  H.eq(fileops.delete(DIR .. "/ro_copy", { recursive = true }), true, "delete ro copy")
+  H.eq(fileops.delete(DIR .. "/ro_dir", { recursive = true }), true, "delete ro dir")
+
+  -- copying a directory into itself or its subtree is rejected.
+  local rself, eself = fileops.copy(DIR .. "/tree", DIR .. "/tree/self")
+  H.eq(rself, nil, "copy dir into itself fails")
+  H.eq(eself, DIR .. "/tree/self: cannot copy a directory into itself", "self copy message")
+  local rsub, esub = fileops.copy(DIR .. "/tree", DIR .. "/tree/sub/inner")
+  H.eq(rsub, nil, "copy dir into subtree fails")
+  H.eq(esub, DIR .. "/tree/sub/inner: cannot copy a directory into itself", "subtree copy message")
+
+  -- Failed recursive copy removes the partially created target (skip as root).
+  if os.execute("test \"$(id -u)\" -eq 0") ~= 0 then
+    os.execute("mkdir -p " .. DIR .. "/bad_tree/sub")
+    write_file(DIR .. "/bad_tree/good.txt", "good")
+    write_file(DIR .. "/bad_tree/sub/secret.txt", "secret")
+    H.eq(core.file.chmod(DIR .. "/bad_tree/sub/secret.txt", 0), true, "chmod unreadable file")
+    local rfail, efail = fileops.copy(DIR .. "/bad_tree", DIR .. "/bad_copy")
+    H.eq(rfail, nil, "copy with unreadable file fails")
+    H.ok(type(efail) == "string" and efail:find(DIR .. "/bad_tree/sub/secret.txt", 1, true), "failure names unreadable file")
+    H.eq(fileops.exists(DIR .. "/bad_copy"), false, "partial copy target cleaned up")
+    H.eq(core.file.chmod(DIR .. "/bad_tree/sub/secret.txt", tonumber("644", 8)), true, "restore secret mode")
+    H.eq(fileops.delete(DIR .. "/bad_tree", { recursive = true }), true, "delete bad tree")
+  end
+
   -- delete: files, symlinks (target untouched), directories.
   H.eq(fileops.delete(DIR .. "/cdst"), true, "delete file")
   H.eq(fileops.exists(DIR .. "/cdst"), false, "file gone")
@@ -105,6 +140,15 @@ local ok, err = pcall(function()
   H.eq(fileops.delete(DIR .. "/vlink"), true, "delete symlink")
   H.eq(fileops.exists(DIR .. "/vlink"), false, "symlink gone")
   H.eq(fileops.exists(DIR .. "/victim.txt"), true, "symlink target survives")
+
+  -- Trailing slashes are stripped: deleting "link/" removes the link, not its target.
+  os.execute("mkdir -p " .. DIR .. "/target_dir")
+  write_file(DIR .. "/target_dir/keep.txt", "keep")
+  os.execute("ln -s target_dir " .. DIR .. "/link_to_dir")
+  H.eq(fileops.delete(DIR .. "/link_to_dir/", { recursive = true }), true, "delete link with trailing slash")
+  H.eq(fileops.exists(DIR .. "/link_to_dir"), false, "symlink removed")
+  H.eq(read_file(DIR .. "/target_dir/keep.txt"), "keep", "symlink target contents intact")
+  H.eq(fileops.exists(DIR .. "/target_dir/"), true, "target dir still exists")
 
   local rnm, enm = fileops.delete(DIR .. "/tree_copy")
   H.eq(rnm, nil, "non-recursive delete of non-empty dir fails")

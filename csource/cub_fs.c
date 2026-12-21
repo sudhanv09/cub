@@ -148,15 +148,38 @@ int cub_fs_list_dir(const char* path, char** out, long* len)
 }
 
 // ---------------------------------------------------------------------------
-// File operations (0.4). Each returns 0 on success or the errno value; api_text.c3
-// maps it to CUB_E_*.
+// File operations (0.4). Each returns 0 on success or a portable status code from
+// cub_fs_error_code; api_text.c3 maps it to CUB_E_*. 8 is a non-regular copy source.
 // ---------------------------------------------------------------------------
+
+// Portable status codes shared with api_text.c3.
+#define CUB_FS_OK        0
+#define CUB_FS_NOT_FOUND 1
+#define CUB_FS_EXISTS    2
+#define CUB_FS_NOT_EMPTY 3
+#define CUB_FS_XDEV      4
+#define CUB_FS_PERM      5
+#define CUB_FS_IS_DIR    6
+#define CUB_FS_IO        7
+#define CUB_FS_INVALID   8 // non-regular source for copy
+
+int cub_fs_error_code(int e)
+{
+  if (e == 0) return CUB_FS_OK;
+  if (e == ENOENT || e == ENOTDIR) return CUB_FS_NOT_FOUND;
+  if (e == EEXIST) return CUB_FS_EXISTS;
+  if (e == ENOTEMPTY) return CUB_FS_NOT_EMPTY;
+  if (e == EXDEV) return CUB_FS_XDEV;
+  if (e == EACCES || e == EPERM) return CUB_FS_PERM;
+  if (e == EISDIR) return CUB_FS_IS_DIR;
+  return CUB_FS_IO;
+}
 
 int cub_fs_lstat(const char* path, int* type, int* mode, int* nlink, int* uid, int* gid,
   int* target_is_dir, long* size, long* mtime_ns)
 {
   struct stat st;
-  if (lstat(path, &st) != 0) return errno;
+  if (lstat(path, &st) != 0) return cub_fs_error_code(errno);
   int t = 8; // CUB_FT_OTHER
   if (S_ISREG(st.st_mode)) t = 1;
   else if (S_ISDIR(st.st_mode)) t = 2;
@@ -195,7 +218,7 @@ int cub_fs_readlink(const char* path, char* out, long cap, long* len)
     if (!grown)
     {
       free(buf);
-      return ENOMEM;
+      return cub_fs_error_code(ENOMEM);
     }
     buf = grown;
     ssize_t r = readlink(path, buf, size);
@@ -203,7 +226,7 @@ int cub_fs_readlink(const char* path, char* out, long cap, long* len)
     {
       int e = errno;
       free(buf);
-      return e;
+      return cub_fs_error_code(e);
     }
     if ((size_t)r < size)
     {
@@ -213,7 +236,7 @@ int cub_fs_readlink(const char* path, char* out, long cap, long* len)
     if (size > (size_t)(1 << 20))
     {
       free(buf);
-      return ENAMETOOLONG;
+      return cub_fs_error_code(ENAMETOOLONG);
     }
     size *= 2;
   }
@@ -230,15 +253,15 @@ int cub_fs_rename(const char* from, const char* to)
 #ifdef SYS_renameat2
   if (syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE) == 0) return 0;
   int e = errno;
-  if (e != EINVAL && e != ENOSYS && e != EOPNOTSUPP) return e;
+  if (e != EINVAL && e != ENOSYS && e != EOPNOTSUPP) return cub_fs_error_code(e);
 #else
   (void)from;
   (void)to;
 #endif
   struct stat st;
-  if (lstat(to, &st) == 0) return EEXIST;
-  if (errno != ENOENT && errno != ENOTDIR) return errno;
-  if (rename(from, to) != 0) return errno;
+  if (lstat(to, &st) == 0) return cub_fs_error_code(EEXIST);
+  if (errno != ENOENT && errno != ENOTDIR) return cub_fs_error_code(errno);
+  if (rename(from, to) != 0) return cub_fs_error_code(errno);
   return 0;
 }
 
@@ -264,28 +287,48 @@ static int copy_write_all(int fd, const char* buf, size_t len)
 int cub_fs_copy(const char* from, const char* to)
 {
   struct stat src;
-  if (lstat(from, &src) != 0) return errno;
-  if (!S_ISREG(src.st_mode)) return EINVAL;
+  if (lstat(from, &src) != 0) return cub_fs_error_code(errno);
+  if (!S_ISREG(src.st_mode)) return CUB_FS_INVALID;
   struct stat dst;
-  if (lstat(to, &dst) == 0) return EEXIST;
-  if (errno != ENOENT && errno != ENOTDIR) return errno;
+  if (lstat(to, &dst) == 0) return cub_fs_error_code(EEXIST);
+  if (errno != ENOENT && errno != ENOTDIR) return cub_fs_error_code(errno);
 
-  int in = open(from, O_RDONLY | O_NOFOLLOW);
-  if (in < 0) return errno;
+  // O_NONBLOCK keeps a FIFO swapped in after lstat from blocking; fstat verifies the
+  // opened descriptor is still a regular file before reading.
+  int in = open(from, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  if (in < 0) return errno == ELOOP ? CUB_FS_INVALID : cub_fs_error_code(errno);
+  if (fstat(in, &src) != 0)
+  {
+    int e = errno;
+    close(in);
+    return cub_fs_error_code(e);
+  }
+  if (!S_ISREG(src.st_mode))
+  {
+    close(in);
+    return CUB_FS_INVALID;
+  }
+  int fl = fcntl(in, F_GETFL);
+  if (fl < 0 || fcntl(in, F_SETFL, fl & ~O_NONBLOCK) < 0)
+  {
+    int e = errno;
+    close(in);
+    return cub_fs_error_code(e);
+  }
 
   const char* slash = strrchr(to, '/');
   size_t dirlen = slash ? (size_t)(slash - to + 1) : 0;
   if (slash && slash[1] == '\0')
   {
     close(in);
-    return EINVAL; // trailing slash names a directory, not a regular file
+    return CUB_FS_INVALID; // trailing slash names a directory, not a regular file
   }
   size_t tmplen = dirlen + sizeof(".cubtmp.XXXXXX");
   char* tmp = malloc(tmplen);
   if (!tmp)
   {
     close(in);
-    return ENOMEM;
+    return cub_fs_error_code(ENOMEM);
   }
   if (dirlen > 0) memcpy(tmp, to, dirlen);
   strcpy(tmp + dirlen, ".cubtmp.XXXXXX");
@@ -295,7 +338,7 @@ int cub_fs_copy(const char* from, const char* to)
     int e = errno;
     free(tmp);
     close(in);
-    return e;
+    return cub_fs_error_code(e);
   }
 
   int rc = 0;
@@ -341,30 +384,30 @@ int cub_fs_copy(const char* from, const char* to)
   }
   unlink(tmp);
   free(tmp);
-  return rc;
+  return cub_fs_error_code(rc);
 }
 
 int cub_fs_mkdir(const char* path, int mode)
 {
-  if (mkdir(path, (mode_t)(mode & 07777)) != 0) return errno;
+  if (mkdir(path, (mode_t)(mode & 07777)) != 0) return cub_fs_error_code(errno);
   return 0;
 }
 
 int cub_fs_rmdir(const char* path)
 {
-  if (rmdir(path) != 0) return errno;
+  if (rmdir(path) != 0) return cub_fs_error_code(errno);
   return 0;
 }
 
 int cub_fs_chmod(const char* path, int mode)
 {
-  if (chmod(path, (mode_t)(mode & 07777)) != 0) return errno;
+  if (chmod(path, (mode_t)(mode & 07777)) != 0) return cub_fs_error_code(errno);
   return 0;
 }
 
 int cub_fs_symlink(const char* target, const char* link)
 {
-  if (symlink(target, link) != 0) return errno;
+  if (symlink(target, link) != 0) return cub_fs_error_code(errno);
   return 0;
 }
 
@@ -374,12 +417,12 @@ int cub_fs_touch(const char* path)
   int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
   if (fd >= 0)
   {
-    if (close(fd) != 0) return errno;
+    if (close(fd) != 0) return cub_fs_error_code(errno);
     return 0;
   }
   int e = errno;
-  if (e != EEXIST) return e;
-  if (utimensat(AT_FDCWD, path, NULL, 0) != 0) return errno;
+  if (e != EEXIST) return cub_fs_error_code(e);
+  if (utimensat(AT_FDCWD, path, NULL, 0) != 0) return cub_fs_error_code(errno);
   return 0;
 }
 
@@ -397,7 +440,7 @@ int cub_fs_user_name(int uid, char* out, long cap, long* len)
     if (!grown)
     {
       free(buf);
-      return ENOMEM;
+      return cub_fs_error_code(ENOMEM);
     }
     buf = grown;
     rc = getpwuid_r((uid_t)uid, &pw, buf, (size_t)size, &res);
@@ -411,7 +454,7 @@ int cub_fs_user_name(int uid, char* out, long cap, long* len)
   if (rc != 0 || !res)
   {
     free(buf);
-    return rc != 0 ? rc : ENOENT;
+    return cub_fs_error_code(rc != 0 ? rc : ENOENT);
   }
   size_t n = strlen(pw.pw_name);
   *len = (long)n;
@@ -434,7 +477,7 @@ int cub_fs_group_name(int gid, char* out, long cap, long* len)
     if (!grown)
     {
       free(buf);
-      return ENOMEM;
+      return cub_fs_error_code(ENOMEM);
     }
     buf = grown;
     rc = getgrgid_r((gid_t)gid, &gr, buf, (size_t)size, &res);
@@ -448,7 +491,7 @@ int cub_fs_group_name(int gid, char* out, long cap, long* len)
   if (rc != 0 || !res)
   {
     free(buf);
-    return rc != 0 ? rc : ENOENT;
+    return cub_fs_error_code(rc != 0 ? rc : ENOENT);
   }
   size_t n = strlen(gr.gr_name);
   *len = (long)n;
