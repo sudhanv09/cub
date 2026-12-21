@@ -206,9 +206,15 @@ end, "Select the whole buffer")
 define("keyboard_quit", function()
   keymap.clear_prefix()
   commands.clear_prefix_arg()
+  local mb = package.loaded.minibuffer
+  if mb and mb.active and mb.active() then
+    mb.abort()
+    echo.show("Quit")
+    return
+  end
   view.current():deactivate_mark()
   echo.show("Quit")
-end, "Cancel the current prefix, selection, or command")
+end, "Cancel the current prefix, selection, minibuffer, or command")
 
 local function history(name, fn, done, empty)
   define(name, function()

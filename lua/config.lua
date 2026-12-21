@@ -249,6 +249,13 @@ function M.apply()
     end
   end
   core.ui.set_config(ui_proxy)
+  local faces = package.loaded.faces
+  if faces and faces.define then
+    faces.define("mode_line", { fg = colors_proxy.mode_line_fg, bg = colors_proxy.mode_line_bg }, "Active window mode line")
+    faces.define("mode_line_inactive", { fg = colors_proxy.gutter_fg, bg = colors_proxy.mode_line_bg }, "Inactive window mode line")
+    faces.define("match", { bg = colors_proxy.match_bg }, "Search match highlight")
+    faces.define("error", { fg = colors_proxy.echo_error_fg }, "Error text")
+  end
   local v = require("view").current()
   if v then v:invalidate() end -- layout may have changed
 end

@@ -324,16 +324,22 @@ function M.where_is(cmd, buf)
   return out
 end
 
-local function first_exclusive()
+-- True when a printable key is explicitly bound in an active overlay or buffer mode map
+-- (before any exclusive overlay stops lookup), so KEY/TEXT dispatch it as a binding instead
+-- of self_insert.
+local function printable_bound(key)
   for i = #stack, 1, -1 do
-    if stack[i].exclusive then return stack[i] end
+    local m = stack[i]
+    if m.keys[key] ~= nil then return true end
+    if m.exclusive then return false end
   end
-  return nil
-end
-
-local function exclusive_binds(key)
-  local m = first_exclusive()
-  return m ~= nil and m.keys[key] ~= nil
+  local mode_maps = current_mode_maps()
+  if mode_maps then
+    for i = 1, #mode_maps do
+      if mode_maps[i].keys[key] ~= nil then return true end
+    end
+  end
+  return false
 end
 
 function M.lookup(keys)
@@ -489,7 +495,7 @@ local function handle_key(ev, expect)
       commands.resume(co, nil, nil, nil)
       return
     end
-    if ch and band(mods, MOD_SUPER) == 0 and #rks.seq == 0 and not exclusive_binds(key) then
+    if ch and band(mods, MOD_SUPER) == 0 and #rks.seq == 0 and not printable_bound(key) then
       return -- plain typing: wait for TEXT
     end
     if ch and #rks.seq > 0 and band(mods, MOD_SHIFT) ~= 0 and find(seq_with(rks.seq, key)) == nil then
@@ -510,7 +516,7 @@ local function handle_key(ev, expect)
     return
   end
 
-  if ch and band(mods, MOD_SUPER) == 0 and #pending == 0 and not exclusive_binds(key) then
+  if ch and band(mods, MOD_SUPER) == 0 and #pending == 0 and not printable_bound(key) then
     return -- plain typing: the TEXT event does the work
   end
 
@@ -536,7 +542,7 @@ local function handle_text(ev, expect)
     return
   end
 
-  if #pending > 0 or (single and exclusive_binds(key_of_char(text))) then
+  if #pending > 0 or (single and printable_bound(key_of_char(text))) then
     feed(single and key_of_char(text) or text)
     if single then twin = { kind = "KEY", ch = text } end
     return

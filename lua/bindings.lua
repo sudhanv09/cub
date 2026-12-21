@@ -13,6 +13,7 @@ local MODULES = {
   "cmd.nav",     -- go to line, brackets, paragraphs, mark ring, recenter
   "cmd.files",   -- save, save as, open, revert, autosave, quit
   "cmd.buffers", -- multi-buffer switching, killing, *Messages*, read-only
+  "cmd.help",    -- M-x, help-mode, describe-*, where-is, apropos, lossage, list-buffers
 }
 
 for _, name in ipairs(MODULES) do
