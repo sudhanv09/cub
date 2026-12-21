@@ -10,7 +10,7 @@
   "authors": [
     "Sudhanv Apte <mystogun125@gmail.com>"
   ],
-  "version": "0.2.0",
+  "version": "0.3.0",
   "sources": [
     "src/**"
   ],
@@ -29,6 +29,9 @@
   },
   "cpu": "generic",
   "opt": "O1",
+  "features": [
+    "WAYLAND"
+  ],
   "linker-search-paths": [
     "vendor/luajit/src"
   ],
