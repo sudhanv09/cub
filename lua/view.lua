@@ -4,7 +4,8 @@
 --   view.new(buf) -> v              creates the core view; v.buf, v.id
 --   view.current() -> v             view.set_current(v)
 --   v:set_buffer(buf)               migrates markers and restores saved point/mark
---   v:destroy()                     releases markers and frees core view if supported
+--   v:destroy()                     releases markers, drops the view's decorations (decor.forget)
+--                                    and frees the core view
 --   v:point() -> pos                v:set_point(pos, opts)
 --     opts.extend = true             shift-selection: activates the mark at the old point if
 --                                    it is not active; without extend a "shift" mark is
@@ -21,16 +22,20 @@
 --   v.scroll_line, v.scroll_x       v:scroll(lines) (positive = down, stops following point)
 --   v:visible_lines()               v:ensure_visible()   (scrolls so point is on screen)
 --   v:sync()                        ensure_visible when following point, push state to core,
---                                    update the mode line ("* name" / "Ln L, Col C   N lines")
+--                                    push the view's mode line ("* name" /
+--                                    "Ln L, Col C   N lines   (Mode)") and its decorations
+--                                    (decor.slice_and_push, on every sync: it is memoized)
 --   v.follow                        true while the view scrolls to keep point visible
 --                                    (set_point resumes it, scroll() stops it)
 --   v.mode_left, v.mode_right       the mode line strings of the last sync()
 --   v:invalidate()                  forces the next sync to redo everything (window resize,
 --                                    config change); otherwise sync skips work when point,
---                                    mark, scroll, text (buf.gen), name and dirty state are
---                                    unchanged since the last sync
+--                                    mark, scroll, text (buf.gen), name, dirty state and modes
+--                                    are unchanged since the last sync
 local core = require "core"
 local edit = require "edit"
+local decor = require "decor"
+local modes = require "modes"
 
 local View = {}
 View.__index = View
@@ -84,9 +89,8 @@ end
 function View:destroy()
   edit.release(self._point)
   edit.release(self._mark)
-  if core.ui.view_free then
-    core.ui.view_free(self.id)
-  end
+  decor.forget(self)
+  core.ui.view_free(self.id)
 end
 
 local H_MARGIN = 24 -- px kept between point and the right edge when scrolling sideways
@@ -186,35 +190,41 @@ function View:invalidate()
 end
 
 -- What the last sync showed; sync is a no-op while all of it is unchanged.
-local function same_as_last(self, dirty)
+local function same_as_last(self, dirty, mode)
   local s = self._synced
   local buf = self.buf
   return s ~= nil and s.gen == buf.gen and s.point == self._point.pos and s.mark == self._mark.pos
     and s.mark_active == self.mark_active and s.scroll_line == self.scroll_line
     and s.scroll_x == self.scroll_x and s.follow == self.follow and s.name == buf.name
-    and s.dirty == dirty
+    and s.dirty == dirty and s.mode == mode
 end
 
 function View:sync()
   local buf = self.buf
   local dirty = buf:is_dirty()
-  if same_as_last(self, dirty) then return end
+  local mode = modes.mode_line(buf)
+  if same_as_last(self, dirty, mode) then
+    decor.slice_and_push(self)
+    return
+  end
 
   local pos = self._point.pos
   local line = buf:byte_to_line(pos)
   local pushed = self.follow and self:ensure_visible(line)
   if not pushed then self:push() end
+  decor.slice_and_push(self)
 
   local line_start = buf:line_to_byte(line)
   local col = buf:char_index(pos) - buf:char_index(line_start)
   self.mode_left = (dirty and "* " or "  ") .. buf.name
-  self.mode_right = string.format("Ln %d, Col %d   %d lines", line + 1, col + 1, buf:line_count())
-  core.ui.mode_line(self.mode_left, self.mode_right)
+  self.mode_right = string.format("Ln %d, Col %d   %d lines   %s", line + 1, col + 1,
+    buf:line_count(), mode)
+  core.ui.view_mode_line(self.id, self.mode_left, self.mode_right)
 
   local s = self._synced or {}
   s.gen, s.point, s.mark, s.mark_active = buf.gen, pos, self._mark.pos, self.mark_active
   s.scroll_line, s.scroll_x, s.follow = self.scroll_line, self.scroll_x, self.follow
-  s.name, s.dirty = buf.name, dirty
+  s.name, s.dirty, s.mode = buf.name, dirty, mode
   self._synced = s
 end
 

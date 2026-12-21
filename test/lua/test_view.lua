@@ -97,7 +97,7 @@ H.set_text("one\ntwo\nthree", 5)
 v:sync()
 local l, r = H.mode_line()
 H.eq(l, "  " .. H.buf().name, "clean left")
-H.eq(r, "Ln 2, Col 2   3 lines", "right")
+H.eq(r, "Ln 2, Col 2   3 lines   (Fundamental)", "right")
 local buf = H.buf()
 local orig = buf.is_dirty
 buf.is_dirty = function() return true end
