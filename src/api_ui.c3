@@ -34,6 +34,7 @@ struct UiView
 fn void UiView.release(&self)
 {
   self.spans.free();
+  self.point_x_cache.free_store();
   if (self.mode_left.len > 0) free(self.mode_left);
   if (self.mode_right.len > 0) free(self.mode_right);
   if (self.prompt.len > 0) free(self.prompt);
@@ -290,7 +291,7 @@ fn int cub_view_set(long view, CubViewState* state) @export("cub_view_set")
   if (state.mark_active != 0 && (state.mark < 0 || state.mark > len)) return CUB_E_RANGE;
   if (state.scroll_line < 0 || state.scroll_x < 0) return CUB_E_RANGE;
 
-  if (v.state.buf != state.buf) v.point_x_cache = {};
+  if (v.state.buf != state.buf) v.point_x_cache.invalidate();
   v.state = *state;
   ui_state().redraw = true;
   return CUB_OK;

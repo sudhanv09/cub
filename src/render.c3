@@ -313,8 +313,20 @@ fn int Renderer.point_x(&self, TextBuf* text, sz point, UiConfig* cfg)
   return it.rx;
 }
 
+const sz POINT_X_CHECKPOINT_STEP = 256;
+const sz POINT_X_CHECKPOINT_INIT_CAP = 8;
+
+struct PointXCheckpoint
+{
+  sz pos;
+  int rx;
+  CInt prev;
+}
+
 // Walk state cached at byte `pos` on the line starting at `line_start`: the next
-// character starts at `pos`, with rx and kerning predecessor `prev`.
+// character starts at `pos`, with rx and kerning predecessor `prev`. Checkpoints
+// record the same state every 256 bytes of a long line so backward moves and
+// edits at the point can resume near the point instead of at the line start.
 struct PointXCache
 {
   TextBuf* text;
@@ -324,16 +336,75 @@ struct PointXCache
   sz pos;
   int rx;
   CInt prev;
+  PointXCheckpoint[] checkpoints; // len is capacity; cp_len entries are used
+  sz cp_len;
+  TextBuf* cps_text;
+  ulong cps_edits;
+  ulong cps_layout_gen;
+  sz cps_line_start;
 }
 
-// Incremental point_x. Reuses `cache` when the text and layout are unchanged (or
-// exactly one edit moved bytes at or after the cached position) and the new point
-// is on the same line at or after the cached position; otherwise walks from the
-// line start. Always stores the new walk state in `cache`.
+// Frees the checkpoint store (UiView.release / ui_close).
+fn void PointXCache.free_store(&self)
+{
+  if (self.checkpoints.len > 0) free(self.checkpoints);
+  *self = {};
+}
+
+// Drops all cached walk state but keeps the allocated checkpoint store.
+fn void PointXCache.invalidate(&self)
+{
+  PointXCheckpoint[] store = self.checkpoints;
+  *self = {};
+  self.checkpoints = store;
+}
+
+fn void PointXCache.push(&self, sz pos, int rx, CInt prev)
+{
+  if (self.cp_len >= self.checkpoints.len)
+  {
+    sz new_cap = self.checkpoints.len == 0 ? POINT_X_CHECKPOINT_INIT_CAP : self.checkpoints.len * 2;
+    PointXCheckpoint[] grown = mem::new_array(PointXCheckpoint, new_cap);
+    for (sz i = 0; i < self.cp_len; i++) grown[i] = self.checkpoints[i];
+    if (self.checkpoints.len > 0) free(self.checkpoints);
+    self.checkpoints = grown;
+  }
+  self.checkpoints[self.cp_len] = { .pos = pos, .rx = rx, .prev = prev };
+  self.cp_len += 1;
+}
+
+// Incremental point_x. Resumes from the cached walk state when it is usable, else
+// from the last valid checkpoint at or before `point`, else from the line start.
+// Checkpoints stay valid for the same text, layout and line; after one edit only
+// the prefix up to the edit remains, and any other change drops them. Always stores
+// the new walk state and records missing checkpoints passed on the way.
 fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ulong layout_gen, PointXCache* cache)
 {
   LineCol lc    = text.byte_to_line_col(point);
   sz line_start = point - lc.col;
+
+  if (cache.cps_text != text || cache.cps_layout_gen != layout_gen || cache.cps_line_start != line_start)
+  {
+    cache.cp_len = 0;
+  }
+  else if (cache.cps_edits != text.edits)
+  {
+    if (cache.cps_edits < text.edits && text.edits - cache.cps_edits == 1)
+    {
+      while (cache.cp_len > 0 && cache.checkpoints[cache.cp_len - 1].pos > text.last_edit_pos)
+      {
+        cache.cp_len -= 1;
+      }
+    }
+    else
+    {
+      cache.cp_len = 0;
+    }
+  }
+  cache.cps_text = text;
+  cache.cps_edits = text.edits;
+  cache.cps_layout_gen = layout_gen;
+  cache.cps_line_start = line_start;
 
   LineIter it;
   bool reuse = cache.text == text
@@ -351,8 +422,38 @@ fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ul
   }
   else
   {
-    it.init(self, text, line_start, cfg);
-    resume_pos = line_start;
+    sz lo = 0;
+    sz hi = cache.cp_len;
+    while (lo < hi)
+    {
+      sz mid = lo + (hi - lo) / 2;
+      if (cache.checkpoints[mid].pos <= point)
+      {
+        lo = mid + 1;
+      }
+      else
+      {
+        hi = mid;
+      }
+    }
+    if (lo > 0)
+    {
+      PointXCheckpoint cp = cache.checkpoints[lo - 1];
+      it.init_at(self, text, cp.pos, cp.rx, cp.prev, cfg);
+      resume_pos = cp.pos;
+    }
+    else
+    {
+      it.init(self, text, line_start, cfg);
+      resume_pos = line_start;
+    }
+  }
+
+  sz next_threshold = line_start + POINT_X_CHECKPOINT_STEP;
+  sz last_cp_pos = cache.cp_len > 0 ? cache.checkpoints[cache.cp_len - 1].pos : line_start;
+  while (next_threshold <= resume_pos || next_threshold <= last_cp_pos)
+  {
+    next_threshold += POINT_X_CHECKPOINT_STEP;
   }
 
   sz pos = resume_pos;
@@ -361,6 +462,11 @@ fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ul
     int rx_before    = it.rx;
     CInt prev_before = it.prev;
     if (!it.next()) break;
+    if (it.start >= next_threshold)
+    {
+      cache.push(it.start, rx_before, prev_before);
+      while (next_threshold <= it.start) next_threshold += POINT_X_CHECKPOINT_STEP;
+    }
     if (it.start >= point)
     {
       cache.text = text;

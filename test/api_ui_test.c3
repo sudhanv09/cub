@@ -1176,3 +1176,107 @@ fn void test_ui_mode_line_format_pixels() @test
   snapshot_rows(want2.ptr, lay.mode_y, lay.mode_y + lay.mode_h);
   for (int i = 0; i < 800 * lay.mode_h; i++) assert(got2[i] == want2[i]);
 }
+
+fn void test_ui_point_x_checkpoints_backspace() @test
+{
+  @pool()
+  {
+    DString text;
+    for (int i = 0; i < 10000; i++) text.append("a");
+    text.append("\n");
+
+    long buf;
+    long view = open_test_view(text.str_view(), &buf);
+    defer close_test_view(buf);
+    TextBuf* t = api_buf(buf);
+    PointXCache* c = &ui_view(view).point_x_cache;
+
+    long pos = 10000;
+    set_view(view, buf, pos);
+    assert(cub_view_point_x(view) == point_x_uncached(buf, pos));
+    assert((*c).checkpoints.len > 0);
+    assert((*c).cp_len == 39); // boundaries at 256, 512, ..., 9984
+
+    // Backspace repeatedly at the end of the line: each edit drops checkpoints
+    // past it and resumes from the last checkpoint before the point.
+    for (int i = 0; i < 600; i++)
+    {
+      long old = pos;
+      pos -= 1;
+      t.delete((sz)pos, (sz)old);
+      set_view(view, buf, pos);
+      assert(cub_view_point_x(view) == point_x_uncached(buf, pos));
+    }
+  };
+}
+
+fn void test_ui_point_x_checkpoints_left() @test
+{
+  @pool()
+  {
+    DString text;
+    for (int i = 0; i < 10000; i++) text.append("a");
+    text.append("\n");
+
+    long buf;
+    long view = open_test_view(text.str_view(), &buf);
+    defer close_test_view(buf);
+    PointXCache* c = &ui_view(view).point_x_cache;
+
+    long pos = 10000;
+    set_view(view, buf, pos);
+    assert(cub_view_point_x(view) == point_x_uncached(buf, pos));
+    assert((*c).cp_len == 39);
+
+    for (int i = 0; i < 1000; i++)
+    {
+      pos -= 1;
+      set_view(view, buf, pos);
+      assert(cub_view_point_x(view) == point_x_uncached(buf, pos));
+    }
+    // Moving backward without edits keeps every checkpoint valid.
+    assert((*c).cp_len == 39);
+  };
+}
+
+fn void test_ui_point_x_checkpoint_drop() @test
+{
+  @pool()
+  {
+    DString text;
+    for (int i = 0; i < 10000; i++) text.append("a");
+    text.append("\n");
+
+    long buf;
+    long view = open_test_view(text.str_view(), &buf);
+    defer close_test_view(buf);
+    TextBuf* t = api_buf(buf);
+    PointXCache* c = &ui_view(view).point_x_cache;
+
+    set_view(view, buf, 10000);
+    assert(cub_view_point_x(view) == point_x_uncached(buf, 10000));
+    assert((*c).cp_len == 39);
+
+    // One edit keeps the checkpoints at or before it and drops the rest.
+    t.insert_char(5000, 'z');
+    set_view(view, buf, 5100);
+    assert(cub_view_point_x(view) == point_x_uncached(buf, 5100));
+    assert((*c).cp_len == 19); // 256 .. 4864
+
+    set_view(view, buf, 10000);
+    assert(cub_view_point_x(view) == point_x_uncached(buf, 10000));
+    assert((*c).cp_len == 39);
+
+    // Two edits since the cache key drop every checkpoint.
+    t.insert_char(9000, 'y');
+    t.insert_char(1000, 'x');
+    set_view(view, buf, 100);
+    assert(cub_view_point_x(view) == point_x_uncached(buf, 100));
+    assert((*c).cp_len == 0);
+
+    // Freeing the view releases its checkpoint store (capacity stays allocated
+    // across the edits above until the view releases it).
+    assert(cub_view_free(view) == CUB_OK);
+    assert(ui_view(view) == null);
+  };
+}
