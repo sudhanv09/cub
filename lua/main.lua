@@ -1,10 +1,10 @@
 -- main: entry module. Loads init, defines the global cub_dispatch(ev) called by
 -- C3 once per normalized event (ev is a CubEvent*).
 --
--- Routing: KEY/TEXT -> keymap.handle; SCROLL -> view.current():scroll(lines) with
--- lines = -dy * 3 rounded away from zero (wheel up scrolls up); RESIZE -> window.layout()
+-- Routing: KEY/TEXT -> keymap.handle; MOUSE_DOWN/UP/MOVE and SCROLL -> mouse.handle
+-- (click/select/drag and wheel scrolling, see mouse.lua); RESIZE -> window.layout()
 -- (new rects, every view invalidated); CLOSE -> command "quit" (core.sys.quit when
--- undefined); TIMER -> timer.fire(); MOUSE_* and FOCUS ignored. After every event every
+-- undefined); TIMER -> timer.fire(); FOCUS ignored. After every event every
 -- visible view is synced (window.sync_all) and a redraw is requested. An error while
 -- routing is shown on the echo line.
 local core = require "core"
@@ -20,25 +20,19 @@ local timer = require "timer"
 local view = require "view"
 local echo = require "echo"
 local window = require "window"
+local mouse = require "mouse"
 
 window.init(view.current())
 
 local EV = core.EV
 
-local function scroll_lines(dy)
-  local lines = -dy * 3
-  if lines > 0 then return math.ceil(lines) end
-  return math.floor(lines)
-end
-
 local function route(ev)
   local kind = ev.kind
   if kind == EV.KEY or kind == EV.TEXT then
     keymap.handle(ev)
-  elseif kind == EV.SCROLL then
-    local lines = scroll_lines(ev.dy)
-    local v = view.current()
-    if v and lines ~= 0 then v:scroll(lines) end
+  elseif kind == EV.MOUSE_DOWN or kind == EV.MOUSE_UP or kind == EV.MOUSE_MOVE
+      or kind == EV.SCROLL then
+    mouse.handle(ev)
   elseif kind == EV.RESIZE then
     window.layout()
   elseif kind == EV.CLOSE then
