@@ -380,15 +380,9 @@ end)
 
 local NS = "rectangle"
 local painted = setmetatable({}, { __mode = "k" }) -- view -> what its highlight shows
-local color -- the selection color of the "rectangle" face
 
-local function define_face()
-  local selection = vars.get("ui.colors.selection")
-  if selection == color then return end
-  color = selection
-  faces.define("rectangle", { bg = selection }, "The region in rectangle mark mode.")
-end
-define_face()
+faces.define("rectangle", { bg = vars.get("ui.colors.selection") },
+  "The region in rectangle mark mode.")
 
 -- Called by view:sync: highlights the visible lines of the rectangle.
 function view.paint_rectangle(v)
@@ -399,7 +393,6 @@ function view.paint_rectangle(v)
     painted[v], v.rectangle_painted = nil, nil
     return
   end
-  define_face()
   local tw = vars.get("ui.tab_width")
   local point, mark = v:point(), v:raw_mark()
   local scroll, visible = v.scroll_line, v:visible_lines()

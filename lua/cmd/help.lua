@@ -597,6 +597,7 @@ commands.define("describe_face", function(name)
   b:add("Inverse:         " .. (spec.inverse and "yes" or "no") .. "\n")
   b:add("Extend:          " .. (spec.extend and "yes" or "no") .. "\n")
   b:add("Inherit:         " .. (spec.inherit or "(none)") .. "\n")
+  if info.theme then b:add("Set by theme:    " .. info.theme .. "\n") end
   b:add_source_line(info.source_file, info.source_line)
   b:add("\n")
   b:add((info.doc and info.doc ~= "" and info.doc or "No documentation.") .. "\n")

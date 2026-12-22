@@ -11,14 +11,22 @@
 --     line. family draws the text with that family's glyphs, on the default font's cells.
 --     Redefining a name keeps its id and re-pushes it and every face inheriting from it.
 --     Ids are allocated from 1 in definition order; at most 255 faces.
+--     A call from cub's own modules sets the face's default, any other call (init.lua, a
+--     hook, M-:) the user's spec, which wins over every theme.
 --   faces.id(name) -> id | nil
---   faces.get(name) -> { name, id, spec, doc, source_file, source_line } | nil
+--   faces.get(name) -> { name, id, spec, doc, source_file, source_line, theme } | nil
+--     spec is the one in effect: the user's, else the theme's, else the default. The source
+--     is where it was set; theme names the theme when the theme's spec is in effect.
 --   faces.list() -> array of faces.get records, sorted by name
+--   faces.set_theme(theme, specs, file, line)
+--                                       replaces the theme's specs ({ [face] = spec }, unknown
+--                                       faces ignored) and re-pushes every face (lua/themes.lua)
 --
--- Built-in faces (defined at load, in this order so mode_line = 1,
--- mode_line_inactive = 2 and escape = 3 match the ids C3 draws with):
---   mode_line, mode_line_inactive, escape, default, minibuffer_prompt, match, isearch,
---   link, heading, error, warning, code, shadow, completions_highlight
+-- Built-in faces are defined at load, in this order so mode_line = 1, mode_line_inactive = 2
+-- and escape = 3 match the ids C3 draws with: mode_line, mode_line_inactive, escape, default,
+-- minibuffer_prompt, match, isearch, link, heading, error, warning, code, shadow,
+-- completions_highlight, hi_lock_1..4, then syntax_<name> for tree-sitter captures. Their
+-- looks come from the current theme (lua/themes.lua).
 local core = require "core"
 local fonts = require "fonts"
 
@@ -27,8 +35,11 @@ local MAX_ID = core.ui.MAX_FACES - 1
 
 local M = {}
 
-local by_name = {} -- name -> record { name, id, spec, doc, source_file, source_line }
+-- name -> record { name, id, doc, base, base_file, base_line, theme, user, user_doc,
+-- user_file, user_line }: base, theme and user are specs
+local by_name = {}
 local by_id = {}   -- id -> record
+local theme_name, theme_file, theme_line
 local face_out = { fg = 0, bg = 0, ul_color = 0, flags = 0, family_id = 0 }
 
 local SPEC_KEYS = {
@@ -36,6 +47,13 @@ local SPEC_KEYS = {
   inverse = "boolean", extend = "boolean", bold = "boolean", italic = "boolean",
   family = "string", inherit = "string",
 }
+
+-- The spec in effect.
+local function spec_of(rec)
+  return rec.user or rec.theme or rec.base or {}
+end
+
+local MAX_DEPTH = 16 -- a theme's inherit may close a cycle with the user's
 
 local function check_spec(name, spec)
   if type(spec) ~= "table" then error("faces.define " .. name .. ": spec must be a table", 3) end
@@ -62,29 +80,32 @@ local function check_spec(name, spec)
   local parent = spec.inherit
   if parent ~= nil then
     -- Walking the parent chain also rejects cycles created by a redefinition.
-    local p = parent
+    local p, depth = parent, 0
     while p ~= nil do
-      if p == name then error("faces.define " .. name .. ": inherit cycle through " .. parent, 3) end
+      if p == name or depth == MAX_DEPTH then
+        error("faces.define " .. name .. ": inherit cycle through " .. parent, 3)
+      end
       local rec = by_name[p]
       if rec == nil then error("faces.define " .. name .. ": unknown inherit face " .. p, 3) end
-      p = rec.spec.inherit
+      p, depth = spec_of(rec).inherit, depth + 1
     end
   end
 end
 
 -- Attribute lookup through the inherit chain: the nearest spec setting it wins.
 local function attr(spec, key)
-  while spec ~= nil do
+  local depth = 0
+  while spec ~= nil and depth <= MAX_DEPTH do
     local v = spec[key]
     if v ~= nil then return v end
     local parent = spec.inherit
-    spec = parent and by_name[parent].spec
+    spec, depth = parent and spec_of(by_name[parent]), depth + 1
   end
   return nil
 end
 
 local function push(rec)
-  local spec = rec.spec
+  local spec = spec_of(rec)
   local flags = 0
   local fg, bg, ul = attr(spec, "fg"), attr(spec, "bg"), attr(spec, "ul_color")
   if fg then flags = flags + FACE.HAS_FG end
@@ -110,10 +131,10 @@ end
 local function push_heirs(name)
   for id = 1, #by_id do
     local rec = by_id[id]
-    local p = rec.spec.inherit
-    while p ~= nil do
+    local p, depth = spec_of(rec).inherit, 0
+    while p ~= nil and depth <= MAX_DEPTH do
       if p == name then push(rec); break end
-      p = by_name[p].spec.inherit
+      p, depth = spec_of(by_name[p]).inherit, depth + 1
     end
   end
 end
@@ -131,12 +152,21 @@ function M.define(name, spec, doc)
     by_name[name] = rec
     by_id[id] = rec
   end
-  rec.spec, rec.doc = spec, doc
-  rec.source_file = info.source:gsub("^@", "")
-  rec.source_line = info.currentline
+  local file = info.source:gsub("^@", "")
+  if info.source:sub(1, 5) == "@lua/" then -- the chunk names of cub's modules
+    rec.base, rec.doc, rec.base_file, rec.base_line = spec, doc, file, info.currentline
+  else
+    rec.user, rec.user_doc, rec.user_file, rec.user_line = spec, doc, file, info.currentline
+  end
   push(rec)
   push_heirs(name)
   return rec.id
+end
+
+function M.set_theme(theme, specs, file, line)
+  theme_name, theme_file, theme_line = theme, file, line
+  for id = 1, #by_id do by_id[id].theme = specs[by_id[id].name] end
+  for id = 1, #by_id do push(by_id[id]) end
 end
 
 function M.id(name)
@@ -145,10 +175,15 @@ function M.id(name)
 end
 
 local function copy(rec)
-  return {
-    name = rec.name, id = rec.id, spec = rec.spec, doc = rec.doc,
-    source_file = rec.source_file, source_line = rec.source_line,
-  }
+  local out = { name = rec.name, id = rec.id, spec = spec_of(rec), doc = rec.user_doc or rec.doc }
+  if rec.user then
+    out.source_file, out.source_line = rec.user_file, rec.user_line
+  elseif rec.theme then
+    out.source_file, out.source_line, out.theme = theme_file, theme_line, theme_name
+  else
+    out.source_file, out.source_line = rec.base_file, rec.base_line
+  end
+  return out
 end
 
 function M.get(name)
@@ -163,51 +198,53 @@ function M.list()
   return out
 end
 
--- Built-ins, colored from the given theme (missing fields fall back to default_config).
-function M.apply_theme(colors)
-  local d = core.ui.default_config.colors
-  local c = colors or {}
-  local function col(k) return c[k] or d[k] end
-  M.define("mode_line", { fg = col("mode_line_fg"), bg = col("mode_line_bg") },
-    "Mode line of the selected window.")
-  M.define("mode_line_inactive", { fg = col("gutter_fg"), bg = col("current_line_bg") },
-    "Mode line of the other windows.")
-  if by_name["escape"] == nil then
-    M.define("escape", { fg = 0x56b6c2 },
-      "Control characters, shown as ^X.")
-  end
-  M.define("default", { fg = col("fg"), bg = col("bg") },
-    "Plain text colors.")
-  M.define("minibuffer_prompt", { fg = col("cursor") },
-    "Prompt text in front of minibuffer input.")
-  M.define("match", { bg = col("match_bg") },
-    "Search matches other than the current one.")
-  M.define("isearch", { fg = col("bg"), bg = col("cursor") },
-    "Current incremental search match.")
-  if by_name["link"] == nil then
-    M.define("link", { fg = 0x78aae6, underline = true },
-      "Followable references, e.g. in *Help*.")
-  end
-  M.define("heading", { fg = col("gutter_active_fg"), underline = true, bold = true },
-    "Section headings, e.g. in *Help*.")
-  M.define("error", { fg = col("echo_error_fg") },
-    "Error messages.")
-  if by_name["warning"] == nil then
-    M.define("warning", { fg = 0xe6b450 },
-      "Warnings.")
-  end
-  M.define("code", { bg = col("current_line_bg") },
-    "Inline code and key names in documentation.")
-  M.define("shadow", { fg = col("gutter_fg") },
-    "Dimmed, less important text.")
-  M.define("completions_highlight", { bg = col("match_bg") },
-    "Highlighted candidate in *Completions*.")
-  M.define("hi_lock_1", { bg = 0x3a4a1f }, "First rotating hi-lock highlight colour.")
-  M.define("hi_lock_2", { bg = 0x1f3a4a }, "Second rotating hi-lock highlight colour.")
-  M.define("hi_lock_3", { bg = 0x4a1f3a }, "Third rotating hi-lock highlight colour.")
-  M.define("hi_lock_4", { bg = 0x4a3a1f }, "Fourth rotating hi-lock highlight colour.")
-end
+-- The defaults under every theme.
+local d = core.ui.default_config.colors
+M.define("mode_line", { fg = d.mode_line_fg, bg = d.mode_line_bg },
+  "Mode line of the selected window.")
+M.define("mode_line_inactive", { fg = d.gutter_fg, bg = d.current_line_bg },
+  "Mode line of the other windows.")
+M.define("escape", { fg = 0x56b6c2 }, "Control characters, shown as ^X.")
+M.define("default", { fg = d.fg, bg = d.bg }, "Plain text colors.")
+M.define("minibuffer_prompt", { fg = d.cursor }, "Prompt text in front of minibuffer input.")
+M.define("match", { bg = d.match_bg }, "Search matches other than the current one.")
+M.define("isearch", { fg = d.bg, bg = d.cursor }, "Current incremental search match.")
+M.define("link", { fg = 0x78aae6, underline = true }, "Followable references, e.g. in *Help*.")
+M.define("heading", { fg = d.gutter_active_fg, underline = true, bold = true },
+  "Section headings, e.g. in *Help*.")
+M.define("error", { fg = d.echo_error_fg }, "Error messages.")
+M.define("warning", { fg = 0xe6b450 }, "Warnings.")
+M.define("code", { bg = d.current_line_bg }, "Inline code and key names in documentation.")
+M.define("shadow", { fg = d.gutter_fg }, "Dimmed, less important text.")
+M.define("completions_highlight", { bg = d.match_bg }, "Highlighted candidate in *Completions*.")
+M.define("hi_lock_1", { bg = 0x3a4a1f }, "First rotating hi-lock highlight colour.")
+M.define("hi_lock_2", { bg = 0x1f3a4a }, "Second rotating hi-lock highlight colour.")
+M.define("hi_lock_3", { bg = 0x4a1f3a }, "Third rotating hi-lock highlight colour.")
+M.define("hi_lock_4", { bg = 0x4a3a1f }, "Fourth rotating hi-lock highlight colour.")
 
-M.apply_theme(core.ui.default_config.colors)
+-- One face per syntax name of the theme format (lua/themes/index.lua).
+for _, face in ipairs {
+  { "comment", "Comments." },
+  { "doc_comment", "Documentation comments." },
+  { "keyword", "Keywords." },
+  { "string", "String literals." },
+  { "escape", "Escape sequences in strings." },
+  { "number", "Numbers." },
+  { "constant", "Named constants and booleans." },
+  { "function", "Function names." },
+  { "builtin", "Built-in functions and values." },
+  { "type", "Type names." },
+  { "variable", "Variables." },
+  { "parameter", "Function parameters." },
+  { "property", "Fields and properties." },
+  { "operator", "Operators." },
+  { "punctuation", "Brackets and delimiters." },
+  { "module", "Module and namespace names." },
+  { "attribute", "Attributes and annotations." },
+  { "tag", "Markup tags." },
+  { "label", "Labels." },
+} do
+  M.define("syntax_" .. face[1], {}, face[2])
+end
 
 return M

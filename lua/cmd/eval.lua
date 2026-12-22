@@ -155,6 +155,7 @@ commands.define("reload_init", function()
   local config = require "config"
   local ok, err = pcall(config.apply)
   if not ok then echo.error("config: " .. tostring(err)) end
-end, "Reload the user init file and re-apply configuration")
+  require("themes").reload()
+end, "Reload the user init file and theme files and re-apply configuration")
 
 return M

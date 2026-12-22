@@ -22,6 +22,7 @@
 --                                              timers ...), before the views are synced
 --   before_save(buf) / after_save(buf)
 --   buffer_opened(buf)
+--   theme_changed(name)                        a theme was applied anew (lua/themes.lua)
 local M = {}
 local lists = {}
 
