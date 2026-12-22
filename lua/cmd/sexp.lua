@@ -126,10 +126,21 @@ end
 
 -- String intervals on one line: { start, finish, closed }. Unclosed strings extend to the
 -- line end and are reported closed = false.
+local function line_has_quote(buf, ls, le)
+  local pos = ls
+  while pos < le do
+    local n = math.min(CHUNK, le - pos)
+    if buf:read(pos, n):find("['\"`]") then return true end
+    pos = pos + n
+  end
+  return false
+end
+
 local function line_string_intervals(buf, line)
   local ls, le = buf:line_bounds(line)
   local intervals = {}
   if ls >= le then return intervals end
+  if not line_has_quote(buf, ls, le) then return intervals end
   local r = new_char_reader(buf, ls, le)
   local delim, escaped, start_pos, prev_symbol = nil, false, nil, false
   while true do
@@ -185,6 +196,27 @@ local function skip_ws_backward(buf, pos)
   return 0
 end
 
+local function char_before(buf, pos)
+  if pos <= 0 then return nil end
+  local p = buf:prev_char(pos)
+  return buf:read(p, pos - p)
+end
+
+local function char_at(buf, pos)
+  if pos >= buf:len() then return nil end
+  local nxt = buf:next_char(pos)
+  return buf:read(pos, nxt - pos)
+end
+
+-- True when the apostrophe at pos joins symbols on both sides (don't).
+local function apostrophe_joinable(buf, pos)
+  if buf:read(pos, 1) ~= "'" then return false end
+  local prev = char_before(buf, pos)
+  if not prev or not symbol_char(prev) then return false end
+  local after = char_at(buf, pos + 1)
+  return after ~= nil and symbol_char(after)
+end
+
 local function scan_symbol_forward(buf, pos)
   local limit = buf:len()
   local r = new_char_reader(buf, pos, limit)
@@ -192,8 +224,13 @@ local function scan_symbol_forward(buf, pos)
   while true do
     local ch, abs = r:next()
     if not ch then return last end
-    if not symbol_char(ch) then return last end
-    last = abs + #ch
+    if symbol_char(ch) then
+      last = abs + #ch
+    elseif ch == "'" and apostrophe_joinable(buf, abs) then
+      last = abs + 1
+    else
+      return last
+    end
   end
 end
 
@@ -203,8 +240,11 @@ local function scan_symbol_backward(buf, pos)
   while true do
     local ch, abs = r:prev()
     if not ch then return cur end
-    if not symbol_char(ch) then return cur end
-    cur = abs
+    if symbol_char(ch) or (ch == "'" and apostrophe_joinable(buf, abs)) then
+      cur = abs
+    else
+      return cur
+    end
   end
 end
 
@@ -216,9 +256,17 @@ local function bracket_in_string(buf, pos, cache)
     cache.intervals = line_string_intervals(buf, line)
   end
   local ivs = cache.intervals
-  for i = 1, #ivs do
-    local iv = ivs[i]
-    if pos >= iv[1] and pos < iv[2] then return true end
+  local lo, hi = 1, #ivs
+  while lo <= hi do
+    local mid = math.floor((lo + hi) / 2)
+    local iv = ivs[mid]
+    if pos < iv[1] then
+      hi = mid - 1
+    elseif pos >= iv[2] then
+      lo = mid + 1
+    else
+      return true
+    end
   end
   return false
 end
@@ -254,6 +302,18 @@ local function match_forward(buf, open_pos)
   return nil, "Unbalanced parentheses"
 end
 
+local function chunk_brackets(chunk)
+  local positions = {}
+  local i = 1
+  while true do
+    local idx = chunk:find("[%(%)%[%]%{%}]", i)
+    if not idx then break end
+    positions[#positions + 1] = idx
+    i = idx + 1
+  end
+  return positions
+end
+
 local function match_backward(buf, close_pos)
   local b0 = buf:read(close_pos, 1):byte()
   local stack = { OPENER_OF[b0] }
@@ -263,14 +323,12 @@ local function match_backward(buf, close_pos)
     local start = math.max(0, p + 1 - CHUNK)
     local n = p + 1 - start
     local chunk = buf:read(start, n)
-    local search_len = n
-    while search_len >= 1 do
-      local prefix = chunk:sub(1, search_len)
-      local idx, ch = prefix:match(".*()([%(%)%[%]%{%}])")
-      if not idx then break end
+    local positions = chunk_brackets(chunk)
+    for j = #positions, 1, -1 do
+      local idx = positions[j]
       local at = start + idx - 1
       if not bracket_in_string(buf, at, cache) then
-        local b = ch:byte()
+        local b = chunk:byte(idx)
         if OPENER_OF[b] then
           stack[#stack + 1] = OPENER_OF[b]
         elseif CLOSER_OF[b] then
@@ -279,7 +337,6 @@ local function match_backward(buf, close_pos)
           if #stack == 0 then return at end
         end
       end
-      search_len = idx - 1
     end
     p = start - 1
   end
@@ -294,14 +351,12 @@ local function find_enclosing_opener(buf, pos)
     local start = math.max(0, p + 1 - CHUNK)
     local n = p + 1 - start
     local chunk = buf:read(start, n)
-    local search_len = n
-    while search_len >= 1 do
-      local prefix = chunk:sub(1, search_len)
-      local idx, ch = prefix:match(".*()([%(%)%[%]%{%}])")
-      if not idx then break end
+    local positions = chunk_brackets(chunk)
+    for j = #positions, 1, -1 do
+      local idx = positions[j]
       local at = start + idx - 1
       if not bracket_in_string(buf, at, cache) then
-        local b = ch:byte()
+        local b = chunk:byte(idx)
         if OPENER_OF[b] then
           stack[#stack + 1] = OPENER_OF[b]
         elseif CLOSER_OF[b] then
@@ -310,7 +365,6 @@ local function find_enclosing_opener(buf, pos)
           if expected ~= b then return nil, "Unbalanced parentheses" end
         end
       end
-      search_len = idx - 1
     end
     p = start - 1
   end
@@ -382,7 +436,7 @@ local function forward_one(buf, pos)
     return found
   elseif OPENER_OF[b] then
     return nil, "Unbalanced parentheses"
-  elseif symbol_char(ch) then
+  elseif symbol_char(ch) or (ch == "'" and apostrophe_joinable(buf, pos)) then
     return scan_symbol_forward(buf, pos)
   end
   return nxt
@@ -406,7 +460,7 @@ local function backward_one(buf, pos)
     return found
   elseif CLOSER_OF[b] then
     return nil, "Unbalanced parentheses"
-  elseif symbol_char(ch) then
+  elseif symbol_char(ch) or (ch == "'" and apostrophe_joinable(buf, prv)) then
     return scan_symbol_backward(buf, pos)
   end
   return prv
