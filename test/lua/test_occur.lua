@@ -14,12 +14,21 @@ local keymap = require "keymap"
 local main_buf = H.buf()
 local MATCH = faces.id("match")
 
-local function m_x(cmd, pattern)
+local function start_m_x(cmd, pattern_mode)
+  if pattern_mode then H.keys("C-u") end
   H.keys("M-x")
   H.type(cmd)
   H.keys("enter")
   H.ok(prompt.active(), "M-x " .. cmd .. " prompt open")
-  H.type(pattern)
+  local label = ({ flush_lines = "Flush lines", keep_lines = "Keep lines",
+                   count_matches = "Count matches" })[cmd]
+  if pattern_mode then label = label .. " pattern" end
+  H.eq(H.minibuffer(), label .. ": ")
+end
+
+local function m_x(cmd, query, pattern_mode)
+  start_m_x(cmd, pattern_mode)
+  H.type(query)
   H.keys("enter")
   H.ok(not prompt.active(), "M-x " .. cmd .. " prompt closed")
 end
@@ -30,7 +39,7 @@ H.eq(keymap.lookup("M-s o"), "occur", "M-s o")
 local wins0 = #window.list()
 H.set_text("alpha\nbeta\n", 0)
 H.keys("M-s o")
-H.eq(H.minibuffer(), "List lines matching regexp: ")
+H.eq(H.minibuffer(), "List lines matching: ")
 H.type("zzz")
 H.keys("enter")
 H.ok(not prompt.active())
@@ -39,17 +48,84 @@ H.eq(#window.list(), wins0, "no window opened for an empty result")
 H.ok(buffer.get("*Occur*") == nil, "no *Occur* buffer for an empty result")
 H.ok(buffer.current() == main_buf)
 
--- malformed pattern shows an error state in the prompt and never raises
-H.keys("M-s o")
+-- malformed pattern (C-u) shows an error state in the prompt and never raises
+H.keys("C-u M-s o")
+H.eq(H.minibuffer(), "List lines matching pattern: ")
 H.type("(")
 H.eq(H.minibuffer_error(), true)
-H.eq(H.minibuffer(), "Invalid regexp: (")
+H.eq(H.minibuffer(), "Invalid pattern: (")
 H.keys("enter")
 H.ok(prompt.active(), "enter does not accept a malformed pattern")
 H.eq(H.minibuffer_error(), true)
 H.keys("escape")
 H.ok(not prompt.active())
 H.eq(#window.list(), wins0)
+
+-- literal queries are plain text: foo-bar, a.b and ( have no pattern meaning
+local qt = "foo-bar\na.b\naxb\n(\nplain foo bar\n"
+H.set_text(qt, 0)
+H.keys("M-s o")
+H.eq(H.minibuffer(), "List lines matching: ")
+H.type("foo-bar")
+H.keys("enter")
+H.eq(buffer.get("*Occur*"):text(), "1:foo-bar\n", "foo-bar is literal by default")
+H.keys("q")
+H.keys("M-s o")
+H.type("a.b")
+H.keys("enter")
+H.eq(buffer.get("*Occur*"):text(), "2:a.b\n", "a.b is literal by default")
+H.keys("q")
+H.keys("M-s o")
+H.type("(")
+H.eq(H.minibuffer_error(), false)
+H.keys("enter")
+H.eq(buffer.get("*Occur*"):text(), "4:(\n", "( is literal by default")
+H.keys("q")
+
+-- C-u makes the query a Lua pattern; g reruns in the same mode
+H.set_text(qt, 0)
+H.keys("C-u M-s o")
+H.eq(H.minibuffer(), "List lines matching pattern: ")
+H.type("a.b")
+H.keys("enter")
+H.eq(buffer.get("*Occur*"):text(), "2:a.b\n3:axb\n", "pattern a.b matches both lines")
+H.keys("C-x o")
+view.current():set_point(main_buf:len())
+H.type("aXb\n")
+H.keys("C-x o")
+H.keys("g")
+H.eq(buffer.get("*Occur*"):text(), "2:a.b\n3:axb\n6:aXb\n", "g keeps pattern mode")
+H.eq(echo.last, "3 matches")
+H.keys("q")
+H.set_text(qt, 0)
+H.keys("C-u M-s o")
+H.type("foo%-bar")
+H.keys("enter")
+H.eq(buffer.get("*Occur*"):text(), "1:foo-bar\n", "C-u pattern escapes the hyphen")
+H.keys("q")
+H.set_text(qt, 0)
+H.keys("C-u M-s o")
+H.type("(")
+H.eq(H.minibuffer(), "Invalid pattern: (")
+H.eq(H.minibuffer_error(), true)
+H.keys("enter")
+H.ok(prompt.active())
+H.keys("escape")
+H.ok(not prompt.active())
+H.eq(#window.list(), wins0)
+
+-- literal smart case matches isearch: lowercase folds, uppercase is exact
+H.set_text("Foo\nfoo\nFOO\n", 0)
+H.keys("M-s o")
+H.type("foo")
+H.keys("enter")
+H.eq(buffer.get("*Occur*"):text(), "1:Foo\n2:foo\n3:FOO\n")
+H.keys("q")
+H.keys("M-s o")
+H.type("Foo")
+H.keys("enter")
+H.eq(buffer.get("*Occur*"):text(), "1:Foo\n")
+H.keys("q")
 
 -- occur lists `line: text` with matches highlighted
 H.set_text("alpha beta\nfoo bar\nbaz foo\nqux\n", 0)
@@ -110,9 +186,9 @@ H.eq(H.point(), 15, "marker tracks the match after an edit above")
 H.keys("C-x o")
 H.keys("C-n") -- line 1 of *Occur* (0-based line index 1)
 H.keys("enter")
-H.eq(H.point(), 27, "second match tracked as well") -- "NEW\nalpha beta\nfoo bar\nbaz foo\n": foo in baz foo starts 27
+H.eq(H.point(), 27, "second match tracked as well") -- foo in baz foo after the 4-byte line
 
--- g reruns with the same pattern
+-- g reruns with the same query/mode
 H.keys("C-x o") -- source -> occur
 H.ok(buffer.current() == obuf)
 H.keys("g")
@@ -157,7 +233,7 @@ H.eq(H.point(), second)
 H.keys("C-x o")
 H.keys("q")
 
--- flush_lines: from point to end of buffer, pattern based, one undo step
+-- flush_lines: literal by default, from point to end of buffer, one undo step
 local base = "alpha\nfoo bar\nbaz foo\nqux\n"
 H.set_text(base, 0)
 m_x("flush_lines", "foo")
@@ -165,13 +241,17 @@ H.eq(H.text(), "alpha\nqux\n")
 H.eq(echo.last, "Deleted 2 matching lines")
 H.keys("C-/")
 H.eq(H.text(), base, "flush_lines is one undo step")
+-- foo-bar is literal and deletes only its line
+H.set_text(qt, 0)
+m_x("flush_lines", "foo-bar")
+H.eq(H.text(), "a.b\naxb\n(\nplain foo bar\n")
 -- from point (only lines at or after point)
 H.set_text(base, base:find("baz foo", 1, true) - 1)
 m_x("flush_lines", "foo")
 H.eq(H.text(), "alpha\nfoo bar\nqux\n")
--- pattern syntax and UTF-8: delete the line whose number is digits
+-- C-u pattern: delete the line whose number is digits
 H.set_text("x1\nfoo caf\xc3\xa9\nx22\n", 0)
-m_x("flush_lines", "%d+")
+m_x("flush_lines", "%d+", true)
 H.eq(H.text(), "foo caf\xc3\xa9\n")
 -- no match deletes nothing
 H.set_text(base, 0)
@@ -187,6 +267,39 @@ H.eq(echo.last, "Kept 2 matching lines")
 H.keys("C-/")
 H.eq(H.text(), base, "keep_lines is one undo step")
 
+-- keep_lines with zero matches asks before deleting everything
+local base2 = "alpha\nbeta\n"
+H.set_text(base2, 0)
+start_m_x("keep_lines")
+H.type("zzz")
+H.keys("enter")
+H.ok(prompt.active(), "zero matches asks for confirmation")
+H.eq(H.minibuffer(), "No matching lines; delete all lines? (y/n): ")
+H.type("n")
+H.ok(not prompt.active())
+H.eq(H.text(), base2, "declined keep_lines deletes nothing")
+start_m_x("keep_lines")
+H.type("zzz")
+H.keys("enter")
+H.ok(prompt.active())
+H.type("y")
+H.ok(not prompt.active())
+H.eq(H.text(), "", "confirmed keep_lines deletes all lines")
+H.eq(echo.last, "Kept 0 matching lines")
+
+-- malformed pattern in keep_lines never deletes everything
+H.set_text(base2, 0)
+start_m_x("keep_lines", true)
+H.type("(")
+H.eq(H.minibuffer(), "Invalid pattern: (")
+H.eq(H.minibuffer_error(), true)
+H.keys("enter")
+H.ok(prompt.active())
+H.eq(H.minibuffer_error(), true)
+H.keys("escape")
+H.ok(not prompt.active())
+H.eq(H.text(), base2, "malformed keep_lines pattern deletes nothing")
+
 -- active region limits flush_lines / keep_lines / count_matches
 local reg = "foo one\nfoo two\nfoo three\n"
 H.set_text(reg, 0)
@@ -199,26 +312,39 @@ H.eq(H.text(), "foo one\nfoo three\n", "flush_lines only inside the region")
 H.keys("C-/")
 H.eq(H.text(), reg)
 H.set_text(reg, 0)
-H.keys("C-n C-space C-n")
-m_x("keep_lines", "zzz")
-H.eq(H.text(), "foo one\nfoo three\n", "keep_lines only inside the region")
+H.keys("C-n C-space C-n C-n") -- region covers lines 2 and 3
+m_x("keep_lines", "two")
+H.eq(H.text(), "foo one\nfoo two\n", "keep_lines only inside the region")
 H.set_text(reg, 0)
 H.keys("C-n C-space C-n")
 m_x("count_matches", "foo")
 H.eq(echo.last, "1 match")
 H.eq(H.text(), reg, "count_matches does not edit")
 
--- count_matches: counts non-overlapping matches in the pattern, including empty ones
+-- count_matches: literal text, smart case, pattern with C-u, empty matches
 H.set_text("foo foo\nfoofoo\nbar\n", 0)
 m_x("count_matches", "foo")
 H.eq(echo.last, "4 matches")
+H.set_text("Foo\nfoo\nFOO\n", 0)
+m_x("count_matches", "foo")
+H.eq(echo.last, "3 matches", "lowercase literal folds case")
+m_x("count_matches", "Foo")
+H.eq(echo.last, "1 match", "uppercase literal is exact")
+H.set_text("a.b\naxb\n", 0)
+m_x("count_matches", "a.b")
+H.eq(echo.last, "1 match", "a.b literal counts only a.b")
+m_x("count_matches", "a.b", true)
+H.eq(echo.last, "2 matches", "C-u pattern a.b matches both")
+H.set_text("(\n", 0)
+m_x("count_matches", "(")
+H.eq(echo.last, "1 match", "( is literal by default")
 H.set_text("ab\n", 0)
-m_x("count_matches", "x*")
-H.eq(echo.last, "3 matches", "empty matches advance")
+m_x("count_matches", "x*", true)
+H.eq(echo.last, "3 matches", "empty pattern matches advance")
 H.eq(H.text(), "ab\n")
 -- pattern '.' counts whole UTF-8 characters
 H.set_text("caf\xc3\xa9\n", 0)
-m_x("count_matches", ".")
+m_x("count_matches", ".", true)
 H.eq(echo.last, "4 matches")
 
 -- RET on a line with several matches jumps to the match near point (last at line end)
@@ -230,12 +356,12 @@ H.eq(H.point(), 6, "jumps to the match nearest point on the entry line")
 H.keys("C-x o")
 H.keys("q")
 
--- malformed pattern prompt for line commands: error state, never raises
+-- malformed pattern prompt for line commands: error state, never raises, no deletion
 H.set_text(base, 0)
-H.keys("M-x"); H.type("flush_lines"); H.keys("enter")
+start_m_x("flush_lines", true)
 H.type("[a")
+H.eq(H.minibuffer(), "Invalid pattern: [a")
 H.eq(H.minibuffer_error(), true)
-H.eq(H.minibuffer(), "Invalid regexp: [a")
 H.keys("enter")
 H.ok(prompt.active())
 H.eq(H.minibuffer_error(), true)
@@ -243,7 +369,7 @@ H.keys("escape")
 H.ok(not prompt.active())
 H.eq(H.text(), base)
 -- empty search cancels silently
-H.keys("M-x"); H.type("keep_lines"); H.keys("enter")
+start_m_x("keep_lines")
 H.keys("enter")
 H.ok(not prompt.active())
 H.eq(H.text(), base)
@@ -256,11 +382,10 @@ for _, name in ipairs { "occur", "occur_visit", "occur_next", "occur_prev", "occ
   H.ok(info ~= nil, name .. " defined")
   H.ok(type(info.doc) == "string" and #info.doc > 0, name .. " has a doc string")
 end
-local search_commands = require "commands"
-for _, name in ipairs { "isearch_forward", "isearch_backward", "isearch_forward_regexp",
-                       "isearch_backward_regexp", "isearch_symbol_at_point", "query_replace",
-                       "query_replace_regexp" } do
-  local info = search_commands.get(name)
+for _, name in ipairs { "isearch_forward", "isearch_backward", "isearch_forward_pattern",
+                       "isearch_backward_pattern", "isearch_symbol_at_point", "query_replace",
+                       "query_replace_pattern" } do
+  local info = commands.get(name)
   H.ok(info ~= nil, name .. " defined")
   H.ok(type(info.doc) == "string" and #info.doc > 0, name .. " has a doc string")
 end

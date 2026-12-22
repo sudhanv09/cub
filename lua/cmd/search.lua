@@ -11,13 +11,13 @@
 --                     extends the query and searches from the search start: the current match's
 --                     start, or where the search began when there is no match yet (first match at
 --                     or after it). Point goes to the match end (backward: match start).
---   isearch_forward_regexp / isearch_backward_regexp   the same with Lua patterns per line;
---                     label "Regexp I-search".
+--   isearch_forward_pattern / isearch_backward_pattern   the same with Lua patterns per line;
+--                     label "Pattern I-search".
 --   isearch_symbol_at_point   M-s .   start a forward search with the symbol at point as query
 --   search            alias of isearch_forward (the 0.2 key)
 --     Inside the prompt:
 --       label         base label, state ("Failing ", "Wrapped ", "Failing wrapped ",
---                     "Invalid regexp") and match counter "[current/total]" appended; past 1000
+--                     "Invalid pattern") and match counter "[current/total]" appended; past 1000
 --                     matches the total is shown as "1000+". Counter work is bounded per
 --                     keystroke. " backward" stays at the end.
 --       C-s / C-r     next match forward / backward (forward from the current match end,
@@ -37,7 +37,7 @@
 --     A search without a match fails: label "Failing I-search" (state.error = true), point
 --     stays at the last match. C-s / C-r on a failing search wrap to the buffer start / end:
 --     label "Wrapped I-search" (kept for the rest of the search; "Failing wrapped I-search"
---     when it fails again). A malformed pattern sets "Invalid regexp" and state.error, point
+--     when it fails again). A malformed pattern sets "Invalid pattern" and state.error, point
 --     stays. Decor namespace "search" on the view: the current match with face isearch
 --     (priority 20), other matches in the visible lines with face match (priority 10); cleared
 --     at the end.
@@ -56,11 +56,13 @@
 --                     the end the echo line shows "Replaced N occurrences"; point is left after
 --                     the last replacement (where it started when nothing was replaced) and the
 --                     mark is inactive.
---   query_replace_regexp   C-M-%: query_replace with Lua patterns; %0..%9 in the replacement
+--   query_replace_pattern   C-M-%: query_replace with Lua patterns; %0..%9 in the replacement
 --                     expand captures (%% is a literal %).
 --   M.valid_pattern(pattern) -> bool
---   M.read_pattern(label) -> text|nil   prompt.read that keeps "Invalid regexp" as an error
---                     state in the prompt until the pattern parses or the prompt is cancelled.
+--   M.read_query(label, pattern_mode) -> text|nil
+--                     prompt.read for a literal search string (no validation) or, with
+--                     pattern_mode, a Lua pattern that keeps "Invalid pattern" as an error state
+--                     in the prompt until the pattern parses or the prompt is cancelled.
 local commands = require "commands"
 local prompt = require "prompt"
 local view = require "view"
@@ -181,13 +183,14 @@ function M.valid_pattern(pattern)
   return pcall(string.find, "abc 123", pattern, 1)
 end
 
-function M.read_pattern(label)
+function M.read_query(label, pattern_mode)
+  if not pattern_mode then return prompt.read(label) end
   local base = label
   return prompt.read(label, {
     on_change = function(text, state)
       if text ~= "" and not M.valid_pattern(text) then
         state.error = true
-        state.label = "Invalid regexp"
+        state.label = "Invalid pattern"
       else
         state.error = false
         state.label = base
@@ -198,7 +201,7 @@ function M.read_pattern(label)
         local text = state.text
         if text ~= "" and not M.valid_pattern(text) then
           state.error = true
-          state.label = "Invalid regexp"
+          state.label = "Invalid pattern"
           return
         end
         state.accept()
@@ -622,7 +625,7 @@ local function isearch(backward_init, pattern_mode, initial_opts)
   local editing = false
   local states = {}
   local restoring, skip_push_once = false, false
-  local kind_name = pattern_mode and "Regexp I-search" or "I-search"
+  local kind_name = pattern_mode and "Pattern I-search" or "I-search"
 
   local function effective_fold()
     if pattern_mode then return false end
@@ -654,7 +657,7 @@ local function isearch(backward_init, pattern_mode, initial_opts)
   local function label_text()
     local base
     if invalid then
-      base = "Invalid regexp"
+      base = "Invalid pattern"
     elseif failing then
       base = (wrapped and "Failing wrapped " or "Failing ") .. kind_name
     elseif wrapped then
@@ -973,7 +976,7 @@ local function isearch(backward_init, pattern_mode, initial_opts)
       ["enter"] = function(state)
         if pattern_mode and query ~= "" and not M.valid_pattern(query) then
           state.error = true
-          state.label = "Invalid regexp" .. (backward and " backward" or "")
+          state.label = "Invalid pattern" .. (backward and " backward" or "")
           return
         end
         state.accept()
@@ -996,9 +999,9 @@ end
 commands.define("isearch_forward", function() isearch(false, false) end, "incremental search forward")
 commands.define("isearch_backward", function() isearch(true, false) end, "incremental search backward")
 commands.define("search", function() isearch(false, false) end, "incremental search forward")
-commands.define("isearch_forward_regexp", function() isearch(false, true) end,
+commands.define("isearch_forward_pattern", function() isearch(false, true) end,
   "Incremental search forward with a Lua pattern (matched per line)")
-commands.define("isearch_backward_regexp", function() isearch(true, true) end,
+commands.define("isearch_backward_pattern", function() isearch(true, true) end,
   "Incremental search backward with a Lua pattern (matched per line)")
 commands.define("isearch_symbol_at_point", function()
   local v = view.current()
@@ -1088,12 +1091,12 @@ local function query_replace_impl(pattern_mode)
   local origin = v:point()
   local from, to
   if pattern_mode then
-    from = M.read_pattern("Query replace regexp")
+    from = M.read_query("Query replace pattern", true)
     if from == nil or from == "" then return end
-    to = prompt.read("Query replace regexp " .. from .. " with")
+    to = prompt.read("Query replace pattern " .. from .. " with")
     if to == nil then return end
   else
-    from = prompt.read("Query replace")
+    from = M.read_query("Query replace", false)
     if from == nil or from == "" then return end
     to = prompt.read("Query replace " .. from .. " with")
     if to == nil then return end
@@ -1324,7 +1327,7 @@ end
 
 commands.define("query_replace", function() query_replace_impl(false) end,
   "Replace text interactively")
-commands.define("query_replace_regexp", function() query_replace_impl(true) end,
+commands.define("query_replace_pattern", function() query_replace_impl(true) end,
   "Replace text interactively with a Lua pattern (matched per line)")
 
 return M

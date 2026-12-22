@@ -1,21 +1,28 @@
 -- cmd.occur: *Occur* and line filtering commands.
 --
--- *Occur* lists `line: text` for every line of the source buffer matching a Lua pattern,
--- with the matches highlighted (face match, decor namespace "occur" on the *Occur* buffer).
--- Each match is tracked with an edit marker in the source buffer, so entries keep jumping
--- correctly after edits above them. occur-mode (read-only): RET visits the match in the
--- source buffer in another window, n / p move to the next / previous entry (wrapping),
--- g reruns the same pattern and q closes the window.
+-- Queries are literal text by default, with the same smart-case rule as isearch (a query
+-- with no uppercase ASCII letter matches case-insensitively); with a prefix argument (C-u)
+-- the query is a Lua pattern matched per line. Literal queries treat pattern characters such
+-- as "-", "." and "(" as plain text.
+--
+-- *Occur* lists `line: text` for every matching line of the source buffer, with the matches
+-- highlighted (face match, decor namespace "occur" on the *Occur* buffer). Each match is
+-- tracked with an edit marker in the source buffer, so entries keep jumping correctly after
+-- edits above them. occur-mode (read-only): RET visits the match in the source buffer in
+-- another window, n / p move to the next / previous entry (wrapping), g reruns the same
+-- query in the same mode and q closes the window.
 --
 -- Commands (M-s o binds occur; flush/keep/count are M-x commands)
---   occur           prompt "List lines matching regexp" and fill/show *Occur*
+--   occur           prompt "List lines matching" (C-u: "List lines matching pattern") and
+--                   fill/show *Occur*
 --   occur_visit     RET   jump to the match of the current entry in its source buffer
 --   occur_next / occur_prev   n / p   move between entries
---   occur_rerun     g     search the source buffer again with the same pattern
+--   occur_rerun     g     search the source buffer again with the same query and mode
 --   occur_quit      q     undo the *Occur* window (window.quit_window)
---   flush_lines     delete lines matching a pattern from point to the end of the buffer,
---                   or inside the active region; one undo step
---   keep_lines      delete lines not matching a pattern in the same range; one undo step
+--   flush_lines     delete lines matching the query (C-u: pattern) from point to the end of
+--                   the buffer, or inside the active region; one undo step
+--   keep_lines      delete lines not matching the query in the same range; one undo step;
+--                   when no line matches, asks for confirmation before deleting everything
 --   count_matches   echo the number of non-overlapping matches in the same range
 local commands = require "commands"
 local keymap = require "keymap"
@@ -26,6 +33,7 @@ local edit = require "edit"
 local undo = require "undo"
 local decor = require "decor"
 local echo = require "echo"
+local prompt = require "prompt"
 local window = require "window"
 local search = require "cmd.search"
 
@@ -52,17 +60,39 @@ local function snap_boundary(text, off)
   return off
 end
 
--- Non-overlapping matches of pattern in one line, as { start, finish } byte offsets
--- (0-based, finish exclusive) with UTF-8 safe boundaries. Returns list, err.
-local function line_matches(text, pattern)
+local function ascii_lower(s)
+  return (s:gsub("[A-Z]", string.lower))
+end
+
+-- Non-overlapping matches of query in one line, as { start, finish } byte offsets
+-- (0-based, finish exclusive). Literal queries use smart case; pattern_mode uses Lua
+-- patterns with UTF-8 safe boundaries. Returns list, err.
+local function line_matches(text, query, pattern_mode)
   local list = {}
+  if query == "" then return list end
+  if not pattern_mode then
+    local case_fold = not query:find("%u")
+    local hay = case_fold and ascii_lower(text) or text
+    local needle = case_fold and ascii_lower(query) or query
+    local n = #text
+    local cur = 0
+    while cur <= n do
+      local s, e = string.find(hay, needle, cur + 1, true)
+      if not s then break end
+      local start0 = s - 1
+      list[#list + 1] = { start = start0, finish = e }
+      if e <= cur then break end
+      cur = e
+    end
+    return list
+  end
   local cur = 0
   local n = #text
   while cur <= n do
     if is_cont(text, cur) then
       cur = snap_boundary(text, cur)
     else
-      local ok, s, e = pcall(string.find, text, pattern, cur + 1)
+      local ok, s, e = pcall(string.find, text, query, cur + 1)
       if not ok then return nil, s end
       if not s then break end
       local start0, finish0 = s - 1, e
@@ -101,7 +131,7 @@ end
 
 -- Scans the source buffer line by line and fills occur_buf with entries, markers and spans.
 -- Returns the number of matching lines.
-local function fill_occur(occur_buf, source, pattern)
+local function fill_occur(occur_buf, source, query, pattern_mode)
   release_entries(occur_buf)
   local parts, spans, entries = {}, {}, {}
   local pos = 0
@@ -111,9 +141,9 @@ local function fill_occur(occur_buf, source, pattern)
     local ls = source:line_to_byte(line)
     local le = select(2, source:line_bounds(line))
     local text = source:read(ls, le - ls)
-    local matches, err = line_matches(text, pattern)
+    local matches, err = line_matches(text, query, pattern_mode)
     if not matches then
-      echo.error("Invalid regexp: " .. tostring(err))
+      echo.error("Invalid pattern: " .. tostring(err))
       break
     end
     if #matches > 0 then
@@ -163,7 +193,7 @@ local function show_occur_buffer(buf)
   return target_win
 end
 
-local function get_occur_buffer(source, pattern)
+local function get_occur_buffer(source, query, pattern_mode)
   local occur_buf = buffer.get_or_create(OCCUR_BUF_NAME, { special = true, read_only = true })
   occur_buf.special = true
   occur_buf.read_only = true
@@ -171,7 +201,8 @@ local function get_occur_buffer(source, pattern)
     modes.set_major(occur_buf, "occur-mode")
   end
   occur_buf._occur_source = source
-  occur_buf._occur_pattern = pattern
+  occur_buf._occur_pattern = query
+  occur_buf._occur_pattern_mode = pattern_mode and true or false
   return occur_buf
 end
 
@@ -181,12 +212,14 @@ commands.define("occur", function()
     src = src._occur_source
   end
   if not src or not src.alive then return end
-  local pattern = search.read_pattern("List lines matching regexp")
-  if pattern == nil or pattern == "" then return end
+  local pattern_mode = commands.prefix_arg ~= nil
+  local label = pattern_mode and "List lines matching pattern" or "List lines matching"
+  local query = search.read_query(label, pattern_mode)
+  if query == nil or query == "" then return end
   if not src.alive then return end
   local had_occur = buffer.get(OCCUR_BUF_NAME) ~= nil
-  local occur_buf = get_occur_buffer(src, pattern)
-  local probe = fill_occur(occur_buf, src, pattern)
+  local occur_buf = get_occur_buffer(src, query, pattern_mode)
+  local probe = fill_occur(occur_buf, src, query, pattern_mode)
   if probe == 0 then
     if not had_occur then buffer.kill(occur_buf) end
     echo.show("No matches")
@@ -279,10 +312,11 @@ commands.define("occur_rerun", function()
     echo.show("Source buffer is gone")
     return
   end
-  local pattern = obuf._occur_pattern
-  if not pattern then return end
+  local query = obuf._occur_pattern
+  if not query then return end
+  local pattern_mode = obuf._occur_pattern_mode == true
   local keep = obuf:byte_to_line(v:point())
-  local count = fill_occur(obuf, src, pattern)
+  local count = fill_occur(obuf, src, query, pattern_mode)
   local max_line = math.max(0, obuf:line_count() - 1)
   v:set_point(obuf:line_to_byte(math.min(keep, max_line)))
   if count == 0 then
@@ -358,37 +392,41 @@ commands.define("flush_lines", function()
   local v = view.current()
   local buf = v.buf
   local start_pos, end_pos = target_range(v)
-  local pattern = search.read_pattern("Flush lines")
-  if pattern == nil or pattern == "" then return end
+  local pattern_mode = commands.prefix_arg ~= nil
+  local label = pattern_mode and "Flush lines pattern" or "Flush lines"
+  local query = search.read_query(label, pattern_mode)
+  if query == nil or query == "" then return end
   local ranges = {}
   local err_seen
   each_target_line(buf, start_pos, end_pos, function(_line, ls, full_end, text)
-    local matches, err = line_matches(text, pattern)
+    local matches, err = line_matches(text, query, pattern_mode)
     if not matches then err_seen = err; return false end
     if #matches > 0 then
       ranges[#ranges + 1] = { start = ls, finish = full_end }
     end
   end)
   if err_seen then
-    echo.error("Invalid regexp: " .. tostring(err_seen))
+    echo.error("Invalid pattern: " .. tostring(err_seen))
     return
   end
   delete_lines(buf, ranges)
   local n = #ranges
   echo.show("Deleted " .. n .. " matching " .. (n == 1 and "line" or "lines"))
-end, "Delete lines matching a Lua pattern from point (or the region) to the end of the buffer")
+end, "Delete lines matching a query (C-u: Lua pattern) from point or the region to the end of the buffer")
 
 commands.define("keep_lines", function()
   local v = view.current()
   local buf = v.buf
   local start_pos, end_pos = target_range(v)
-  local pattern = search.read_pattern("Keep lines")
-  if pattern == nil or pattern == "" then return end
+  local pattern_mode = commands.prefix_arg ~= nil
+  local label = pattern_mode and "Keep lines pattern" or "Keep lines"
+  local query = search.read_query(label, pattern_mode)
+  if query == nil or query == "" then return end
   local ranges = {}
   local kept = 0
   local err_seen
   each_target_line(buf, start_pos, end_pos, function(_line, ls, full_end, text)
-    local matches, err = line_matches(text, pattern)
+    local matches, err = line_matches(text, query, pattern_mode)
     if not matches then err_seen = err; return false end
     if #matches > 0 then
       kept = kept + 1
@@ -397,31 +435,36 @@ commands.define("keep_lines", function()
     end
   end)
   if err_seen then
-    echo.error("Invalid regexp: " .. tostring(err_seen))
+    echo.error("Invalid pattern: " .. tostring(err_seen))
     return
+  end
+  if kept == 0 and #ranges > 0 then
+    if not prompt.yes_no("No matching lines; delete all lines?") then return end
   end
   delete_lines(buf, ranges)
   echo.show("Kept " .. kept .. " matching " .. (kept == 1 and "line" or "lines"))
-end, "Keep only lines matching a Lua pattern from point (or the region) to the end of the buffer")
+end, "Keep only lines matching a query (C-u: Lua pattern) from point or the region to the end of the buffer")
 
 commands.define("count_matches", function()
   local v = view.current()
   local buf = v.buf
   local start_pos, end_pos = target_range(v)
-  local pattern = search.read_pattern("Count matches")
-  if pattern == nil or pattern == "" then return end
+  local pattern_mode = commands.prefix_arg ~= nil
+  local label = pattern_mode and "Count matches pattern" or "Count matches"
+  local query = search.read_query(label, pattern_mode)
+  if query == nil or query == "" then return end
   local total = 0
   local err_seen
   each_target_line(buf, start_pos, end_pos, function(_line, _ls, _full_end, text)
-    local matches, err = line_matches(text, pattern)
+    local matches, err = line_matches(text, query, pattern_mode)
     if not matches then err_seen = err; return false end
     total = total + #matches
   end)
   if err_seen then
-    echo.error("Invalid regexp: " .. tostring(err_seen))
+    echo.error("Invalid pattern: " .. tostring(err_seen))
     return
   end
   echo.show(total .. (total == 1 and " match" or " matches"))
-end, "Count matches of a Lua pattern from point (or the region) to the end of the buffer")
+end, "Count matches of a query (C-u: Lua pattern) from point or the region to the end of the buffer")
 
 return M
