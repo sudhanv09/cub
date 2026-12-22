@@ -8,6 +8,7 @@ local MODULES = {
   "cmd.indent",  -- newline_and_indent, indent, dedent, save hooks
   "cmd.kill",    -- copy / cut / paste, kill_region, copy_region, kill ring
   "cmd.word",    -- word motion, kills, case
+  "cmd.dabbrev", -- dynamic abbreviation (M-/, C-M-/)
   "cmd.line",    -- line editing
   "cmd.search",  -- search, query-replace
   "cmd.nav",     -- go to line, brackets, paragraphs, mark ring, recenter
