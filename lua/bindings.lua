@@ -16,6 +16,11 @@ local MODULES = {
   "cmd.windows", -- splits, window focus, scroll-other-window
   "cmd.help",    -- M-x, help-mode, describe-*, where-is, apropos, lossage, list-buffers
   "cmd.dired",   -- Dired browse commands, dired-mode
+  "cmd.pairs",
+  "cmd.comment",
+  "cmd.text",
+  "cmd.sexp",
+  "cmd.occur",
   "cmd.wdired",  -- editable Dired file names
 }
 
