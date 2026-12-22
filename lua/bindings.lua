@@ -16,6 +16,7 @@ local MODULES = {
   "cmd.buffers", -- multi-buffer switching, killing, *Messages*, read-only
   "cmd.windows", -- splits, window focus, scroll-other-window
   "cmd.help",    -- M-x, help-mode, describe-*, where-is, apropos, lossage, list-buffers
+  "cmd.eval",    -- live Lua eval, result formatting, reload_init
   "cmd.dired",   -- Dired browse commands, dired-mode
   "cmd.pairs",
   "cmd.comment",
@@ -28,6 +29,8 @@ local MODULES = {
 for _, name in ipairs(MODULES) do
   require(name)
 end
+
+require "which_key"
 
 local PRESETS = {
   emacs = "keys.emacs",

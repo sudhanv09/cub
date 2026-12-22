@@ -15,7 +15,8 @@
 --      view is synced so the first frame has its mode line
 -- Global `cub` table for user config:
 --   cub.config, cub.bind(keys, cmd), cub.command(name, fn, doc), cub.hook(name, fn),
---   cub.buffer, cub.view, cub.edit, cub.echo
+--   cub.buffer, cub.view, cub.edit, cub.echo, cub.vars, cub.modes,
+--   cub.faces, cub.decor, cub.window, cub.keymap, cub.prompt, cub.timer, cub.commands
 -- Returns a module table:
 --   init.open(path)   loads path into the current buffer (same rules as step 2)
 --   init.load_user(path)  runs the user init file at path with pcall; errors are echoed
@@ -105,6 +106,13 @@ cub = {
   view = view,
   edit = require "edit",
   echo = echo,
+  faces = require "faces",
+  decor = require "decor",
+  window = require "window",
+  keymap = keymap,
+  prompt = require "prompt",
+  timer = require "timer",
+  commands = commands,
 }
 
 function M.load_user(path)

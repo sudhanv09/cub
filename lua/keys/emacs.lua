@@ -135,6 +135,10 @@ function M.apply(map)
   bind("C-h a", "apropos_command")
   bind("C-h l", "view_lossage")
   bind("C-h e", "view_messages")
+
+  -- Live Lua eval.
+  bind("M-:", "eval_expression")
+  bind("C-x C-e", "eval_last_sexp")
 end
 
 return M

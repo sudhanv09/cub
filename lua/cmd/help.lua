@@ -5,6 +5,9 @@
 --   describe_key               C-h k   read a key sequence and describe its binding in *Help*
 --   describe_function          C-h f   describe a command in *Help*
 --   describe_variable          C-h v   describe a variable in *Help* (including buffer-local override)
+--   set_variable                       prompt for a variable and a new Lua value; validate and set
+--   describe_face                      describe a named face in *Help*
+--   list_faces                         list every face, each name drawn in its own face, in *Help*
 --   describe_bindings          C-h b   list all active keybindings for the current buffer in *Help*
 --   describe_mode              C-h m   describe the current buffer's major and minor modes in *Help*
 --   where_is                   C-h w   echo the keybindings of a command
@@ -29,6 +32,8 @@ local echo = require "echo"
 local hooks = require "hooks"
 local window = require "window"
 local sources = require "completion_sources"
+local faces = require "faces"
+local format_value = require("cmd.eval").format_value
 
 local M = {}
 
@@ -84,33 +89,6 @@ end)
 ---------------------------------------------------------------------------
 -- Formatting helpers
 ---------------------------------------------------------------------------
-
-local function format_value(val, seen)
-  local t = type(val)
-  if t == "string" then
-    return (string.format("%q", val):gsub("\\\n", "\\n"):gsub("\n", "\\n"))
-  elseif t == "nil" or t == "boolean" or t == "number" then
-    return tostring(val)
-  elseif t == "table" then
-    seen = seen or {}
-    if seen[val] then return "{...}" end
-    seen[val] = true
-    local parts = {}
-    local n = #val
-    for i = 1, n do
-      parts[#parts + 1] = format_value(val[i], seen)
-    end
-    for k, v in pairs(val) do
-      if not (type(k) == "number" and k >= 1 and k <= n and k == math.floor(k)) then
-        parts[#parts + 1] = tostring(k) .. " = " .. format_value(v, seen)
-      end
-    end
-    seen[val] = nil
-    return "{ " .. table.concat(parts, ", ") .. " }"
-  else
-    return "<" .. t .. ">"
-  end
-end
 
 local function format_type(spec)
   if spec == nil then return "any" end
@@ -550,6 +528,103 @@ commands.define("describe_variable", function(name)
   b:add((info.doc and info.doc ~= "" and info.doc or "No documentation.") .. "\n")
   show_help(b, orig_buf)
 end, "Display documentation and current value of a variable in *Help*")
+
+local function face_color_attr(v)
+  if v == nil then return "(default)" end
+  return string.format("0x%06x", v)
+end
+
+commands.define("set_variable", function(name)
+  if name == nil then
+    name = prompt.read("Set variable", { source = sources.variables() })
+    if name == nil or name == "" then return end
+  end
+  local info = vars.info(name)
+  if not info then
+    echo.error("Unknown variable: " .. name)
+    return
+  end
+  local text = prompt.read("Set " .. name .. " (currently " .. format_value(info.value) .. ") to")
+  if text == nil then return end
+  local fn, cerr = loadstring("return " .. text, "=set_variable")
+  if not fn then
+    echo.error(cerr)
+    return
+  end
+  local ok, value = pcall(fn)
+  if not ok then
+    echo.error(tostring(value))
+    return
+  end
+  local set_ok, serr = vars.set(name, value)
+  if not set_ok then
+    echo.error("Cannot set " .. name .. ": " .. tostring(serr))
+    return
+  end
+  echo.show("Set " .. name .. " to " .. format_value(value))
+end, "Prompt for a variable, parse a Lua value expression, validate and set it")
+
+local function face_candidates()
+  local out = {}
+  local list = faces.list()
+  for i = 1, #list do out[i] = list[i].name end
+  return out
+end
+
+commands.define("describe_face", function(name)
+  local orig_buf = origin_buffer()
+  if name == nil then
+    name = prompt.read("Describe face", { source = sources.names(face_candidates) })
+    if name == nil or name == "" then return end
+  end
+  local info = faces.get(name)
+  if not info then
+    echo.error("Unknown face: " .. name)
+    return
+  end
+  local spec = info.spec or {}
+  local b = new_builder()
+  b:add_face(info.name, info.name)
+  b:add("\n\n")
+  b:add("Id:              " .. tostring(info.id) .. "\n")
+  b:add("Foreground:      " .. face_color_attr(spec.fg) .. "\n")
+  b:add("Background:      " .. face_color_attr(spec.bg) .. "\n")
+  b:add("Underline:       " .. (spec.underline == "wavy" and "wavy" or spec.underline and "yes" or "no") .. "\n")
+  b:add("Underline color: " .. face_color_attr(spec.ul_color) .. "\n")
+  b:add("Inverse:         " .. (spec.inverse and "yes" or "no") .. "\n")
+  b:add("Extend:          " .. (spec.extend and "yes" or "no") .. "\n")
+  b:add("Inherit:         " .. (spec.inherit or "(none)") .. "\n")
+  b:add_source_line(info.source_file, info.source_line)
+  b:add("\n")
+  b:add((info.doc and info.doc ~= "" and info.doc or "No documentation.") .. "\n")
+  show_help(b, orig_buf)
+end, "Display the attributes, source and documentation of a named face in *Help*")
+
+commands.define("list_faces", function()
+  local orig_buf = origin_buffer()
+  local list = faces.list()
+  local name_w = 0
+  for i = 1, #list do
+    if #list[i].name > name_w then name_w = #list[i].name end
+  end
+  local b = new_builder()
+  b:add_face("Faces", "heading")
+  b:add("\n\n")
+  if #list == 0 then
+    b:add("  (none)\n")
+  else
+    for i = 1, #list do
+      local f = list[i]
+      b:add_face(f.name, f.name)
+      b:add(string.rep(" ", name_w - #f.name + 2))
+      b:add(string.format("%3d", f.id))
+      b:add("  ")
+      b:add((f.doc and f.doc ~= "" and first_line(f.doc) or ""))
+      b:add("\n")
+    end
+  end
+  show_help(b, orig_buf)
+end, "List all faces with each name drawn in its own face in *Help*")
 
 commands.define("describe_bindings", function()
   local orig_buf = origin_buffer()
