@@ -481,16 +481,22 @@ do
   buffer.kill(rbuf)
   os.remove(path)
 
-  -- Buffer-local tab_width in view:column / view:pos_at_column and indent folding.
+  -- Buffer-local tab_width in view:column / view:pos_at_column, C3 point_x, and indent folding.
   local buf = H.buf()
   local v = H.view()
-  H.set_text("\ta\n    b\n", 0)
+  local cw = core.ui.metrics().char_w
+  H.set_text("\ta\n    b\n", 1)
   vars.set_local(buf, "tab_width", 8)
+  v:push()
   H.eq(v:column(1), 8, "view:column uses buffer-local tab_width=8")
   H.eq(v:pos_at_column(0, 8), 1, "view:pos_at_column uses buffer-local tab_width=8")
+  H.eq(core.ui.point_x(v.id), 8 * cw, "C3 point_x uses buffer-local tab_width=8")
   vars.set_local(buf, "tab_width", 4)
+  v:push()
   H.eq(v:column(1), 4, "view:column uses buffer-local tab_width=4")
   H.eq(v:pos_at_column(0, 4), 1, "view:pos_at_column uses buffer-local tab_width=4")
+  H.eq(core.ui.point_x(v.id), 4 * cw, "C3 point_x uses buffer-local tab_width=4")
+  v:set_point(0)
 
   -- With tab_width=8, "    b" (col 4) < "\ta" (col 8), so no indent fold from line 0 to 1.
   -- With tab_width=2, "\ta" (col 2) < "    b" (col 4), so line 0 folds 0-1.
