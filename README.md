@@ -63,6 +63,20 @@ The font comes from `cub.config.font_path`, else the first match of `fc-match mo
 | Quit (asks twice when non-special buffers have unsaved changes) | `C-x C-c` or window close |
 | Focus window, place point, drag select, shift-click, wheel scroll | Mouse left click / drag / Shift+click / wheel |
 
+### Completion in prompts
+`M-x`, `C-h f/v/w`, `C-x b`, `C-x C-f`, `C-x C-w` and the Dired prompts complete with the same keys. A name can be typed by the starts of its parts: `e_c` finds `execute_extended_command`, `l/c/d.l` finds `lua/cmd/dired.lua`.
+
+| Key | Action |
+| :--- | :--- |
+| `Tab` | Complete as far as possible; when stuck, list the candidates; then step through them |
+| `M-Down` / `M-Up` (`S-Tab`) | Next / previous candidate, put into the prompt |
+| `M-Enter` | Take the highlighted candidate and accept (a directory stays open for more) |
+| `C-v` / `M-v` | Page through the list |
+| `SPC` / `?` | Command and variable names only: complete one word / show or hide the list |
+| `M-Backspace` | File names only: delete back to the previous `/` |
+
+In file names `~/` is your home directory, and typing `//` or `/~/` starts over from there. Names ending in `cub.config.completion_ignored_extensions` are hidden while other files match.
+
 ### Dired & wdired (`dired-mode`)
 Opening a directory via `C-x d`, `C-x C-j`, `C-x 4 d`, `C-x C-f`, or `./build/cub DIR` opens a customizable Dired buffer (built directly via C3 `lstat`, no `ls` subprocess):
 - **Navigate & open:** `n`/`p`/`SPC`/`S-SPC`, `<`/`>` (prev/next dir), `j` (goto file), `^`/`-` (up), `RET`/`e`/`f` (open), `a` (open & kill Dired buffer), `o`/`C-o` (other window), `v` (read-only view, restored on `q`), `F` (open all marked), `g` (refresh), `q` (quit window).
@@ -126,4 +140,4 @@ All variables are registered in `cub.vars` and inspectable with `C-h v` (includi
 - Unsaved changes are autosaved to `#name#` next to the file, readable only by you (`0600`). Opening a file with a newer autosave offers to recover it; declining keeps the autosave untouched until you save, revert or open again. Saving deletes it.
 
 ## Limitations in `0.4`
-No `*Completions*`/Vertico/Orderless/Consult completion UI, async subprocesses, LSP, syntax highlighting, regex search, or soft wrap yet.
+No Vertico/Orderless/Consult completion UI, async subprocesses, LSP, syntax highlighting, regex search, or soft wrap yet.
