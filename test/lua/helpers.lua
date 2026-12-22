@@ -82,6 +82,12 @@ function H.minibuffer_error()
   return s and s.state.error
 end
 
+-- Text of the *Completions* buffer, or nil when no list is shown.
+function H.completions()
+  local b = require("buffer").get("*Completions*")
+  return b and b:text()
+end
+
 function H.selection() return H.view():selection() end
 function H.echo() return require("echo").last end
 local function expand_mode(template, line, col, lines)

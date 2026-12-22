@@ -40,6 +40,8 @@ local edit = require "edit"
 local undo = require "undo"
 local echo = require "echo"
 local faces = require "faces"
+local completion = require "completion"
+local completion_list = require "completion_list"
 
 local M = {}
 
@@ -110,6 +112,7 @@ function finish(s, value)
   if s.done then return end
   while sessions[#sessions] ~= s do finish(sessions[#sessions], nil) end
   s.done = true
+  if completion_list.owner() == s then completion_list.hide() end
   sessions[#sessions] = nil
   by_buf[s.buf] = nil
   keymap.pop(s.map)
@@ -169,6 +172,15 @@ local function build_map(s, opts)
   else
     bind("enter", state.accept)
     bind("tab", function()
+      if opts.source then
+        local completed, result = completion.step(opts.source, state.text)
+        if completed ~= state.text then
+          set_text(s, completed)
+        elseif #result.items > 1 then
+          completion_list.show(s, result)
+        end
+        return
+      end
       if not opts.complete then return end
       local completed = opts.complete(state.text)
       if type(completed) == "string" then set_text(s, completed) end
