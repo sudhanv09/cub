@@ -466,6 +466,11 @@ M.repeat_group { o = "other_window" }
 M.repeat_group { u = "undo" }
 M.repeat_group { right = "next_buffer", left = "previous_buffer" }
 M.repeat_group {
+  ["^"] = "enlarge_window",
+  ["}"] = "enlarge_window_horizontally",
+  ["{"] = "shrink_window_horizontally",
+}
+M.repeat_group {
   ["+"] = "text_scale_increase", ["="] = "text_scale_increase",
   ["-"] = "text_scale_decrease", ["0"] = "text_scale_reset",
 }

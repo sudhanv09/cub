@@ -289,3 +289,28 @@ record(function() H.keys("C-x 2 C-x o") end)
 window.delete_others()
 H.keys("C-x e")
 H.eq(#window.list(), 2)
+
+-- Saving inside a macro: what the macro types afterwards is unsaved, and stays so after its
+-- steps were merged.
+do
+  local path = os.tmpname()
+  os.remove(path)
+  H.buf():set_path(path)
+  text_of("")
+  record(function() H.type("a"); H.keys("C-x C-s"); H.type("b") end)
+  H.keys("C-x C-s")
+  H.eq(H.buf():is_dirty(), false)
+  H.keys("C-x e")
+  H.eq(H.text(), "abab")
+  H.eq(H.buf():is_dirty(), true, "text typed after the save is unsaved")
+  os.remove(path)
+end
+
+-- A repetition is one undo step in a buffer without history too.
+text_of("x")
+record(function() H.type("a"); H.keys("C-e"); H.type("b"); H.keys("C-a") end)
+text_of("x")
+H.keys("C-x e")
+H.eq(H.text(), "axb")
+H.keys("C-/")
+H.eq(H.text(), "x")

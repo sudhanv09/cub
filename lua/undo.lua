@@ -76,6 +76,7 @@ vars.define("undo_limit", {
 --                look at, hunks the changes left in place above it (see compose)
 local last_state = 0
 local EMPTY_TOUCHED = {}
+local EMPTY = {} -- mark of a history without steps
 local states = setmetatable({}, { __mode = "k" })
 local touched = {}
 local touched_next = {}
@@ -253,15 +254,8 @@ function M.amalgamate(buf, mark)
   end
   local step = done[base + 1]
   if not step or not done[base + 2] then return end
-  -- A state saved between two of the merged steps can no longer be reached.
-  local saved = st.saved
-  if saved == done[#done] then
-    st.saved = step
-  else
-    for i = base + 1, #done - 1 do
-      if done[i] == saved then st.saved = LOST end
-    end
-  end
+  step.state = done[#done].state
+  st.chain = nil
   for i = base + 2, #done do
     local part = done[i]
     done[i] = nil
