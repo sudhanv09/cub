@@ -38,6 +38,8 @@ typedef struct {
   int highlight_current_line;
   int show_scrollbar;
   int tab_width;
+  int line_spacing;
+  int gamma_correct;
   unsigned int bg;
   unsigned int fg;
   unsigned int cursor;
@@ -96,7 +98,15 @@ typedef struct {
   unsigned int bg;
   unsigned int ul_color;
   unsigned int flags;
+  int family_id;
 } CubFace;
+
+typedef struct {
+  int64_t regular;
+  int64_t bold;
+  int64_t italic;
+  int64_t bold_italic;
+} CubFamily;
 
 typedef struct {
   int64_t start;
@@ -147,7 +157,11 @@ int     cub_sys_headless(void);
 int     cub_clip_set(const char* text, int64_t len);
 int64_t cub_clip_get(char* out, int64_t cap);
 
-int     cub_ui_set_font(const char* path, int64_t path_len, float px);
+int64_t cub_font_load(const char* path, int64_t len, int index);
+int     cub_font_free(int64_t font);
+int     cub_family_set(int family, const CubFamily* fonts);
+int     cub_family_set_fallbacks(int family, const char* paths, int64_t len);
+int     cub_ui_set_font_size(float px);
 int     cub_ui_set_config(const CubUiConfig* cfg);
 int64_t cub_view_new(int64_t buf);
 int     cub_view_set(int64_t view, const CubViewState* state);
@@ -412,6 +426,8 @@ ui.default_config = {
   highlight_current_line = true,
   show_scrollbar = true,
   tab_width = 2,
+  line_spacing = 0,            -- extra pixels per line
+  gamma_correct = true,        -- blend glyphs in linear light
   colors = {
     bg = 0x1e1e24, fg = 0xf0f0f5, cursor = 0xebbe64, selection = 0x3e4a66,
     current_line_bg = 0x26262e, gutter_fg = 0x626476, gutter_active_fg = 0xdcd2b4,
@@ -424,9 +440,38 @@ ui.default_config = {
 local LINE_NUMBERS = { none = 0, absolute = 1, relative = 2 }
 local CURSOR_STYLE = { bar = 0, block = 1 }
 
-function ui.set_font(path, px)
-  return status(C.cub_ui_set_font(path, #path, px))
+-- Fonts and families (contract: src/api_types.c3).
+
+-- -> font id, or nil, err. index: face within a collection.
+function ui.font_load(path, index)
+  local id = tonumber(C.cub_font_load(path, #path, index or 0))
+  if id < 0 then return nil, err_name(id) end
+  return id
 end
+
+function ui.font_free(id) check(C.cub_font_free(id), "ui.font_free") end
+
+local family_out = ffi.new("CubFamily")
+-- ids: { regular, bold, italic, bold_italic }; all but regular may be nil.
+function ui.family_set(family, ids)
+  family_out.regular = ids.regular
+  family_out.bold = ids.bold or 0
+  family_out.italic = ids.italic or 0
+  family_out.bold_italic = ids.bold_italic or 0
+  check(C.cub_family_set(family, family_out), "ui.family_set")
+end
+
+-- list: font files tried for glyphs the family lacks, or nil for fc-match candidates.
+function ui.family_fallbacks(family, list)
+  local paths, len = nil, 0
+  if list then
+    paths = table.concat(list, "\0")
+    len = #paths
+  end
+  check(C.cub_family_set_fallbacks(family, paths, len), "ui.family_fallbacks")
+end
+
+function ui.set_font_size(px) check(C.cub_ui_set_font_size(px), "ui.set_font_size") end
 
 -- cfg: same shape as ui.default_config (missing fields use the defaults).
 local cfg_out = ffi.new("CubUiConfig")
@@ -441,6 +486,8 @@ function ui.set_config(cfg)
   cfg_out.highlight_current_line = get("highlight_current_line") and 1 or 0
   cfg_out.show_scrollbar = get("show_scrollbar") and 1 or 0
   cfg_out.tab_width = get("tab_width")
+  cfg_out.line_spacing = get("line_spacing")
+  cfg_out.gamma_correct = get("gamma_correct") and 1 or 0
   for name, value in pairs(d.colors) do
     -- match_bg is Lua-only: faces.lua builds the "match" face from it.
     if name ~= "match_bg" then cfg_out[name] = colors[name] or value end
@@ -486,9 +533,13 @@ ui.VIEW = {
 }
 ui.FACE = {
   HAS_FG = 1, HAS_BG = 2, HAS_UL_COLOR = 4, UNDERLINE = 8, WAVY = 16, INVERSE = 32, EXTEND = 64,
+  BOLD = 128, ITALIC = 256,
 }
 ui.FACE_MODE_LINE = 1
 ui.FACE_MODE_LINE_INACTIVE = 2
+ui.FACE_ESCAPE = 3
+ui.FAMILY_DEFAULT = 1
+ui.MAX_FAMILIES = 32
 ui.MAX_FACES = 256
 ui.MAX_SPAN_OVERLAP = 32
 ui.REGION_PRIORITY = 100
@@ -532,10 +583,11 @@ function ui.set_views(ids)
 end
 
 local face_out = ffi.new("CubFace")
--- f: { fg, bg, ul_color, flags } with raw ui.FACE flags (faces.lua builds these).
+-- f: { fg, bg, ul_color, flags, family_id } with raw ui.FACE flags (faces.lua builds these).
 function ui.set_face(id, f)
   face_out.fg, face_out.bg, face_out.ul_color = f.fg or 0, f.bg or 0, f.ul_color or 0
   face_out.flags = f.flags or 0
+  face_out.family_id = f.family_id or 0
   check(C.cub_ui_set_face(id, face_out), "ui.set_face")
 end
 

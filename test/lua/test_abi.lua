@@ -13,10 +13,11 @@ eq(ffi.sizeof("CubEvent"), 80, "CubEvent size")
 eq(ffi.sizeof("CubViewState"), 40, "CubViewState size")
 eq(ffi.sizeof("CubStat"), 32, "CubStat size")
 eq(ffi.sizeof("CubLstat"), 40, "CubLstat size")
-eq(ffi.sizeof("CubUiConfig"), 21 * 4, "CubUiConfig size")
+eq(ffi.sizeof("CubUiConfig"), 23 * 4, "CubUiConfig size")
 eq(ffi.sizeof("CubUiMetrics"), 24, "CubUiMetrics size")
 eq(ffi.sizeof("CubViewRect"), 20, "CubViewRect size")
-eq(ffi.sizeof("CubFace"), 16, "CubFace size")
+eq(ffi.sizeof("CubFace"), 20, "CubFace size")
+eq(ffi.sizeof("CubFamily"), 32, "CubFamily size")
 eq(ffi.sizeof("CubSpan"), 24, "CubSpan size")
 
 local tmp = "build/abi_test_tmp"
@@ -272,8 +273,27 @@ local checks = {
     eq(n(C.cub_clip_get(out, 8)), 4)
     eq(ffi.string(out, 4), "clip")
   end,
-  cub_ui_set_font = function()
-    eq(C.cub_ui_set_font("/no/such/font.otf", 17, 20), -6)
+  cub_font_load = function()
+    eq(n(C.cub_font_load("/no/such/font.otf", 17, 0)), -6)
+    eq(n(C.cub_font_load(nil, 5, 0)), -7)
+  end,
+  cub_font_free = function() eq(C.cub_font_free(99999), -1) end,
+  cub_family_set = function()
+    local f = ffi.new("CubFamily")
+    eq(C.cub_family_set(1, f), -7, "a regular font is required")
+    f.regular = 99999
+    eq(C.cub_family_set(1, f), -1, "stale font")
+    eq(C.cub_family_set(0, f), -7, "family 0 means the default")
+    eq(C.cub_family_set(32, f), -7)
+  end,
+  cub_family_set_fallbacks = function()
+    eq(C.cub_family_set_fallbacks(1, "/no/such/font.ttf", 17), 0, "files are loaded on demand")
+    eq(C.cub_family_set_fallbacks(1, nil, 0), 0)
+    eq(C.cub_family_set_fallbacks(32, nil, 0), -7)
+  end,
+  cub_ui_set_font_size = function()
+    eq(C.cub_ui_set_font_size(20), 0)
+    eq(C.cub_ui_set_font_size(0), -7)
   end,
   cub_ui_set_config = function()
     core.ui.set_config({ line_numbers = "none", tab_width = 4 })
@@ -356,6 +376,8 @@ local checks = {
     eq(C.cub_ui_set_face(0, f), -7, "face 0 is reserved")
     eq(C.cub_ui_set_face(256, f), -7)
     eq(C.cub_ui_set_face(3, nil), -7)
+    f.family_id = 32
+    eq(C.cub_ui_set_face(3, f), -7, "family out of range")
   end,
   cub_view_set_spans = function()
     local s = ffi.new("CubSpan[2]", { { 0, 3, 3, 10 }, { 1, 2, 3, 20 } })
@@ -398,7 +420,8 @@ local run_order = {
   "cub_buf_new", "cub_buf_insert", "cub_buf_len", "cub_buf_line_count", "cub_buf_line_to_byte",
   "cub_buf_byte_to_line", "cub_buf_char_index", "cub_buf_char_to_byte", "cub_buf_next_char",
   "cub_buf_prev_char", "cub_buf_read", "cub_buf_find",
-  "cub_ui_set_font", "cub_ui_set_config", "cub_view_new", "cub_view_set", "cub_view_visible_lines",
+  "cub_font_load", "cub_font_free", "cub_family_set", "cub_family_set_fallbacks", "cub_ui_set_font_size",
+  "cub_ui_set_config", "cub_view_new", "cub_view_set", "cub_view_visible_lines",
   "cub_view_text_width", "cub_view_point_x", "cub_view_pos_at",
   "cub_ui_set_echo", "cub_ui_set_mode_line", "cub_ui_redraw",
   "cub_ui_metrics", "cub_view_set_rect", "cub_view_set_mode_line", "cub_view_set_prompt",

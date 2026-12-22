@@ -209,7 +209,7 @@ fn void write_font_file(String path, char[] data)
   if (catch err = file::save(path, data)) unreachable("cannot write test font");
 }
 
-fn void test_ui_set_font_rejects_invalid_files() @test
+fn void test_font_load_rejects_invalid_files() @test
 {
   long buf;
   long view = open_test_view("abc\n", &buf);
@@ -231,15 +231,15 @@ fn void test_ui_set_font_rejects_invalid_files() @test
   f.set_offset(TF_GLYF, 0x10000);
   write_font_file(past_eof, f.data());
 
-  assert(cub_ui_set_font(good.ptr, good.len, 18.0f) == CUB_OK);
-  assert(g_ui.r.has_font && g_ui.cfg.font_px == 18.0f);
-  char* kept = g_ui.r.font.ttf_data.ptr;
+  long font = cub_font_load(good.ptr, good.len, 0);
+  assert(font > 0);
+  CubFamily main = { .regular = font };
+  assert(cub_family_set(CUB_FAMILY_DEFAULT, &main) == CUB_OK);
 
   foreach (bad : (String[]){ empty, garbage, truncated, past_eof })
   {
-    assert(cub_ui_set_font(bad.ptr, bad.len, 22.0f) == CUB_E_FONT, "invalid font must be rejected");
-    assert(g_ui.r.has_font && g_ui.r.font.ttf_data.ptr == kept, "the previous font stays loaded");
-    assert(g_ui.cfg.font_px == 18.0f, "size is not applied on failure");
+    assert(cub_font_load(bad.ptr, bad.len, 0) == CUB_E_FONT, "invalid font must be rejected");
+    assert(font_main_id() == font, "the main font stays loaded");
   }
 
   set_view(view, buf, 0);

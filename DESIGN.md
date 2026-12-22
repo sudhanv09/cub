@@ -62,7 +62,7 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | Key events | A keystroke may arrive as a KEY and a TEXT event in either order (X11 vs Wayland); `keymap` de-duplicates them. AltGr is not Alt: it produces text and never Meta bindings. |
 | Protected ranges & Dired | `edit.protect` maintains marker-backed read-only ranges so `wdired` allows editing only filenames and symlink targets while keeping columns read-only. Dired listings are built directly in Lua from C3 `lstat` with customizable column/sorter/filter registries, single-line incremental mark/hide updates, and cycle-safe batch renames with open-buffer path updates. |
 | Mouse | `mouse.lua` hit-tests window rects and the minibuffer row: left click selects the window and places point (`cub_view_pos_at`), mode-line click selects without moving point, drag selects a persistent region clamped to the origin window, Shift+click extends, and wheel scrolls the hovered window. |
-| Windowing & font | Built with `std::gfx` Wayland + X11 fallback (`WAYLAND` feature). `config.font_path`, else `fc-match monospace`. Invalid fonts are rejected before `stb_truetype` parsing and the previous font keeps drawing; scaled metrics clamp to `>= 1`. |
+| Windowing & font | Built with `std::gfx` Wayland + X11 fallback (`WAYLAND` feature). Fonts live in a reference-counted table and families map bold / italic to a font (`lua/fonts.lua` resolves them with `fc-match`); glyphs are cached per (font, size) and missing ones come from a per-family fallback chain. All layout uses the main font's advances. Invalid fonts are rejected before `stb_truetype` parsing and the previous font keeps drawing; scaled metrics clamp to `>= 1`. |
 
 ---
 
@@ -132,4 +132,4 @@ Measured for `0.4` (10 MB document, JIT on): `Right` **1.5 µs/op**, `Down` **2.
 
 - **`0.5` (Base Completions & Subprocesses):** async subprocesses & I/O events in C3 (unlocking Dired shell commands, diff, grep).
 - **`0.6+` (Vertico / Orderless / Consult / Marginalia / Corfu & LSP):** anchored row panels & inline virtual text in C3; native Vertico/Orderless/Consult/Marginalia/Corfu/Embark completion stack; vendored `lua-cjson`, edit journal, UTF-16 positions, and multi-server LSP client.
-- **Later:** tree-sitter / semantic syntax highlighting, regex search, soft wrap, bold/italic font faces.
+- **Later:** tree-sitter / semantic syntax highlighting, regex search, soft wrap, proportional font families.

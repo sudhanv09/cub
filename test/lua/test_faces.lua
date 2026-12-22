@@ -3,12 +3,13 @@ local core = require "core"
 local faces = require "faces"
 local F = core.ui.FACE
 
--- Built-in ids match the C3 mode line faces.
+-- Built-in ids match the faces C3 draws with.
 H.eq(faces.id("mode_line"), core.ui.FACE_MODE_LINE, "mode_line id")
 H.eq(faces.id("mode_line_inactive"), core.ui.FACE_MODE_LINE_INACTIVE, "mode_line_inactive id")
+H.eq(faces.id("escape"), core.ui.FACE_ESCAPE, "escape id")
 local builtin = { "default", "minibuffer_prompt", "match", "isearch", "link", "heading",
   "error", "warning", "code", "shadow" }
-for i, name in ipairs(builtin) do H.eq(faces.id(name), i + 2, "builtin id " .. name) end
+for i, name in ipairs(builtin) do H.eq(faces.id(name), i + 3, "builtin id " .. name) end
 H.eq(faces.id("nope"), nil, "unknown id")
 H.eq(faces.get("nope"), nil, "unknown get")
 local list = faces.list()
@@ -21,7 +22,7 @@ H.ok(faces.get("error").doc ~= nil, "builtin doc")
 local pushed = {}
 local real_set_face = core.ui.set_face
 core.ui.set_face = function(id, f)
-  pushed[#pushed + 1] = { id = id, fg = f.fg, bg = f.bg, ul_color = f.ul_color, flags = f.flags }
+  pushed[#pushed + 1] = { id = id, fg = f.fg, bg = f.bg, ul_color = f.ul_color, flags = f.flags, family_id = f.family_id }
   return real_set_face(id, f)
 end
 
@@ -36,7 +37,7 @@ H.eq(p.flags, F.HAS_FG + F.HAS_BG + F.HAS_UL_COLOR + F.WAVY + F.EXTEND, "flags")
 local info = faces.get("t_base")
 H.eq(info.name, "t_base", "get name"); H.eq(info.id, base, "get id"); H.eq(info.doc, "Base face.", "doc")
 H.ok(info.source_file:match("test_faces%.lua$"), "source file " .. tostring(info.source_file))
-H.eq(info.source_line, 29, "source line")
+H.eq(info.source_line, 30, "source line")
 
 -- inherit: parent under own attributes, false clears inherited booleans
 local child = faces.define("t_child", { inherit = "t_base", fg = 0x010101, underline = true,
@@ -114,3 +115,95 @@ H.eq(faces.id("warning"), warn_before, "warning id preserved")
 H.eq(faces.get("warning").spec.fg, 0x654321, "custom warning not overwritten by apply_theme")
 
 core.ui.set_face = real_set_face
+
+-- bold, italic and family reach C3 and inherit like the other attributes
+local fonts = require "fonts"
+pushed = {}
+core.ui.set_face = function(id, f)
+  pushed[#pushed + 1] = { flags = f.flags, family_id = f.family_id }
+  return real_set_face(id, f)
+end
+H.eq(fonts.id("mono"), core.ui.FAMILY_DEFAULT, "mono is the default family")
+local serif = fonts.define("t_serif", { family = "Noto Serif" })
+faces.define("t_base", { bold = true, italic = true, family = "t_serif" })
+H.eq(pushed[1].flags, F.BOLD + F.ITALIC, "bold italic")
+H.eq(pushed[1].family_id, serif, "family id")
+H.eq(pushed[2].family_id, serif, "heir inherits the family")
+pushed = {}
+faces.define("t_child", { inherit = "t_base", italic = false })
+H.eq(pushed[1].flags, F.BOLD, "false clears inherited italic")
+pushed = {}
+faces.define("t_child", { fg = 1 })
+H.eq(pushed[1].flags, F.HAS_FG, "no bold without it")
+H.eq(pushed[1].family_id, 0, "no family")
+core.ui.set_face = real_set_face
+H.eq(faces.get("heading").spec.bold, true, "headings are bold")
+fails("family", function() faces.define("t_base", { family = "t_missing" }) end)
+fails("boolean", function() faces.define("t_base", { bold = "yes" }) end)
+fails("family or regular", function() fonts.define("t_empty", {}) end)
+fails("bad field", function() fonts.define("t_bad", { family = "x", weight = "bold" }) end)
+fails("mono", function() fonts.define("mono", { family = "x" }) end)
+H.eq(fonts.id("t_empty"), nil, "failed define allocates nothing")
+H.eq(fonts.define("t_serif", { regular = "/some/font.ttf" }), serif, "redefine keeps the family id")
+
+-- settings: line spacing grows every line, bad values are reset
+local config = require "config"
+local echo = require "echo"
+local line_h = core.ui.metrics().line_h
+config.ui.line_spacing = 6
+config.apply()
+H.eq(core.ui.metrics().line_h, line_h + 6, "ui.line_spacing is part of line_h")
+config.ui.line_spacing = -1
+config.fallback_fonts = { "/a.ttf", 3 }
+config.ui.gamma_correct = false
+config.apply()
+H.eq(core.ui.metrics().line_h, line_h, "negative line_spacing resets to 0")
+H.eq(config.fallback_fonts, nil, "a bad fallback list is reset")
+H.ok(echo.last:find("fallback_fonts", 1, true), "and reported")
+H.eq(config.ui.gamma_correct, false, "gamma correction can be turned off")
+
+-- font settings reach core in a window: mono from font_family / font_path, fallbacks listed
+local headless, load, set, fallbacks, size =
+  core.sys.headless, core.ui.font_load, core.ui.family_set, core.ui.family_fallbacks, core.ui.set_font_size
+local loaded, families, lists, px = {}, {}, {}, nil
+core.sys.headless = function() return false end
+core.ui.font_load = function(path) loaded[#loaded + 1] = path; return #loaded end
+core.ui.family_set = function(id, ids) families[id] = ids end
+core.ui.family_fallbacks = function(id, list) lists[id] = list or "auto" end
+core.ui.set_font_size = function(v) px = v end
+local free = core.ui.font_free
+core.ui.font_free = function() end
+config.font_path, config.font_bold, config.font_italic = "/fake/r.ttf", "/fake/b.ttf", "/fake/i.ttf"
+config.fallback_fonts = { "/fake/f.ttf" }
+H.ok(config.apply(), "fonts apply")
+local mono = families[core.ui.FAMILY_DEFAULT]
+H.eq(loaded[mono.regular], "/fake/r.ttf", "font_path is the regular file")
+H.eq(loaded[mono.bold], "/fake/b.ttf", "font_bold")
+H.eq(loaded[mono.italic], "/fake/i.ttf", "font_italic")
+H.eq(loaded[mono.bold_italic], "/fake/b.ttf", "bold italic falls back to bold")
+H.eq(lists[core.ui.FAMILY_DEFAULT][1], "/fake/f.ttf", "fallback_fonts")
+H.eq(px, config.font_px, "size pushed")
+core.ui.font_load = function() return nil, "not a font" end
+px = nil
+H.ok(not config.apply(), "a main font that cannot load fails apply")
+H.eq(px, nil, "and keeps the size")
+H.ok(echo.last:find("/fake/r.ttf: not a font", 1, true), "error names the file")
+core.sys.headless, core.ui.font_load, core.ui.family_set, core.ui.family_fallbacks, core.ui.set_font_size =
+  headless, load, set, fallbacks, size
+core.ui.font_free = free
+
+-- M-x set_font completes over the installed families and drops explicit files
+local installed = fonts.installed
+fonts.installed = function() return { "Alpha Mono", "Beta Mono" } end
+config.font_path = "/fake/r.ttf"
+H.keys("M-x")
+H.type("set_font")
+H.keys("enter")
+H.ok(H.minibuffer():find("^Font family"), "set_font prompts")
+H.type("Be")
+H.keys("tab enter")
+H.eq(config.font_family, "Beta Mono", "completed family is set")
+H.eq(config.font_path, nil, "explicit font file is dropped")
+H.eq(H.echo(), "Font family: Beta Mono")
+fonts.installed = installed
+config.font_family = "monospace"
