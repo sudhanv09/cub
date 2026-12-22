@@ -802,3 +802,177 @@ fn void test_visual_baseline_synthetic() @test
   ui_draw(null);
   assert_golden("baseline_synthetic", "synthetic", true);
 }
+
+fn void test_visual_wrap_and_smooth_scroll() @test
+{
+  String font_name = open_real_visual(VISUAL_W, VISUAL_H, VISUAL_FONT_PX);
+  defer free(font_name);
+
+  String text =
+    "# Visual Line Wrap & Smooth Scroll\n"
+    "This is a deliberately long paragraph that should wrap cleanly at word boundaries across multiple visual rows without repeating gutter line numbers on continuation rows.\n"
+    "UnbreakableToken_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_0123456789_0123456789 splits cleanly.\n"
+    "Final short line with selection.\n";
+
+  long buf = api_buf_alloc();
+  assert(buf > 0);
+  defer close_test_view(buf);
+  api_buf(buf).insert(0, text);
+  long view = cub_view_new(buf);
+  assert(view > 0);
+
+  set_face(10, CUB_FACE_HAS_FG | CUB_FACE_BOLD, 0x82aaff);
+  CubSpan[*] spans = { { 0, 34, 10, 10 } };
+  set_spans(view, spans[..]);
+
+  CubViewState st = {
+    .buf = buf,
+    .point = find_byte(text, "across"),
+    .mark = find_byte(text, "deliberately"),
+    .mark_active = 1,
+    .scroll_line = 0,
+    .scroll_row_byte = 0,
+    .scroll_y_px = 9,
+    .wrap = 1,
+  };
+  assert(cub_view_set(view, &st) == CUB_OK);
+
+  String ml_l = " notes.md";
+  String ml_r = "Ln %l, Col %c   %p   (Text Wrap) ";
+  assert(cub_ui_set_mode_line(ml_l.ptr, ml_l.len, ml_r.ptr, ml_r.len) == CUB_OK);
+  String echo = "visual_line_mode + scroll_y_px=9";
+  assert(cub_ui_set_echo(echo.ptr, echo.len, 0) == CUB_OK);
+
+  ui_draw(null);
+  ChromeCheck[*] checks = {
+    { 10, VISUAL_H - 42, VIS_MODE_BG, "mode line bg" },
+    { 10, VISUAL_H - 10, VIS_ECHO_BG, "echo line bg" },
+  };
+  assert_golden("wrap_smooth", font_name, false, VIS_BG, checks[..]);
+}
+
+fn void test_visual_folds_and_narrow() @test
+{
+  String font_name = open_real_visual(VISUAL_W, VISUAL_H, VISUAL_FONT_PX);
+  defer free(font_name);
+
+  String fold_text =
+    "fn alpha() {\n"
+    "  int hidden_1 = 1;\n"
+    "  int hidden_2 = 2;\n"
+    "}\n"
+    "fn beta() {\n"
+    "  return 42;\n"
+    "}\n"
+    "fn gamma() {\n"
+    "  int g1 = 10;\n"
+    "  int g2 = 20;\n"
+    "  return g1 + g2;\n"
+    "}\n"
+    "fn delta() {}\n";
+
+  String narrow_text =
+    "BEFORE 1\n"
+    "BEFORE 2\n"
+    "NARROW START\n"
+    "inside line A\n"
+    "inside line B\n"
+    "NARROW END\n"
+    "AFTER 1\n"
+    "AFTER 2\n";
+
+  long buf_l = api_buf_alloc();
+  long buf_r = api_buf_alloc();
+  assert(buf_l > 0 && buf_r > 0);
+  defer { api_buf_release(buf_r); close_test_view(buf_l); }
+
+  api_buf(buf_l).insert(0, fold_text);
+  api_buf(buf_r).insert(0, narrow_text);
+
+  long v_l = cub_view_new(buf_l);
+  long v_r = cub_view_new(buf_r);
+  assert(v_l > 0 && v_r > 0);
+
+  set_face(CUB_FACE_MODE_LINE, CUB_FACE_HAS_BG | CUB_FACE_HAS_FG, VIS_MODE_FG, VIS_MODE_BG);
+  set_face(CUB_FACE_MODE_LINE_INACTIVE, CUB_FACE_HAS_BG | CUB_FACE_HAS_FG, VIS_GUTTER_FG, VIS_MODE_INACT);
+  set_face(CUB_FACE_FOLD, CUB_FACE_HAS_FG | CUB_FACE_HAS_BG, 0xc3e88d, 0x262834);
+
+  CubUiMetrics m;
+  assert(cub_ui_metrics(&m) == CUB_OK);
+  int split_h = VISUAL_H - m.echo_h;
+  int half_w = VISUAL_W / 2;
+
+  set_rect(v_l, 0, 0, half_w, split_h,
+    CUB_VIEW_SHOW_GUTTER | CUB_VIEW_SHOW_SCROLLBAR | CUB_VIEW_SHOW_MODE_LINE | CUB_VIEW_HIGHLIGHT_LINE | CUB_VIEW_ACTIVE);
+  set_rect(v_r, half_w, 0, VISUAL_W - half_w, split_h,
+    CUB_VIEW_SHOW_GUTTER | CUB_VIEW_SHOW_SCROLLBAR | CUB_VIEW_SHOW_MODE_LINE | CUB_VIEW_DIVIDER_LEFT);
+  set_views({ v_l, v_r });
+
+  CubFoldRange[*] folds = { { 0, 3 }, { 7, 11 } };
+  assert(cub_view_set_folds(v_l, &folds[0], 2) == CUB_OK);
+
+  long n_start = find_byte(narrow_text, "NARROW START");
+  long n_end = find_byte(narrow_text, "AFTER 1") - 1;
+  assert(cub_view_set_narrow(v_r, n_start, n_end) == CUB_OK);
+
+  set_view(v_l, buf_l, find_byte(fold_text, "fn beta"));
+  set_view(v_r, buf_r, find_byte(narrow_text, "inside line A"), 0, 0, 2, 0);
+
+  String l_ml = " folds.c3";
+  String l_mr = "%l:%c %L ";
+  String r_ml = " narrow.txt";
+  String r_mr = "Narrow %L ";
+  assert(cub_view_set_mode_line(v_l, l_ml.ptr, l_ml.len, l_mr.ptr, l_mr.len) == CUB_OK);
+  assert(cub_view_set_mode_line(v_r, r_ml.ptr, r_ml.len, r_mr.ptr, r_mr.len) == CUB_OK);
+
+  ui_draw(null);
+  ChromeCheck[*] checks = {
+    { half_w, 20, VIS_MODE_BDR, "vertical split divider" },
+    { 10, split_h - 10, VIS_MODE_BG, "active mode line bg" },
+    { half_w + 10, split_h - 10, VIS_MODE_INACT, "inactive mode line bg" },
+  };
+  assert_golden("folds_narrow", font_name, false, VIS_BG, checks[..]);
+}
+
+fn void test_visual_ruler_and_whitespace() @test
+{
+  String font_name = open_real_visual(VISUAL_W, VISUAL_H, VISUAL_FONT_PX);
+  defer free(font_name);
+
+  String text =
+    "fn main() {\n"
+    "\tint x = 1;   \n"
+    "\t\treturn x + 2;  \n"
+    "  spaced words and a line crossing col 32 here\n"
+    "}\n";
+
+  long buf = api_buf_alloc();
+  assert(buf > 0);
+  defer close_test_view(buf);
+  api_buf(buf).insert(0, text);
+  long view = cub_view_new(buf);
+  assert(view > 0);
+
+  set_face(CUB_FACE_WHITESPACE, CUB_FACE_HAS_FG, 0x5c6370);
+
+  CubViewState st = {
+    .buf = buf,
+    .point = find_byte(text, "return"),
+    .fill_column = 32,
+    .show_whitespace = CUB_WS_TABS | CUB_WS_TRAILING | CUB_WS_SPACES,
+  };
+  assert(cub_view_set(view, &st) == CUB_OK);
+
+  String ml_l = " ws.c3";
+  String ml_r = "Ln %l, Col %c   (C3 WS) ";
+  assert(cub_ui_set_mode_line(ml_l.ptr, ml_l.len, ml_r.ptr, ml_r.len) == CUB_OK);
+  String echo = "fill_column=32 whitespace=tabs+trailing+spaces";
+  assert(cub_ui_set_echo(echo.ptr, echo.len, 0) == CUB_OK);
+
+  ui_draw(null);
+  ChromeCheck[*] checks = {
+    { 10, VISUAL_H - 42, VIS_MODE_BG, "mode line bg" },
+    { 10, VISUAL_H - 10, VIS_ECHO_BG, "echo line bg" },
+  };
+  assert_golden("ruler_whitespace", font_name, false, VIS_BG, checks[..]);
+}
