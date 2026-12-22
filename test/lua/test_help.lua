@@ -12,6 +12,8 @@ local edit = require "edit"
 local echo = require "echo"
 local hooks = require "hooks"
 local window = require "window"
+local faces = require "faces"
+local decor = require "decor"
 require "cmd.help"
 
 local function cleanup_help_buffers()
@@ -433,4 +435,137 @@ do
   H.eq(bad_src, nil, "unresolvable source is not a clickable link")
   info.source_file = saved_file
   cleanup_help_buffers()
+end
+
+-- 9. set_variable: variable name completion, current value shown, Lua expression parsing,
+--    validation errors, and no mutation on rejection.
+do
+  vars.define("zz_set_var", {
+    default = 4,
+    type = { integer = { min = 1 } },
+    doc = "Set-variable test variable.",
+  })
+
+  commands.run("set_variable")
+  H.eq(H.minibuffer(), "Set variable: ", "set_variable prompts for the name")
+  H.type("zz_set_")
+  H.keys("tab")
+  H.eq(H.minibuffer(), "Set variable: zz_set_var", "name completed from variables source")
+  H.keys("enter")
+  H.eq(H.minibuffer(), "Set zz_set_var (currently 4) to: ", "prompt shows current value")
+  H.type("10")
+  H.keys("enter")
+  H.eq(H.minibuffer(), nil, "set_variable prompt closed")
+  H.eq(vars.get("zz_set_var"), 10, "new value stored")
+  H.eq(echo.last, "Set zz_set_var to 10", "success echoed")
+  H.eq(echo.last_error, false, "success is not an error")
+
+  -- Type validation rejection keeps the old value.
+  commands.run("set_variable", "zz_set_var")
+  H.eq(H.minibuffer(), "Set zz_set_var (currently 10) to: ", "prompt shows updated value")
+  H.type("0")
+  H.keys("enter")
+  H.eq(vars.get("zz_set_var"), 10, "rejected value did not change the variable")
+  H.eq(echo.last_error, true, "validation failure is an error")
+  H.ok(echo.last:find("must be >= 1", 1, true), "validation error reported: " .. echo.last)
+  H.eq(H.minibuffer(), nil, "prompt closed after validation error")
+
+  -- Expression parse rejection keeps the old value.
+  commands.run("set_variable", "zz_set_var")
+  H.type("1 +")
+  H.keys("enter")
+  H.eq(vars.get("zz_set_var"), 10, "parse error did not change the variable")
+  H.eq(echo.last_error, true, "parse failure is an error")
+  H.ok(echo.last:find("set_variable:1:", 1, true), "parse error has chunk and line: " .. echo.last)
+
+  -- Strings are parsed as Lua expressions, so they need quotes.
+  vars.define("zz_set_str", { default = "a", type = "string", doc = "String test variable." })
+  commands.run("set_variable", "zz_set_str")
+  H.type('"hi"')
+  H.keys("enter")
+  H.eq(vars.get("zz_set_str"), "hi", "string expression stored")
+  H.eq(echo.last, 'Set zz_set_str to "hi"', "string success echoed quoted")
+
+  commands.run("set_variable", "zz_no_such_var")
+  H.eq(echo.last_error, true, "unknown variable is an error")
+  H.eq(echo.last, "Unknown variable: zz_no_such_var", "unknown variable message")
+
+  -- Cancelling the name prompt does nothing.
+  commands.run("set_variable")
+  H.keys("escape")
+  H.eq(H.minibuffer(), nil, "set_variable name prompt cancelled")
+  H.eq(vars.get("zz_set_var"), 10, "cancel does not run a set")
+end
+
+-- 10. describe_face and list_faces: attributes, completion, and face names drawn in their faces.
+do
+  local fid = faces.define("zz_face", {
+    fg = 0x112233,
+    bg = 0x445566,
+    underline = "wavy",
+    ul_color = 0xff0000,
+    inverse = true,
+    extend = true,
+  }, "Test face documentation.")
+  local orig = buffer.new("face-test")
+  view.current():set_buffer(orig)
+  buffer.set_current(orig)
+
+  commands.run("describe_face", "zz_face")
+  local hb = buffer.current()
+  H.eq(hb.name, "*Help*", "describe_face opens *Help*")
+  local txt = hb:text()
+  H.ok(txt:find("zz_face", 1, true), "face name shown")
+  H.ok(txt:find("Id:              " .. fid, 1, true), "face id shown")
+  H.ok(txt:find("Foreground:      0x112233", 1, true), "foreground shown")
+  H.ok(txt:find("Background:      0x445566", 1, true), "background shown")
+  H.ok(txt:find("Underline:       wavy", 1, true), "underline shown")
+  H.ok(txt:find("Underline color: 0xff0000", 1, true), "underline color shown")
+  H.ok(txt:find("Inverse:         yes", 1, true), "inverse shown")
+  H.ok(txt:find("Extend:          yes", 1, true), "extend shown")
+  H.ok(txt:find("Test face documentation.", 1, true), "face doc shown")
+  local found_face_span = false
+  for _, sp in ipairs(decor.spans(hb, "help")) do
+    if sp.face == fid and hb:read(sp.start, sp.finish - sp.start) == "zz_face" then
+      found_face_span = true
+    end
+  end
+  H.ok(found_face_span, "face name drawn in its own face")
+  commands.run("help_quit")
+
+  -- Prompt with face-name completion.
+  commands.run("describe_face")
+  H.eq(H.minibuffer(), "Describe face: ", "describe_face prompts")
+  H.type("zz_face")
+  H.keys("enter")
+  H.eq(buffer.current().name, "*Help*", "prompted describe_face opens *Help*")
+  H.ok(buffer.current():text():find("Test face documentation.", 1, true), "prompted face description shown")
+  commands.run("help_quit")
+
+  commands.run("describe_face", "zz_no_such_face")
+  H.eq(echo.last_error, true, "unknown face is an error")
+  H.eq(echo.last, "Unknown face: zz_no_such_face", "unknown face message")
+  H.ok(buffer.current() == orig, "unknown face leaves current buffer")
+
+  commands.run("list_faces")
+  hb = buffer.current()
+  H.eq(hb.name, "*Help*", "list_faces opens *Help*")
+  local ltxt = hb:text()
+  H.ok(ltxt:find("Faces", 1, true), "list_faces heading shown")
+  local spans = decor.spans(hb, "help")
+  for _, f in ipairs(faces.list()) do
+    H.ok(ltxt:find(f.name, 1, true), "face name listed: " .. f.name)
+    local drawn = false
+    for _, sp in ipairs(spans) do
+      if sp.face == f.id and hb:read(sp.start, sp.finish - sp.start) == f.name then
+        drawn = true
+        break
+      end
+    end
+    H.ok(drawn, "face name drawn in its face: " .. f.name)
+  end
+  commands.run("help_quit")
+
+  cleanup_help_buffers()
+  buffer.kill(orig)
 end

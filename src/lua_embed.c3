@@ -19,6 +19,7 @@ const LuaModule[*] LUA_MODULES = {
   { "edit", $embed("../lua/edit.lua") },
   { "undo", $embed("../lua/undo.lua") },
   { "keymap", $embed("../lua/keymap.lua") },
+  { "which_key", $embed("../lua/which_key.lua") },
   { "commands", $embed("../lua/commands.lua") },
   { "prompt", $embed("../lua/prompt.lua") },
   { "timer", $embed("../lua/timer.lua") },
@@ -58,4 +59,5 @@ const LuaModule[*] LUA_MODULES = {
   { "cmd.sexp", $embed("../lua/cmd/sexp.lua") },
   { "cmd.occur", $embed("../lua/cmd/occur.lua") },
   { "cmd.wdired", $embed("../lua/cmd/wdired.lua") },
+  { "cmd.eval", $embed("../lua/cmd/eval.lua") },
 };
