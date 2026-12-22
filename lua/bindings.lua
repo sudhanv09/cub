@@ -29,6 +29,7 @@ local MODULES = {
   "cmd.rect",
   "cmd.file_ops",
   "cmd.wdired",  -- editable Dired file names
+  "fold",        -- code folding with provider interface
 }
 
 for _, name in ipairs(MODULES) do

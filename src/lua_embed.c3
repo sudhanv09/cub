@@ -27,6 +27,7 @@ const LuaModule[*] LUA_MODULES = {
   { "fonts", $embed("../lua/fonts.lua") },
   { "faces", $embed("../lua/faces.lua") },
   { "decor", $embed("../lua/decor.lua") },
+  { "fold", $embed("../lua/fold.lua") },
   { "dired", $embed("../lua/dired.lua") },
   { "fileops", $embed("../lua/fileops.lua") },
   { "window", $embed("../lua/window.lua") },
