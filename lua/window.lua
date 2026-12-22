@@ -23,6 +23,19 @@
 --                                      shows its previous buffer again; opts.kill kills the buffer
 --   window.balance()                   equal sizes along every split
 --   window.scroll_other(lines)         scrolls the next window (C-M-v)
+--   window.enlarge(lines, win?)        grow (negative shrinks) vertically by lines * line_h,
+--                                      clamped to each side's minimum window size; error when
+--                                      no ancestor split runs in that direction
+--   window.enlarge_horizontally(cols, win?)  same horizontally by cols * char_w
+--   window.shrink_if_larger(win?)      shrink the window toward its buffer's line count,
+--                                      never below MIN_LINES or another window's minimum
+--   window.windmove(dir, win?) -> win|nil  dir = "left"|"right"|"up"|"down"; selects the
+--                                      adjacent window that way, nil when there is none
+--   window.swap(win1?, win2?)          swap the displayed buffers and view states of two
+--                                      windows (default: selected and next)
+--   window.transpose()                 swap vertical/horizontal orientation of every split
+--   window.set_next_other(v) / window.take_next_other() / window.clear_next_other()
+--                                      one-shot: the next displayed buffer goes to another window
 --   window.set_minibuffer(v | nil)     shows view v in the bottom row (echo row) or removes it
 --   window.layout()                    recomputes rects from core.ui.metrics() and pushes
 --                                      set_rect / set_views (called on split/delete/resize/minibuffer)
@@ -60,6 +73,7 @@ local selected = nil
 local minibuffer_view = nil
 local dirty = true
 local leaves = nil -- cached M.list() leaves; nil when the tree changed
+local next_other = false -- one-shot other_window_prefix flag
 
 local VIEW = core.ui.VIEW
 local WINDOW_FLAGS = VIEW.SHOW_GUTTER + VIEW.SHOW_SCROLLBAR + VIEW.SHOW_MODE_LINE + VIEW.HIGHLIGHT_LINE
@@ -125,11 +139,20 @@ function M.select(win)
   end
 end
 
-function M.set_buffer(win, buf)
+local function raw_set_buffer(win, buf)
   local old = win.view.buf
   win.view:set_buffer(buf)
   if win == selected and not minibuffer_view then buffer.set_current(buf) end
   if old and old ~= buf and old.alive then hooks.run("window_buffer_hidden", old) end
+end
+
+function M.set_buffer(win, buf)
+  if next_other and win == selected and not minibuffer_view then
+    next_other = false
+    M.display_buffer(buf, { select = true, other = true })
+    return
+  end
+  raw_set_buffer(win, buf)
 end
 
 -- Replaces `old` by `new` in old's parent (or as the root).
@@ -259,6 +282,13 @@ end
 
 function M.display_buffer(buf, opts)
   opts = opts or {}
+  if next_other then
+    local copy = {}
+    for k, v in pairs(opts) do copy[k] = v end
+    copy.other = true
+    opts = copy
+    next_other = false
+  end
   local win = window_showing(buf, opts.other and selected or nil)
   if not win then
     local prev = selected
@@ -279,7 +309,7 @@ function M.display_buffer(buf, opts)
     end
     win.quit_restore.shown = buf
     win.quit_restore.selected = prev
-    M.set_buffer(win, buf)
+    raw_set_buffer(win, buf)
   end
   if opts.select then M.select(win) end
   return win
@@ -296,7 +326,7 @@ function M.quit_window(win, opts)
       M.delete(win)
       restored = true
     elseif qr.kind == "buffer" and qr.buf.alive then
-      M.set_buffer(win, qr.buf)
+      raw_set_buffer(win, qr.buf)
       local v = win.view
       v:set_point(qr.point)
       v.scroll_line, v.scroll_x = qr.scroll_line, qr.scroll_x
@@ -304,7 +334,7 @@ function M.quit_window(win, opts)
     end
     if restored and qr.selected ~= win and not qr.selected.deleted then M.select(qr.selected) end
   end
-  if not restored then M.set_buffer(win, other_buffer(buf)) end
+  if not restored then raw_set_buffer(win, other_buffer(buf)) end
   if opts and opts.kill then buffer.kill(buf) end
 end
 
@@ -326,6 +356,195 @@ end
 
 function M.balance()
   balance(root)
+  dirty = true
+end
+
+function M.set_next_other(v) next_other = v and true or false end
+function M.clear_next_other() next_other = false end
+function M.take_next_other()
+  local v = next_other
+  next_other = false
+  return v
+end
+
+-- Minimum pixel size of node along dir: leaves need MIN_LINES lines + mode line or
+-- MIN_COLS columns; a split along dir adds its children, across it takes the larger.
+local function min_size(node, m, dir)
+  if node.view then
+    if dir == "below" then return MIN_LINES * m.line_h + m.mode_h end
+    return MIN_COLS * m.char_w
+  end
+  local a, b = min_size(node.a, m, dir), min_size(node.b, m, dir)
+  if node.dir == dir then return a + b end
+  return math.max(a, b)
+end
+
+-- First ancestor split of win whose dir matches, plus which child ("a"/"b") holds win.
+local function find_split(win, dir)
+  local node = win
+  while node.parent do
+    local p = node.parent
+    if p.dir == dir then
+      return p, (p.a == node) and "a" or "b"
+    end
+    node = p
+  end
+  return nil
+end
+
+local function resize_by(win, dir, delta_px, m)
+  if dirty then M.layout() end
+  local node, side = find_split(win, dir)
+  if not node then return false, "No window to resize" end
+  local total = dir == "below" and node.rect.h or node.rect.w
+  local minA = min_size(node.a, m, dir)
+  local minB = min_size(node.b, m, dir)
+  local a = math.floor(total * node.ratio)
+  local b = total - a
+  local current = side == "a" and a or b
+  local minBranch = side == "a" and minA or minB
+  local maxBranch = total - (side == "a" and minB or minA)
+  local want = current + delta_px
+  if want < minBranch then want = minBranch end
+  if want > maxBranch then want = maxBranch end
+  if want == current then return false end
+  local new_a = side == "a" and want or (total - want)
+  -- Keep floor(total * ratio) == new_a for this geometry.
+  node.ratio = (new_a + 0.5) / total
+  dirty = true
+  return true
+end
+
+local function live_win(win)
+  win = win or selected
+  if not win or win.deleted then error("window: not a live window", 2) end
+  index_of(M.list(), win)
+  return win
+end
+
+function M.enlarge(lines, win)
+  win = live_win(win)
+  local delta = math.floor((lines or 1) * core.ui.metrics().line_h)
+  local ok, err = resize_by(win, "below", delta, core.ui.metrics())
+  if not ok and err then error(err, 2) end
+  return ok
+end
+
+function M.enlarge_horizontally(cols, win)
+  win = live_win(win)
+  local delta = math.floor((cols or 1) * core.ui.metrics().char_w)
+  local ok, err = resize_by(win, "right", delta, core.ui.metrics())
+  if not ok and err then error(err, 2) end
+  return ok
+end
+
+function M.shrink_if_larger(win)
+  win = live_win(win)
+  if dirty then M.layout() end
+  local m = core.ui.metrics()
+  local buf = win.view.buf
+  local capacity = math.max(1, math.floor((win.rect.h - m.mode_h) / m.line_h))
+  local needed = math.max(1, buf:line_count())
+  if capacity <= needed then return false end
+  local target = math.max(MIN_LINES, needed)
+  if target >= capacity then return false end
+  local desired_h = target * m.line_h + m.mode_h
+  local delta = desired_h - win.rect.h
+  if delta >= 0 then return false end
+  local ok = resize_by(win, "below", delta, m)
+  return ok
+end
+
+local function choose_direction(win, dir)
+  if dirty then M.layout() end
+  local c = win.rect
+  local best, best_score
+  for _, w in ipairs(M.list()) do
+    if w ~= win then
+      local r = w.rect
+      local gap, overlap, center_diff
+      if dir == "left" then
+        gap = c.x - (r.x + r.w)
+        overlap = math.min(c.y + c.h, r.y + r.h) - math.max(c.y, r.y)
+        center_diff = math.abs((r.y + r.h / 2) - (c.y + c.h / 2))
+      elseif dir == "right" then
+        gap = r.x - (c.x + c.w)
+        overlap = math.min(c.y + c.h, r.y + r.h) - math.max(c.y, r.y)
+        center_diff = math.abs((r.y + r.h / 2) - (c.y + c.h / 2))
+      elseif dir == "up" then
+        gap = c.y - (r.y + r.h)
+        overlap = math.min(c.x + c.w, r.x + r.w) - math.max(c.x, r.x)
+        center_diff = math.abs((r.x + r.w / 2) - (c.x + c.w / 2))
+      elseif dir == "down" then
+        gap = r.y - (c.y + c.h)
+        overlap = math.min(c.x + c.w, r.x + r.w) - math.max(c.x, r.x)
+        center_diff = math.abs((r.x + r.w / 2) - (c.x + c.w / 2))
+      else
+        error("window.windmove: bad direction " .. tostring(dir), 3)
+      end
+      if overlap > 0 and gap >= 0 then
+        local score = gap * 1000000 + center_diff * 10 - overlap
+        if not best_score or score < best_score then
+          best, best_score = w, score
+        end
+      end
+    end
+  end
+  return best
+end
+
+function M.windmove(dir, win)
+  if dir ~= "left" and dir ~= "right" and dir ~= "up" and dir ~= "down" then
+    error("window.windmove: bad direction " .. tostring(dir), 2)
+  end
+  win = live_win(win)
+  local target = choose_direction(win, dir)
+  if not target then return nil end
+  M.select(target)
+  return target
+end
+
+local function apply_view_state(v, st)
+  local buf = v.buf
+  local len = buf:len()
+  local pt = math.max(0, math.min(st.point, len))
+  pt = buf:char_to_byte(buf:char_index(pt))
+  v:set_point(pt)
+  v.scroll_line = math.max(0, math.min(st.scroll_line, math.max(0, buf:line_count() - 1)))
+  v.scroll_x = math.max(0, st.scroll_x)
+  v.follow = st.follow
+end
+
+function M.swap(win1, win2)
+  win1 = live_win(win1)
+  win2 = win2 or M.next(win1)
+  if win2 == win1 then error("There is no other window", 2) end
+  index_of(M.list(), win2)
+  local v1, v2 = win1.view, win2.view
+  local b1, b2 = v1.buf, v2.buf
+  local st1 = { point = v1:point(), scroll_line = v1.scroll_line,
+                scroll_x = v1.scroll_x, follow = v1.follow }
+  local st2 = { point = v2:point(), scroll_line = v2.scroll_line,
+                scroll_x = v2.scroll_x, follow = v2.follow }
+  if b1 ~= b2 then
+    raw_set_buffer(win1, b2)
+    raw_set_buffer(win2, b1)
+  end
+  apply_view_state(v1, st2)
+  apply_view_state(v2, st1)
+  return win1, win2
+end
+
+local function transpose_node(node)
+  if node.view then return end
+  node.dir = node.dir == "below" and "right" or "below"
+  transpose_node(node.a)
+  transpose_node(node.b)
+end
+
+function M.transpose()
+  if not root then return end
+  transpose_node(root)
   dirty = true
 end
 
@@ -353,6 +572,7 @@ end
 function M.minibuffer_view() return minibuffer_view end
 
 local function place(node, x, y, w, h, ids)
+  node.rect = { x = x, y = y, w = w, h = h }
   if node.view then
     local flags = WINDOW_FLAGS
     if x > 0 then flags = flags + VIEW.DIVIDER_LEFT end
@@ -402,7 +622,7 @@ hooks.add("buffer_killed", function(buf)
   for _, w in ipairs(M.list()) do
     if w.view.buf == buf then
       replacement = replacement or other_buffer(buf)
-      M.set_buffer(w, replacement)
+      raw_set_buffer(w, replacement)
     end
   end
 end)

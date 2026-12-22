@@ -352,3 +352,319 @@ do
   config.base_font_px = orig_base
   config.font_path = orig_path
 end
+
+-- Windmove across a 2x2 nested layout.
+do
+  local keymap = require "keymap"
+  local echo = require "echo"
+  H.eq(keymap.lookup("C-x C-left"), "windmove_left", "windmove_left key")
+  H.eq(keymap.lookup("C-x C-right"), "windmove_right", "windmove_right key")
+  H.eq(keymap.lookup("C-x C-up"), "windmove_up", "windmove_up key")
+  H.eq(keymap.lookup("C-x C-down"), "windmove_down", "windmove_down key")
+  H.eq(keymap.lookup("C-x 4 s"), "window_swap", "window_swap key")
+  H.eq(keymap.lookup("C-x 4 t"), "transpose_frame", "transpose_frame key")
+  H.eq(keymap.lookup("C-x ^"), "enlarge_window", "enlarge_window key")
+  H.eq(keymap.lookup("C-x }"), "enlarge_window_horizontally", "enlarge_w_h key")
+  H.eq(keymap.lookup("C-x {"), "shrink_window_horizontally", "shrink_w_h key")
+  H.eq(keymap.lookup("C-x -"), "shrink_window_if_larger_than_buffer", "shrink-if-larger key")
+  H.eq(keymap.lookup("C-x +"), "balance_windows", "balance key")
+  H.eq(keymap.lookup("C-M-S-v"), "scroll_other_window_down", "scroll-other-down key")
+
+  window.delete_others(window.list()[1])
+  local root = window.list()[1]
+  local function wmbuf(name)
+    local nb = buffer.new(name)
+    edit.insert(nb, 0, "0123456789\nabcdefghij", { undo = false })
+    return nb
+  end
+  local b = wmbuf("wm-root")
+  local right = window.split("right", root)
+  local bl = window.split("below", root)
+  local br = window.split("below", right)
+  window.set_buffer(root, b)
+  window.set_buffer(bl, wmbuf("wm-bl"))
+  window.set_buffer(right, wmbuf("wm-tr"))
+  window.set_buffer(br, wmbuf("wm-br"))
+  window.select(root)
+  check_tiles("2x2 before windmove")
+
+  commands.run("windmove_right")
+  H.ok(window.current() == right, "windmove_right selects top-right")
+  commands.run("windmove_down")
+  H.ok(window.current() == br, "windmove_down selects bottom-right")
+  commands.run("windmove_left")
+  H.ok(window.current() == bl, "windmove_left selects bottom-left")
+  commands.run("windmove_up")
+  H.ok(window.current() == root, "windmove_up selects top-left")
+  echo.clear()
+  commands.run("windmove_left")
+  H.ok(window.current() == root, "no window left keeps selection")
+  H.eq(echo.last, "No window left", "no window message")
+
+  -- window_swap swaps buffers and view states without changing geometry.
+  window.select(root)
+  view.current():set_point(2)
+  root.view:set_point(2)
+  bl.view:set_point(3)
+  local root_buf, bl_buf = root.view.buf, bl.view.buf
+  local rects_before = {}
+  for i, w in ipairs(window.list()) do
+    rects_before[i] = { x = w.rect.x, y = w.rect.y, w = w.rect.w, h = w.rect.h }
+  end
+  commands.run("window_swap")
+  window.layout()
+  H.ok(root.view.buf == bl_buf, "window_swap: selected window gets next buffer")
+  H.ok(bl.view.buf == root_buf, "window_swap: next window gets selected buffer")
+  H.eq(root.view:point(), 3, "window_swap swaps view point into selected")
+  H.eq(bl.view:point(), 2, "window_swap swaps view point into next")
+  H.ok(buffer.current() == bl_buf, "window_swap updates current buffer")
+  for i, w in ipairs(window.list()) do
+    local r = rects_before[i]
+    H.ok(w.rect.x == r.x and w.rect.y == r.y and w.rect.w == r.w and w.rect.h == r.h,
+      "window_swap keeps geometry " .. i)
+  end
+  check_tiles("after window_swap")
+
+  -- transpose_frame flips every split orientation; nested geometry still tiles exactly.
+  commands.run("transpose_frame")
+  window.layout()
+  check_tiles("after transpose_frame")
+  H.eq(root.rect.y, bl.rect.y, "transposed left column windows share a row")
+  H.eq(root.rect.x + root.rect.w, bl.rect.x, "transposed top-left now left of bottom-left")
+  H.eq(right.rect.y, br.rect.y, "transposed right column windows share a row")
+  H.ok(right.rect.y >= root.rect.y + root.rect.h, "transposed second row is below first")
+  H.eq(root.rect.w + bl.rect.w, FW, "transposed row spans the frame width")
+  H.eq(root.rect.h + right.rect.h, FH, "transposed rows span the frame height")
+  commands.run("transpose_frame")
+  window.layout()
+  check_tiles("after second transpose")
+  H.eq(root.rect.y, right.rect.y, "second transpose restores columns")
+  H.ok(root.rect.w + right.rect.w == FW, "columns span width again")
+  H.eq(bl.rect.x, root.rect.x, "second transpose stacks left column again")
+
+  window.delete_others(window.list()[1])
+  for _, name in ipairs { "wm-root", "wm-bl", "wm-tr", "wm-br" } do
+    local bb = buffer.get(name)
+    if bb then buffer.kill(bb) end
+  end
+end
+
+-- Window resizing: enlarge/shrink with prefix, clamping, shrink-to-buffer.
+do
+  local m = core.ui.metrics()
+  local min_h = 2 * m.line_h + m.mode_h
+  local min_w = 10 * m.char_w
+  window.delete_others(window.list()[1])
+  local root = window.list()[1]
+  local text = {}
+  for i = 1, 80 do text[i] = "resize line " .. i end
+  local longbuf = buffer.new("resize-long")
+  edit.insert(longbuf, 0, table.concat(text, "\n") .. "\n", { undo = false })
+  window.set_buffer(root, longbuf)
+  window.select(root)
+  local lower = window.split("below", root)
+  window.set_buffer(lower, buffer.new("resize-lower"))
+  window.layout()
+  local h0 = root.rect.h
+  local delta = 3 * m.line_h
+
+  commands.set_prefix_arg(3)
+  commands.run("enlarge_window")
+  window.layout()
+  H.ok(math.abs((root.rect.h - h0) - delta) <= 1, "enlarge_window grows by prefix lines")
+  check_tiles("after enlarge_window")
+  commands.set_prefix_arg(3)
+  commands.run("enlarge_window")
+  commands.set_prefix_arg(-6)
+  commands.run("enlarge_window")
+  window.layout()
+  H.ok(math.abs(root.rect.h - h0) <= 1, "negative prefix shrinks back")
+  check_tiles("after shrink via negative prefix")
+  commands.set_prefix_arg(-1000)
+  commands.run("enlarge_window")
+  window.layout()
+  H.ok(lower.rect.h >= min_h, "clamped vertical resize keeps min window lines")
+  H.ok(root.rect.h >= min_h, "clamped selected window still has min lines")
+  check_tiles("after vertical clamp")
+  commands.set_prefix_arg(1000)
+  commands.run("enlarge_window")
+  window.layout()
+  H.ok(lower.rect.h >= min_h, "large enlarge keeps sibling min lines")
+  check_tiles("after large enlarge")
+
+  window.delete_others(root)
+  window.set_buffer(root, longbuf)
+  local rwin = window.split("right", root)
+  window.set_buffer(rwin, buffer.new("resize-right"))
+  window.layout()
+  local w0 = root.rect.w
+  commands.set_prefix_arg(4)
+  commands.run("enlarge_window_horizontally")
+  window.layout()
+  H.ok(math.abs((root.rect.w - w0) - 4 * m.char_w) <= 1, "enlarge horizontally by prefix columns")
+  check_tiles("after horizontal enlarge")
+  commands.set_prefix_arg(4)
+  commands.run("shrink_window_horizontally")
+  window.layout()
+  H.ok(math.abs(root.rect.w - w0) <= 1, "shrink_window_horizontally restores width")
+  check_tiles("after horizontal shrink")
+  commands.set_prefix_arg(-1000)
+  commands.run("enlarge_window_horizontally")
+  window.layout()
+  H.ok(rwin.rect.w >= min_w, "horizontal resize clamps to min columns")
+  check_tiles("after horizontal clamp")
+
+  -- shrink_window_if_larger_than_buffer: sole window cannot shrink; split window can.
+  window.delete_others(root)
+  local shortbuf = buffer.new("resize-short")
+  edit.insert(shortbuf, 0, "one\ntwo\nthree\n", { undo = false })
+  window.set_buffer(root, shortbuf)
+  window.layout()
+  local sole_h = root.rect.h
+  commands.run("shrink_window_if_larger_than_buffer")
+  window.layout()
+  H.eq(root.rect.h, sole_h, "sole window larger than buffer is not shrunk")
+  local below = window.split("below", root)
+  window.set_buffer(below, longbuf)
+  window.layout()
+  local before_h = root.rect.h
+  H.ok(before_h > 3 * m.line_h + m.mode_h, "short buffer window starts taller than content")
+  window.select(root)
+  commands.run("shrink_window_if_larger_than_buffer")
+  window.layout()
+  H.ok(root.rect.h < before_h, "shrink_window_if_larger_than_buffer shrinks")
+  local want_lines = math.max(2, shortbuf:line_count())
+  H.eq(root.rect.h, want_lines * m.line_h + m.mode_h, "shrank to fit buffer lines")
+  H.ok(below.rect.h >= min_h, "sibling grows and keeps min size")
+  check_tiles("after shrink_to_fit")
+  -- a buffer with many lines is not shrunk
+  window.set_buffer(root, longbuf)
+  window.layout()
+  local tall = root.rect.h
+  commands.run("shrink_window_if_larger_than_buffer")
+  window.layout()
+  H.eq(root.rect.h, tall, "large buffer window is left alone")
+
+  -- scroll_other_window_down scrolls the next window toward the start.
+  window.select(root)
+  local vis = below.view:visible_lines()
+  below.view.scroll_line = 0
+  below.view.follow = false
+  commands.run("scroll_other_window")
+  H.eq(below.view.scroll_line, vis - 2, "scroll_other_window scrolls down")
+  commands.run("scroll_other_window_down")
+  H.eq(below.view.scroll_line, 0, "scroll_other_window_down scrolls back up")
+  below.view.scroll_line = 10
+  commands.set_prefix_arg(3)
+  commands.run("scroll_other_window_down")
+  H.eq(below.view.scroll_line, 7, "scroll_other_window_down honours numeric prefix")
+
+  window.delete_others(root)
+  buffer.kill(shortbuf)
+  buffer.kill(longbuf)
+  for _, name in ipairs { "resize-lower", "resize-right" } do
+    local bb = buffer.get(name)
+    if bb then buffer.kill(bb) end
+  end
+end
+
+-- kill_buffer_and_window and other_window_prefix.
+do
+  local echo = require "echo"
+  window.delete_others(window.list()[1])
+  local root = window.list()[1]
+  local b1 = buffer.new("kbw-one")
+  window.set_buffer(root, b1)
+  window.select(root)
+  echo.clear()
+  commands.run("kill_buffer_and_window")
+  H.ok(echo.last:find("sole ordinary window", 1, true), "sole window refuses kill_buffer_and_window")
+  H.eq(b1.alive, true, "sole-window refusal keeps buffer")
+  H.eq(#window.list(), 1, "sole window stays")
+
+  local b2 = buffer.new("kbw-two")
+  local lower = window.split("below", root)
+  window.set_buffer(root, b1)
+  window.set_buffer(lower, b2)
+  window.select(root)
+  view.current():set_point(0)
+  buffer.set_current(b1)
+  edit.insert(b1, 0, "dirty")
+  commands.run("kill_buffer_and_window")
+  H.ok(H.minibuffer() and H.minibuffer():find("Kill modified buffer%?", 1), "dirty kill asks")
+  H.type("n")
+  H.eq(b1.alive, true, "n keeps buffer")
+  H.eq(#window.list(), 2, "n keeps window")
+  commands.run("kill_buffer_and_window")
+  H.type("y")
+  H.eq(b1.alive, false, "y kills buffer")
+  H.eq(#window.list(), 1, "y deletes selected window")
+  H.ok(window.current() == lower, "neighbour window selected")
+  H.eq(lower.view.buf, b2, "neighbour buffer survives")
+  buffer.kill(b2)
+
+  -- other_window_prefix: next command's displayed buffer goes to another window.
+  window.delete_others(window.list()[1])
+  local root2 = window.list()[1]
+  local base = buffer.new("owp-base")
+  window.set_buffer(root2, base)
+  window.select(root2)
+  commands.run("other_window_prefix")
+  commands.run("view_messages")
+  window.layout()
+  H.eq(#window.list(), 2, "other_window_prefix splits for the next display")
+  H.ok(root2.view.buf == base, "original window keeps its buffer")
+  H.ok(window.current() ~= root2, "other window selected")
+  H.eq(window.current().view.buf.name, "*Messages*", "displayed buffer is in the other window")
+  check_tiles("other_window_prefix")
+  window.delete_others(root2)
+
+  -- dropped when the next command shows no buffer
+  local r3 = root2
+  local a = buffer.new("owp-a")
+  local b = buffer.new("owp-b")
+  window.set_buffer(r3, a)
+  local other = window.split("below", r3)
+  window.set_buffer(other, b)
+  window.select(r3)
+  buffer.set_current(a)
+  commands.run("other_window_prefix")
+  commands.run("buffer_start")
+  local wins_before = #window.list()
+  commands.run("view_messages")
+  H.eq(#window.list(), wins_before, "dropped prefix does not split")
+  H.eq(r3.view.buf.name, "*Messages*", "normal display replaces the selected window buffer")
+  window.delete_others(r3)
+  buffer.kill(a)
+  buffer.kill(b)
+  local msg = buffer.get("*Messages*")
+  if msg then buffer.kill(msg) end
+end
+
+-- other_window_prefix survives the prompt of the next command.
+do
+  window.delete_others(window.list()[1])
+  local root = window.list()[1]
+  local base = buffer.new("owp-prompt-base")
+  window.set_buffer(root, base)
+  window.select(root)
+  local tmp = os.tmpname()
+  local f = assert(io.open(tmp, "w"))
+  f:write("prompted\n")
+  f:close()
+  commands.run("other_window_prefix")
+  commands.run("open_file")
+  H.ok(H.minibuffer() and H.minibuffer():find("open:", 1, true), "open prompt")
+  H.type(tmp)
+  H.keys("enter")
+  window.layout()
+  H.eq(#window.list(), 2, "open_file under other_window_prefix opens another window")
+  H.ok(root.view.buf == base, "original window unchanged across prompt")
+  H.ok(window.current() ~= root, "other window selected")
+  H.eq(buffer.current().path, tmp, "opened file is in the other window")
+  local opened = buffer.current()
+  window.delete_others(root)
+  buffer.kill(opened)
+  buffer.kill(base)
+  os.remove(tmp)
+end

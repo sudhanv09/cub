@@ -353,6 +353,260 @@ local ok, err = pcall(function()
 
     buffer.kill(a)
   end
+
+  -- 11. next_buffer / previous_buffer: stable cycle over non-special buffers.
+  do
+    local v = view.current()
+    for _, b in ipairs(buffer.list()) do
+      if not b.special then buffer.kill(b) end
+    end
+    local a = buffer.new("cyc-a")
+    local b = buffer.new("cyc-b")
+    local c = buffer.new("cyc-c")
+    local sp = buffer.new("*cyc-special*", { special = true })
+    v:set_buffer(a); buffer.set_current(a)
+    commands.run("next_buffer")
+    H.eq(buffer.current(), b, "next_buffer goes to next non-special")
+    commands.run("next_buffer")
+    H.eq(buffer.current(), c, "next_buffer repeats in stable order")
+    commands.run("next_buffer")
+    H.eq(buffer.current(), a, "next_buffer cycles back")
+    commands.run("previous_buffer")
+    H.eq(buffer.current(), c, "previous_buffer goes backwards")
+    H.keys("C-x left")
+    H.eq(buffer.current(), b, "C-x left previous_buffer key")
+    H.keys("C-x right")
+    H.eq(buffer.current(), c, "C-x right next_buffer key")
+    H.eq(sp.alive, true, "special buffer untouched")
+    buffer.kill(a); buffer.kill(b); buffer.kill(c); buffer.kill(sp)
+  end
+
+  -- 12. bury_buffer moves current to the end of the MRU list and switches away.
+  do
+    local v = view.current()
+    for _, b in ipairs(buffer.list()) do
+      if not b.special then buffer.kill(b) end
+    end
+    local a = buffer.new("bury-a")
+    local b = buffer.new("bury-b")
+    local c = buffer.new("bury-c")
+    v:set_buffer(a); buffer.set_current(a)
+    commands.run("bury_buffer")
+    H.eq(buffer.current(), b, "bury_buffer switches to most recent other buffer")
+    H.ok(v.buf == b, "view shows the selected buffer")
+    local list = buffer.list()
+    H.eq(list[#list], a, "buried buffer is last in MRU order")
+    H.eq(list[1], b, "selected buffer is first")
+    H.ok(c.alive, "other buffers survive")
+    buffer.kill(a); buffer.kill(b); buffer.kill(c)
+  end
+
+  -- 13. rename_buffer: prompt, collision, cancel.
+  do
+    local v = view.current()
+    local a = buffer.new("rename-a")
+    local b = buffer.new("rename-b")
+    v:set_buffer(a); buffer.set_current(a)
+    commands.run("rename_buffer")
+    H.ok(H.minibuffer() and H.minibuffer():find("Rename buffer:", 1, true), "rename prompt")
+    H.keys("C-a C-k")
+    H.type("renamed-a")
+    H.keys("enter")
+    H.eq(a.name, "renamed-a", "buffer renamed")
+    commands.run("rename_buffer")
+    H.keys("C-a C-k")
+    H.type("rename-b")
+    H.keys("enter")
+    H.eq(a.name, "renamed-a", "collision refused")
+    H.ok(echo.last_error and echo.last:find("in use", 1, true), "collision echoed")
+    commands.run("rename_buffer")
+    H.keys("C-a C-k")
+    H.type("cancelled-name")
+    H.keys("escape")
+    H.eq(a.name, "renamed-a", "cancel keeps name")
+    buffer.kill(a); buffer.kill(b)
+  end
+
+  -- 14. view_mode: read-only pager, page/search/next/start/end/quit and read-only restore.
+  do
+    local modes = require "modes"
+    local v = view.current()
+    for _, b in ipairs(buffer.list()) do
+      if not b.special and b ~= v.buf then buffer.kill(b) end
+    end
+    local lines = {}
+    for i = 1, 100 do
+      if i == 10 or i == 60 then lines[i] = "marker line " .. i
+      else lines[i] = "line " .. i end
+    end
+    local buf = buffer.new("view-mode-test")
+    edit.insert(buf, 0, table.concat(lines, "\n"), { undo = false })
+    undo.reset(buf)
+    v:set_buffer(buf); buffer.set_current(buf)
+    v:set_point(0)
+    commands.run("view_mode")
+    H.eq(modes.is_minor_enabled(buf, "view-mode"), true, "view-mode enabled")
+    H.eq(buf.read_only, true, "view-mode makes buffer read-only")
+    H.ok(modes.mode_line(buf):find("View", 1, true), "View lighter shown")
+    local before = buf:text()
+    commands.run("self_insert", "x")
+    H.ok(echo.last_error and echo.last:find("read%-only") ~= nil, "view-mode refuses edits")
+    H.eq(buf:text(), before, "text unchanged in view-mode")
+
+    local p0 = v:point()
+    H.keys("space")
+    H.ok(v:point() > p0, "space pages forward")
+    local p1 = v:point()
+    H.keys("backspace")
+    H.ok(v:point() < p1, "backspace pages back")
+
+    H.keys("/")
+    H.ok(H.minibuffer() and H.minibuffer():find("Search:", 1, true), "view-mode / search prompt")
+    H.type("marker")
+    H.keys("enter")
+    local first_pos = before:find("marker", 1, true) - 1
+    H.eq(v:point(), first_pos, "view-mode search finds first match")
+    H.keys("n")
+    local second_pos = before:find("marker", first_pos + 2, true) - 1
+    H.eq(v:point(), second_pos, "n moves to next match")
+    H.keys("g")
+    H.eq(v:point(), 0, "g goes to buffer start")
+    H.type("G")
+    H.eq(v:point(), #before, "G goes to buffer end")
+    H.keys("q")
+    H.eq(modes.is_minor_enabled(buf, "view-mode"), false, "q leaves view-mode")
+    H.eq(buf.read_only, false, "q restores read-only false")
+
+    -- earlier read-only true is restored when leaving
+    buf.read_only = true
+    commands.run("view_mode")
+    H.eq(buf.read_only, true, "view-mode keeps read-only true")
+    H.keys("q")
+    H.eq(buf.read_only, true, "q restores earlier read-only true")
+    buf.read_only = false
+    buffer.kill(buf)
+  end
+
+  -- 15. *Buffer List*: marks d/s/u, execute x (save then kill), o other window, g refresh.
+  do
+    local keymap = require "keymap"
+    local window = require "window"
+    local prompt = require "prompt"
+    local menu = require "cmd.help"
+    for _, b in ipairs(buffer.list()) do
+      if not b.special then buffer.kill(b) end
+    end
+    local f1 = DIR .. "/menu_save.txt"
+    local f2 = DIR .. "/menu_kill.txt"
+    local f3 = DIR .. "/menu_dirty.txt"
+    write_file(f1, "old\n")
+    write_file(f2, "stay\n")
+    write_file(f3, "dirtybase\n")
+    local bsave = buffer.new("menu-save"); assert(bsave:load(f1))
+    undo.reset(bsave)
+    edit.insert(bsave, bsave:len(), "new\n")
+    local bkill = buffer.new("menu-kill"); assert(bkill:load(f2))
+    undo.reset(bkill)
+    local bdirty = buffer.new("menu-dirty"); assert(bdirty:load(f3))
+    undo.reset(bdirty)
+    edit.insert(bdirty, 0, "changed ")
+    local bclean = buffer.new("menu-clean")
+    edit.insert(bclean, 0, "clean")
+    undo.reset(bclean)
+    bsave.saved_point = 0
+    window.delete_others(window.list()[1])
+    commands.run("list_buffers")
+    local mb = buffer.current()
+    local menu_win = window.current()
+    H.eq(mb.name, "*Buffer List*", "buffer list open")
+    H.eq(keymap.lookup("d"), "buffer_menu_mark_delete", "d marks delete")
+    H.eq(keymap.lookup("s"), "buffer_menu_mark_save", "s marks save")
+    H.eq(keymap.lookup("u"), "buffer_menu_unmark", "u unmarks")
+    H.eq(keymap.lookup("x"), "buffer_menu_execute", "x executes")
+    H.eq(keymap.lookup("o"), "buffer_menu_other_window", "o other window")
+    H.eq(keymap.lookup("g"), "buffer_menu_refresh", "g refreshes")
+    H.eq(keymap.lookup("k"), "buffer_menu_kill", "k kills")
+
+    local function line_of(target)
+      for line, b in pairs(mb._menu_entries) do
+        if b == target then return line end
+      end
+      error("buffer not in menu")
+    end
+    local function point_line(target)
+      view.current():set_point(mb:line_to_byte(line_of(target)))
+    end
+
+    -- mark/unmark
+    point_line(bkill)
+    H.keys("d")
+    local del, save = mb._menu_mark_delete, mb._menu_mark_save
+    H.eq(del[bkill], true, "d marks deletion")
+    H.ok(mb:text():find("D", 1, true), "D flag rendered")
+    H.keys("u")
+    H.eq(del[bkill], nil, "u removes delete mark")
+    point_line(bsave)
+    H.keys("s")
+    H.eq(save[bsave], true, "s marks save")
+    point_line(bsave)
+    H.keys("u")
+    H.eq(save[bsave], nil, "u removes save mark")
+
+    -- x saves marked buffers through the save command and refreshes
+    point_line(bsave)
+    H.keys("s")
+    H.keys("x")
+    H.eq(H.buf(), mb, "x returns to buffer list")
+    local fh = io.open(f1, "rb"); local disk = fh:read("*a"); fh:close()
+    H.eq(disk, "old\nnew\n", "x saved marked buffer")
+    H.eq(bsave:is_dirty(), false, "saved buffer no longer dirty")
+
+    -- x kills clean marked buffers; file on disk remains
+    point_line(bkill)
+    H.keys("d")
+    H.keys("x")
+    H.eq(bkill.alive, false, "x killed clean marked buffer")
+    H.eq(io.open(f2, "rb") ~= nil, true, "killing buffer mark leaves disk file")
+
+    -- modified marked buffer asks before being killed
+    point_line(bdirty)
+    H.keys("d")
+    H.keys("x")
+    H.ok(H.minibuffer() and H.minibuffer():find("Kill modified buffer%?", 1), "modified kill asks")
+    H.type("n")
+    H.eq(bdirty.alive, true, "n keeps modified buffer")
+    point_line(bdirty)
+    H.keys("d")
+    H.keys("x")
+    H.type("y")
+    H.eq(bdirty.alive, false, "y kills modified buffer")
+
+    -- o shows the buffer in another window
+    point_line(bclean)
+    H.keys("o")
+    H.eq(#window.list(), 2, "o uses the other window")
+    H.ok(window.current() ~= menu_win, "o selects the other window")
+    H.eq(window.current().view.buf, bclean, "other window shows chosen buffer")
+    H.eq(menu_win.view.buf, mb, "buffer list stays in its window")
+    window.select(menu_win)
+    window.delete_others(menu_win)
+    H.eq(window.current(), menu_win, "back to menu window")
+
+    -- g refreshes: a buffer killed externally disappears
+    buffer.kill(bclean)
+    point_line(bsave)
+    H.keys("g")
+    H.ok(not mb:text():find("menu-clean", 1, true), "g refreshed after buffer killed")
+
+    window.quit_window()
+    H.ok(buffer.current() ~= mb, "quit left buffer list")
+    for _, b in ipairs { bsave, bkill, bdirty, bclean } do
+      if b.alive then buffer.kill(b) end
+    end
+    if mb.alive then buffer.kill(mb) end
+    menu = nil
+    prompt = nil
+  end
 end)
 
 os.execute("rm -rf " .. DIR)
