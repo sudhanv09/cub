@@ -183,7 +183,9 @@ end
 
 local last_title_buf, last_title_name, last_title_dirty
 
+-- A prompt does not change the title: it keeps naming the buffer the prompt was opened from.
 local function update_title()
+  if prompt.active() then return end
   local buf = buffer.current()
   if not buf then return end
   local dirty = buf:is_dirty()
