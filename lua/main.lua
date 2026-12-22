@@ -6,7 +6,7 @@
 -- RESIZE -> window.layout() (new rects, every view invalidated); CLOSE -> command "quit"
 -- (core.sys.quit when undefined); TIMER -> timer.fire(). After every event every visible
 -- view is synced (window.sync_all) and a redraw is requested. An error while routing is
--- shown on the echo line.
+-- shown on the echo line. The post_event hook runs between routing and syncing.
 local core = require "core"
 local ffi = core.ffi
 
@@ -21,6 +21,7 @@ local view = require "view"
 local echo = require "echo"
 local window = require "window"
 local mouse = require "mouse"
+local hooks = require "hooks"
 
 window.init(view.current())
 
@@ -46,6 +47,7 @@ function cub_dispatch(ev)
   ev = ffi.cast("CubEvent*", ev)
   local ok, err = pcall(route, ev)
   if not ok then echo.error(tostring(err)) end
+  hooks.run("post_event")
   local sok, serr = pcall(window.sync_all)
   if not sok then echo.error(tostring(serr)) end
   core.ui.redraw()

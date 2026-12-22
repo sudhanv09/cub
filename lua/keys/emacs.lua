@@ -56,6 +56,12 @@ function M.apply(map)
   bind("M-up", "move_line_up")
   bind("M-down", "move_line_down")
 
+  -- Indentation & comments.
+  bind("C-M-\\", "indent_region")
+  bind("C-x tab", "indent_rigidly")
+  bind("M-;", "comment_dwim")
+  bind("C-x C-;", "comment_line")
+
   -- Region.
   bind("C-space", "set_mark")
   bind("C-x C-x", "exchange_point_and_mark")

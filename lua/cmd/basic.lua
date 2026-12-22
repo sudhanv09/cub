@@ -2,10 +2,12 @@
 --
 -- Commands (name -> default keys). Motion commands extend the selection when the
 -- triggering key had Shift (keymap.shift_held()), so each is bound with and without S-.
---   self_insert(text)  TEXT events       replaces an active selection
+--   self_insert(text)  TEXT events       replaces an active selection; C-u N types it N times.
+--                                        cmd.pairs may pair it, cmd.indent reindents on a closer
 --   newline            enter
 --   insert_tab         tab
 --   delete_backward    backspace         deletes the selection if active, else one character
+--                                        (both of an empty pair, see cmd.pairs)
 --   delete_forward     delete            idem, forward
 --   forward_char       right / S-right   backward_char  left / S-left    (UTF-8 aware)
 --   next_line          down / S-down     previous_line  up / S-up        (goal column)
@@ -74,7 +76,17 @@ end
 
 local function define(name, fn, doc) commands.define(name, fn, doc) end
 
-define("self_insert", function(text) insert_text(text) end, "Insert the typed text")
+define("self_insert", function(text)
+  local n = commands.numeric_prefix()
+  if n < 1 then return end
+  -- A prefixed insert is an undo step of its own, not part of the run of typed text.
+  if commands.prefix_arg ~= nil then undo.boundary(buffer.current()) end
+  -- Required here: both modules load after this one.
+  if not require("cmd.pairs").insert(text, n) then
+    insert_text(n == 1 and text or text:rep(n))
+  end
+  require("cmd.indent").electric_close(text)
+end, "Insert the typed text")
 define("newline", function() insert_text("\n") end, "Insert a newline")
 define("insert_tab", function() insert_text("\t") end, "Insert a tab")
 
@@ -99,7 +111,7 @@ end
 define("delete_backward", function()
   if delete_selection() then return end
   local n = commands.numeric_prefix()
-  if n == 0 then return end
+  if n == 0 or (n == 1 and require("cmd.pairs").delete_pair()) then return end
   local buf, v = buffer.current(), view.current()
   local pos = v:point()
   if n > 0 then

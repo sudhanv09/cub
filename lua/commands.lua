@@ -14,7 +14,8 @@
 --                                       Views are synced by the caller (main.lua after every
 --                                       event). A command suspended in a prompt
 --                                       makes run return early; those steps happen when the
---                                       prompt resumes it and it finishes. Called from inside a
+--                                       prompt resumes it and it finishes (its prefix_arg is
+--                                       set aside meanwhile). Called from inside a
 --                                       command, run just calls the command directly (same
 --                                       coroutine, no hooks, errors propagate to the caller).
 --   commands.this / commands.last      name of the running (or prompt-suspended) command /
@@ -176,6 +177,7 @@ local function step(info, ...)
   if info.waiting then
     info.waiting = false
     waiting = waiting - 1
+    M.prefix_arg = info.prefix_arg
   end
   M.this = info.name
   active_frame = info
@@ -199,6 +201,8 @@ local function step(info, ...)
   else
     info.waiting = true
     waiting = waiting + 1
+    -- The prefix belongs to the suspended command, not to keys typed into its prompt.
+    info.prefix_arg, M.prefix_arg = M.prefix_arg, nil
   end
 end
 

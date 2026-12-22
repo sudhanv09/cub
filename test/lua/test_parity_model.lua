@@ -209,13 +209,30 @@ local motions = {
 
 local others = {
   { 3, simple("enter", "newline_and_indent", function()
-      local s = sel_range()
-      local from = s or M.point
-      local chars = { "\n" }
-      for i = line_start(from) + 1, from do
-        local ch = M.t[i]
-        if ch ~= " " and ch ~= "\t" then break end
-        chars[#chars + 1] = ch
+      -- Electric indent: the new line copies the indentation; unless only whitespace
+      -- precedes point, whitespace around the break is dropped.
+      local s, e = sel_range()
+      if s then
+        del(s, e)
+        put(s)
+      end
+      local pos = M.point
+      local start = line_start(pos)
+      local function blank(i) return M.t[i] == " " or M.t[i] == "\t" end
+      local chars, text = { "\n" }, false
+      for i = start + 1, pos do
+        if not blank(i) then
+          text = true
+        elseif not text then
+          chars[#chars + 1] = M.t[i]
+        end
+      end
+      if text then
+        local from, to = pos, pos
+        while blank(from) do from = from - 1 end
+        while blank(to + 1) do to = to + 1 end
+        del(from, to)
+        put(from)
       end
       insert_text(chars)
     end) },
