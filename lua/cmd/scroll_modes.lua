@@ -135,8 +135,7 @@ local function sync_follow(buf, leader)
     for i = leader_idx + 1, #wins do
       local cur = wins[i].view
       local vr = core.ui.visible_range(prev.id)
-      local vis = math.max(1, prev:visible_lines())
-      local step = (vr.row_count > 0 and vr.row_count < vis) and vr.row_count or vis
+      local step = (vr.row_count > 0) and vr.row_count or math.max(1, prev:visible_lines())
       local a = core.ui.scroll_by_rows(prev.id, step)
       apply_anchor(cur, a)
       prev = cur
@@ -145,7 +144,9 @@ local function sync_follow(buf, leader)
     prev:push()
     for i = leader_idx - 1, 1, -1 do
       local cur = wins[i].view
-      local step = math.max(1, cur:visible_lines())
+      local cvr = core.ui.visible_range(cur.id)
+      local vis = math.max(1, cur:visible_lines())
+      local step = (cvr.row_count > vis) and cvr.row_count or vis
       local a = core.ui.scroll_by_rows(prev.id, -step)
       apply_anchor(cur, a)
       prev = cur
@@ -288,16 +289,23 @@ hooks.add("view_destroyed", function(v)
   if v.buf and follow_leader[v.buf] == v then follow_leader[v.buf] = nil end
 end)
 
-hooks.add("post_command", function()
+hooks.add("post_command", function(name)
   local win = window.current()
   if not win then return end
   local v = win.view
   if v and v.buf and modes.is_minor_enabled(v.buf, "follow_mode") then
     local leader = follow_leader[v.buf]
-    if not leader then
+    if not leader
+      or name == "other_window"
+      or name == "windmove_left"
+      or name == "windmove_right"
+      or name == "windmove_up"
+      or name == "windmove_down"
+    then
       follow_leader[v.buf] = v
       leader = v
     end
+    if leader == v and v.follow then v:ensure_visible() end
     sync_follow(v.buf, leader)
   end
 end)

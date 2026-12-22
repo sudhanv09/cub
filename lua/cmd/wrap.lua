@@ -5,11 +5,13 @@
 --
 -- Commands
 --   visual_line_mode      toggles visual-line-mode on the current buffer
---   next_visual_line      C-n / down / S-down   moves down one visual row (keeps goal_x)
---   previous_visual_line  C-p / up / S-up       moves up one visual row (keeps goal_x)
---   visual_line_start     C-a / home / S-home   moves to the start of the visual row
---   visual_line_end       C-e / end / S-end     moves to the end of the visual row
---   kill_visual_line      C-k                   kills to the end of the visual row (or N rows)
+--   next_visual_line      remaps next_line keys     moves down one visual row (keeps goal_x)
+--   previous_visual_line  remaps previous_line keys moves up one visual row (keeps goal_x)
+--   visual_line_start     remaps line_start keys    moves to the start of the visual row
+--   visual_line_end       remaps line_end keys      moves to the end of the visual row
+--   visual_page_down      remaps page_down keys     pages down by visual rows
+--   visual_page_up        remaps page_up keys       pages up by visual rows
+--   kill_visual_line      remaps kill_line keys     kills to the end of the visual row (or N rows)
 local core = require "core"
 local commands = require "commands"
 local buffer = require "buffer"
@@ -24,11 +26,80 @@ local kill = require "cmd.kill"
 local MODE_NAME = "visual-line-mode"
 local M = {}
 
+local VISUAL_REMAP = {
+  next_line = "next_visual_line",
+  previous_line = "previous_visual_line",
+  line_start = "visual_line_start",
+  line_end = "visual_line_end",
+  kill_line = "kill_visual_line",
+  page_down = "visual_page_down",
+  page_up = "visual_page_up",
+}
+
+local wrap_map = keymap.new()
+wrap_map.name = MODE_NAME
+local last_wrap_sig = nil
+local bindings_hooked = false
+
+local function collect_base_bindings(node, prefix, out)
+  if type(node) ~= "table" or type(node.keys) ~= "table" then return end
+  for k, val in pairs(node.keys) do
+    local full = prefix == "" and k or (prefix .. " " .. k)
+    if type(val) == "table" then
+      collect_base_bindings(val, full, out)
+    else
+      out[full] = val
+    end
+  end
+end
+
+local function refresh_wrap_map()
+  local merged = {}
+  collect_base_bindings(keymap.preset, "", merged)
+  collect_base_bindings(keymap.global, "", merged)
+
+  local desired = {}
+  local sig_parts = {}
+  for seq, cmd in pairs(merged) do
+    local mapped = type(cmd) == "string" and VISUAL_REMAP[cmd]
+    if mapped then
+      desired[seq] = mapped
+      sig_parts[#sig_parts + 1] = seq .. "=" .. mapped
+    end
+  end
+  table.sort(sig_parts)
+  local sig = table.concat(sig_parts, "\n")
+  if sig == last_wrap_sig then return end
+
+  wrap_map.keys = {}
+  for seq, mapped in pairs(desired) do
+    keymap.bind(wrap_map, seq, mapped)
+  end
+  last_wrap_sig = sig
+  if modes.gen ~= nil then modes.gen = modes.gen + 1 end
+end
+
+local function ensure_bindings_hook()
+  if bindings_hooked then return end
+  local b = package.loaded.bindings
+  if b and type(b.apply) == "function" then
+    bindings_hooked = true
+    local orig_apply = b.apply
+    b.apply = function(...)
+      local r = orig_apply(...)
+      refresh_wrap_map()
+      return r
+    end
+  end
+end
+
 local function is_chrome_buf(buf)
   return not buf or (type(buf.name) == "string" and buf.name:sub(1, 1) == " ")
 end
 
 local function sync_view_wrap(v)
+  ensure_bindings_hook()
+  refresh_wrap_map()
   if not v or not v.buf then return end
   local want = not is_chrome_buf(v.buf) and modes.is_minor_enabled(v.buf, MODE_NAME)
   if v.wrap ~= want then
@@ -43,6 +114,8 @@ local function sync_view_wrap(v)
 end
 
 local function invalidate_buf_views(buf)
+  ensure_bindings_hook()
+  refresh_wrap_map()
   local seen = {}
   local win_mod = package.loaded.window
   local list_fn = win_mod and (win_mod.all or win_mod.list)
@@ -78,10 +151,18 @@ local function should_auto_wrap(buf)
 end
 
 local function maybe_auto_enable(buf)
+  ensure_bindings_hook()
+  refresh_wrap_map()
   if not buf or buf._visual_line_explicit then return end
   if should_auto_wrap(buf) and not modes.is_minor_enabled(buf, MODE_NAME) then
     modes.enable_minor(buf, MODE_NAME)
   end
+end
+
+local function narrow_bounds(buf)
+  local narrow = package.loaded.narrow
+  if narrow and narrow.bounds then return narrow.bounds(buf) end
+  return 0, buf:len()
 end
 
 local function visual_vertical(delta)
@@ -94,6 +175,40 @@ local function visual_vertical(delta)
   v.goal_x = goal or out_x
 end
 
+local function visual_page(dir)
+  local v = view.current()
+  local buf = v.buf
+  local n = commands.numeric_prefix()
+  local count = dir * n
+  if count == 0 then return end
+  local step = math.max(1, v:visible_lines() - 2)
+  local delta_rows = count * step
+  local pt = v:point()
+  local goal = v.goal_x
+  v:push()
+  local moved, out_x = core.ui.visual_move(v.id, pt, delta_rows, goal or -1)
+  local a = core.ui.scroll_by_rows(v.id, delta_rows)
+  v:set_anchor(a)
+  v.follow = false
+  v:push()
+  local vr = core.ui.visible_range(v.id)
+  local lo, hi = narrow_bounds(buf)
+  local dst = moved
+  if vr.row_count > 0 then
+    if dst < vr.first_byte then
+      dst = vr.first_byte
+    elseif dst > vr.last_byte then
+      dst = vr.last_byte
+    end
+  end
+  dst = math.max(lo, math.min(dst, hi))
+  v:set_point(dst, { extend = keymap.shift_held(), keep_goal = true })
+  v.goal_x = goal or out_x
+  v:set_anchor(a)
+  v.follow = false
+  v:push()
+end
+
 commands.define("next_visual_line", function()
   visual_vertical(1)
 end, "Move down one visual row")
@@ -101,6 +216,14 @@ end, "Move down one visual row")
 commands.define("previous_visual_line", function()
   visual_vertical(-1)
 end, "Move up one visual row")
+
+commands.define("visual_page_down", function()
+  visual_page(1)
+end, "Move down one page of visual rows")
+
+commands.define("visual_page_up", function()
+  visual_page(-1)
+end, "Move up one page of visual rows")
 
 commands.define("visual_line_start", function()
   local v = view.current()
@@ -118,27 +241,43 @@ end, "Move to the end of the visual row")
 
 commands.define("kill_visual_line", function()
   local buf, v = buffer.current(), view.current()
+  local lo, hi = narrow_bounds(buf)
   local pos = v:point()
   local len = buf:len()
   v:push()
   local target, prepend
   if commands.prefix_arg == nil then
-    if pos == len then return end
-    local _, e = core.ui.visual_line_bounds(v.id, pos)
+    if pos >= hi then return end
+    local cur_s, e = core.ui.visual_line_bounds(v.id, pos)
     local _, line_end = buf:line_bounds(buf:byte_to_line(pos))
-    if e == line_end then
-      local rest = buf:read(pos, line_end - pos)
+    local eff_line_end = math.min(line_end, hi)
+    if e >= eff_line_end then
+      local rest = buf:read(pos, eff_line_end - pos)
       if rest:find("[^ \t]") then
-        target = line_end
+        target = eff_line_end
       else
-        target = line_end < len and line_end + 1 or line_end
+        target = eff_line_end < hi and eff_line_end + 1 or eff_line_end
       end
-    elseif pos < e then
-      target = e
-    elseif pos == e and e < len and buf:read(e, 1) == "\n" then
-      target = e + 1
     else
-      return
+      -- On a hard-split non-whitespace row, kill through the start of the next visual row
+      -- so no single trailing character is left behind (merge-safe whether visual_line_bounds
+      -- stops before or at row_end).
+      local end_target = e
+      local nxt = core.ui.visual_move(v.id, cur_s, 1, 0)
+      local nxt_s = core.ui.visual_line_bounds(v.id, nxt)
+      if nxt_s > e and e < eff_line_end then
+        local ch = buf:read(e, 1)
+        if ch ~= " " and ch ~= "\t" and ch ~= "\n" then
+          end_target = math.min(nxt_s, eff_line_end)
+        end
+      end
+      if pos < end_target then
+        target = end_target
+      elseif pos == end_target and end_target < hi and buf:read(end_target, 1) == "\n" then
+        target = end_target + 1
+      else
+        return
+      end
     end
   else
     local n = commands.numeric_prefix(1)
@@ -149,49 +288,40 @@ commands.define("kill_visual_line", function()
       for _ = 1, n do
         local nxt = core.ui.visual_move(v.id, p, 1, 0)
         local nxt_s = core.ui.visual_line_bounds(v.id, nxt)
-        if nxt_s <= p then
+        if nxt_s <= p or nxt_s >= hi then
           reached_end = true
           break
         end
         p = nxt_s
       end
-      target = reached_end and len or p
+      target = reached_end and hi or p
     else
       local p = cur_s
       for _ = 1, -n do
         local prv = core.ui.visual_move(v.id, p, -1, 0)
         local prv_s = core.ui.visual_line_bounds(v.id, prv)
-        if prv_s >= p then break end
+        if prv_s >= p or prv_s <= lo then
+          if prv_s < lo then p = lo end
+          break
+        end
         p = prv_s
       end
       target = p
     end
     prepend = target < pos
   end
+  target = math.max(lo, math.min(target, hi))
   if target == pos then return end
   local s, e = pos, target
   if e < s then s, e = e, s end
+  s = math.max(lo, s)
+  e = math.min(hi, e)
+  if e <= s then return end
   kill.kill(edit.delete(buf, s, e), prepend)
   v:set_point(s)
 end, "Kill to the end of the visual row, or N visual rows with a prefix argument")
 
 kill.kill_commands.kill_visual_line = true
-
-local wrap_map = keymap.new()
-wrap_map.name = MODE_NAME
-keymap.bind(wrap_map, "C-n", "next_visual_line")
-keymap.bind(wrap_map, "down", "next_visual_line")
-keymap.bind(wrap_map, "S-down", "next_visual_line")
-keymap.bind(wrap_map, "C-p", "previous_visual_line")
-keymap.bind(wrap_map, "up", "previous_visual_line")
-keymap.bind(wrap_map, "S-up", "previous_visual_line")
-keymap.bind(wrap_map, "C-a", "visual_line_start")
-keymap.bind(wrap_map, "home", "visual_line_start")
-keymap.bind(wrap_map, "S-home", "visual_line_start")
-keymap.bind(wrap_map, "C-e", "visual_line_end")
-keymap.bind(wrap_map, "end", "visual_line_end")
-keymap.bind(wrap_map, "S-end", "visual_line_end")
-keymap.bind(wrap_map, "C-k", "kill_visual_line")
 
 modes.define_minor(MODE_NAME, {
   lighter = " Wrap",
@@ -223,7 +353,12 @@ hooks.add("view_buffer_changed", function(v, buf)
   sync_view_wrap(v)
 end)
 hooks.add("view_before_sync", sync_view_wrap)
+hooks.add("pre_command", function()
+  ensure_bindings_hook()
+  refresh_wrap_map()
+end)
 
 M.keymap = wrap_map
+M.refresh_keymap = refresh_wrap_map
 M.should_auto_wrap = should_auto_wrap
 return M

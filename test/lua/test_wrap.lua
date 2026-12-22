@@ -314,6 +314,91 @@ local function check_decor_visible_range()
   buffer.kill(buf)
 end
 
+local function check_visual_paging_and_m6()
+  local keymap = require "keymap"
+  local bindings = require "bindings"
+  local narrow = require "narrow"
+  local buf, v = H.buf(), H.view()
+
+  -- M3: C-v / M-v page by visual rows when visual-line-mode is enabled.
+  local t = {}
+  for i = 1, 100 do t[i] = i .. " " .. string.rep("word ", 200) end
+  H.set_text(table.concat(t, "\n"), 0)
+  modes.enable_minor(buf, "visual-line-mode")
+  v.wrap = true
+  v:sync()
+  local start_line = buf:byte_to_line(H.point())
+  H.eq(start_line, 0, "start at logical line 0")
+  H.keys("C-v")
+  v:sync()
+  local p1 = H.point()
+  local vr1 = core.ui.visible_range(v.id)
+  H.ok(p1 > 0, "C-v advances point")
+  H.ok(buf:byte_to_line(p1) < 10, "C-v pages by visual rows instead of skipping 25+ logical lines")
+  H.ok(p1 >= vr1.first_byte and p1 <= vr1.last_byte, "point remains visible after C-v")
+  H.keys("C-v")
+  v:sync()
+  local p2 = H.point()
+  local vr2 = core.ui.visible_range(v.id)
+  H.ok(p2 > p1, "second C-v advances further")
+  H.ok(p2 >= vr2.first_byte and p2 <= vr2.last_byte, "point remains visible after second C-v")
+  H.keys("M-v")
+  v:sync()
+  local p3 = H.point()
+  local vr3 = core.ui.visible_range(v.id)
+  H.eq(p3, p1, "M-v returns to previous visual page position")
+  H.ok(p3 >= vr3.first_byte and p3 <= vr3.last_byte, "point remains visible after M-v")
+  H.keys("M-v")
+  v:sync()
+  H.eq(H.point(), 0, "second M-v returns to start")
+
+  -- M6: CUA preset keeps C-a bound to select_all when visual-line-mode is enabled.
+  bindings.apply("cua")
+  H.set_text("one two\nthree\n", 3)
+  v:sync()
+  H.eq(keymap.lookup("C-a"), "select_all", "CUA C-a stays select_all with visual-line-mode")
+  H.eq(keymap.lookup("home"), "visual_line_start", "CUA home remaps to visual_line_start")
+  H.eq(keymap.lookup("end"), "visual_line_end", "CUA end remaps to visual_line_end")
+  H.eq(keymap.lookup("down"), "next_visual_line", "CUA down remaps to next_visual_line")
+  H.eq(keymap.lookup("up"), "previous_visual_line", "CUA up remaps to previous_visual_line")
+  H.eq(keymap.lookup("pagedown"), "visual_page_down", "CUA pagedown remaps to visual_page_down")
+  H.eq(keymap.lookup("pageup"), "visual_page_up", "CUA pageup remaps to visual_page_up")
+  H.keys("C-a")
+  local sa, sb = H.selection()
+  H.eq(sa, 0, "CUA C-a selects from 0")
+  H.eq(sb, buf:len(), "CUA C-a selects to end")
+  bindings.apply("emacs")
+  H.eq(keymap.lookup("C-a"), "visual_line_start", "Emacs C-a remaps to visual_line_start")
+  H.eq(keymap.lookup("C-v"), "visual_page_down", "Emacs C-v remaps to visual_page_down")
+  H.eq(keymap.lookup("M-v"), "visual_page_up", "Emacs M-v remaps to visual_page_up")
+
+  -- Hard-split word: C-k removes the full visual row (no single trailing character left).
+  H.set_text(string.rep("x", 400), 0)
+  v:push()
+  local next_s = core.ui.visual_line_bounds(v.id, core.ui.visual_move(v.id, 0, 1, 0))
+  H.keys("C-k")
+  H.eq(400 - buf:len(), next_s, "C-k kills full hard-split visual row")
+
+  -- Narrow clamping: kill_visual_line never deletes past narrowed bounds.
+  H.set_text("visible alpha\nSECRET\n", 13)
+  narrow.narrow(buf, 0, 13)
+  v:set_point(13)
+  H.keys("C-k")
+  H.eq(buf:text(), "visible alpha\nSECRET\n", "C-k at narrow end preserves hidden text")
+  narrow.widen(buf)
+
+  H.set_text("above\nvisible\nSECRET 1\nSECRET 2\nSECRET 3\n", 6)
+  narrow.narrow(buf, 6, 14)
+  v:set_point(6)
+  H.keys("C-u"); H.type("3"); H.keys("C-k")
+  H.eq(buf:text(), "above\nSECRET 1\nSECRET 2\nSECRET 3\n", "C-u 3 C-k clamps to narrow bounds")
+  narrow.widen(buf)
+
+  modes.disable_minor(buf, "visual-line-mode")
+  v:sync()
+end
+
 check_visual_row_motion()
 check_auto_enable()
 check_decor_visible_range()
+check_visual_paging_and_m6()

@@ -182,4 +182,44 @@ window.delete(w1)
 H.eq(timer.pending(), 0, "destroying view cancels animation")
 H.eq(last_armed, 0, "platform timer cleared after destroy")
 
+-- M5: 1-line buffer ignores fractional touchpad scroll so scroll_y_px stays 0.
+H.set_text("only one line", 0)
+v = H.view()
+v.wrap = false
+v.scroll_line, v.scroll_y_px = 0, 0
+v:sync()
+smooth.wheel(v, -0.1)
+v:sync()
+H.eq(v.scroll_line, 0, "1-line buffer scroll_line stays 0")
+H.eq(v.scroll_y_px, 0, "1-line buffer scroll_y_px stays 0 after small touchpad delta")
+smooth.wheel(v, -0.16)
+v:sync()
+H.eq(v.scroll_y_px, 0, "1-line buffer scroll_y_px stays 0 after second delta")
+
+-- M5: minibuffer view is never scrolled even by small fractional deltas.
+H.keys("M-x")
+local mv = require("view").current()
+H.type("abc")
+mv:sync()
+smooth.wheel(mv, -0.25)
+mv:sync()
+H.eq(mv.scroll_y_px, 0, "minibuffer scroll_y_px stays 0")
+H.keys("C-g")
+
+-- Typing during active animation cancels animation and brings point back into view.
+H.set_text(lines(200), 0)
+v = H.view()
+v.scroll_line, v.scroll_y_px = 0, 0
+v:set_point(0)
+v:sync()
+smooth.wheel(v, -1)
+smooth.wheel(v, -1)
+smooth.wheel(v, -1)
+H.ok(smooth.active(v), "animation active before typing")
+H.type("Z")
+v:sync()
+H.eq(smooth.active(v), false, "typing cancels animation")
+H.eq(v.follow, true, "typing resumes follow")
+H.eq(v.scroll_line, 0, "typing brings point line back into view")
+
 core.sys.set_timer = real_set_timer
