@@ -88,11 +88,12 @@ local function unique_non_file_name(base, exclude)
   return base .. "<" .. n .. ">"
 end
 
--- Emacs uniquify-style disambiguation for all live buffers that have a path.
+-- Emacs uniquify-style disambiguation for all live buffers that have a path, except those
+-- the user renamed (given_name).
 local function recompute_file_names()
   local groups = {}
   for _, b in ipairs(buffers) do
-    if b.path then
+    if b.path and not b.given_name then
       local base = basename(b.path)
       local g = groups[base]
       if not g then
@@ -165,6 +166,9 @@ local function recompute_file_names()
 
   for b, name in pairs(assigned) do
     b.name = name
+  end
+  for b, name in pairs(assigned) do
+    b.name = unique_non_file_name(name, b)
   end
 end
 
@@ -369,8 +373,15 @@ function Buffer:next_char(p) return cbuf.next_char(self.id, p) end
 function Buffer:prev_char(p) return cbuf.prev_char(self.id, p) end
 function Buffer:find(needle, from, opts) return cbuf.find(self.id, needle, from, opts) end
 
+-- Gives the buffer a name of the user's choice, kept until it gets another path.
+function Buffer:rename(name)
+  self.name = name
+  self.given_name = true
+end
+
 function Buffer:set_path(path)
   self.path = path
+  self.given_name = nil
   if path then self.special = false end
   recompute_file_names()
 end

@@ -611,3 +611,24 @@ end)
 
 os.execute("rm -rf " .. DIR)
 if not ok then error(err, 0) end
+
+-- A renamed file buffer keeps its name when other file buffers come and go.
+do
+  local b = buffer.new("x")
+  b:set_path("/tmp/cub_rename/one.txt")
+  b:rename("notes")
+  local other = buffer.new("y")
+  other:set_path("/tmp/cub_rename/sub/one.txt")
+  H.eq(b.name, "notes")
+  H.eq(other.name, "one.txt")
+  local clash = buffer.new("z")
+  clash:set_path("/tmp/cub_rename/notes")
+  H.eq(b.name, "notes")
+  H.eq(clash.name, "notes<2>", "a file does not take a given name")
+  buffer.kill(clash)
+  buffer.kill(other)
+  H.eq(b.name, "notes")
+  b:set_path("/tmp/cub_rename/two.txt")
+  H.eq(b.name, "two.txt", "a new path names the buffer again")
+  buffer.kill(b)
+end

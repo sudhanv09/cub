@@ -101,7 +101,7 @@ commands.define("rename_buffer", function()
     echo.error("Buffer name in use: " .. name)
     return
   end
-  buf.name = name
+  buf:rename(name)
   echo.show("Renamed buffer to " .. name)
 end, "Rename the current buffer")
 
