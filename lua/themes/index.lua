@@ -29,4 +29,21 @@
 -- syntax names; each is the face "syntax_<name>", which 0.5 tree-sitter captures map to:
 --   comment doc_comment keyword string escape number constant function builtin type variable
 --   parameter property operator punctuation module attribute tag label
-return {}
+return {
+  ["gruber-darker"] = { "gruber-darker" },
+  ["doom-one"] = { "doom-one", "doom-one-light" },
+  ["catppuccin"] = {
+    "catppuccin-latte",
+    "catppuccin-frappe",
+    "catppuccin-macchiato",
+    "catppuccin-mocha",
+  },
+  ["gruvbox"] = {
+    "gruvbox-dark-hard",
+    "gruvbox-dark",
+    "gruvbox-dark-soft",
+    "gruvbox-light-hard",
+    "gruvbox-light",
+    "gruvbox-light-soft",
+  },
+}
