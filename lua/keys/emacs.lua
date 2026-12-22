@@ -25,6 +25,7 @@ function M.apply(map)
   bind("M-{", "backward_paragraph")
   bind("M-}", "forward_paragraph")
   bind("M-,", "jump_back")
+  bind("C-]", "matching_bracket")
 
   -- Arrows + Shift-selection preserved.
   for _, m in ipairs {
@@ -58,6 +59,7 @@ function M.apply(map)
 
   -- Region.
   bind("C-space", "set_mark")
+  bind("C-x C-space", "pop_global_mark")
   bind("C-x C-x", "exchange_point_and_mark")
   bind("C-x h", "select_all")
 
@@ -119,6 +121,8 @@ function M.apply(map)
 
   -- Prefix, M-x, quit & help.
   bind("C-u", "universal_argument")
+  for digit = 0, 9 do bind("M-" .. digit, "digit_argument") end
+  bind("M--", "negative_argument")
   bind("M-x", "execute_extended_command")
   bind("C-g", "keyboard_quit")
   bind("escape", "keyboard_quit")

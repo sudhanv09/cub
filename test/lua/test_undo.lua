@@ -148,8 +148,7 @@ do
   typed(b, "e")
   H.eq(b:text(), "abe", "text")
   undo.undo(b); H.eq(b:text(), "ab", "typing after deletes")
-  undo.undo(b); H.eq(b:text(), "abc", "second delete")
-  undo.undo(b); H.eq(b:text(), "abcd", "first delete")
+  undo.undo(b); H.eq(b:text(), "abcd", "both deletes are one step")
   undo.undo(b); H.eq(b:text(), "ab", "cd run")
   undo.undo(b); H.eq(b:text(), "", "ab run")
 end
@@ -349,4 +348,100 @@ do
     H.eq(m, n, "redo-all replays every step")
     H.eq(b:text(), final, "redo-all restores final text (round " .. round .. ")")
   end
+end
+
+-- Runs of backspace / delete are one step, broken by a point move, another command, a
+-- deleted newline and after 20 characters.
+do
+  H.set_text("hello world", 11)
+  H.keys("backspace backspace backspace")
+  H.view():set_point(4) -- a click: no command, but point moved
+  H.keys("backspace backspace")
+  H.eq(H.text(), "heo wo", "deleted")
+  H.keys("C-/")
+  H.eq(H.text(), "hello wo", "the run after the move")
+  H.eq(H.point(), 4, "point after the restored text")
+  H.keys("C-/")
+  H.eq(H.text(), "hello world", "the run before it")
+
+  H.set_text("abcdef", 0)
+  H.keys("C-d C-d C-d")
+  H.keys("C-f C-b C-d")
+  H.keys("C-/")
+  H.eq(H.text(), "def", "a command in between splits the runs")
+  H.keys("C-g C-/")
+  H.eq(H.text(), "abcdef", "forward deletes are one step")
+  H.eq(H.point(), 3, "point after all the restored text")
+
+  H.set_text("abcdef", 3)
+  H.keys("backspace delete backspace")
+  H.eq(H.text(), "aef")
+  H.keys("C-/")
+  H.eq(H.text(), "abef", "backspace and delete do not merge")
+
+  H.set_text("ab\ncd", 5)
+  H.keys("backspace backspace backspace backspace")
+  H.eq(H.text(), "a")
+  H.keys("C-/")
+  H.eq(H.text(), "ab", "b")
+  H.keys("C-/")
+  H.eq(H.text(), "ab\n", "the newline is a step of its own")
+  H.keys("C-/")
+  H.eq(H.text(), "ab\ncd")
+
+  H.set_text(("x"):rep(25), 25)
+  for _ = 1, 25 do H.keys("backspace") end
+  H.keys("C-/")
+  H.eq(H.text(), "xxxxx", "a run holds 20 characters")
+end
+
+-- undo_limit drops the oldest steps by bytes, never the newest, and keeps dirty state right.
+do
+  local vars = require "vars"
+  local function step(b, text)
+    edit.insert(b, b:len(), text)
+    undo.command_done(b, "yank")
+  end
+  local function drain(b)
+    local n = 0
+    while undo.undo(b) do n = n + 1 end
+    return n
+  end
+  vars.set("undo_limit", 300)
+
+  local b = fresh()
+  step(b, ("a"):rep(1000))
+  H.eq(drain(b), 1, "the newest step is kept however big")
+
+  b = fresh()
+  for _ = 1, 10 do step(b, ("a"):rep(100)) end
+  H.eq(drain(b), 2, "two steps of 100 bytes fit in 300")
+  H.eq(b:len(), 800, "older steps are gone")
+  H.ok(undo.is_dirty(b), "the saved state was dropped")
+
+  -- The saved state becomes the bottom of what is left.
+  b = fresh()
+  step(b, ("a"):rep(100))
+  undo.mark_saved(b)
+  step(b, ("b"):rep(100))
+  step(b, ("c"):rep(100))
+  H.eq(drain(b), 2)
+  H.eq(b:len(), 100)
+  H.ok(not undo.is_dirty(b), "clean at the oldest reachable state, which was saved")
+
+  -- Dropping the step after the saved state makes it unreachable.
+  b = fresh()
+  undo.mark_saved(b)
+  for _ = 1, 3 do step(b, ("a"):rep(100)) end
+  drain(b)
+  H.ok(undo.is_dirty(b), "the empty buffer cannot be reached again")
+
+  -- A save above the dropped steps is unaffected.
+  b = fresh()
+  for _ = 1, 3 do step(b, ("a"):rep(100)) end
+  undo.mark_saved(b)
+  step(b, ("b"):rep(100))
+  undo.undo(b)
+  H.ok(not undo.is_dirty(b), "back at the saved step")
+  vars.reset("undo_limit")
 end

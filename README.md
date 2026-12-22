@@ -19,7 +19,8 @@ for f in test/lua/test_*.lua; do ./build/cub --batch "$f" || echo "FAIL $f"; don
 ```
 
 ```sh
-./build/cub [path/to/file-or-dir]             # files open directly; directories open in Dired
+./build/cub [files-or-dirs...]                # every argument opens; directories open in Dired
+./build/cub +12 a.lua b.lua:30:5              # positions: +LINE[:COL] before a file, or FILE:LINE[:COL]
 ./build/cub --batch script.lua [args...]      # headless: run a Lua script, exit 0 or 1
 ```
 
@@ -36,8 +37,10 @@ The font comes from `cub.config.font_path`, else the first match of `fc-match mo
 | Word forward / backward | `M-f` / `M-b` (or `C-Right` / `C-Left`) |
 | Paragraph backward / forward | `M-{` / `M-}` |
 | Jump back (mark ring) / recenter | `M-,` / `C-l` |
+| Jump to matching bracket | `C-]` |
 | Go to line | `M-g g` or `M-g M-g` |
 | Set mark (active region; `C-u C-SPC` pops mark; `C-SPC C-SPC` toggles off) | `C-SPC` |
+| Jump through the global mark ring (marks in other buffers) | `C-x C-SPC` |
 | Exchange point and mark / select all | `C-x C-x` / `C-x h` |
 | Cancel prefix, region, minibuffer or search | `C-g` or `Esc` |
 | Kill region / copy region / yank / yank-pop | `C-w` / `M-w` / `C-y` / `M-y` |
@@ -56,7 +59,7 @@ The font comes from `cub.config.font_path`, else the first match of `fc-match mo
 | Split below / split right / other window | `C-x 2` / `C-x 3` / `C-x o` |
 | Delete window / delete other windows / scroll other window | `C-x 0` / `C-x 1` / `C-M-v` |
 | Font zoom in / out / reset | `C-x C-+` or `C-x C-=` / `C-x C--` / `C-x C-0` |
-| Prefix argument (`C-u`, `C-u 4`, `C-u -`) | `C-u` |
+| Prefix argument (`C-u`, `C-u 4`, `C-u -`; digits and `-` with Meta) | `C-u`, `M-0`..`M-9`, `M--` |
 | Execute named command (`Tab` completes) | `M-x` |
 | Describe key / command / variable / bindings / mode | `C-h k` / `C-h f` / `C-h v` / `C-h b` / `C-h m` |
 | Where-is / apropos / lossage / `*Messages*` | `C-h w` / `C-h a` / `C-h l` / `C-h e` |
@@ -70,7 +73,7 @@ Opening a directory via `C-x d`, `C-x C-j`, `C-x 4 d`, `C-x C-f`, or `./build/cu
 - **Operate & view:** `x` (delete flagged), `D` (delete marked/point), `C` (copy), `R` (rename/move — defaults to other Dired window if open), `% R` (pattern rename), `% u`/`% l` (upcase/downcase), `+` (mkdir), `M` (chmod), `S` (symlink), `T` (touch), `w`/`C-u w` (copy names/paths), `k` (hide lines), `y` (file type), `s` (cycle sort), `(` (hide details), `.` (toggle hidden), `M-x dired_create_empty_file`.
 - **wdired (`C-x C-q`):** edit filenames (and symlink targets) directly in the buffer while metadata stays read-only via protected ranges; `C-c C-c` / `C-x C-s` / `C-x C-q` validates conflicts, previews the plan in `*Dired Plan*`, applies cycle-safe renames, and updates open buffer paths; `C-c C-k` aborts.
 
-Prompts run in a real editable minibuffer (motion, kill/yank, undo, `Up`/`Down` or `M-p`/`M-n` per-prompt history, `Tab` completion) and can nest. In `*Help*`, `Tab`/`S-Tab` cycle links, `Enter` follows them (including jumping to Lua source files), and `q` closes the help window. Mode-line strings accept C3-expanded format tokens: `%l` (1-based line), `%c` (column), `%L` (line count), `%%` (literal `%`).
+Prompts run in a real editable minibuffer (motion, kill/yank, undo, `Up`/`Down` or `M-p`/`M-n` per-prompt history, `Tab` completion) and can nest. In `*Help*`, `Tab`/`S-Tab` cycle links, `Enter` follows them (including jumping to Lua source files), and `q` closes the help window. Mode-line strings accept C3-expanded format tokens: `%l` (1-based line), `%c` (column, tabs expanded), `%L` (line count), `%p` (`Top`, `Bot`, `All` or `NN%`), `%%` (literal `%`). Modules add their own parts with `cub.modes.define_segment(name, side, order, fn)`.
 
 ## Configuration
 cub loads `~/.config/cub/init.lua` after its defaults. An error in it, or a setting with a bad value, is shown on the echo line (and logged to `*Messages*`) while the defaults stay in effect. User bindings (`cub.bind`) live above the keymap preset, so switching `cub.config.keys` never wipes your custom keys.
@@ -123,6 +126,7 @@ All variables are registered in `cub.vars` and inspectable with `C-h v` (includi
 ## Files and autosave
 - Saving writes a temp file, syncs it and renames it over the original: a crash never leaves a half-written file. Symlinks and file permissions are kept.
 - If the file changed on disk since it was opened or saved, saving asks before overwriting.
+- Files whose lines all end in `\r\n` are edited with `\n` and written back as CRLF (the mode line says `CRLF`); files with mixed endings stay byte-exact.
 - Unsaved changes are autosaved to `#name#` next to the file, readable only by you (`0600`). Opening a file with a newer autosave offers to recover it; declining keeps the autosave untouched until you save, revert or open again. Saving deletes it.
 
 ## Limitations in `0.4`

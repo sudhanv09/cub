@@ -38,11 +38,12 @@ H.set_text("aé\tz\nxy\n\nlast", 0)
 H.eq(v:column(0), 0, "col 0")
 H.eq(v:column(1), 1, "col after a")
 H.eq(v:column(3), 2, "col after é")
-H.eq(v:column(4), 3, "col after tab")
-H.eq(v:column(5), 4, "col at end of line")
+H.eq(v:column(4), 4, "col after tab")
+H.eq(v:column(5), 5, "col at end of line")
 H.eq(v:column(7), 1, "second line")
 H.eq(v:pos_at_column(0, 2), 3, "pos after é")
-H.eq(v:pos_at_column(0, 3), 4, "pos after tab")
+H.eq(v:pos_at_column(0, 3), 3, "column inside the tab")
+H.eq(v:pos_at_column(0, 4), 4, "pos after tab")
 H.eq(v:pos_at_column(0, 99), 5, "clamped to line end")
 H.eq(v:pos_at_column(1, 1), 7, "line 1 col 1")
 H.eq(v:pos_at_column(1, 50), 8, "line 1 clamp")
@@ -97,7 +98,7 @@ H.set_text("one\ntwo\nthree", 5)
 v:sync()
 local l, r = H.mode_line()
 H.eq(l, "  " .. H.buf().name, "clean left")
-H.eq(r, "Ln 2, Col 2   3 lines   (Fundamental)", "right")
+H.eq(r, "Ln 2, Col 2   All   3 lines   (Fundamental)", "right")
 local buf = H.buf()
 local orig = buf.is_dirty
 buf.is_dirty = function() return true end
@@ -132,8 +133,49 @@ do
   buffer.set_current(named)
   v:sync()
   H.eq(v.mode_left, "  50%% done", "template escapes percent")
-  H.eq(v.mode_right, "Ln %l, Col %c   %L lines   (Fundamental)", "template keeps format codes")
+  H.eq(v.mode_right, "Ln %l, Col %c   %p   %L lines   (Fundamental)", "template keeps format codes")
   local left, right = H.mode_line()
   H.eq(left, "  50% done", "expanded left")
-  H.eq(right, "Ln 1, Col 1   1 lines   (Fundamental)", "expanded right")
+  H.eq(right, "Ln 1, Col 1   All   1 lines   (Fundamental)", "expanded right")
+end
+
+-- Vertical motion keeps the display column across tabs.
+H.set_text("abcdef\n\tx\nabcdef", 4)
+H.keys("down")
+H.eq(H.point(), 9, "column 4 is past the tab and x")
+H.keys("down")
+H.eq(H.point(), 14, "goal column kept")
+H.set_text("\t\tabc\nabcdef", 2)
+H.keys("down")
+H.eq(H.point(), 10, "after two tabs of width 2 is column 4")
+
+-- Each view keeps its scroll per buffer.
+do
+  local buffer = require "buffer"
+  local window = require "window"
+  local edit = require "edit"
+  local text = {}
+  for i = 1, 200 do text[i] = "line" .. i end
+  H.set_text(table.concat(text, "\n"), 0)
+  local long = H.buf()
+  local other = buffer.new("other")
+  local w0 = window.current()
+  local w1 = window.split("below")
+  window.layout()
+  w0.view:scroll(100)
+  w1.view:scroll(30)
+  window.set_buffer(w0, other)
+  H.eq(w0.view.scroll_line, 0, "a buffer not shown before starts at the top")
+  window.set_buffer(w1, other)
+  window.set_buffer(w0, long)
+  window.set_buffer(w1, long)
+  H.eq(w0.view.scroll_line, 100, "first window restored")
+  H.eq(w1.view.scroll_line, 30, "second window keeps its own")
+  w0.view:sync()
+  H.eq(w0.view.scroll_line, 100, "stays where it was scrolled to")
+  window.set_buffer(w0, other)
+  edit.delete(long, long:line_to_byte(10), long:len())
+  window.set_buffer(w0, long)
+  H.eq(w0.view.scroll_line, long:line_count() - 1, "clamped to the line count")
+  window.delete_others()
 end

@@ -190,9 +190,7 @@ H.set_text("abcd", 4)
 H.keys("backspace backspace backspace")
 H.eq(H.text(), "a", "backspaces")
 H.keys("C-z")
-H.eq(H.text(), "ab", "each backspace undoes separately")
-H.keys("C-z C-z")
-H.eq(H.text(), "abcd", "all backspaces undone")
+H.eq(H.text(), "abcd", "a run of backspaces is one step")
 H.eq(H.point(), 4, "point after undoing deletes")
 
 -- Dirty state follows the saved point.

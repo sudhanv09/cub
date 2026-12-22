@@ -146,7 +146,7 @@ fn void ui_draw_view(UiState* u, UiView* v, CubViewRect* rect, String mode_left,
     u.r.draw_view(&v.state, text, &v.spans, &u.cfg, &layout);
     u.r.draw_prompt(v.prompt, v.prompt_face, &u.cfg, &layout);
   }
-  u.r.draw_mode_line(mode_left, mode_right, text, v.state.point, &u.cfg, &layout);
+  u.r.draw_mode_line(mode_left, mode_right, text, v.state.point, v.state.scroll_line, &u.cfg, &layout);
   u.r.draw_dividers(&u.cfg, &layout);
 }
 
@@ -188,7 +188,7 @@ fn void ui_draw(GfxWindow* win)
     }
     else
     {
-      u.r.draw_mode_line(u.mode_left, u.mode_right, null, 0, &u.cfg, &window);
+      u.r.draw_mode_line(u.mode_left, u.mode_right, null, 0, 0, &u.cfg, &window);
     }
   }
   if (echo_visible) u.r.draw_echo_line(u.echo, u.echo_error, &u.cfg, &window);

@@ -891,19 +891,72 @@ fn bool append_mode_uint(char[] out, sz* w, sz v)
   return true;
 }
 
+// Display column (0-based) of `pos` in the line starting at `line_start`: a tab advances
+// to the next multiple of tab_width, every other character takes one column.
+fn sz display_column(TextBuf* text, sz line_start, sz pos, sz tab_width)
+{
+  sz col       = 0;
+  sz left      = pos - line_start;
+  ChunkIter it = text.iter_from(line_start);
+  while (left > 0)
+  {
+    char[] chunk = it.next();
+    if (chunk.len == 0) break;
+    if (chunk.len > left) chunk = chunk[:left];
+    foreach (c : chunk)
+    {
+      if (c == '\t')
+      {
+        col += tab_width - col % tab_width;
+      }
+      else if (!is_utf8_cont(c))
+      {
+        col += 1;
+      }
+    }
+    left -= chunk.len;
+  }
+  return col;
+}
+
+// %p: where a view showing `visible_lines` lines from line `scroll_line` sits in the text:
+// "All", "Top", "Bot", or the share of the bytes above the view ("1%".."99%", rounded up).
+fn bool append_mode_position(char[] out, sz* w, TextBuf* text, long scroll_line, sz visible_lines)
+{
+  sz total  = text != null ? text.line_count() : 1;
+  sz top    = scroll_line <= 0 ? 0 : (sz)scroll_line >= total ? total - 1 : (sz)scroll_line;
+  bool end  = top + visible_lines >= total;
+  if (top == 0 || end)
+  {
+    String word = top > 0 ? "Bot" : end ? "All" : "Top";
+    if (word.len > out.len - *w) return false;
+    mem::copy(&out[*w], word.ptr, word.len);
+    *w += word.len;
+    return true;
+  }
+  sz len     = text.len();
+  sz percent = (text.line_to_byte(top) * 100 + len - 1) / len;
+  if (percent > 99) percent = 99;
+  if (!append_mode_uint(out, w, percent) || *w >= out.len) return false;
+  out[*w] = '%';
+  *w += 1;
+  return true;
+}
+
 // Expands mode-line format codes in `tmpl` into `out` without allocating: %l point
-// line (1-based), %c point column (1-based, characters from the line start), %L
-// total line count, %% a literal '%'. Any other %x is literal. A template with no
-// code is returned as is; otherwise the result is truncated to fit `out` without
-// splitting a UTF-8 sequence.
-fn String expand_mode_line(char[] out, String tmpl, TextBuf* text, long point)
+// line (1-based), %c point column (1-based display column, see display_column), %L
+// total line count, %p the view's position (append_mode_position), %% a literal '%'.
+// Any other %x is literal. A template with no code is returned as is; otherwise the
+// result is truncated to fit `out` without splitting a UTF-8 sequence.
+fn String expand_mode_line(char[] out, String tmpl, TextBuf* text, long point, int tab_width,
+                           long scroll_line, sz visible_lines)
 {
   bool has_code = false;
   for (sz i = 0; i + 1 < tmpl.len; i++)
   {
     if (tmpl[i] != '%') continue;
     char n = tmpl[i + 1];
-    if (n == 'l' || n == 'c' || n == 'L' || n == '%')
+    if (n == 'l' || n == 'c' || n == 'L' || n == 'p' || n == '%')
     {
       has_code = true;
       break;
@@ -948,7 +1001,7 @@ fn String expand_mode_line(char[] out, String tmpl, TextBuf* text, long point)
             LineCol lc    = text.byte_to_line_col(pos);
             sz line_start = pos - lc.col;
             line = lc.line + 1;
-            col = text.char_index(pos) - text.char_index(line_start) + 1;
+            col = display_column(text, line_start, pos, tab_width > 0 ? (sz)tab_width : 1) + 1;
           }
           have_lc = true;
         }
@@ -959,6 +1012,12 @@ fn String expand_mode_line(char[] out, String tmpl, TextBuf* text, long point)
         }
         sz val = n == 'l' ? line : (n == 'c' ? col : total);
         if (!append_mode_uint(out, &w, val)) break;
+        i += 1;
+        continue;
+      }
+      if (n == 'p')
+      {
+        if (!append_mode_position(out, &w, text, scroll_line, visible_lines)) break;
         i += 1;
         continue;
       }
@@ -981,16 +1040,17 @@ fn String expand_mode_line(char[] out, String tmpl, TextBuf* text, long point)
 // Mode line at the bottom of the view. Colors come from face CUB_FACE_MODE_LINE (active)
 // or CUB_FACE_MODE_LINE_INACTIVE; unset attributes fall back to the CubUiConfig mode-line
 // colors (inactive: bg and gutter_fg). left/right are format templates expanded with
-// the view's text and point.
-fn void Renderer.draw_mode_line(&self, String left, String right, TextBuf* text, long point, UiConfig* cfg, UiLayout* layout)
+// the view's text, point and scroll position.
+fn void Renderer.draw_mode_line(&self, String left, String right, TextBuf* text, long point, long scroll_line,
+                                UiConfig* cfg, UiLayout* layout)
 {
   if (!layout.mode_line) return;
   self.ensure_glyph_cache(cfg.font_px);
 
   char[MODE_LINE_MAX] left_buf;
   char[MODE_LINE_MAX] right_buf;
-  left = expand_mode_line(left_buf[..], left, text, point);
-  right = expand_mode_line(right_buf[..], right, text, point);
+  left = expand_mode_line(left_buf[..], left, text, point, cfg.tab_width, scroll_line, layout.visible_lines);
+  right = expand_mode_line(right_buf[..], right, text, point, cfg.tab_width, scroll_line, layout.visible_lines);
 
   char[3] bg = cfg.mode_line_bg;
   char[3] fg = cfg.mode_line_fg;

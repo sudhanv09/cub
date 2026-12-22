@@ -9,9 +9,60 @@ extern fn ZString cub_realpath(ZString path, char* resolved) @cname("realpath");
 extern fn CInt cub_get_file_mode(ZString path) @cname("cub_get_file_mode");
 extern fn CInt cub_fsync_path(ZString path) @cname("cub_fsync_path");
 
+// A file is CRLF when it has a line ending and every '\n' follows a '\r'. Those '\r' are
+// then removed in place, *bytes is shortened and true is returned; otherwise the bytes are
+// untouched. A file whose first line ends in a bare '\n' is decided without reading further.
+fn bool decode_crlf(char[]* bytes)
+{
+  char[] data = *bytes;
+  sz from     = 0;
+  bool found  = false;
+  while (from < data.len)
+  {
+    char* nl = (char*)libc::memchr(data.ptr + from, '\n', (usz)(data.len - from));
+    if (nl == null) break;
+    sz at = nl - data.ptr;
+    if (at == 0 || data[at - 1] != '\r') return false;
+    found = true;
+    from  = at + 1;
+  }
+  if (!found) return false;
+
+  // Move the run before each "\r\n" down over the '\r's dropped so far.
+  sz read  = 0;
+  sz write = 0;
+  while (read < from)
+  {
+    char* nl = (char*)libc::memchr(data.ptr + read, '\n', (usz)(from - read));
+    sz at    = nl - data.ptr;
+    sz n     = at - 1 - read;
+    libc::memmove(data.ptr + write, data.ptr + read, (usz)n);
+    write += n;
+    data[write] = '\n';
+    write += 1;
+    read = at + 1;
+  }
+  sz tail = data.len - from;
+  if (tail > 0) libc::memmove(data.ptr + write, data.ptr + from, (usz)tail);
+  *bytes = data[:write + tail];
+  return true;
+}
+
+fn void? write_all(File* f, char[] data)
+{
+  sz written = 0;
+  while (written < data.len)
+  {
+    sz n = f.write(data[written:data.len - written])!;
+    if (n == 0) return io::INCOMPLETE_WRITE~;
+    written += n;
+  }
+}
+
 // Atomically replaces the file at path with the text: temp file in the same directory,
 // fsync, rename, directory fsync. Symlinks are resolved. mode >= 0 sets the file mode;
-// mode < 0 keeps the existing file's mode (0644 for a new file).
+// mode < 0 keeps the existing file's mode (0644 for a new file). The '\n' of a CRLF text
+// are written as "\r\n".
 fn void? write_text_atomic(TextBuf* text, String path, int mode = -1) => @pool()
 {
   // Resolve symlinks so saving updates the target instead of replacing the link.
@@ -60,13 +111,19 @@ fn void? write_text_atomic(TextBuf* text, String path, int mode = -1) => @pool()
     char[] chunk = it.next();
     if (chunk.len == 0) break;
 
-    sz written = 0;
-    while (written < chunk.len)
+    if (text.crlf)
     {
-      sz n = f.write(chunk[written:chunk.len - written])!;
-      if (n == 0) return io::INCOMPLETE_WRITE~;
-      written += n;
+      sz from = 0;
+      foreach (i, c : chunk)
+      {
+        if (c != '\n') continue;
+        write_all(&f, chunk[from:i - from])!;
+        write_all(&f, "\r\n")!;
+        from = i + 1;
+      }
+      chunk = chunk[from..];
     }
+    write_all(&f, chunk)!;
   }
 
   if (libc::fflush(f.file) != 0) return io::INCOMPLETE_WRITE~;
