@@ -103,7 +103,7 @@ local function theme(kind, p)
     bg_dim = p.bg3,       -- mode-line background (Emacs gruvbox dark3)
     bg_line = p.bg1,      -- CursorLine and hl-line
     bg_selection = p.bg2, -- region (Emacs gruvbox dark2)
-    bg_match = p.blue,    -- match face background (Emacs bright_blue)
+    bg_match = p.yellow,  -- Search (gruvbox.vim): the other matches
     fg_dim = p.bg4,       -- line-number and shadow (Emacs dark4)
     fg_bar = p.fg2,       -- mode-line foreground (Emacs light2)
     border = p.bg2,       -- vertical-border and window-divider (dark2)
@@ -194,7 +194,7 @@ local function theme(kind, p)
       property = "blue",
     },
     faces = {
-      match = { fg = "bg", bg = "blue" },
+      match = { fg = "bg", bg = "yellow" }, -- Search; isearch is IncSearch
       isearch = { fg = "bg", bg = "orange" },
       show_paren_match = { fg = "blue", bg = "bg3", bold = true },
       show_paren_mismatch = { fg = "bg3", bg = "red", bold = true },

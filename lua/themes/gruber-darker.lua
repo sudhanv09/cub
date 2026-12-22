@@ -13,7 +13,7 @@ local palette = {
   bg_dim = 0x282828,       -- bg+1: mode-line background
   bg_line = 0x282828,      -- bg+1: highlight-current-line-face
   bg_selection = 0x484848, -- bg+3: region
-  bg_match = 0x52494e,     -- bg+4: match
+  bg_match = 0x565f73,     -- niagara-1: isearch-lazy-highlight
   fg_dim = 0x52494e,       -- bg+4: line-number and shadow
   fg_bar = 0xffffff,       -- white: mode-line foreground
   border = 0x453d41,       -- bg+2: vertical-border, fringe and border
@@ -63,7 +63,7 @@ return {
       variable = "fg_plus_1",
     },
     faces = {
-      match = { bg = "bg_plus_4" },
+      match = { fg = "fg_plus_1", bg = "niagara_1" }, -- isearch-lazy-highlight
       isearch = { fg = "black", bg = "fg_plus_2" },
       show_paren_match = { bg = "bg_plus_4" },
       show_paren_mismatch = { bg = "red_1" },

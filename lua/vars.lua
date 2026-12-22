@@ -1,7 +1,8 @@
 -- vars: defcustom-style variable registry backing cub.config.
 --
 -- API
---   vars.define(name, spec)        spec = { default, type, doc, buffer_local, on_change, validate }
+--   vars.define(name, spec)        spec = { default, type, doc, buffer_local, on_change, on_reset,
+--                                  validate }
 --                                  captures source_file and source_line from the caller.
 --   vars.get(name, buf?)           returns buffer-local value if buffer_local and set on buf
 --                                  (default buffer.current()), else global value.
@@ -10,7 +11,7 @@
 --   vars.set_raw(name, val)        stores val without validation (used by config proxy so
 --                                  config.apply() can report and reset invalid user assignments).
 --   vars.set_local(buf, name, val) validates and stores in buf.locals[name].
---   vars.reset(name)               restores default value (calling on_change if provided).
+--   vars.reset(name)               restores default value (calling on_reset, else on_change).
 --   vars.list()                    sorted array of variable names.
 --   vars.info(name)                { name, value, default, type, doc, buffer_local,
 --                                    source_file, source_line } or nil.
@@ -115,6 +116,7 @@ function M.define(name, spec)
     doc = spec.doc,
     buffer_local = spec.buffer_local and true or false,
     on_change = spec.on_change,
+    on_reset = spec.on_reset,
     validate = spec.validate,
     source_file = dbg and dbg.source and dbg.source:gsub("^@", "") or nil,
     source_line = dbg and dbg.currentline or nil,
@@ -171,7 +173,11 @@ function M.reset(name)
   if not entry then return nil, "unknown variable: " .. tostring(name) end
   local old = entry.value
   entry.value = deep_copy(entry.default)
-  if entry.on_change then entry.on_change(entry.value, old) end
+  if entry.on_reset then
+    entry.on_reset()
+  elseif entry.on_change then
+    entry.on_change(entry.value, old)
+  end
   return true
 end
 

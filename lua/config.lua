@@ -230,6 +230,7 @@ for k, v in pairs(d.colors) do
     type = "color",
     doc = "UI color for " .. k .. ".",
     on_change = function(color) require("themes").user_color(k, color) end,
+    on_reset = function() require("themes").user_color(k, nil) end,
   })
 end
 

@@ -13,6 +13,7 @@
 --     Ids are allocated from 1 in definition order; at most 255 faces.
 --     A call from cub's own modules sets the face's default, any other call (init.lua, a
 --     hook, M-:) the user's spec, which wins over every theme.
+--   faces.reset(name)                   drops the user's spec: the face is the theme's again
 --   faces.id(name) -> id | nil
 --   faces.get(name) -> { name, id, spec, doc, source_file, source_line, theme } | nil
 --     spec is the one in effect: the user's, else the theme's, else the default. The source
@@ -161,6 +162,14 @@ function M.define(name, spec, doc)
   push(rec)
   push_heirs(name)
   return rec.id
+end
+
+function M.reset(name)
+  local rec = by_name[name]
+  if not rec then error("faces.reset: unknown face " .. tostring(name), 2) end
+  rec.user, rec.user_doc, rec.user_file, rec.user_line = nil, nil, nil, nil
+  push(rec)
+  push_heirs(name)
 end
 
 function M.set_theme(theme, specs, file, line)

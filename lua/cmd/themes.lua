@@ -5,12 +5,20 @@
 --                names one (M-down / M-up / TAB move through them); C-g brings back the one
 --                before. The user's theme files are reread first. The choice lasts for the
 --                session; the theme setting in init.lua keeps it.
+--   check_theme  lists the faces of the current theme that read below 3:1 in *Theme Check*
+--                (q closes it)
+local buffer = require "buffer"
 local commands = require "commands"
 local echo = require "echo"
+local edit = require "edit"
+local keymap = require "keymap"
+local modes = require "modes"
 local prompt = require "prompt"
 local sources = require "completion_sources"
 local themes = require "themes"
 local vars = require "vars"
+local view = require "view"
+local window = require "window"
 
 local told = false -- the hint about init.lua was shown
 
@@ -44,3 +52,25 @@ commands.define("load_theme", function()
   told = true
   echo.show("Theme " .. name .. hint)
 end, "Load a color theme, previewing each one")
+
+local map = keymap.new()
+keymap.bind(map, "q", "quit_list_window")
+modes.define_major("theme-check-mode", { label = "Theme Check", keymap = map })
+
+commands.define("check_theme", function()
+  local low = themes.check()
+  if not low[1] then
+    echo.show("Theme " .. themes.current() .. ": every face reads at 3:1 or better")
+    return
+  end
+  local lines = { "Theme " .. themes.current() .. ": faces below 3:1 (dim faces left out)", "" }
+  for _, entry in ipairs(low) do
+    lines[#lines + 1] = string.format("%-24s %.2f:1   0x%06x on 0x%06x",
+      entry.face, entry.ratio, entry.fg, entry.bg)
+  end
+  local buf = buffer.get_or_create("*Theme Check*", { special = true, read_only = true })
+  if buf.major_mode ~= "theme-check-mode" then modes.set_major(buf, "theme-check-mode") end
+  edit.replace(buf, 0, buf:len(), table.concat(lines, "\n"), { undo = false, force = true })
+  window.display_buffer(buf, { select = true })
+  view.current():set_point(0)
+end, "List the faces of the current theme that are hard to read")

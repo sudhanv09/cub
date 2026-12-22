@@ -94,6 +94,21 @@ local DIM = {
   syntax_comment = true, syntax_doc_comment = true,
 }
 
+-- Distance in CIE Lab, for backgrounds that must be told apart at a glance.
+local function lab(c)
+  local r, g, b = channel(math.floor(c / 65536)), channel(math.floor(c / 256) % 256), channel(c % 256)
+  local function f(t) return t > 0.008856 and t ^ (1 / 3) or 7.787 * t + 16 / 116 end
+  local x = f((0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047)
+  local y = f(0.2126 * r + 0.7152 * g + 0.0722 * b)
+  local z = f((0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883)
+  return 116 * y - 16, 500 * (x - y), 200 * (y - z)
+end
+local function distance(a, b)
+  local l1, a1, b1 = lab(a)
+  local l2, a2, b2 = lab(b)
+  return math.sqrt((l1 - l2) ^ 2 + (a1 - a2) ^ 2 + (b1 - b2) ^ 2)
+end
+
 -- Dark is what cub looks like without a theme.
 local dark = look()
 H.eq(vars.get("theme"), "dark")
@@ -101,28 +116,46 @@ for k, v in pairs(defaults) do H.eq(vars.get("ui.colors." .. k), v, "dark is the
 H.eq(faces.get("hi_lock_1").spec.bg, 0x3a4a1f)
 H.eq(faces.get("show_paren_match").spec.bg, 0x45607a)
 
--- Every theme: no complaints, readable faces, the same look each time, dark restored after.
+-- Every theme: no complaints, the same look each time, dark restored after. Colors a theme
+-- states are its own business (listed); what is derived reads at 3:1.
 local names = themes.list()
 H.eq(#names, 16, table.concat(names, " "))
 errors()
 local looks = {}
+local stated_low = {}
 for _, name in ipairs(names) do
   load(name)
   looks[name] = look()
+  for _, e in ipairs(themes.check()) do
+    H.ok(e.stated, string.format("%s: derived %s has contrast %.2f", name, e.face, e.ratio))
+    stated_low[#stated_low + 1] = string.format("  %s %s %.2f", name, e.face, e.ratio)
+  end
+  local current, other = drawn("isearch", "bg"), drawn("match", "bg")
+  local region = vars.get("ui.colors.selection")
+  for _, p in ipairs { { "isearch and match", current, other }, { "isearch and the region", current, region },
+                       { "match and the region", other, region } } do
+    local d = distance(p[2], p[3])
+    H.ok(d >= 8, string.format("%s: %s differ by only %.1f", name, p[1], d))
+  end
+end
+print("colors the themes state below 3:1:\n" .. table.concat(stated_low, "\n"))
+H.eq(errors(), "", "the built-in themes are free of mistakes")
+for _, name in ipairs(names) do
+  local theme = themes.get(name)
+  themes.define("derived", { kind = theme.kind, palette = theme.palette })
+  load("derived")
   for _, f in ipairs(faces.list()) do
     if not DIM[f.name] then
       local c = contrast(drawn(f.name, "fg"), drawn(f.name, "bg"))
-      H.ok(c >= 3.0, string.format("%s: %s has contrast %.2f", name, f.name, c))
+      H.ok(c >= 3.0, string.format("derived from %s: %s has contrast %.2f", name, f.name, c))
     end
   end
-  local pairs_ = { { "fg", "bg" }, { "mode_line_fg", "mode_line_bg" }, { "echo_fg", "echo_bg" },
-    { "echo_error_fg", "echo_bg" }, { "gutter_active_fg", "bg" } }
-  for _, p in ipairs(pairs_) do
+  for _, p in ipairs { { "mode_line_fg", "mode_line_bg" }, { "echo_fg", "echo_bg" },
+                       { "echo_error_fg", "echo_bg" }, { "gutter_active_fg", "bg" } } do
     local c = contrast(vars.get("ui.colors." .. p[1]), vars.get("ui.colors." .. p[2]))
-    H.ok(c >= 3.0, string.format("%s: %s on %s has contrast %.2f", name, p[1], p[2], c))
+    H.ok(c >= 3.0, string.format("derived from %s: %s on %s has contrast %.2f", name, p[1], p[2], c))
   end
 end
-H.eq(errors(), "", "the built-in themes are free of mistakes")
 for i = #names, 1, -1 do
   load(names[i])
   H.eq(look(), looks[names[i]], names[i] .. " looks the same every time")
@@ -197,7 +230,50 @@ H.eq(faces.get("error").spec.fg, 0x123456)
 load("dark")
 H.eq(vars.get("ui.colors.echo_error_fg"), 0x123456)
 
+-- Handing a value back: the theme decides again.
+load("light")
+H.ok(vars.reset("ui.colors.cursor"))
+H.eq(vars.get("ui.colors.cursor"), themes.get("light").colors.cursor)
+H.eq(faces.get("minibuffer_prompt").spec.fg, themes.get("light").faces.minibuffer_prompt.fg)
+cub.faces.reset("warning")
+H.eq(faces.get("warning").spec.fg, themes.get("light").faces.warning.fg)
+H.eq(faces.get("warning").theme, "light")
+load("dark")
+H.eq(vars.get("ui.colors.cursor"), defaults.cursor)
+H.eq(faces.get("warning").spec.fg, 0xe6b450)
+
+-- What a theme states is used as written, however it reads; a foreground derived for a
+-- background it states is made to read.
+themes.define("stated", {
+  palette = { bg = 0xffffff, fg = 0x202020, pale = 0xeeeeee },
+  syntax = { string = "pale" },
+  faces = { link = "pale", code = { bg = 0x101010 } },
+  colors = { mode_line_fg = 0x777777, mode_line_bg = 0x808080 },
+})
+load("stated")
+H.eq(faces.get("syntax_string").spec.fg, 0xeeeeee)
+H.eq(faces.get("link").spec.fg, 0xeeeeee)
+H.eq(faces.get("mode_line").spec.fg, 0x777777)
+H.ok(contrast(drawn("code", "fg"), 0x101010) >= 3.0, "code gets a foreground for its background")
+H.eq(faces.get("code").spec.bg, 0x101010)
+commands.run("check_theme")
+H.eq(buffer.current().name, "*Theme Check*")
+has(H.text(), "syntax_string")
+has(H.text(), "0xeeeeee on 0xffffff")
+H.keys("q")
+H.ok(not buffer.get("*Theme Check*"))
+load("dark")
+H.ok(vars.reset("ui.colors.echo_error_fg"))
+H.eq(faces.get("error").spec.fg, themes.get("dark").faces.error.fg)
+commands.run("check_theme")
+H.eq(H.echo(), "Theme dark: every face reads at 3:1 or better")
+
 -- The authoring API: cub.themes and cub.hook need no require.
+for _, name in ipairs { "define", "list", "get", "current", "reload" } do
+  H.ok(cub.themes[name], "cub.themes." .. name)
+end
+H.eq(cub.themes.apply, nil)
+H.eq(cub.themes.user_color, nil)
 local changes = {}
 cub.hook("theme_changed", function(name) changes[#changes + 1] = name end)
 cub.themes.define("mine", { base = "gruvbox-dark", palette = { bg = 0x101010 } })
@@ -257,7 +333,7 @@ has(report, 'faces.link.bolt: unknown attribute "bolt"; did you mean "bold"?')
 has(report, 'colors.curser: unknown color "curser"; did you mean "cursor"?')
 has(report, "colors.echo_fg: expected 0xRRGGBB or a palette name, got a boolean")
 H.eq(vars.get("ui.colors.bg"), 0x101010, "the good entries apply")
-H.eq(faces.get("warning").spec.fg, 0x00ff00, "the user's face still wins")
+H.eq(faces.get("warning").spec.fg, 0xffaa00, "and the good face")
 H.eq(faces.get("link").spec.fg, 0x66ccff)
 cub.themes.define("orphan", { base = "gruvbox-drak", palette = { bg = 0 } })
 load("orphan")

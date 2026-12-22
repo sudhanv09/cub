@@ -166,8 +166,10 @@ local function theme(kind, palette)
     punctuation = "punctuation",
   }
   local faces = {
-    match = { fg = "green", bg = "base0", bold = true },
-    isearch = { fg = light_theme and "base0" or "base8", bg = "bg_match", bold = true },
+    -- Upstream's isearch is lazy-highlight in bold; the current match takes `highlight` here
+    -- so that it stands out from the others.
+    match = { fg = "base8", bg = "bg_match" }, -- lazy-highlight
+    isearch = { fg = "base0", bg = "highlight", bold = true },
     show_paren_match = { fg = "red", bg = "base0", bold = true },
     show_paren_mismatch = { fg = "base0", bg = "red", bold = true },
     link = { fg = "highlight", underline = true, bold = true },

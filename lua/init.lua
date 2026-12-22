@@ -39,6 +39,15 @@ local modes = require "modes"
 
 local M = {}
 
+-- What theme authors use; the rest of the module serves cub.
+local function theme_api()
+  local themes = require "themes"
+  return {
+    define = themes.define, list = themes.list, get = themes.get,
+    current = themes.current, reload = themes.reload,
+  }
+end
+
 function M.open(path)
   local buf = buffer.current()
   local st = core.file.stat(path)
@@ -175,7 +184,7 @@ cub = {
   edit = require "edit",
   echo = echo,
   faces = require "faces",
-  themes = require "themes",
+  themes = theme_api(),
   decor = require "decor",
   window = require "window",
   keymap = keymap,

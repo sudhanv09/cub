@@ -200,12 +200,12 @@ A palette may hold more colors under names of your own (`teal = 0x008080`) for u
 ```
 
 - `syntax` names: `comment`, `doc_comment`, `keyword`, `string`, `escape`, `number`, `constant`, `function`, `builtin`, `type`, `variable`, `parameter`, `property`, `operator`, `punctuation`, `module`, `attribute`, `tag`, `label`. Each is the face `syntax_<name>`; code is not colored by them until syntax highlighting arrives.
-- `faces` names (`M-x list_faces` shows them all): `default`, `mode_line`, `mode_line_inactive`, `minibuffer_prompt`, `match`, `isearch`, `link`, `heading`, `error`, `warning`, `code`, `shadow`, `completions_highlight`, `rectangle`, `escape`, `show_paren_match`, `show_paren_mismatch`, `hi_lock_1` to `hi_lock_4`, `dired_header`, `dired_directory`, `dired_symlink`, `dired_broken_symlink`, `dired_executable`, `dired_hidden`, `dired_marked`, `dired_flagged`, `dired_details`, `wdired_edited`.
+- `faces` names (`M-x list_faces` shows them all): `default`, `mode_line`, `mode_line_inactive`, `minibuffer_prompt`, `match`, `isearch`, `link`, `heading`, `error`, `warning`, `code`, `shadow`, `completions_highlight`, `rectangle`, `escape`, `show_paren_match`, `show_paren_mismatch`, `hi_lock_1` to `hi_lock_4`, `header_line`, `tab_bar`, `tab_bar_tab`, `dired_header`, `dired_directory`, `dired_symlink`, `dired_broken_symlink`, `dired_executable`, `dired_hidden`, `dired_marked`, `dired_flagged`, `dired_details`, `wdired_edited`.
 - `colors` names: `bg`, `fg`, `cursor`, `selection`, `current_line_bg`, `gutter_fg`, `gutter_active_fg`, `mode_line_bg`, `mode_line_fg`, `mode_line_border`, `echo_bg`, `echo_fg`, `echo_error_fg`, `scrollbar_fg`, `match_bg`.
 
-Text that would be hard to read is nudged to a contrast of at least 3:1 against its background, except in faces meant to be dim (comments, `shadow`, the inactive mode line, hidden files and Dired details).
+A color you state is used exactly as written. Text colors that cub derives for you read at a contrast of at least 3:1 against their background (except faces meant to be dim), also when you give a face only a background. `M-x check_theme` lists the faces of the current theme that read below 3:1.
 
-**Starting from another theme.** `base` names a theme whose entries you keep unless you give your own:
+**Adjusting or starting from another theme.** `base` names a theme whose entries you keep unless you give your own. This is the way to change one theme and leave the others alone:
 
 ```lua
 return {
@@ -225,7 +225,9 @@ local t = cub.themes.get("gruvbox-dark")   -- { kind, palette, colors, syntax, f
 cub.hook("theme_changed", function(name) cub.echo.show("theme " .. name) end)
 ```
 
-`cub.themes.list()` and `cub.themes.current()` name the themes. What you set yourself always wins over a theme: `cub.faces.define(name, spec)` and `cub.config.ui.colors.*`.
+`cub.themes.list()` and `cub.themes.current()` name the themes; `cub.themes.reload()` rereads your files.
+
+**Over every theme.** `cub.faces.define(name, spec)` and `cub.config.ui.colors.*` win over any theme, so use them for what should stay the same everywhere (inside a `theme_changed` hook too: it stays after the next switch; use `base` for one theme). `cub.faces.reset(name)` and `cub.vars.reset("ui.colors.cursor")` hand a value back to the theme.
 
 ## Configuration
 cub loads `~/.config/cub/init.lua` after its defaults. An error in it, or a setting with a bad value, is shown on the echo line (and logged to `*Messages*`) while the defaults stay in effect. User bindings (`cub.bind`) live above the keymap preset, so switching `cub.config.keys` never wipes your custom keys.

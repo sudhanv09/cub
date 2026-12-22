@@ -18,17 +18,19 @@
 --                                the current one)
 --   themes.current() -> name
 --   themes.reload()              reruns the user's theme files and reapplies the theme
---   themes.missing(name) -> message | nil   nil when there is a theme of that name
 -- Variables: theme (default "dark"), applied at once when set; theme_dir.
 -- Hook theme_changed(name): after the look changed (startup, another theme, a new definition).
 --
 -- Precedence, lowest first: the face defaults (lua/faces.lua), what is derived from the
 -- palette, the theme's syntax, faces and colors, what the user set (faces.define and
--- ui.colors.*).
+-- ui.colors.*). A color a theme states is used as written; only derived text colors are
+-- moved until they read at 3:1.
 --
--- For config: themes.apply(ui) writes the theme's colors to ui.colors.*, pushes `ui` to the
--- core and sets the faces; themes.user_color(key, value) records a color the user chose,
--- which wins over every theme; themes.applied() is true once apply ran.
+-- For cub's own modules, not on cub.themes: themes.apply(ui) writes the theme's colors to
+-- ui.colors.*, pushes `ui` to the core and sets the faces; themes.user_color(key, value)
+-- records a color the user chose, which wins over every theme (nil gives it back);
+-- themes.applied() is true once apply ran; themes.check() lists the faces that read below
+-- 3:1; themes.missing(name) explains an unknown name.
 local core = require "core"
 local echo = require "echo"
 local faces = require "faces"
@@ -172,6 +174,9 @@ local function derive_faces(c, p)
     shadow = { fg = c.gutter_fg },
     completions_highlight = { bg = c.match_bg },
     rectangle = { bg = c.selection },
+    header_line = { inherit = "mode_line", extend = true },
+    tab_bar = { inherit = "mode_line_inactive", extend = true },
+    tab_bar_tab = { inherit = "default", bold = true },
     hi_lock_1 = tinted(p.green),
     hi_lock_2 = tinted(p.cyan),
     hi_lock_3 = tinted(p.magenta),
@@ -537,6 +542,7 @@ local function resolve(name)
   complete(palette, kind)
 
   local colors = derive_colors(palette)
+  local stated = {} -- color keys the theme gives itself
   for _, key in ipairs(sorted_keys(theme.colors)) do
     local entry = theme.colors[key]
     if colors[key] == nil then
@@ -544,7 +550,11 @@ local function resolve(name)
         .. did_you_mean(key, sorted_keys(colors))
     else
       local c, message = color(entry.value, palette)
-      if c then colors[key] = c else problems[#problems + 1] = entry.at .. ": " .. message end
+      if c then
+        colors[key], stated[key] = c, true
+      else
+        problems[#problems + 1] = entry.at .. ": " .. message
+      end
     end
   end
 
@@ -586,7 +596,7 @@ local function resolve(name)
   end
 
   local out = {
-    kind = kind, palette = palette, colors = colors, own = own,
+    kind = kind, palette = palette, colors = colors, own = own, stated = stated,
     names = theme.names, file = theme.file, line = theme.line, problems = problems,
   }
   resolved[name] = out
@@ -603,39 +613,13 @@ local function report(theme)
   end
 end
 
--- Faces meant to be dim: their colors stay as the theme gives them.
+-- Faces meant to be dim: low contrast is their point.
 local DIM = {
   shadow = true, mode_line_inactive = true, dired_hidden = true, dired_details = true,
   syntax_comment = true, syntax_doc_comment = true,
 }
 
-local function attribute(specs, spec, key)
-  local depth = 0
-  while spec and depth < 16 do
-    if spec[key] ~= nil then return spec[key] end
-    spec, depth = specs[spec.inherit], depth + 1
-  end
-end
-
--- Palettes pair some colors in ways their own editors never draw as text: where a face would
--- read below TEXT_CONTRAST, its foreground is moved away from the background, or, for a face
--- that only has a background, that is toned toward the text background.
-local function keep_readable(specs, c)
-  for face, spec in pairs(specs) do
-    if not DIM[face] and not spec.inverse then
-      local fg, bg = attribute(specs, spec, "fg"), attribute(specs, spec, "bg")
-      if fg then
-        local good = readable(fg, bg or c.bg, c.fg)
-        if good ~= fg then spec.fg = good end
-      elseif bg then
-        spec.bg = behind(bg, c.bg, c.fg)
-      end
-    end
-  end
-end
-
--- The face attributes that show a ui color: a color the user chose shows there too, whatever
--- the theme says about the face.
+-- The face attributes that show a ui color.
 local SHOWS = {
   fg = { default = "fg" },
   bg = { default = "bg", isearch = "fg" },
@@ -650,6 +634,39 @@ local SHOWS = {
   match_bg = { match = "bg", completions_highlight = "bg" },
 }
 
+-- The faces whose foreground the theme states, itself or through a color.
+local function stated_text(theme)
+  local out = {}
+  for face, own in pairs(theme.own) do out[face] = own.fg ~= nil or nil end
+  for key in pairs(theme.stated) do
+    for face, attr in pairs(SHOWS[key] or {}) do
+      if attr == "fg" then out[face] = true end
+    end
+  end
+  return out
+end
+
+local function attribute(specs, spec, key)
+  local depth = 0
+  while spec and depth < 16 do
+    if spec[key] ~= nil then return spec[key] end
+    spec, depth = specs[spec.inherit], depth + 1
+  end
+end
+
+-- A derived foreground may not read on the background its face has: one the theme states, or
+-- one inherited from a face that is dim. A foreground the theme states is left as written.
+local function keep_readable(specs, theme, colors)
+  local stated = stated_text(theme)
+  for face, spec in pairs(specs) do
+    if not stated[face] and not DIM[face] and not spec.inverse then
+      local fg = attribute(specs, spec, "fg") or colors.fg
+      local good = readable(fg, attribute(specs, spec, "bg") or colors.bg, colors.fg)
+      if good ~= fg then spec.fg = good end
+    end
+  end
+end
+
 -- Every face of `theme` over the colors in effect, `own_colors` the ones the user chose.
 local function face_specs(theme, colors, own_colors)
   local specs = derive_faces(colors, theme.palette)
@@ -658,7 +675,7 @@ local function face_specs(theme, colors, own_colors)
     for k, v in pairs(own) do spec[k] = v end
     specs[face] = spec
   end
-  keep_readable(specs, colors)
+  keep_readable(specs, theme, colors)
   for key, value in pairs(own_colors) do
     for face, attr in pairs(SHOWS[key] or {}) do specs[face][attr] = value end
   end
@@ -720,9 +737,37 @@ local function refresh()
 end
 
 function M.user_color(key, value)
-  if not is_color(value) then return end -- config.apply reports it
+  if value ~= nil and not is_color(value) then return end -- config.apply reports it
   chosen[key] = value
   refresh()
+end
+
+-- The faces as drawn that read below 3:1, worst first: { face, ratio, fg, bg, stated },
+-- stated when the text color is one the theme or the user gave. Dim faces are not listed.
+function M.check()
+  local stated = stated_text(applied)
+  local specs = {}
+  for _, face in ipairs(faces.list()) do specs[face.name] = face.spec end
+  local default = specs.default
+  local low = {}
+  for name, spec in pairs(specs) do
+    if not DIM[name] then
+      local fg = attribute(specs, spec, "fg") or default.fg
+      local bg = attribute(specs, spec, "bg") or default.bg
+      local ratio = contrast(fg, bg)
+      if ratio < TEXT_CONTRAST then
+        low[#low + 1] = {
+          face = name, ratio = ratio, fg = fg, bg = bg,
+          stated = stated[name] or faces.get(name).theme == nil,
+        }
+      end
+    end
+  end
+  table.sort(low, function(a, b)
+    if a.ratio ~= b.ratio then return a.ratio < b.ratio end
+    return a.face < b.face
+  end)
+  return low
 end
 
 function M.define(name, theme)

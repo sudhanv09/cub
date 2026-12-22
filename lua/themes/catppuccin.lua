@@ -18,7 +18,7 @@ local function palette(c, current, selection)
     bg_dim = c.mantle,
     bg_line = current,
     bg_selection = selection,
-    bg_match = c.red,
+    bg_match = c.surface2, -- lazy-highlight, a step up: surface1 is the region's color
     fg_dim = c.overlay0,
     fg_bar = c.text,
     border = c.surface1,
@@ -80,7 +80,7 @@ local function theme(kind, pal)
       property = "blue",
     },
     faces = {
-      match = { fg = "mantle", bg = "red" },
+      match = { fg = "text", bg = "surface2" }, -- the other matches (lazy-highlight)
       isearch = { fg = "mantle", bg = "red", bold = true },
       show_paren_match = { fg = "pink", bold = true },
       show_paren_mismatch = { fg = "yellow" },
