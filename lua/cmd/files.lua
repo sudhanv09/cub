@@ -194,9 +194,14 @@ local function save_to(buf, path)
   end
 end
 
+-- Path text a file prompt starts with; "//" in it would read as a restart (sources.substitute).
+local function prefill(path)
+  return (path:gsub("//+", "/"))
+end
+
 commands.define("save_as", function()
   local buf = buffer.current()
-  local path = prompt.read("save as", { initial = buf.path or "", source = sources.files() })
+  local path = prompt.read("save as", { initial = prefill(buf.path or ""), source = sources.files() })
   if path == nil or path == "" then
     echo.show("Save cancelled")
     return
@@ -286,7 +291,7 @@ end
 
 local function do_open_file(other_window)
   local buf = buffer.current()
-  local dir = buf and buf.path and split(buf.path) or ""
+  local dir = buf and buf.path and prefill(split(buf.path)) or ""
   local path = prompt.read("open", { initial = dir, source = sources.files() })
   if path == nil or path == "" then
     echo.show("Open cancelled")

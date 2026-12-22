@@ -372,3 +372,15 @@ if old_home then
 else
   ffi.C.unsetenv("HOME")
 end
+
+-- A buffer path containing "//" is prefilled without it: accepting must not restart at "/".
+do
+  local prev = H.buf().path
+  H.buf():set_path("/tmp//cub_dslash/f.txt")
+  H.keys("C-x C-w")
+  H.eq(H.minibuffer(), "save as: /tmp/cub_dslash/f.txt")
+  H.keys("C-g C-x C-f")
+  H.eq(H.minibuffer(), "open: /tmp/cub_dslash/")
+  H.keys("C-g")
+  H.buf():set_path(prev)
+end
