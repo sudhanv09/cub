@@ -29,6 +29,7 @@ local MODULES = {
   "cmd.rect",
   "cmd.file_ops",
   "cmd.wdired",  -- editable Dired file names
+  "cmd.wrap",    -- soft wrap visual-line-mode
 }
 
 for _, name in ipairs(MODULES) do

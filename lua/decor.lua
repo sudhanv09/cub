@@ -23,8 +23,8 @@
 --                                          calls it. Needed because weak keys are not ephemerons:
 --                                          an on_invalidate closure capturing its buffer would
 --                                          otherwise keep the buffer alive
---   decor.slice_and_push(view)             pushes the spans overlapping the view's lines
---                                          scroll_line .. scroll_line + visible_lines() to C3
+--   decor.slice_and_push(view)             pushes the spans overlapping the view's visible
+--                                          range (core.ui.visible_range) to C3
 --
 -- Edits of a buffer (before_change/after_change hooks): spans entirely after the edit move
 -- with the text, spans touching it (finish >= start and start <= start + old_len) are
@@ -36,9 +36,9 @@
 -- priorities the later span wins. At most core.ui.MAX_SPAN_OVERLAP spans may cover one byte;
 -- beyond that the lowest (priority, order) spans are left out of the push.
 --
--- slice_and_push is memoized per view on (buffer id, scroll_line, visible_lines, buffer
--- decor generation, view decor generation): any set/clear/replace_range/edit bumps the
--- generation of its target.
+-- slice_and_push is memoized per view on (buffer id, first_line, last_line, first_byte,
+-- last_byte, buffer decor generation, view decor generation): any set/clear/replace_range/
+-- edit bumps the generation of its target.
 local core = require "core"
 local ffi = core.ffi
 local hooks = require "hooks"
@@ -50,7 +50,7 @@ local M = {}
 -- namespace: { priority, on_invalidate, seq, lines = { [line] = { span... } }, multi = { span... } }
 -- span: { start, finish, face, priority, seq } (seq: position in set order, keeps buckets ordered)
 local states = setmetatable({}, { __mode = "k" })
--- view -> { buf_id, scroll_line, visible, bgen, vgen, n } of the last push
+-- view -> { buf_id, first_line, last_line, first_byte, last_byte, bgen, vgen, n } of the last push
 local pushed = setmetatable({}, { __mode = "k" })
 
 -- Generations come from one counter so a forgotten-then-recreated target never repeats a
@@ -428,27 +428,54 @@ end
 
 function M.slice_and_push(view)
   local buf = view.buf
-  local first = view.scroll_line
-  local visible = view:visible_lines()
+  local s = view._synced
+  if type(view.push) == "function" and (not s or s.gen ~= buf.gen or s.scroll_line ~= view.scroll_line
+    or s.scroll_row_byte ~= view.scroll_row_byte or s.scroll_y_px ~= view.scroll_y_px
+    or s.wrap ~= view.wrap) then
+    view:push()
+  end
+
+  local first_line, last_line, first_byte, last_byte
+  local lo, hi
+  local vr
+  if core.ui.visible_range then
+    local ok, res = pcall(core.ui.visible_range, view.id)
+    if ok and res then vr = res end
+  end
+  if vr then
+    first_line, last_line = vr.first_line, vr.last_line
+    first_byte, last_byte = vr.first_byte, vr.last_byte
+    if vr.row_count == 0 then
+      lo, hi = 0, 0
+    else
+      lo, hi = first_byte, last_byte + 1
+    end
+  else
+    first_line = view.scroll_line
+    local visible = view:visible_lines()
+    local line_count = buf:line_count()
+    last_line = math.min(first_line + visible, line_count - 1)
+    first_byte = buf:line_to_byte(math.min(first_line, line_count - 1))
+    last_byte = last_line + 1 < line_count and buf:line_to_byte(last_line + 1) - 1 or buf:len()
+    lo, hi = first_byte, last_byte + 1
+  end
+
   local bst, vst = states[buf], states[view]
   local bgen, vgen = bst and bst.gen or 0, vst and vst.gen or 0
   local last_push = pushed[view]
-  if last_push and last_push.buf_id == buf.id and last_push.scroll_line == first
-    and last_push.visible == visible and last_push.bgen == bgen and last_push.vgen == vgen then
+  if last_push and last_push.buf_id == buf.id and last_push.first_line == first_line
+    and last_push.last_line == last_line and last_push.first_byte == first_byte
+    and last_push.last_byte == last_byte and last_push.bgen == bgen and last_push.vgen == vgen then
     return
   end
 
   ncol = 0
-  if (bst and #bst.names > 0) or (vst and #vst.names > 0) then
-    local line_count = buf:line_count()
-    local last = math.min(first + visible, line_count - 1)
-    local lo = buf:line_to_byte(math.min(first, line_count - 1))
-    local hi = last + 1 < line_count and buf:line_to_byte(last + 1) or buf:len() + 1
+  if hi > lo and ((bst and #bst.names > 0) or (vst and #vst.names > 0)) then
     if bst then
-      for i = 1, #bst.names do collect(bst.by_name[bst.names[i]], first, last, lo, hi) end
+      for i = 1, #bst.names do collect(bst.by_name[bst.names[i]], first_line, last_line, lo, hi) end
     end
     if vst then
-      for i = 1, #vst.names do collect(vst.by_name[vst.names[i]], first, last, lo, hi) end
+      for i = 1, #vst.names do collect(vst.by_name[vst.names[i]], first_line, last_line, lo, hi) end
     end
     local max = core.ui.MAX_SPAN_OVERLAP
     if ncol > max then cap(max) end
@@ -458,7 +485,9 @@ function M.slice_and_push(view)
     last_push = { n = 0 }
     pushed[view] = last_push
   end
-  last_push.buf_id, last_push.scroll_line, last_push.visible = buf.id, first, visible
+  last_push.buf_id = buf.id
+  last_push.first_line, last_push.last_line = first_line, last_line
+  last_push.first_byte, last_push.last_byte = first_byte, last_byte
   last_push.bgen, last_push.vgen = bgen, vgen
   if ncol == 0 and last_push.n == 0 then return end
 

@@ -1,0 +1,319 @@
+local H = dofile("test/lua/helpers.lua")
+local core = require "core"
+local buffer = require "buffer"
+local view = require "view"
+local modes = require "modes"
+local hooks = require "hooks"
+local commands = require "commands"
+local decor = require "decor"
+local edit = require "edit"
+
+local function mx(cmd)
+  H.keys("M-x")
+  H.type(cmd)
+  H.keys("enter")
+end
+
+local function check_visual_row_motion()
+  local buf, v = H.buf(), H.view()
+  local char_w = core.ui.metrics().char_w
+  local tw = core.ui.text_width(v.id)
+  local cols = math.max(12, math.floor(tw / math.max(1, char_w)))
+
+  -- Build a single logical line with words spanning 4+ visual rows.
+  local words = {}
+  local word = "abcdefgh" -- 8 chars
+  local needed = math.ceil(cols * 4.5 / (#word + 1)) + 4
+  for _ = 1, needed do words[#words + 1] = word end
+  local long_line = table.concat(words, " ")
+  H.set_text(long_line .. "\nsecond short line\nthird line", 0)
+
+  -- Off by default on *scratch* / non-markdown buffers.
+  H.ok(not modes.is_minor_enabled(buf, "visual-line-mode"), "wrap off by default on *scratch*")
+  H.eq(v.wrap, false, "v.wrap initially false")
+
+  -- Turning wrap on resets scroll_x and enables mode + lighter.
+  v.scroll_x = 40
+  mx("visual_line_mode")
+  H.ok(modes.is_minor_enabled(buf, "visual-line-mode"), "M-x visual_line_mode turns on")
+  H.eq(v.wrap, true, "v.wrap true when enabled")
+  H.eq(v.scroll_x, 0, "scroll_x reset when turning wrap on")
+  H.ok(modes.mode_line(buf):find("Wrap", 1, true), "Wrap lighter in mode line")
+
+  v:sync()
+  local s0, e0 = core.ui.visual_line_bounds(v.id, 0)
+  H.ok(e0 < #long_line, "first line actually wraps: e0=" .. e0 .. " len=" .. #long_line)
+  H.eq(s0, 0, "row 0 starts at 0")
+
+  -- C-n moves to next visual row inside the SAME logical line (line 0).
+  H.keys("C-n")
+  local p1 = H.point()
+  H.ok(p1 > e0, "C-n moved past row 0 end")
+  H.eq(buf:byte_to_line(p1), 0, "C-n stayed on logical line 0")
+  local s1, e1 = core.ui.visual_line_bounds(v.id, p1)
+  H.ok(s1 > 0 and e1 < #long_line, "row 1 is middle visual row of line 0")
+
+  -- C-p moves back to row 0.
+  H.keys("C-p")
+  H.eq(H.point(), 0, "C-p returned to start of row 0")
+
+  -- goal_x is preserved across multiple C-n steps.
+  v:set_point(math.min(6, e0))
+  H.keys("C-n")
+  local gx = v.goal_x
+  H.ok(gx ~= nil and gx > 0, "goal_x recorded on first C-n")
+  local p_row1 = H.point()
+  H.keys("C-n")
+  H.eq(v.goal_x, gx, "goal_x preserved on second C-n")
+  H.ok(H.point() > p_row1, "second C-n moved further down")
+  H.eq(buf:byte_to_line(H.point()), 0, "still inside logical line 0")
+
+  -- C-a / C-e / home / end land at visual row boundaries.
+  H.keys("C-a")
+  local rs, re = core.ui.visual_line_bounds(v.id, H.point())
+  H.eq(H.point(), rs, "C-a lands at visual row start")
+  H.eq(v.goal_x, nil, "C-a clears goal_x")
+  H.keys("C-e")
+  H.eq(H.point(), re, "C-e lands at visual row end")
+  H.keys("home")
+  H.eq(H.point(), rs, "home lands at visual row start")
+  H.keys("end")
+  H.eq(H.point(), re, "end lands at visual row end")
+
+  -- Shift-arrow visual selection extension.
+  H.keys("home")
+  local start_sel = H.point()
+  H.keys("S-end")
+  local sa, sb = H.selection()
+  H.eq(sa, start_sel, "S-end starts selection at visual row start")
+  H.eq(sb, re, "S-end extends to visual row end")
+  H.keys("S-down")
+  local sa2, sb2 = H.selection()
+  H.eq(sa2, start_sel, "S-down keeps anchor")
+  H.ok(sb2 > re, "S-down extends past current visual row")
+  H.keys("S-up")
+  local _, sb3 = H.selection()
+  H.eq(sb3, re, "S-up shrinks selection back up one visual row")
+
+  -- Long-word splitting (no spaces).
+  local giant_word = string.rep("x", cols * 3)
+  H.set_text(giant_word, 0)
+  v:sync()
+  local ws0, we0 = core.ui.visual_line_bounds(v.id, 0)
+  H.ok(we0 < #giant_word, "long word splits across visual rows")
+  H.keys("C-n")
+  local wp1 = H.point()
+  H.ok(wp1 > we0, "C-n steps into split continuation row")
+  H.keys("C-a")
+  H.eq(H.point(), core.ui.visual_line_bounds(v.id, wp1), "C-a at split row start")
+  H.keys("C-p")
+  H.eq(H.point(), ws0, "C-p returns to first split row")
+
+  -- C-k kills only the visual row, and consecutive C-k appends in kill ring.
+  H.set_text(long_line .. "\ntail", 0)
+  v:sync()
+  local _, ke0 = core.ui.visual_line_bounds(v.id, 0)
+  local expected_first = buf:read(0, ke0)
+  local expected_rest_start = ke0
+  local _, ke1_after = (function()
+    H.keys("C-k")
+    local rem = buf:text()
+    H.eq(rem, (long_line .. "\ntail"):sub(expected_rest_start + 1), "first C-k kills only visual row 0")
+    v:sync()
+    local _, ke_next = core.ui.visual_line_bounds(v.id, 0)
+    return 0, ke_next
+  end)()
+  local expected_second = buf:read(0, ke1_after)
+  H.keys("C-k")
+  local after_two = buf:text()
+  H.ok(#after_two > 0 and after_two:find("tail", 1, true), "tail still intact after two visual row kills")
+  -- Yank appended kill ring entry and verify it equals expected_first .. expected_second.
+  H.set_text("", 0)
+  H.keys("C-y")
+  H.eq(H.text(), expected_first .. expected_second, "consecutive C-k appends in kill ring")
+
+  -- C-k on last visual row with only whitespace remaining kills through newline.
+  H.set_text("hello   \nworld", 5)
+  v:sync()
+  H.keys("C-k")
+  H.eq(H.text(), "helloworld", "C-k with trailing whitespace kills through newline")
+
+  -- C-k at visual row end on logical line kills the newline.
+  H.set_text("one\ntwo", 3)
+  v:sync()
+  H.keys("C-k")
+  H.eq(H.text(), "onetwo", "C-k at EOL kills newline")
+
+  -- Numeric prefix: C-u 2 C-k kills 2 visual rows; C-u 0 C-k kills back to visual row start.
+  H.set_text("aa\nbb\ncc\ndd", 0)
+  v:sync()
+  H.keys("C-u"); H.type("2"); H.keys("C-k")
+  H.eq(H.text(), "cc\ndd", "C-u 2 C-k kills 2 visual rows")
+  v:set_point(4)
+  H.keys("C-u"); H.type("0"); H.keys("C-k")
+  H.eq(H.text(), "cc\nd", "C-u 0 C-k kills back to visual row start")
+
+  -- Turning wrap off resets scroll_row_byte and sets v.wrap = false.
+  v.scroll_row_byte = 12
+  mx("visual_line_mode")
+  H.ok(not modes.is_minor_enabled(buf, "visual-line-mode"), "toggle off disables mode")
+  H.eq(v.wrap, false, "v.wrap false when disabled")
+  H.eq(v.scroll_row_byte, 0, "scroll_row_byte reset when turning wrap off")
+end
+
+local function check_auto_enable()
+  local v = H.view()
+
+  -- *Help* auto-enabled via help-mode_hook.
+  local b_help = buffer.new("*Help*", { special = true, read_only = true })
+  modes.set_major(b_help, "help-mode")
+  H.ok(modes.is_minor_enabled(b_help, "visual-line-mode"), "auto-enabled on help-mode")
+
+  -- *Messages* auto-enabled via view_messages / view_buffer_changed.
+  commands.run("view_messages")
+  local b_msg = buffer.current()
+  H.eq(b_msg.name, "*Messages*", "switched to *Messages*")
+  H.ok(modes.is_minor_enabled(b_msg, "visual-line-mode"), "auto-enabled on *Messages*")
+
+  -- messages-mode_hook auto-enables.
+  local b_msg2 = buffer.new("custom-log")
+  modes.set_major(b_msg2, "messages-mode")
+  H.ok(modes.is_minor_enabled(b_msg2, "visual-line-mode"), "auto-enabled on messages-mode")
+
+  -- .md and .markdown files auto-enabled via buffer_opened and view_buffer_changed.
+  local b_md = buffer.new("README.md", { path = "/tmp/README.md" })
+  hooks.run("buffer_opened", b_md)
+  H.ok(modes.is_minor_enabled(b_md, "visual-line-mode"), "auto-enabled on .md")
+
+  local b_md2 = buffer.new("notes.markdown")
+  v:set_buffer(b_md2)
+  buffer.set_current(b_md2)
+  H.ok(modes.is_minor_enabled(b_md2, "visual-line-mode"), "auto-enabled on .markdown via view_buffer_changed")
+
+  -- .lua and .c3 files stay OFF.
+  local b_lua = buffer.new("foo.lua", { path = "/tmp/foo.lua" })
+  hooks.run("buffer_opened", b_lua)
+  H.ok(not modes.is_minor_enabled(b_lua, "visual-line-mode"), "off on .lua")
+
+  local b_c3 = buffer.new("bar.c3", { path = "/tmp/bar.c3" })
+  hooks.run("buffer_opened", b_c3)
+  H.ok(not modes.is_minor_enabled(b_c3, "visual-line-mode"), "off on .c3")
+
+  -- User explicit toggle OFF is respected across hooks and buffer switches.
+  v:set_buffer(b_md)
+  buffer.set_current(b_md)
+  H.ok(modes.is_minor_enabled(b_md, "visual-line-mode"), "md enabled before explicit toggle")
+  commands.run("visual_line_mode")
+  H.ok(b_md._visual_line_explicit, "explicit flag recorded")
+  H.ok(not modes.is_minor_enabled(b_md, "visual-line-mode"), "md disabled after toggle")
+  v:set_buffer(b_lua)
+  buffer.set_current(b_lua)
+  v:set_buffer(b_md)
+  buffer.set_current(b_md)
+  hooks.run("buffer_opened", b_md)
+  hooks.run("text-mode_hook", b_md)
+  H.ok(not modes.is_minor_enabled(b_md, "visual-line-mode"), "explicit disable persists across hooks and switches")
+
+  -- Clean up test buffers.
+  buffer.kill(b_md)
+  buffer.kill(b_md2)
+  buffer.kill(b_lua)
+  buffer.kill(b_c3)
+  buffer.kill(b_msg2)
+  buffer.kill(b_help)
+end
+
+local function check_decor_visible_range()
+  local buf = buffer.new("decor-wrap-test")
+  local v = H.view()
+  v:set_buffer(buf)
+  buffer.set_current(buf)
+
+  local lines = {}
+  for i = 0, 149 do lines[#lines + 1] = string.format("line %03d", i) end
+  edit.replace(buf, 0, 0, table.concat(lines, "\n"), { undo = false })
+  v:set_point(0)
+  v.scroll_line = 0
+  v.wrap = false
+
+  local real_set_spans = core.ui.set_spans
+  local calls = {}
+  core.ui.set_spans = function(view_id, arr, n)
+    local copy = {}
+    for i = 0, n - 1 do
+      local s = arr[i]
+      copy[#copy + 1] = { start = tonumber(s.start), finish = tonumber(s["end"]), face = s.face, priority = s.priority }
+    end
+    calls[#calls + 1] = { view = view_id, n = n, spans = copy }
+  end
+  local function find(spans, start, finish)
+    for _, s in ipairs(spans) do
+      if s.start == start and s.finish == finish then return s end
+    end
+  end
+
+  local vis = v:visible_lines()
+  local after_fold_line = 102
+  H.ok(after_fold_line > vis + 10, "line 102 is well below unfolded viewport")
+  local s_top = buf:line_to_byte(1)
+  local s_past = buf:line_to_byte(after_fold_line)
+  decor.set(buf, "wf", {
+    { start = s_top, finish = s_top + 4, face = "match" },
+    { start = s_past, finish = s_past + 4, face = "error" },
+  })
+
+  -- Unfolded: only line 1 is visible.
+  v:push()
+  decor.slice_and_push(v)
+  local c1 = calls[#calls]
+  H.ok(find(c1.spans, s_top, s_top + 4), "top span visible without fold")
+  H.eq(find(c1.spans, s_past, s_past + 4), nil, "line 102 not visible without fold")
+
+  -- Push a fold over lines 5..100: line 102 enters visible range and memo invalidates!
+  local before_fold = #calls
+  core.ui.set_folds(v.id, { { start_line = 5, end_line = 100 } })
+  decor.slice_and_push(v)
+  H.ok(#calls > before_fold, "fold invalidated decor memo")
+  local c2 = calls[#calls]
+  H.ok(find(c2.spans, s_top, s_top + 4), "top span still visible with fold")
+  H.ok(find(c2.spans, s_past, s_past + 4), "span past fold is now pushed")
+
+  -- Unfold: line 102 leaves visible range again.
+  core.ui.set_folds(v.id, {})
+  decor.slice_and_push(v)
+  local c3 = calls[#calls]
+  H.eq(find(c3.spans, s_past, s_past + 4), nil, "span past fold gone after unfolding")
+
+  -- Soft wrap slicing: span on continuation visual row of line 0 appears when scrolled mid-line.
+  local char_w = core.ui.metrics().char_w
+  local cols = math.max(12, math.floor(core.ui.text_width(v.id) / math.max(1, char_w)))
+  local long = string.rep("abcdefgh ", cols)
+  edit.replace(buf, 0, buf:len(), long, { undo = false })
+  v.wrap = true
+  v.scroll_line = 0
+  v.scroll_row_byte = 0
+  v:push()
+  local _, e0 = core.ui.visual_line_bounds(v.id, 0)
+  local row2_start = core.ui.visual_move(v.id, 0, 2, 0)
+  H.ok(row2_start > e0, "wrapped line has row 2")
+  decor.set(buf, "wf", {
+    { start = 0, finish = 4, face = "match" },
+    { start = row2_start, finish = row2_start + 4, face = "error" },
+  })
+  v.scroll_row_byte = row2_start
+  v:push()
+  decor.slice_and_push(v)
+  local c4 = calls[#calls]
+  H.eq(find(c4.spans, 0, 4), nil, "row 0 span scrolled above wrapped viewport")
+  H.ok(find(c4.spans, row2_start, row2_start + 4), "row 2 span visible in wrapped viewport")
+
+  core.ui.set_spans = real_set_spans
+  decor.clear(buf, "wf")
+  v.wrap = false
+  v.scroll_row_byte = 0
+  buffer.kill(buf)
+end
+
+check_visual_row_motion()
+check_auto_enable()
+check_decor_visible_range()
