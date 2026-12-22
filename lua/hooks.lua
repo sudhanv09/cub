@@ -16,6 +16,8 @@
 --   before_change(buf, start, finish)          text in [start, finish) is about to change
 --   after_change(buf, start, new_finish, old_len)
 --   pre_command(name) / post_command(name)
+--   pre_event(ev)                              every dispatched event, before it is handled; ev is
+--                                              valid only during the call
 --   post_event()                               every dispatched event (keys, mouse motion,
 --                                              timers ...), before the views are synced
 --   before_save(buf) / after_save(buf)

@@ -12,13 +12,12 @@
 --   The list disappears on the next key or text event, on C-g, or on a mouse press; the event
 --   is always passed on to keymap/mouse unchanged. It also works while a minibuffer is open
 --   (the minibuffer overlay map and the global maps are active there).
---   This module hooks keymap.handle and mouse.handle once when required (lua/bindings.lua).
+--   Driven by the pre_event and post_event hooks; loaded by lua/bindings.lua.
 local buffer = require "buffer"
 local core = require "core"
 local edit = require "edit"
 local hooks = require "hooks"
 local keymap = require "keymap"
-local mouse = require "mouse"
 local timer = require "timer"
 local vars = require "vars"
 local window = require "window"
@@ -154,21 +153,16 @@ local function schedule()
   end)
 end
 
-local orig_key_handle = keymap.handle
-keymap.handle = function(ev)
-  M.hide()
-  local result = orig_key_handle(ev)
-  schedule()
-  return result
-end
+local key_event = false -- the event being dispatched is a key or text
 
-local orig_mouse_handle = mouse.handle
-mouse.handle = function(ev)
-  if ev.kind == core.EV.MOUSE_DOWN or ev.kind == core.EV.MOUSE_UP then
-    M.hide()
-  end
-  return orig_mouse_handle(ev)
-end
+hooks.add("pre_event", function(ev)
+  key_event = ev.kind == core.EV.KEY or ev.kind == core.EV.TEXT
+  if key_event or ev.kind == core.EV.MOUSE_DOWN then M.hide() end
+end)
+
+hooks.add("post_event", function()
+  if key_event then schedule() end
+end)
 
 hooks.add("window_buffer_hidden", function(buf)
   if shown and shown.buf == buf and not visible() then M.hide() end
