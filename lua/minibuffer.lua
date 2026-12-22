@@ -7,6 +7,7 @@
 --           keys = { [key] = fn(state) }, history label = label) plus
 --           exclusive = true  single-key mode: no text editing, unbound keys ignored
 --                             (yes/no, query-replace answers)
+--           source = src      a completion source (lua/completion.lua); replaces `complete`
 --     state: { text (assignable: replaces the input), error (assignable: prompt drawn with
 --             the "error" face), label (assignable: display label only; history stays keyed
 --             by the read() label), accept(), cancel() }
@@ -30,6 +31,21 @@
 -- on_change(text, state) runs after every change of the input (edits and state.text
 -- assignments), with state.error reset to false before each call. The echo line is cleared
 -- when a session opens and when it ends.
+--
+-- Completion (opts.source; the list is *Completions*, lua/completion_list.lua):
+--   tab             completion.step; when that changes nothing: lists the candidates, or
+--                   moves to the next one when they are listed
+--   M-down          lists the candidates, or moves to the next one and inserts it
+--   M-up / S-tab    the same, backwards
+--   M-enter         inserts the highlighted (else first) candidate and accepts; a directory
+--                   (ending in "/") keeps the prompt open
+--   M-v / C-v       page the list while it is shown, else their ordinary commands
+--   space / ?       `words` sources only: completion.word_step / show or hide the list
+--   M-backspace / C-backspace   category "file" only: delete back to the previous "/"
+-- A shown list follows every edit of the input (hidden when nothing matches) except the
+-- moves through it. A session has at most one list, closed when it ends or another opens.
+-- " [No match]" and " [Sole completion]" go to the echo line and, because the minibuffer
+-- covers that row, into the prompt (label .. message .. ": ") until the next key or edit.
 local core = require "core"
 local hooks = require "hooks"
 local keymap = require "keymap"
@@ -52,8 +68,30 @@ local HISTORY_MAX = 100
 
 local function draw(s)
   local face = faces.id(s.error and "error" or "minibuffer_prompt")
-  core.ui.set_prompt(s.view.id, s.label .. ": ", face)
+  core.ui.set_prompt(s.view.id, s.label .. (s.message or "") .. ": ", face)
   s.drawn_error = s.error
+end
+
+local function say(s, message)
+  echo.show(message)
+  s.message = message
+  draw(s)
+end
+
+local function unsay(s)
+  if not s.message then return end
+  s.message = nil
+  draw(s)
+end
+
+hooks.add("pre_command", function()
+  local s = sessions[#sessions]
+  if s then unsay(s) end
+end)
+
+local function show_list(s, result)
+  s.result, s.navigated = result, nil
+  completion_list.show(s, result)
 end
 
 local function changed(s)
@@ -61,6 +99,15 @@ local function changed(s)
   local text = s.buf:text()
   if text == s.notified then return end
   s.notified = text
+  unsay(s)
+  -- A move through the list sets `navigated` to the text it inserts: the list stays.
+  if text ~= s.navigated then
+    s.navigated = nil
+    if completion_list.owner() == s then
+      local result = completion.matches(s.source, text)
+      if #result.items == 0 then completion_list.hide() else show_list(s, result) end
+    end
+  end
   if not s.on_change or s.in_change then return end
   s.in_change = true
   s.error = false
@@ -112,7 +159,7 @@ function finish(s, value)
   if s.done then return end
   while sessions[#sessions] ~= s do finish(sessions[#sessions], nil) end
   s.done = true
-  if completion_list.owner() == s then completion_list.hide() end
+  completion_list.hide()
   sessions[#sessions] = nil
   by_buf[s.buf] = nil
   keymap.pop(s.map)
@@ -148,21 +195,114 @@ function finish(s, value)
   commands.resume(s.co, value)
 end
 
--- Key name of a typed single printable ASCII character ("space", "S-a", "x"), else nil.
-local function key_of_text(text)
-  if #text ~= 1 then return nil end
-  local b = text:byte()
-  if b == 32 then return "space" end
-  if b < 33 or b > 126 then return nil end
-  if text:match("%u") then return "S-" .. text:lower() end
-  return text
+-- The keys of a session with a completion source.
+local function bind_completion(s, bind)
+  local source, state = s.source, s.state
+
+  local function listed() return completion_list.owner() == s end
+
+  local function list_matches()
+    local result = completion.matches(source, state.text)
+    if #result.items == 0 then say(s, " [No match]") else show_list(s, result) end
+  end
+
+  local function move(delta)
+    if not listed() then return list_matches() end
+    local text = completion.full(s.result, completion_list.move(delta))
+    s.navigated = text
+    set_text(s, text)
+  end
+
+  -- A step left the input alone: says why, or lists the choices. True when already listed.
+  local function stuck(result)
+    if #result.items == 0 then
+      say(s, " [No match]")
+    elseif #result.items == 1 then
+      say(s, " [Sole completion]")
+    elseif listed() then
+      return true
+    else
+      show_list(s, result)
+    end
+  end
+
+  bind("tab", function()
+    local text = state.text
+    if listed() and text == s.navigated then return move(1) end
+    local completed, result = completion.step(source, text)
+    if completed ~= text then
+      if #result.items == 1 then completion_list.hide() end
+      set_text(s, completed)
+    elseif stuck(result) then
+      move(1)
+    end
+  end)
+
+  local function previous() move(-1) end
+  bind("M-down", function() move(1) end)
+  bind("M-up", previous)
+  bind("S-tab", previous)
+
+  bind("M-enter", function()
+    local result = listed() and s.result or completion.matches(source, state.text)
+    local cand = completion_list.current() or result.items[1]
+    if not cand then return end
+    local text = completion.full(result, cand)
+    completion_list.hide()
+    set_text(s, text)
+    if text:sub(-1) ~= "/" then state.accept() end
+  end)
+
+  local function page(dir)
+    return function(key)
+      if listed() then return completion_list.page(dir) end
+      -- Otherwise the key keeps the command it has below this map.
+      keymap.pop(s.map)
+      local cmd = keymap.lookup(key)
+      keymap.push(s.map)
+      if cmd and type(cmd) ~= "table" then commands.run(cmd) end
+    end
+  end
+  bind("M-v", page(-1))
+  bind("C-v", page(1))
+
+  if source.words then
+    bind("space", function()
+      local text = state.text
+      local completed, result = completion.word_step(source, text)
+      if completed ~= text then set_text(s, completed) else stuck(result) end
+    end)
+    bind("?", function()
+      if listed() then completion_list.hide() else list_matches() end
+    end)
+  end
+
+  if source.category == "file" then
+    local function delete_component()
+      local buf, point = s.buf, s.view:point()
+      local head = buf:text():sub(1, point)
+      if head:sub(-1) == "/" then head = head:sub(1, -2) end
+      local start = (head:match("^.*/()") or 1) - 1
+      if start == point then return end
+      undo.boundary(buf)
+      edit.delete(buf, start, point)
+      undo.boundary(buf)
+    end
+    bind("M-backspace", delete_component)
+    bind("C-backspace", delete_component)
+  end
 end
 
 local function build_map(s, opts)
   local map = keymap.new()
   map.name = "minibuffer"
   map.direct = true
-  local function bind(key, fn) keymap.bind(map, key, fn) end
+  local function bind(key, fn)
+    keymap.bind(map, key, function(pressed)
+      unsay(s)
+      fn(pressed)
+    end)
+  end
   local state = s.state
   bind("escape", state.cancel)
   bind("C-g", state.cancel)
@@ -172,15 +312,6 @@ local function build_map(s, opts)
   else
     bind("enter", state.accept)
     bind("tab", function()
-      if opts.source then
-        local completed, result = completion.step(opts.source, state.text)
-        if completed ~= state.text then
-          set_text(s, completed)
-        elseif #result.items > 1 then
-          completion_list.show(s, result)
-        end
-        return
-      end
       if not opts.complete then return end
       local completed = opts.complete(state.text)
       if type(completed) == "string" then set_text(s, completed) end
@@ -209,30 +340,13 @@ local function build_map(s, opts)
     bind("M-p", older)
     bind("down", newer)
     bind("M-n", newer)
+    if s.source then bind_completion(s, bind) end
   end
-  local printable = false
   for key, fn in pairs(opts.keys or {}) do
     bind(key, function()
       fn(state)
       if not s.done then draw(s) end
     end)
-    local name = keymap.normalize(key)
-    if #name == 1 or name == "space" or name:match("^S%-.$") then
-      printable = true
-    end
-  end
-  if printable and not opts.exclusive then
-    -- A non-exclusive map sees printable keys only as TEXT: route bound ones to their binding.
-    map.text = function(text)
-      local key = key_of_text(text)
-      local fn = key and map.keys[key]
-      if type(fn) == "function" then
-        local ok, err = pcall(fn, key)
-        if not ok then echo.error(tostring(err)) end
-      else
-        commands.run("self_insert", text)
-      end
-    end
   end
   return map
 end
@@ -241,6 +355,7 @@ function M.read(label, opts)
   opts = opts or {}
   local co = commands.running()
   if not co then error("minibuffer: can only be used inside a command", 2) end
+  completion_list.hide() -- an outer session's list closes under a nested one
   local depth = #sessions + 1
   local buf = buffer.new(" *Minibuf-" .. depth .. "*", { special = true })
   local s = {
@@ -249,6 +364,7 @@ function M.read(label, opts)
     buf = buf,
     view = view.new(buf),
     co = co,
+    source = opts.source,
     on_change = opts.on_change,
     error = false,
     prev_view = view.current(),
