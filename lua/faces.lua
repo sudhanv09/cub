@@ -14,6 +14,10 @@
 --     A call from cub's own modules sets the face's default, any other call (init.lua, a
 --     hook, M-:) the user's spec, which wins over every theme.
 --   faces.reset(name)                   drops the user's spec: the face is the theme's again
+--   faces.resolve(name, theme_specs?) -> { fg, bg, bold, italic, underline } | nil
+--                                       the face as drawn: through inherit, then the default
+--                                       face, inverse applied. theme_specs stands in for the
+--                                       current theme's specs
 --   faces.id(name) -> id | nil
 --   faces.get(name) -> { name, id, spec, doc, source_file, source_line, theme } | nil
 --     spec is the one in effect: the user's, else the theme's, else the default. The source
@@ -30,6 +34,7 @@
 -- looks come from the current theme (lua/themes.lua).
 local core = require "core"
 local fonts = require "fonts"
+local vars = require "vars"
 
 local FACE = core.ui.FACE
 local MAX_ID = core.ui.MAX_FACES - 1
@@ -162,6 +167,33 @@ function M.define(name, spec, doc)
   push(rec)
   push_heirs(name)
   return rec.id
+end
+
+function M.resolve(name, theme_specs)
+  if not by_name[name] then return nil end
+  local function spec_in(rec)
+    if not theme_specs then return spec_of(rec) end
+    return rec.user or theme_specs[rec.name] or rec.base or {}
+  end
+  local function look(rec, key)
+    local spec, depth = spec_in(rec), 0
+    while spec and depth <= MAX_DEPTH do
+      if spec[key] ~= nil then return spec[key] end
+      local parent = spec.inherit and by_name[spec.inherit]
+      spec, depth = parent and spec_in(parent), depth + 1
+    end
+  end
+  local rec, default = by_name[name], by_name.default
+  local function color(key)
+    return look(rec, key) or look(default, key)
+      or theme_specs and theme_specs.default[key] or vars.get("ui.colors." .. key)
+  end
+  local fg, bg = color("fg"), color("bg")
+  if look(rec, "inverse") then fg, bg = bg, fg end
+  return {
+    fg = fg, bg = bg, bold = look(rec, "bold") == true, italic = look(rec, "italic") == true,
+    underline = look(rec, "underline") or false,
+  }
 end
 
 function M.reset(name)

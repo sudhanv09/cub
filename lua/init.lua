@@ -23,6 +23,7 @@
 --   cub.config, cub.bind(keys, cmd), cub.command(name, fn, doc), cub.hook(name, fn),
 --   cub.buffer, cub.view, cub.edit, cub.echo, cub.vars, cub.modes,
 --   cub.faces, cub.themes, cub.decor, cub.window, cub.keymap, cub.prompt, cub.timer, cub.commands
+--   cub.load_init()   loads the user's init file and themes in --batch
 -- Returns a module table:
 --   init.view         the view created at startup
 --   init.open(path)   loads path into the current buffer (same rules as step 3)
@@ -44,7 +45,7 @@ local function theme_api()
   local themes = require "themes"
   return {
     define = themes.define, list = themes.list, get = themes.get,
-    current = themes.current, reload = themes.reload,
+    current = themes.current, reload = themes.reload, check = themes.check,
   }
 end
 
@@ -193,12 +194,32 @@ cub = {
   commands = commands,
 }
 
+-- Runs the user init file at `path` if there is one; returns the error message when it fails.
 function M.load_user(path)
   local f = io.open(path, "r")
   if not f then return end
   f:close()
   local ok, err = pcall(dofile, path)
-  if not ok then echo.error("init.lua: " .. tostring(err)) end
+  if not ok then
+    echo.error("init.lua: " .. tostring(err))
+    return tostring(err)
+  end
+end
+
+-- For --batch scripts, which skip the user's files: runs ~/.config/cub/init.lua, applies the
+-- configuration and reads the theme files. Returns the problems, as cub.themes.reload() does.
+function cub.load_init()
+  local home = os.getenv("HOME")
+  if not home then return { { message = "HOME is not set" } } end
+  local themes = require "themes"
+  themes.use_user_files()
+  local path = home .. "/.config/cub/init.lua"
+  local err = M.load_user(path)
+  local ok, apply_err = pcall(config.apply)
+  if not ok then echo.error("config: " .. tostring(apply_err)) end
+  local problems = themes.reload()
+  if err then table.insert(problems, 1, { file = path, message = err }) end
+  return problems
 end
 
 if not core.sys.headless() then

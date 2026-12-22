@@ -127,8 +127,10 @@ for _, name in ipairs(names) do
   load(name)
   looks[name] = look()
   for _, e in ipairs(themes.check()) do
-    H.ok(e.stated, string.format("%s: derived %s has contrast %.2f", name, e.face, e.ratio))
-    stated_low[#stated_low + 1] = string.format("  %s %s %.2f", name, e.face, e.ratio)
+    if not e.dim then
+      H.ok(e.stated, string.format("%s: derived %s has contrast %.2f", name, e.face, e.ratio))
+      stated_low[#stated_low + 1] = string.format("  %s %s %.2f", name, e.face, e.ratio)
+    end
   end
   local current, other = drawn("isearch", "bg"), drawn("match", "bg")
   local region = vars.get("ui.colors.selection")
@@ -266,7 +268,9 @@ load("dark")
 H.ok(vars.reset("ui.colors.echo_error_fg"))
 H.eq(faces.get("error").spec.fg, themes.get("dark").faces.error.fg)
 commands.run("check_theme")
-H.eq(H.echo(), "Theme dark: every face reads at 3:1 or better")
+H.eq(H.echo(), "Theme dark: only dim faces read below 3:1, listed in *Theme Check* (q closes it)")
+has(H.text(), "0x1e1e24   dim")
+H.keys("q")
 
 -- The authoring API: cub.themes and cub.hook need no require.
 for _, name in ipairs { "define", "list", "get", "current", "reload" } do
@@ -325,7 +329,7 @@ local report = errors()
 has(report, "test_themes.lua:")
 has(report, 'theme "typos": unknown key "pallete"; did you mean "palette"?')
 has(report, 'palette.bg_selction: unknown palette name "bg_selction"; did you mean "bg_selection"?')
-has(report, "palette.fg: expected a color 0xRRGGBB, write 0xeeeeee")
+has(report, "palette.fg: expected a color 0xRRGGBB or a palette name, write 0xeeeeee")
 has(report, 'syntax.keywrd: unknown syntax name "keywrd"; did you mean "keyword"?')
 has(report, 'syntax.string: unknown palette name "gren"; did you mean "green"?')
 has(report, 'faces.dired_directry: unknown face "dired_directry"; did you mean "dired_directory"?')

@@ -8,7 +8,9 @@
 -- A name is looked up in this order: themes.define, the user's theme files
 -- (~/.config/cub/themes/*.lua, or theme_dir/*.lua), the built-in families. A theme whose
 -- base is its own name starts from the next one. The user files are all run at the first
--- lookup, and again on themes.reload() (load_theme, reload_init, saving one of them).
+-- lookup, and again on load_theme, reload_init, themes.reload() and saving one of them.
+-- Palette entries may name other entries. A theme whose kind differs from its base's takes
+-- the base's hues, not its backgrounds, text shades or colors.
 --
 -- API (cub.themes)
 --   themes.define(name, theme)   defines or replaces a theme
@@ -17,7 +19,11 @@
 --                                the theme resolved: every color and face it gives (default:
 --                                the current one)
 --   themes.current() -> name
---   themes.reload()              reruns the user's theme files and reapplies the theme
+--   themes.check(name?) -> { { face, ratio, fg, bg, stated, dim }, ... } | nil, message
+--                                the faces below 3:1, as drawn or as `name` would draw them
+--   themes.reload() -> { { file, line, theme, key, message }, ... }
+--                                reruns the user's theme files, reapplies the theme and
+--                                returns what is wrong with them
 -- Variables: theme (default "dark"), applied at once when set; theme_dir.
 -- Hook theme_changed(name): after the look changed (startup, another theme, a new definition).
 --
@@ -29,8 +35,9 @@
 -- For cub's own modules, not on cub.themes: themes.apply(ui) writes the theme's colors to
 -- ui.colors.*, pushes `ui` to the core and sets the faces; themes.user_color(key, value)
 -- records a color the user chose, which wins over every theme (nil gives it back);
--- themes.applied() is true once apply ran; themes.check() lists the faces that read below
--- 3:1; themes.missing(name) explains an unknown name.
+-- themes.applied() is true once apply ran; themes.reread() is reload without the report;
+-- themes.use_user_files() makes --batch read the user's files; themes.missing(name) explains
+-- an unknown name.
 local core = require "core"
 local echo = require "echo"
 local faces = require "faces"
@@ -278,36 +285,70 @@ end
 local defined = {}   -- name -> { theme, file }, from themes.define
 local user = {}      -- name -> { theme, file }, from the user's theme files
 local user_files     -- path -> the table it returned; nil before the first lookup
+local unread = {}    -- user theme files not run yet
+local previous = {}  -- user_files before the reread: what a file that now fails still gives
+local file_problems = {} -- what went wrong running the user files
+local headless_files = false -- cub.load_init asked for the user's files in --batch
 local resolved = {}  -- name -> resolved theme
 local applied = nil  -- the resolved theme last applied
 
-local function add_family(into, family, file)
+---------------------------------------------------------------------------
+-- Problems
+---------------------------------------------------------------------------
+
+-- A problem is { file, line?, theme?, key?, message }; `bare` when the message names the key.
+local function describe(p)
+  local where = p.line and (p.file .. ":" .. p.line) or p.file
+  return (where and (where .. ": ") or "") .. (p.theme and ('theme "' .. p.theme .. '": ') or "")
+    .. (p.key and not p.bare and (p.key .. ": ") or "") .. p.message
+end
+
+local function problem(list, origin, key, message, bare)
+  list[#list + 1] = {
+    file = origin.file, line = origin.line, theme = origin.theme, key = key, message = message,
+    bare = bare,
+  }
+end
+
+---------------------------------------------------------------------------
+-- Sources
+---------------------------------------------------------------------------
+
+local function add_family(into, family, file, fail)
   for _, name in ipairs(sorted_keys(family)) do
     local theme = family[name]
     if type(name) == "string" and type(theme) == "table" then
-      into[name] = { theme = theme, file = file }
+      -- A later file's definition wins, whichever ran first.
+      if not (into[name] and into[name].file > file) then into[name] = { theme = theme, file = file } end
     else
-      echo.error(file .. ": " .. tostring(name) .. ": expected name = { theme }")
+      fail(file, tostring(name) .. ": expected name = { theme }")
     end
   end
+end
+
+-- Records and echoes that a theme file is no good.
+local function file_problem(path, message, line)
+  local p = { file = path, line = line, message = message }
+  file_problems[#file_problems + 1] = p
+  echo.error(describe(p))
 end
 
 local function theme_dir()
   local dir = vars.get("theme_dir")
   if dir then return require("buffer").normalize_path(dir) end
-  if core.sys.headless() then return nil end
+  if core.sys.headless() and not headless_files then return nil end
   local home = os.getenv("HOME")
   return home and home .. "/.config/cub/themes"
 end
 
 local THEME_KEYS = { "base", "kind", "palette", "syntax", "faces", "colors" }
 
--- The family a user file returns, or nil after echoing what is wrong with it.
+-- The family a user file returns, or nil after reporting what is wrong with it.
 local function run_file(path)
   local function fail(message)
     -- Lua shortens long paths in its messages.
     local line, rest = message:match(":(%d+): (.*)")
-    echo.error(line and (path .. ":" .. line .. ": " .. rest) or (path .. ": " .. message))
+    file_problem(path, rest or message, tonumber(line))
     return nil
   end
   local chunk, load_err = loadfile(path)
@@ -325,31 +366,41 @@ local function run_file(path)
   return family
 end
 
--- Runs every user theme file. A file that fails keeps what it defined before.
-local function read_user_files()
-  local old, dir = user_files or {}, theme_dir()
-  user_files, user, resolved = {}, {}, {}
-  if not dir then return end
-  local names, err = core.file.list(dir)
-  if not names then
-    if err ~= "not_found" then echo.error("Cannot list " .. dir .. ": " .. tostring(err)) end
-    return
-  end
-  table.sort(names)
-  for _, name in ipairs(names) do
-    if name:match("%.lua$") then
-      local path = dir .. "/" .. name
-      local family = run_file(path) or old[path]
-      if family then
-        user_files[path] = family
-        add_family(user, family, path)
-      end
+-- Runs the user files not run yet, stopping once one has defined `until_name`: a theme file
+-- may look up a theme of a file that comes later. A file that fails keeps what it defined
+-- before.
+local function run_unread(until_name)
+  while unread[1] and not (until_name and user[until_name]) do
+    local path = table.remove(unread, 1)
+    local family = run_file(path) or previous[path]
+    if family then
+      user_files[path] = family
+      add_family(user, family, path, file_problem)
+      resolved = {}
     end
   end
 end
 
-local function ensure_user_files()
-  if not user_files then read_user_files() end
+local function read_user_files()
+  previous = user_files or {}
+  user_files, user, unread, file_problems, resolved = {}, {}, {}, {}, {}
+  local dir = theme_dir()
+  if not dir then return end
+  local names, err = core.file.list(dir)
+  if not names then
+    if err ~= "not_found" then file_problem(dir, "cannot list: " .. tostring(err)) end
+    return
+  end
+  table.sort(names)
+  for _, name in ipairs(names) do
+    if name:match("%.lua$") then unread[#unread + 1] = dir .. "/" .. name end
+  end
+  run_unread()
+end
+
+-- Makes `name` known if a user file defines it; without a name, every theme.
+local function ensure_user_files(name)
+  if not user_files then read_user_files() else run_unread(name) end
 end
 
 local function index_family(name)
@@ -368,14 +419,14 @@ local function builtin_entry(name)
       echo.error("theme family " .. family .. ": " .. tostring(themes))
       return nil
     end
-    add_family(builtin, themes, "lua/themes/" .. family .. ".lua")
+    add_family(builtin, themes, "lua/themes/" .. family .. ".lua", file_problem)
   end
   return builtin[name]
 end
 
 -- The definitions of `name`, the one in force first.
 local function entries(name)
-  ensure_user_files()
+  ensure_user_files(name)
   local out = {}
   for _, entry in ipairs { defined[name] or false, user[name] or false, builtin_entry(name) or false } do
     if entry then out[#out + 1] = entry end
@@ -397,7 +448,7 @@ end
 
 function M.missing(name)
   if type(name) == "string" then
-    ensure_user_files()
+    ensure_user_files(name)
     if defined[name] or user[name] or builtin[name] or index_family(name) then return nil end
     return "unknown theme " .. show(name) .. did_you_mean(name, M.list())
   end
@@ -413,15 +464,15 @@ end
 local function collect(name, level, seen, problems)
   local entry = entries(name)[level]
   if not entry then return nil end
-  local where = entry.line and (entry.file .. ":" .. entry.line) or entry.file
-  local at = where .. ': theme "' .. name .. '": '
+  local origin = { file = entry.file, line = entry.line, theme = name }
   seen[name .. level] = true
   local theme = entry.theme
   for _, key in ipairs(sorted_keys(theme)) do
     local known = false
     for _, k in ipairs(THEME_KEYS) do known = known or k == key end
     if not known then
-      problems[#problems + 1] = at .. "unknown key " .. show(key) .. did_you_mean(key, THEME_KEYS)
+      problem(problems, origin, tostring(key),
+        "unknown key " .. show(key) .. did_you_mean(key, THEME_KEYS), true)
     end
   end
 
@@ -431,33 +482,48 @@ local function collect(name, level, seen, problems)
   if base ~= nil then
     local base_level = base == name and level + 1 or 1
     if type(base) ~= "string" then
-      problems[#problems + 1] = at .. "base: expected a theme name, got " .. show(base)
+      problem(problems, origin, "base", "expected a theme name, got " .. show(base))
     elseif seen[base .. base_level] then
-      problems[#problems + 1] = at .. "base: " .. show(base) .. " is based on this theme"
+      problem(problems, origin, "base", show(base) .. " is based on this theme")
     else
       out = collect(base, base_level, seen, problems)
       if not out then
-        problems[#problems + 1] = at .. "base: unknown theme " .. show(base)
-          .. did_you_mean(base, M.list())
+        problem(problems, origin, "base", "unknown theme " .. show(base) .. did_you_mean(base, M.list()))
       end
     end
   end
-  out = out or { palette = {}, syntax = {}, faces = {}, colors = {}, names = {} }
-  out.file, out.line, out.names[name] = entry.file, entry.line, true
 
-  if theme.kind ~= nil then
-    if theme.kind == "dark" or theme.kind == "light" then
-      out.kind = theme.kind
-    else
-      problems[#problems + 1] = at .. 'kind: expected "dark" or "light", got ' .. show(theme.kind)
+  local kind = theme.kind
+  if kind ~= nil and kind ~= "dark" and kind ~= "light" then
+    problem(problems, origin, "kind", 'expected "dark" or "light", got ' .. show(kind))
+    kind = nil
+  end
+  if out and kind then
+    local bg = out.palette.bg and out.palette.bg.value
+    local of_base = out.kind or (is_color(bg) and luminance(bg) > 0.18 and "light") or "dark"
+    if kind ~= of_base then
+      -- The base's backgrounds and text shades would not suit; they are derived anew.
+      for key in pairs(out.palette) do
+        local k = tostring(key)
+        if k == "bg" or k == "fg" or k == "border" or k:match("^bg_") or k:match("^fg_") then
+          out.palette[key] = nil
+        end
+      end
+      out.colors = {}
     end
   end
+  out = out or { palette = {}, syntax = {}, faces = {}, colors = {}, names = {} }
+  out.file, out.line, out.theme, out.names[name] = entry.file, entry.line, name, true
+  out.kind = kind or out.kind
+
   for _, section in ipairs { "palette", "syntax", "faces", "colors" } do
     local value = theme[section]
     if type(value) == "table" then
-      for key, v in pairs(value) do out[section][key] = { value = v, at = at .. section .. "." .. tostring(key) } end
+      for key, v in pairs(value) do
+        out[section][key] = { value = v, origin = origin, key = section .. "." .. tostring(key) }
+      end
     elseif value ~= nil then
-      problems[#problems + 1] = at .. section .. ": expected a table, got " .. show(value)
+      problem(problems, origin, section, "expected a table, got " .. show(value))
     end
   end
   return out
@@ -486,7 +552,7 @@ local function face_spec(entry, palette, known, problems)
   if type(value) ~= "table" then
     local c, message = color(value, palette)
     if c then return { fg = c } end
-    problems[#problems + 1] = entry.at .. ": " .. message
+    problem(problems, entry.origin, entry.key, message)
     return nil
   end
   local spec = {}
@@ -510,9 +576,55 @@ local function face_spec(entry, palette, known, problems)
     else
       message = "unknown face " .. show(v) .. did_you_mean(v, sorted_keys(known))
     end
-    if message then problems[#problems + 1] = entry.at .. "." .. tostring(key) .. ": " .. message end
+    if message then problem(problems, entry.origin, entry.key .. "." .. tostring(key), message) end
   end
   return spec
+end
+
+local IS_STANDARD = {}
+for _, key in ipairs(STANDARD) do IS_STANDARD[key] = true end
+
+-- The colors of the palette entries: each a color or the name of another, in any order. Also
+-- returns name -> standard name for those that name one the theme leaves to be derived.
+local function resolve_palette(entries_of, problems)
+  local palette, from_standard, done, trail = {}, {}, {}, {}
+  local names = sorted_keys(entries_of)
+  local function follow(key)
+    if done[key] then return end
+    local entry = entries_of[key]
+    local value = entry.value
+    if is_color(value) then
+      palette[key] = value
+    elseif type(value) ~= "string" or value:match("^#") then
+      local hex = type(value) == "string" and value:match("^#(%x%x%x%x%x%x)$")
+      problem(problems, entry.origin, entry.key, "expected a color 0xRRGGBB or a palette name, "
+        .. (hex and ("write 0x" .. hex) or ("got " .. show(value))))
+    elseif entries_of[value] then
+      trail[#trail + 1] = key
+      for i, seen in ipairs(trail) do
+        if seen == value then
+          local cycle = {}
+          for j = i, #trail do cycle[#cycle + 1], done[trail[j]] = trail[j], true end
+          cycle[#cycle + 1] = value
+          problem(problems, entry.origin, entry.key,
+            "palette names form a cycle: " .. table.concat(cycle, " -> "))
+        end
+      end
+      follow(value)
+      trail[#trail] = nil
+      palette[key], from_standard[key] = palette[value], from_standard[value]
+    elseif IS_STANDARD[value] then
+      from_standard[key] = value
+    else
+      local candidates = { unpack(STANDARD) }
+      for _, name in ipairs(names) do candidates[#candidates + 1] = name end
+      problem(problems, entry.origin, entry.key,
+        "unknown palette name " .. show(value) .. did_you_mean(value, candidates))
+    end
+    done[key] = true
+  end
+  for _, key in ipairs(names) do follow(key) end
+  return palette, from_standard
 end
 
 local function resolve(name)
@@ -521,42 +633,34 @@ local function resolve(name)
   local theme = collect(name, 1, {}, problems)
   if not theme then return nil end
 
-  local palette = {}
-  for _, key in ipairs(sorted_keys(theme.palette)) do
-    local entry = theme.palette[key]
-    if is_color(entry.value) then
-      palette[key] = entry.value
-    else
-      local hex = type(entry.value) == "string" and entry.value:match("^#(%x%x%x%x%x%x)$")
-      problems[#problems + 1] = entry.at .. ": expected a color 0xRRGGBB, "
-        .. (hex and ("write 0x" .. hex) or ("got " .. show(entry.value)))
-    end
-  end
+  local palette, from_standard = resolve_palette(theme.palette, problems)
   -- A name close to a standard one that is missing is taken for a typo.
-  for _, key in ipairs(sorted_keys(palette)) do
+  for _, key in ipairs(sorted_keys(theme.palette)) do
     local meant = closest(key, STANDARD)
     if meant and meant ~= key and not theme.palette[meant] and distance(key, meant) <= 1 then
-      problems[#problems + 1] = theme.palette[key].at .. ": unknown palette name "
-        .. show(key) .. '; did you mean "' .. meant .. '"?'
+      local entry = theme.palette[key]
+      problem(problems, entry.origin, entry.key,
+        "unknown palette name " .. show(key) .. '; did you mean "' .. meant .. '"?')
     end
   end
   local kind = theme.kind
     or ((palette.bg and luminance(palette.bg) > 0.18) and "light" or "dark")
   complete(palette, kind)
+  for key, standard in pairs(from_standard) do palette[key] = palette[standard] end
 
   local colors = derive_colors(palette)
   local stated = {} -- color keys the theme gives itself
   for _, key in ipairs(sorted_keys(theme.colors)) do
     local entry = theme.colors[key]
     if colors[key] == nil then
-      problems[#problems + 1] = entry.at .. ": unknown color " .. show(key)
-        .. did_you_mean(key, sorted_keys(colors))
+      problem(problems, entry.origin, entry.key,
+        "unknown color " .. show(key) .. did_you_mean(key, sorted_keys(colors)))
     else
       local c, message = color(entry.value, palette)
       if c then
         colors[key], stated[key] = c, true
       else
-        problems[#problems + 1] = entry.at .. ": " .. message
+        problem(problems, entry.origin, entry.key, message)
       end
     end
   end
@@ -584,8 +688,8 @@ local function resolve(name)
     if derived["syntax_" .. tostring(key)] then
       add("syntax_" .. key, entry)
     else
-      problems[#problems + 1] = entry.at .. ": unknown syntax name " .. show(key)
-        .. did_you_mean(key, syntax_names)
+      problem(problems, entry.origin, entry.key,
+        "unknown syntax name " .. show(key) .. did_you_mean(key, syntax_names))
     end
   end
   for _, key in ipairs(sorted_keys(theme.faces)) do
@@ -593,8 +697,8 @@ local function resolve(name)
     if known[key] then
       add(key, entry)
     else
-      problems[#problems + 1] = entry.at .. ": unknown face " .. show(key)
-        .. did_you_mean(key, sorted_keys(known))
+      problem(problems, entry.origin, entry.key,
+        "unknown face " .. show(key) .. did_you_mean(key, sorted_keys(known)))
     end
   end
 
@@ -609,10 +713,10 @@ end
 -- Echoes what is wrong with a theme; the first problem stays on the echo line.
 local function report(theme)
   local problems = theme.problems
-  for i = #problems, 2, -1 do echo.error(problems[i]) end
+  for i = #problems, 2, -1 do echo.error(describe(problems[i])) end
   if problems[1] then
     local more = #problems > 1 and (" (" .. (#problems - 1) .. " more in *Messages*)") or ""
-    echo.error(problems[1] .. more)
+    echo.error(describe(problems[1]) .. more)
   end
 end
 
@@ -745,30 +849,34 @@ function M.user_color(key, value)
   refresh()
 end
 
--- The faces as drawn that read below 3:1, worst first: { face, ratio, fg, bg, stated },
--- stated when the text color is one the theme or the user gave. Dim faces are not listed.
-function M.check()
-  local stated = stated_text(applied)
-  local specs = {}
-  for _, face in ipairs(faces.list()) do specs[face.name] = face.spec end
-  local default = specs.default
+-- The faces that read below 3:1, worst first: { face, ratio, fg, bg, stated, dim }; stated
+-- when the text color is one the theme or the user gave, dim when the face is meant to be.
+-- Without a name they are the faces as drawn, with one as that theme would draw them.
+function M.check(name)
+  local theme, specs = applied, nil
+  if name ~= nil and name ~= M.current() then
+    theme = resolve(name)
+    if not theme then return nil, M.missing(name) end
+    report(theme)
+    local colors = {}
+    for key, value in pairs(theme.colors) do colors[key] = chosen[key] or value end
+    specs = face_specs(theme, colors, chosen)
+  end
+  local stated = stated_text(theme)
   local low = {}
-  for name, spec in pairs(specs) do
-    if not DIM[name] then
-      local fg = attribute(specs, spec, "fg") or default.fg
-      local bg = attribute(specs, spec, "bg") or default.bg
-      local ratio = contrast(fg, bg)
-      if ratio < TEXT_CONTRAST then
-        low[#low + 1] = {
-          face = name, ratio = ratio, fg = fg, bg = bg,
-          stated = stated[name] or faces.get(name).theme == nil,
-        }
-      end
+  for _, face in ipairs(faces.list()) do
+    local look = faces.resolve(face.name, specs)
+    local ratio = contrast(look.fg, look.bg)
+    if ratio < TEXT_CONTRAST then
+      low[#low + 1] = {
+        face = face.name, ratio = ratio, fg = look.fg, bg = look.bg,
+        stated = stated[face.name] or face.theme == nil, dim = DIM[face.name] or false,
+      }
     end
   end
-  table.sort(low, function(a, b)
-    if a.ratio ~= b.ratio then return a.ratio < b.ratio end
-    return a.face < b.face
+  table.sort(low, function(x, y)
+    if x.ratio ~= y.ratio then return x.ratio < y.ratio end
+    return x.face < y.face
   end)
   return low
 end
@@ -787,9 +895,46 @@ function M.define(name, theme)
   if applied and applied.names[name] or M.current() == name then refresh() end
 end
 
-function M.reload()
+-- Runs the user theme files again and reapplies the theme.
+function M.reread()
   read_user_files()
   refresh()
+end
+
+-- Like reread, and returns what is wrong with the user's theme files and themes, as
+-- { file, line, theme, key, message }.
+function M.reload()
+  M.reread()
+  local out, seen = {}, {}
+  local function add(p)
+    local text = describe(p)
+    if seen[text] then return end
+    seen[text] = true
+    out[#out + 1] = { file = p.file, line = p.line, theme = p.theme, key = p.key, message = p.message }
+  end
+  if core.sys.headless() and not theme_dir() then
+    local p = {
+      message = "--batch reads no user theme files: call cub.load_init() first, "
+        .. "or set cub.config.theme_dir",
+    }
+    echo.error(p.message)
+    add(p)
+  end
+  for _, p in ipairs(file_problems) do add(p) end
+  local names = {}
+  for name in pairs(user) do names[name] = true end
+  for name in pairs(defined) do names[name] = true end
+  for _, name in ipairs(sorted_keys(names)) do
+    for _, p in ipairs(resolve(name).problems) do add(p) end
+  end
+  return out
+end
+
+-- cub.load_init: --batch reads the user's theme files from then on.
+function M.use_user_files()
+  headless_files = true
+  user_files = nil
+  resolved = {}
 end
 
 -- A saved theme file is reread once the command that saved it is done, so that its errors are
@@ -811,7 +956,7 @@ end)
 hooks.add("post_command", function()
   if not saved then return end
   saved = false
-  M.reload()
+  M.reread()
 end)
 
 ---------------------------------------------------------------------------

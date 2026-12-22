@@ -21,7 +21,7 @@ for f in test/lua/test_*.lua; do ./build/cub --batch "$f" || echo "FAIL $f"; don
 ```sh
 ./build/cub [files-or-dirs...]                # every argument opens; directories open in Dired
 ./build/cub +12 a.lua b.lua:30:5              # positions: +LINE[:COL] before a file, or FILE:LINE[:COL]
-./build/cub --batch script.lua [args...]      # headless: run a Lua script, exit 0 or 1
+./build/cub --batch script.lua [args...]      # headless: run a Lua script, exit 0 or 1 (no init.lua; see cub.load_init)
 ```
 
 The font is `cub.config.font_family` (default `monospace`, resolved with `fc-match`), or the file
@@ -171,11 +171,15 @@ return {
       red = 0xf07178, orange = 0xff9955, yellow = 0xe6c07b, green = 0xaad94c,
       cyan = 0x95e6cb, blue = 0x59c2ff, magenta = 0xd2a6ff,
     },
+    syntax = {                      -- optional; `function` is a Lua word, so write ["function"]
+      comment = { fg = "fg_dim", italic = true },
+      ["function"] = "blue",
+    },
   },
 }
 ```
 
-**Trying it:** start cub, run `M-x load_theme` and pick `midnight`. Then open the file in cub (`C-x C-f`): every time you save it, the theme is applied again. Mistakes are shown on the echo line and listed in `*Messages*` (`C-h e`) with the file, theme and key; the rest of the theme still works. To start with it, put `cub.config.theme = "midnight"` in `init.lua`.
+**Trying it:** start cub, run `M-x load_theme` and pick `midnight`. Then open the file in cub (`C-x C-f`): every time you save it, the theme is applied again. Mistakes are shown on the echo line and listed in `*Messages*` (`C-h e`) with the file, theme and key; the rest of the theme still works. A Lua syntax error (a missing comma, say) names only the file and line, and that file's themes keep what they were before. To start with it, put `cub.config.theme = "midnight"` in `init.lua`.
 
 **Palette.** Everything on screen is derived from these. Only give what you care about; the rest is worked out from the others.
 
@@ -192,7 +196,7 @@ return {
 | `accent` | cursor, prompt, active line number |
 | `red`, `orange`, `yellow`, `green`, `cyan`, `blue`, `magenta` | errors, warnings, links, Dired, highlights, syntax |
 
-A palette may hold more colors under names of your own (`teal = 0x008080`) for use below.
+A palette value is `0xRRGGBB` or the name of another palette entry (`bg_dim = "bg"`, in any order). A palette may hold more colors under names of your own (`teal = 0x008080`) for use below.
 
 **Changing single things.** Three optional tables override what was derived. In each, a color is a palette name (`"blue"`) or `0xRRGGBB`. A value in `syntax` or `faces` is a color (the text color) or a table with any of `fg`, `bg`, `bold`, `italic`, `underline` (`true`, `false` or `"wavy"`), `ul_color`, `inverse`, `extend`, `inherit` (another face) and `family`; only what you name changes.
 
@@ -206,7 +210,7 @@ A palette may hold more colors under names of your own (`teal = 0x008080`) for u
 - `faces` names (`M-x list_faces` shows them all): `default`, `mode_line`, `mode_line_inactive`, `minibuffer_prompt`, `match`, `isearch`, `link`, `heading`, `error`, `warning`, `code`, `shadow`, `completions_highlight`, `rectangle`, `escape`, `show_paren_match`, `show_paren_mismatch`, `hi_lock_1` to `hi_lock_4`, `header_line`, `tab_bar`, `tab_bar_tab`, `dired_header`, `dired_directory`, `dired_symlink`, `dired_broken_symlink`, `dired_executable`, `dired_hidden`, `dired_marked`, `dired_flagged`, `dired_details`, `wdired_edited`.
 - `colors` names: `bg`, `fg`, `cursor`, `selection`, `current_line_bg`, `gutter_fg`, `gutter_active_fg`, `mode_line_bg`, `mode_line_fg`, `mode_line_border`, `echo_bg`, `echo_fg`, `echo_error_fg`, `scrollbar_fg`, `match_bg`.
 
-A color you state is used exactly as written. Text colors that cub derives for you read at a contrast of at least 3:1 against their background (except faces meant to be dim), also when you give a face only a background. `M-x check_theme` lists the faces of the current theme that read below 3:1.
+A color you state is used exactly as written. Text colors that cub derives for you read at a contrast of at least 3:1 against their background (except faces meant to be dim), also when you give a face only a background. `M-x check_theme` lists the faces of the current theme that read below 3:1, dim ones marked, in a `*Theme Check*` window (`q` closes it); when there are none it only says so.
 
 **Adjusting or starting from another theme.** `base` names a theme whose entries you keep unless you give your own. This is the way to change one theme and leave the others alone:
 
@@ -218,6 +222,12 @@ return {
 
 A theme with neither `base` nor `palette` starts from `dark`.
 
+A `kind` other than the base's (a light variant of a dark theme) keeps the base's hues, but not its backgrounds, text shades (`bg`, `fg`, `bg_*`, `fg_*`, `border`) or `colors`: give your own `bg` and `fg`, and the rest is derived from them.
+
+```lua
+  ["midnight-day"] = { base = "midnight", kind = "light", palette = { bg = 0xf5f5f0, fg = 0x202430 } },
+```
+
 **From `init.lua`.** The same tables work without a file:
 
 ```lua
@@ -225,12 +235,30 @@ cub.themes.define("gruvbox-black", { base = "gruvbox-dark", palette = { bg = 0x0
 cub.config.theme = "gruvbox-black"
 
 local t = cub.themes.get("gruvbox-dark")   -- { kind, palette, colors, syntax, faces }
+-- t.palette.bg_dim is a palette name's color; t.colors.mode_line_bg is a ui color (see `colors` above)
 cub.hook("theme_changed", function(name) cub.echo.show("theme " .. name) end)
 ```
 
-`cub.themes.list()` and `cub.themes.current()` name the themes; `cub.themes.reload()` rereads your files.
+`cub.themes.list()` and `cub.themes.current()` name the themes; `cub.themes.reload()` rereads your files. `get` also works inside a theme file, for a theme of another file.
 
 **Over every theme.** `cub.faces.define(name, spec)` and `cub.config.ui.colors.*` win over any theme, so use them for what should stay the same everywhere (inside a `theme_changed` hook too: it stays after the next switch; use `base` for one theme). `cub.faces.reset(name)` and `cub.vars.reset("ui.colors.cursor")` hand a value back to the theme.
+
+**Checking from a script.** `--batch` skips your files; `cub.load_init()` runs `init.lua` and reads your themes, so a script can test them (`./build/cub --batch check.lua`):
+
+```lua
+local problems = cub.load_init()           -- { { file, line, theme, key, message }, ... }
+for _, p in ipairs(problems) do print(p.file, p.line, p.theme, p.key, p.message) end
+cub.config.theme = "midnight"
+print(cub.themes.current(), cub.echo.last) -- the last message on the echo line
+for _, low in ipairs(cub.themes.check()) do -- or check("name"), without switching
+  print(low.face, low.ratio, low.dim and "dim" or "")
+end
+local look = cub.faces.resolve("match")    -- { fg, bg, bold, italic, underline } as drawn
+print(string.format("0x%06x on 0x%06x", look.fg, look.bg))
+cub.commands.run("check_theme")            -- any M-x command
+```
+
+`cub.themes.reload()` returns the same list of problems after you change a file.
 
 ## Configuration
 cub loads `~/.config/cub/init.lua` after its defaults. An error in it, or a setting with a bad value, is shown on the echo line (and logged to `*Messages*`) while the defaults stay in effect. User bindings (`cub.bind`) live above the keymap preset, so switching `cub.config.keys` never wipes your custom keys.
