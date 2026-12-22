@@ -90,6 +90,10 @@ function M.apply(map)
   bind("C-x C-x", "exchange_point_and_mark")
   bind("C-x h", "select_all")
 
+  -- Narrowing.
+  bind("C-x n n", "narrow_to_region")
+  bind("C-x n w", "widen")
+
   -- Kill / yank / word.
   bind("C-w", "kill_region")
   bind("M-w", "copy_region")

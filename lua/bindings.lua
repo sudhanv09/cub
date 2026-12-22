@@ -29,6 +29,7 @@ local MODULES = {
   "cmd.rect",
   "cmd.file_ops",
   "cmd.wdired",  -- editable Dired file names
+  "narrow",      -- narrowing (C-x n n / C-x n w)
 }
 
 for _, name in ipairs(MODULES) do

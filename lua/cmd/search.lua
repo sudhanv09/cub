@@ -88,6 +88,12 @@ vars.define("query_replace_preserve_case", {
   doc = "Preserve the case pattern of matched text when query-replace searches for a lowercase string.",
 })
 
+local function narrow_bounds(buf)
+  local n = package.loaded.narrow
+  if n and n.bounds then return n.bounds(buf) end
+  return 0, buf:len()
+end
+
 -- Literal search (C buffer find, so matches may cross leaf chunks; queries from the user are
 -- single-line). Returns { start, finish }.
 local function lit_find_forward(buf, query, from, case_fold, upper)
@@ -99,19 +105,24 @@ local function lit_find_forward(buf, query, from, case_fold, upper)
   return { start = pos, finish = finish }
 end
 
--- Last match starting before `before`.
-local function lit_find_starting_before(buf, query, before, case_fold)
+-- Last match starting before `before` (and within [lower, upper] when given).
+local function lit_find_starting_before(buf, query, before, case_fold, lower, upper)
+  if upper then
+    local max_before = upper - #query + 1
+    if max_before < before then before = max_before end
+  end
   if before < 1 then return nil end
   local pos = buf:find(query, before, { case_fold = case_fold, backward = true })
   if not pos then return nil end
+  if lower and pos < lower then return nil end
   return { start = pos, finish = pos + #query }
 end
 
--- Last match ending at or before `pos`.
-local function lit_find_ending_by(buf, query, pos, case_fold)
+-- Last match ending at or before `pos` (and starting at or after `lower` when given).
+local function lit_find_ending_by(buf, query, pos, case_fold, lower)
   local before = pos - #query + 1
   if before < 1 then return nil end
-  return lit_find_starting_before(buf, query, before, case_fold)
+  return lit_find_starting_before(buf, query, before, case_fold, lower)
 end
 
 ---------------------------------------------------------------------------
@@ -342,15 +353,16 @@ end
 -- Last match from the end of the buffer backwards satisfying:
 --   mode "starting_before": match.start < bound
 --   mode "ending_by":       match.finish <= bound
--- Optional lo lower bound on match.start and exclude_empty_at (drop an empty match there).
-local function pat_find_backward(buf, pattern, mode, bound, lo, exclude_empty_at)
+-- Optional lo/hi bounds on match.start / match.finish and exclude_empty_at.
+local function pat_find_backward(buf, pattern, mode, bound, lo, exclude_empty_at, hi)
   local line_count = buf:line_count()
   if line_count == 0 or bound < 0 then return nil end
   local len = buf:len()
   if bound > len + 1 then bound = len + 1 end
   local probe = math.max(0, math.min(bound - 1, len))
   local line = math.min(buf:byte_to_line(probe), line_count - 1)
-  while line >= 0 do
+  local min_line = lo and buf:byte_to_line(lo) or 0
+  while line >= min_line do
     local ls = buf:line_to_byte(line)
     if not (mode == "starting_before" and ls >= bound) then
       local le = select(2, buf:line_bounds(line))
@@ -363,6 +375,7 @@ local function pat_find_backward(buf, pattern, mode, bound, lo, exclude_empty_at
         local s, f = ls + m.start, ls + m.finish
         local ok = (mode == "starting_before") and (s < bound) or (mode == "ending_by" and f <= bound)
         if lo and s < lo then ok = false end
+        if hi and f > hi then ok = false end
         if exclude_empty_at and s == exclude_empty_at and f == s then ok = false end
         if ok then best = { start = s, finish = f, caps = m.caps } end
       end
@@ -403,16 +416,18 @@ end
 -- look-ahead to know when the cap is exceeded) and a bounded byte scan in chunks. C buf.find
 -- has no end bound, so a plain C find per match would scan a whole 10 MB buffer for a query
 -- with no matches; scanning a bounded prefix in Lua keeps each keystroke's counter bounded.
-local function count_literal(buf, query, case_fold, cur_start)
+local function count_literal(buf, query, case_fold, cur_start, lo, hi)
   local len = buf:len()
-  local scan_limit = math.min(len, COUNT_BYTE_LIMIT)
+  lo = lo or 0
+  hi = hi or len
+  local scan_limit = math.min(hi, lo + COUNT_BYTE_LIMIT)
   local q = case_fold and string.lower(query) or query
   local qlen = #query
   local count, cur_idx = 0, nil
   local more, bytes_limited = false, false
-  local base = 0
+  local base = lo
   while base < scan_limit do
-    local read_len = math.min(COUNT_CHUNK + qlen - 1, len - base)
+    local read_len = math.min(COUNT_CHUNK + qlen - 1, hi - base)
     if read_len <= 0 then break end
     local chunk = buf:read(base, read_len)
     if case_fold then chunk = string.lower(chunk) end
@@ -423,7 +438,7 @@ local function count_literal(buf, query, case_fold, cur_start)
       if not s then break end
       local abs_start = base + s - 1
       if abs_start >= scan_limit then
-        bytes_limited = len > scan_limit
+        bytes_limited = hi > scan_limit
         offset = #chunk
         break
       end
@@ -439,28 +454,31 @@ local function count_literal(buf, query, case_fold, cur_start)
     end
     if more then break end
     local chunk_end = base + #chunk
-    if chunk_end >= len then break end
+    if chunk_end >= hi then break end
     local next_base = chunk_end - (qlen - 1)
     if last_end > next_base then next_base = last_end end
     if next_base >= scan_limit then
-      bytes_limited = len > scan_limit
+      bytes_limited = hi > scan_limit
       break
     end
     if next_base <= base then next_base = base + 1 end
     base = next_base
   end
-  if len <= COUNT_BYTE_LIMIT then bytes_limited = false end
+  if hi - lo <= COUNT_BYTE_LIMIT then bytes_limited = false end
   return count, more, cur_idx, bytes_limited
 end
 
-local function count_pattern(buf, pattern, cur_start)
+local function count_pattern(buf, pattern, cur_start, lo, hi)
   local line_count = buf:line_count()
+  lo = lo or 0
+  hi = hi or buf:len()
   local count, cur_idx = 0, nil
   local more, bytes_limited = false, false
   local scanned = 0
-  local line = 0
+  local line = line_count > 0 and buf:byte_to_line(lo) or 0
   while line < line_count and count <= COUNT_LIMIT do
     local ls = buf:line_to_byte(line)
+    if ls > hi then break end
     local le = select(2, buf:line_bounds(line))
     local text = buf:read(ls, le - ls)
     scanned = scanned + #text + 1
@@ -469,14 +487,18 @@ local function count_pattern(buf, pattern, cur_start)
       local m, next_off, err = scan_line_next(text, pattern, cur)
       if err then return 0, false, nil, false, err end
       if not m then break end
-      count = count + 1
-      if count > COUNT_LIMIT then
-        more = true
-        count = COUNT_LIMIT
-        break
-      end
       local abs_start = ls + m.start
-      if cur_start ~= nil and abs_start == cur_start then cur_idx = count end
+      local abs_finish = ls + m.finish
+      if abs_start > hi then break end
+      if abs_start >= lo and abs_finish <= hi then
+        count = count + 1
+        if count > COUNT_LIMIT then
+          more = true
+          count = COUNT_LIMIT
+          break
+        end
+        if cur_start ~= nil and abs_start == cur_start then cur_idx = count end
+      end
       if not next_off or next_off <= cur then break end
       cur = next_off
     end
@@ -572,39 +594,42 @@ local function word_before(buf, pos)
 end
 
 -- End of the next word (skips non-word characters, then consumes the word).
-local function word_end(buf, pos)
-  local len = buf:len()
+local function word_end(buf, pos, hi)
+  local len = hi or buf:len()
   while pos < len and not word_at(buf, pos) do pos = buf:next_char(pos) end
   while pos < len and word_at(buf, pos) do pos = buf:next_char(pos) end
-  return pos
+  return math.min(pos, len)
 end
 
 -- Start of the previous word.
-local function word_start(buf, pos)
-  while pos > 0 and not word_before(buf, pos) do pos = buf:prev_char(pos) end
-  while pos > 0 and word_before(buf, pos) do pos = buf:prev_char(pos) end
-  return pos
+local function word_start(buf, pos, lo)
+  lo = lo or 0
+  while pos > lo and not word_before(buf, pos) do pos = buf:prev_char(pos) end
+  while pos > lo and word_before(buf, pos) do pos = buf:prev_char(pos) end
+  return math.max(pos, lo)
 end
 
 local function symbol_bounds(buf, pos)
-  local len = buf:len()
+  local lo, hi = narrow_bounds(buf)
   local function ch_at(p) return buf:read(p, buf:next_char(p) - p) end
   local start, finish = pos, pos
-  if pos < len and config.word_char(ch_at(pos)) then
-    while finish < len and config.word_char(ch_at(finish)) do finish = buf:next_char(finish) end
-    while start > 0 do
+  if pos < hi and config.word_char(ch_at(pos)) then
+    while finish < hi and config.word_char(ch_at(finish)) do finish = buf:next_char(finish) end
+    while start > lo do
       local p = buf:prev_char(start)
       if not config.word_char(buf:read(p, start - p)) then break end
       start = p
     end
   else
-    while start > 0 do
+    while start > lo do
       local p = buf:prev_char(start)
       if not config.word_char(buf:read(p, start - p)) then break end
       start = p
     end
     finish = pos
   end
+  start = math.max(start, lo)
+  finish = math.min(finish, hi)
   if finish > start then return start, finish end
   return nil
 end
@@ -633,25 +658,34 @@ local function isearch(backward_init, pattern_mode, initial_opts)
     return not query:find("%u")
   end
 
+  local function bounds()
+    return narrow_bounds(buf)
+  end
+
   local function search_forward_from(pos)
+    local lo, hi = bounds()
+    pos = math.max(pos, lo)
     if pattern_mode then
-      return pat_find_forward(buf, query, pos, 0, buf:len())
+      return pat_find_forward(buf, query, pos, lo, hi)
     end
-    return lit_find_forward(buf, query, pos, effective_fold())
+    return lit_find_forward(buf, query, pos, effective_fold(), hi)
   end
 
   local function search_backward_from_anchor(anchor_pos)
+    local lo, hi = bounds()
     if pattern_mode then
-      return pat_find_backward(buf, query, "starting_before", anchor_pos + 1, 0)
+      return pat_find_backward(buf, query, "starting_before", math.min(anchor_pos + 1, hi + 1), lo, nil, hi)
     end
-    return lit_find_starting_before(buf, query, anchor_pos + 1, effective_fold())
+    return lit_find_starting_before(buf, query, anchor_pos + 1, effective_fold(), lo, hi)
   end
 
   local function search_backward_from_origin(pos)
+    local lo, hi = bounds()
+    pos = math.min(pos, hi)
     if pattern_mode then
-      return pat_find_backward(buf, query, "ending_by", pos, 0)
+      return pat_find_backward(buf, query, "ending_by", pos, lo, nil, hi)
     end
-    return lit_find_ending_by(buf, query, pos, effective_fold())
+    return lit_find_ending_by(buf, query, pos, effective_fold(), lo)
   end
 
   local function label_text()
@@ -666,12 +700,13 @@ local function isearch(backward_init, pattern_mode, initial_opts)
       base = kind_name
     end
     if not invalid and query ~= "" then
+      local lo, hi = bounds()
       local cur_start = m and m.start or nil
       local count, more, cur_idx, bytes_limited, err
       if pattern_mode then
-        count, more, cur_idx, bytes_limited, err = count_pattern(buf, query, cur_start)
+        count, more, cur_idx, bytes_limited, err = count_pattern(buf, query, cur_start, lo, hi)
       else
-        count, more, cur_idx, bytes_limited = count_literal(buf, query, effective_fold(), cur_start)
+        count, more, cur_idx, bytes_limited = count_literal(buf, query, effective_fold(), cur_start, lo, hi)
       end
       if not err then
         base = base .. " " .. format_counter(count, more, bytes_limited, cur_idx, cur_start)
@@ -695,9 +730,10 @@ local function isearch(backward_init, pattern_mode, initial_opts)
   end
 
   local function show_match()
+    local lo, hi = bounds()
     v:set_point(backward and m.start or m.finish)
     v:ensure_visible()
-    highlight(v, query, m.start, m.finish, effective_fold(), pattern_mode)
+    highlight(v, query, m.start, m.finish, effective_fold(), pattern_mode, lo, hi)
   end
 
   local function land(new_m, state)
@@ -705,8 +741,9 @@ local function isearch(backward_init, pattern_mode, initial_opts)
       m, anchor, failing, invalid = new_m, new_m.start, false, false
       show_match()
     else
+      local lo, hi = bounds()
       m, failing = nil, true
-      highlight(v, query, nil, nil, effective_fold(), pattern_mode)
+      highlight(v, query, nil, nil, effective_fold(), pattern_mode, lo, hi)
     end
     relabel(state)
   end
@@ -781,10 +818,11 @@ local function isearch(backward_init, pattern_mode, initial_opts)
       snap.m, snap.anchor, snap.failing, snap.wrapped, snap.invalid, snap.case_override
     v:set_point(snap.point)
     v:ensure_visible()
+    local lo, hi = bounds()
     if invalid or not m then
-      highlight(v, query, nil, nil, effective_fold(), pattern_mode)
+      highlight(v, query, nil, nil, effective_fold(), pattern_mode, lo, hi)
     else
-      highlight(v, query, m.start, m.finish, effective_fold(), pattern_mode)
+      highlight(v, query, m.start, m.finish, effective_fold(), pattern_mode, lo, hi)
     end
     relabel(state)
   end
@@ -820,24 +858,25 @@ local function isearch(backward_init, pattern_mode, initial_opts)
         push_state()
       end
       local pos, err
+      local lo, hi = bounds()
       if failing and not switched then
         if backward then
           if pattern_mode then
-            pos, err = pat_find_backward(buf, query, "starting_before", buf:len() + 1, 0)
+            pos, err = pat_find_backward(buf, query, "starting_before", hi + 1, lo, nil, hi)
           else
-            pos = lit_find_starting_before(buf, query, buf:len() + 1, effective_fold())
+            pos = lit_find_starting_before(buf, query, hi + 1, effective_fold(), lo, hi)
           end
         else
-          pos, err = search_forward_from(0)
+          pos, err = search_forward_from(lo)
         end
         if pos then wrapped = true end
       elseif backward then
         if m then
           if pattern_mode then
             local exclude = (m.finish == m.start) and m.start or nil
-            pos, err = pat_find_backward(buf, query, "ending_by", m.start, 0, exclude)
+            pos, err = pat_find_backward(buf, query, "ending_by", m.start, lo, exclude, hi)
           else
-            pos = lit_find_ending_by(buf, query, m.start, effective_fold())
+            pos = lit_find_ending_by(buf, query, m.start, effective_fold(), lo)
           end
         else
           pos, err = search_backward_from_origin(v:point())
@@ -848,7 +887,7 @@ local function isearch(backward_init, pattern_mode, initial_opts)
             local from
             if m.finish > m.start then
               from = m.finish
-            elseif m.start < buf:len() then
+            elseif m.start < hi then
               from = buf:next_char(m.start)
             end
             if from then pos, err = search_forward_from(from) end
@@ -886,16 +925,17 @@ local function isearch(backward_init, pattern_mode, initial_opts)
   end
 
   local function yank_word(state)
+    local lo, hi = bounds()
     local new_query
     if backward then
       local base = v:point()
-      local start = word_start(buf, base)
+      local start = word_start(buf, base, lo)
       if start < base then
         new_query = buf:read(start, base - start) .. query
       end
     else
       local base = v:point()
-      local finish = word_end(buf, base)
+      local finish = word_end(buf, base, hi)
       if finish > base then
         new_query = query .. buf:read(base, finish - base)
       end
@@ -931,8 +971,9 @@ local function isearch(backward_init, pattern_mode, initial_opts)
       m, anchor, failing = pos, pos.start, false
       show_match()
     else
+      local lo, hi = bounds()
       m, failing = nil, true
-      highlight(v, query, nil, nil, effective_fold(), pattern_mode)
+      highlight(v, query, nil, nil, effective_fold(), pattern_mode, lo, hi)
     end
     relabel(state)
   end
@@ -1103,14 +1144,16 @@ local function query_replace_impl(pattern_mode)
   end
   v:deactivate_mark()
 
+  local nlo, nhi = narrow_bounds(buf)
   local lo, hi_marker, search_start
   if region then
-    lo = sel_s
-    hi_marker = edit.marker(buf, sel_e, true)
+    lo = math.max(sel_s, nlo)
+    hi_marker = edit.marker(buf, math.min(sel_e, nhi), true)
     search_start = lo
   else
-    lo = 0
-    search_start = origin
+    lo = nlo
+    hi_marker = edit.marker(buf, nhi, true)
+    search_start = math.max(origin, nlo)
   end
   local case_fold = not from:find("%u")
   local preserve = (not pattern_mode) and vars.get("query_replace_preserve_case") and case_fold
@@ -1141,7 +1184,7 @@ local function query_replace_impl(pattern_mode)
 
   local function set_current(m)
     cur = { start = m.start, finish = m.finish, caps = m.caps, replaced = false }
-    if pattern_mode and m.finish == m.start and m.start < buf:len() then
+    if pattern_mode and m.finish == m.start and m.start < upper_bound() then
       cur.adv = buf:next_char(m.start) - m.start
     end
     v:set_point(m.finish)
@@ -1188,7 +1231,7 @@ local function query_replace_impl(pattern_mode)
       end
     end
     if pattern_mode and finish == start then
-      if start < buf:len() then
+      if start < upper_bound() then
         cur.adv = buf:next_char(start) - start
       else
         cur.adv = nil

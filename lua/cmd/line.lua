@@ -32,43 +32,59 @@ local function line_at(buf, pos)
   return buf:line_bounds(buf:byte_to_line(pos))
 end
 
+local function narrow_bounds(buf)
+  local n = package.loaded.narrow
+  if n and n.bounds then return n.bounds(buf) end
+  return 0, buf:len()
+end
+
 commands.define("kill_line", function()
   local buf, v = buffer.current(), view.current()
   local pos = v:point()
-  local len = buf:len()
+  local lo, hi = narrow_bounds(buf)
   local target, prepend
   if commands.prefix_arg == nil then
-    if pos == len then return end
+    if pos >= hi then return end
     local _, finish = line_at(buf, pos)
+    finish = math.min(finish, hi)
     local rest = buf:read(pos, finish - pos)
     if rest:find("[^ \t]") then
       target = finish
     else
-      target = finish < len and finish + 1 or finish
+      target = finish < hi and finish + 1 or finish
     end
   else
     local n = commands.numeric_prefix(1)
     local line = buf:byte_to_line(pos)
     if n >= 0 then
       local target_line = line + n
-      target = target_line < buf:line_count() and buf:line_to_byte(target_line) or len
+      target = target_line < buf:line_count() and buf:line_to_byte(target_line) or hi
     else
       target = buf:line_to_byte(math.max(0, line + n))
     end
+    target = math.max(lo, math.min(target, hi))
     prepend = target < pos
   end
+  target = math.max(lo, math.min(target, hi))
   if target == pos then return end
   local s, e = pos, target
   if e < s then s, e = e, s end
+  s = math.max(lo, s)
+  e = math.min(hi, e)
+  if s >= e then return end
   kill.kill(edit.delete(buf, s, e), prepend)
   v:set_point(s)
 end, "Kill to the end of the line, or N lines with a prefix argument")
 
 commands.define("kill_whole_line", function()
   local buf, v = buffer.current(), view.current()
+  local lo, hi = narrow_bounds(buf)
   local start, finish = line_at(buf, v:point())
-  kill.kill(edit.delete(buf, start, math.min(finish + 1, buf:len())))
-  v:set_point(start)
+  local s = math.max(lo, start)
+  local e = math.min(hi, finish + 1)
+  if s >= e then return end
+  kill.kill(edit.delete(buf, s, e))
+  v:set_point(s)
 end, "Kill the whole line including its newline")
 
 commands.define("duplicate_line", function()
