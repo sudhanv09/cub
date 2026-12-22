@@ -47,6 +47,7 @@ const LuaModule[*] LUA_MODULES = {
   { "cmd.search", $embed("../lua/cmd/search.lua") },
   { "cmd.files", $embed("../lua/cmd/files.lua") },
   { "cmd.word", $embed("../lua/cmd/word.lua") },
+  { "cmd.dabbrev", $embed("../lua/cmd/dabbrev.lua") },
   { "cmd.line", $embed("../lua/cmd/line.lua") },
   { "cmd.indent", $embed("../lua/cmd/indent.lua") },
   { "cmd.nav", $embed("../lua/cmd/nav.lua") },

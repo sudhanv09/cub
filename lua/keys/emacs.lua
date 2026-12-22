@@ -76,6 +76,10 @@ function M.apply(map)
   bind("M-l", "downcase_word")
   bind("M-c", "capitalize_word")
 
+  -- Dynamic abbreviation.
+  bind("M-/", "dabbrev_expand")
+  bind("C-M-/", "dabbrev_completion")
+
   -- Undo.
   bind("C-/", "undo")
   bind("C-_", "undo")
