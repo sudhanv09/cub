@@ -133,3 +133,23 @@ Measured for `0.4` (10 MB document, JIT on): `Right` **1.5 µs/op**, `Down` **2.
 - **`0.5` (Base Completions & Subprocesses):** async subprocesses & I/O events in C3 (unlocking Dired shell commands, diff, grep).
 - **`0.6+` (Vertico / Orderless / Consult / Marginalia / Corfu & LSP):** anchored row panels & inline virtual text in C3; native Vertico/Orderless/Consult/Marginalia/Corfu/Embark completion stack; vendored `lua-cjson`, edit journal, UTF-16 positions, and multi-server LSP client.
 - **Later:** tree-sitter / semantic syntax highlighting, regex search, soft wrap, proportional font families.
+
+---
+
+## 8. Visual Row Model (0.4.6)
+
+To unify rendering, hit-testing, cursor placement, visual motion, folding, narrowing, and smooth sub-row scrolling, each `UiView` caches a **viewport-only `VisualRow[]` list** that serves as the single source of truth for `draw_view`, `cub_view_pos_at`, `cub_view_point_x`, cursor/selection geometry, gutter numbering, visual motion, and scrolling.
+
+- **`VisualRow` layout:** `line`, `byte_start`, `byte_end`, `y_top`, `height`, `baseline`, `is_first`, `is_last`, `is_folded`, `fold_end_line`. Each row carries its own `height` and `baseline` (equal to `line_h` and `ascent_px` in `0.4.6`), ready for per-face `scale` in `0.4.7` without reworking row geometry or scrolling.
+- **Cache validity:** `ensure_rows` rebuilds the viewport list only when the buffer handle, buffer edit counter (`text.edits`), `layout_gen`, view rect/flags, view state, folds generation, or narrow range changes.
+- **Scroll anchor `(scroll_line, scroll_row_byte, scroll_y_px)`:**
+  - `scroll_line`: 0-based logical line.
+  - `scroll_row_byte`: byte offset within `scroll_line` where the top visual row starts (`>= 0`).
+  - `scroll_y_px`: sub-row pixel offset inside that top visual row (`>= 0`).
+  - Viewport drawing and hit-testing clip smoothly at `clip_text` / `clip_gutter` / `clip_line`, so `scroll_y_px` scrolls pixel-by-pixel cleanly across row boundaries.
+- **Bounded wrap work on giant lines:** when `wrap == 1`, a single 10 MB line never wraps from byte 0 on frames, scrolling, or cursor moves. Row construction begins directly at `line_start + scroll_row_byte` (clamped and snapped to a UTF-8 character boundary). A per-view `WrapCache` records row-start checkpoints every 4096 bytes for the active wrapped line (invalidated on edits before the checkpoint or layout/width changes), and jumping uncached into the middle of a giant line or scrolling upward is capped at `MAX_WRAP_LOOKBACK = 8192` bytes.
+- **Unwrapped fast path & `scroll_x` skipping:** when `wrap == 0`, row construction does not scan characters (`line_to_byte` only, O(visible lines)). When scrolled horizontally (`scroll_x > 0`), off-left text in `draw_view` and `pos_in_line` is skipped via checkpoints so scrolling deep into a 10 MB unwrapped line stays fast.
+- **Per-view folds (`CubFoldRange`):** sorted, coalesced (overlapping/nested ranges merged) `[start_line, end_line]` intervals per view. Lines `start_line + 1 .. end_line` are hidden; `start_line` remains visible and renders `" ..."` after the end of its last visual row in `CUB_FACE_FOLD` (fallback `gutter_fg`).
+- **Per-view narrowing (`[narrow_start, narrow_end]`):** byte range limiting what a view exposes. Viewport rows, gutter/line visibility, `pos_at`, scrollbar, and mode-line `%p`/`%L` are all clamped to the narrowed range.
+- **O(1) scrollbar:** thumb height and position are computed from logical (unfolded, narrowed) lines in O(1), independent of wrapping or file size.
+- **Visual guides:** optional 1 px vertical fill-column ruler (`fill_column > 0`) and whitespace indicators (`CUB_WS_TABS`, `CUB_WS_TRAILING`, `CUB_WS_SPACES`) drawn in `CUB_FACE_WHITESPACE` (fallback `mode_line_border` for the ruler and `gutter_fg` for indicators).
