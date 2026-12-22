@@ -16,6 +16,8 @@
 --   minibuffer.active() -> session | nil              innermost session
 --   minibuffer.depth() -> n
 --   minibuffer.abort()                                 cancels the innermost session (C-g)
+--   minibuffer.choose(cand, result)                    inserts a completion candidate as
+--                                                      M-enter does (a click in the list)
 --
 -- Session: { label, buf, view, state }. Each read creates a hidden special buffer
 -- " *Minibuf-N*" and a view on it; while the session is open they are view.current() /
@@ -34,7 +36,8 @@
 -- Exclusive: only escape / C-g (cancel) and opts.keys; anything else is ignored.
 -- on_change(text, state) runs after every change of the input (edits and state.text
 -- assignments), with state.error reset to false before each call. The echo line is cleared
--- when a session opens and when it ends.
+-- when a session opens and when it ends. A message echoed during a session shows after the
+-- input and is cleared by the next key, button press or edit of the input.
 --
 -- Completion (opts.source; the list is *Completions*, lua/completion_list.lua):
 --   tab             completion.step; when that changes nothing: lists the candidates, or
@@ -48,8 +51,7 @@
 --   M-backspace / C-backspace   category "file" only: delete back to the previous "/"
 -- A shown list follows every edit of the input (hidden when nothing matches) except the
 -- moves through it. A session has at most one list, closed when it ends or another opens.
--- " [No match]" and " [Sole completion]" go to the echo line and, because the minibuffer
--- covers that row, into the prompt (label .. message .. ": ") until the next key or edit.
+-- "[No match]" and "[Sole completion]" are echoed.
 local core = require "core"
 local hooks = require "hooks"
 local keymap = require "keymap"
@@ -153,25 +155,18 @@ end
 
 local function draw(s)
   local face = faces.id(s.error and "error" or "minibuffer_prompt")
-  core.ui.set_prompt(s.view.id, s.label .. (s.message or "") .. ": ", face)
+  core.ui.set_prompt(s.view.id, s.label .. ": ", face)
   s.drawn_error = s.error
 end
 
-local function say(s, message)
-  echo.show(message)
-  s.message = message
-  draw(s)
+-- A message over a prompt lasts until the next key, button press or edit of the input.
+local function drop_message()
+  if sessions[1] and echo.last ~= "" then echo.clear() end
 end
 
-local function unsay(s)
-  if not s.message then return end
-  s.message = nil
-  draw(s)
-end
-
-hooks.add("pre_command", function()
-  local s = sessions[#sessions]
-  if s then unsay(s) end
+hooks.add("pre_event", function(ev)
+  local kind = ev.kind
+  if kind == core.EV.KEY or kind == core.EV.MOUSE_DOWN then drop_message() end
 end)
 
 local function show_list(s, result)
@@ -184,7 +179,7 @@ local function changed(s)
   local text = s.buf:text()
   if text == s.notified then return end
   s.notified = text
-  unsay(s)
+  drop_message()
   -- A move through the list sets `navigated` to the text it inserts: the list stays.
   if text ~= s.navigated then
     s.navigated = nil
@@ -277,6 +272,14 @@ function finish(s, value)
   commands.resume(s.co, value)
 end
 
+-- Puts the candidate into the input and accepts; a directory keeps the prompt open.
+local function insert_candidate(s, result, cand)
+  local text = completion.full(result, cand)
+  completion_list.hide()
+  set_text(s, text)
+  if text:sub(-1) ~= "/" then s.state.accept() end
+end
+
 -- The keys of a session with a completion source.
 local function bind_completion(s, bind)
   local source, state = s.source, s.state
@@ -285,7 +288,7 @@ local function bind_completion(s, bind)
 
   local function list_matches()
     local result = completion.matches(source, state.text)
-    if #result.items == 0 then say(s, " [No match]") else show_list(s, result) end
+    if #result.items == 0 then echo.show("[No match]") else show_list(s, result) end
   end
 
   local function move(delta)
@@ -298,9 +301,9 @@ local function bind_completion(s, bind)
   -- A step left the input alone: says why, or lists the choices. True when already listed.
   local function stuck(result)
     if #result.items == 0 then
-      say(s, " [No match]")
+      echo.show("[No match]")
     elseif #result.items == 1 then
-      say(s, " [Sole completion]")
+      echo.show("[Sole completion]")
     elseif listed() then
       return true
     else
@@ -328,11 +331,7 @@ local function bind_completion(s, bind)
   bind("M-enter", function()
     local result = listed() and s.result or completion.matches(source, state.text)
     local cand = completion_list.current() or result.items[1]
-    if not cand then return end
-    local text = completion.full(result, cand)
-    completion_list.hide()
-    set_text(s, text)
-    if text:sub(-1) ~= "/" then state.accept() end
+    if cand then insert_candidate(s, result, cand) end
   end)
 
   local function page(dir)
@@ -379,12 +378,7 @@ local function build_map(s, opts)
   local map = keymap.new()
   map.name = "minibuffer"
   map.direct = true
-  local function bind(key, fn)
-    keymap.bind(map, key, function(pressed)
-      unsay(s)
-      fn(pressed)
-    end)
-  end
+  local function bind(key, fn) keymap.bind(map, key, fn) end
   local state = s.state
   bind("escape", state.cancel)
   bind("C-g", state.cancel)
@@ -498,6 +492,11 @@ function M.read(label, opts)
   echo.clear()
   draw(s)
   return coroutine.yield()
+end
+
+function M.choose(cand, result)
+  local s = sessions[#sessions]
+  if s then insert_candidate(s, result, cand) end
 end
 
 function M.active() return sessions[#sessions] end

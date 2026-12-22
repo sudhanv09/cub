@@ -1,65 +1,107 @@
--- mouse: pointer events for windows and the minibuffer row.
+-- mouse: pointer events for windows, the minibuffer row, tabs, dividers and scrollbars,
+-- the primary selection, and the pointer shape.
 --
 -- API
 --   mouse.handle(ev)                handles MOUSE_DOWN, MOUSE_UP, MOUSE_MOVE, SCROLL and FOCUS
+--   mouse.hover(ev)                 MOUSE_MOVE with button == 0: updates the pointer shape and
+--                                   ends a drag whose release never arrived. It changes nothing
+--                                   that is drawn, so it needs no sync or redraw.
+--   mouse.pointer() -> shape        the core.POINTER value last set
 --   mouse.window_at(x, y) -> target, part
 --       target is a window (a leaf of window.list()), "minibuffer" (the bottom row while a
 --       minibuffer is shown), or nil; part is "text" or "mode_line". The mode line is the
 --       bottom core.ui.metrics().mode_h pixels of a window rect. Layout is refreshed first.
 --
--- Behaviour
---   Left press in a window's text selects that window (window.select, so an active
---   minibuffer stays current and only the selected window changes), deactivates the mark,
---   places point at core.ui.pos_at and remembers the press as a drag anchor. Left press on
---   a mode line only selects the window. Left press in the minibuffer row while a minibuffer
---   is active places point in the minibuffer view. Shift+left press extends the region from
---   the current point to the click. Middle and right buttons are ignored.
---   With the left button held after a press in text, pointer motion sets a persistent mark
---   at the anchor (only once the pointer leaves the anchor position) and moves point to
---   pos_at of the same view, clamped to that view's rect when the pointer leaves it.
---   Left release ends the drag; a FOCUS event with button == 0 (focus out) clears it too.
---   SCROLL scrolls the window under the pointer (not the selected one) by -dy * 3 lines and
---   -dx * 3 columns (positive dy is up, positive dx is left), rounded away from zero; with
---   no window under the pointer it scrolls the selected window. Keymap state is left
---   untouched.
+-- Commands
+--   mouse_yank_primary   inserts the primary selection at point (mark set at its start); with
+--                        nothing selected anywhere, says so and leaves point alone
+--
+-- Variables
+--   double_click_time          ms within which a press at the same place counts again (500)
+--   mouse_wheel_scroll_lines   lines, or columns, per wheel step (3)
+--
+-- Left button
+--   What is under the pointer, in this order: a tab (selected); the minibuffer row; a
+--   scrollbar; a split divider (dragged; on a mode line the window is selected too); a
+--   window's text or mode line. A press in text selects that window (window.select, so an
+--   active minibuffer stays current), deactivates the mark and places point. A second press
+--   at the same place selects the word (else the run of blanks, else the character), a third
+--   the line with its newline, a fourth starts over; a drag then extends by that unit.
+--   Shift+press extends the region from point. A drag sets the mark once the pointer leaves
+--   the anchor and moves point in the same view, clamped to its text when outside it.
+--   A click (release without having moved) on a link in *Help* follows it, and on a line of
+--   *Completions* inserts that candidate as M-enter does (which does not select the window).
+--   On a scrollbar, the thumb is dragged by the point it was grabbed at; a press beside it
+--   scrolls a page toward the pointer. None of this changes the selected window.
+--   A lost release (the next press, a hover move or focus out) ends the drag without
+--   activating anything.
+-- Middle button follows links and picks candidates, else yanks the primary selection at the
+-- pointer. The right button is ignored.
+--
+-- The primary selection is set to the region when a mouse selection ends and after every
+-- command that leaves a different region active.
+--
+-- SCROLL scrolls the window under the pointer (the selected one when there is none) by
+-- mouse_wheel_scroll_lines per step, rounded away from zero: dy lines (positive is up), dx
+-- columns (positive is left); Shift turns a vertical step into a horizontal one. Keymap
+-- state is left untouched.
+--
+-- Pointer shape: a hand over tabs and *Help* links, resize arrows over dividers, a text beam
+-- over text and the minibuffer, else an arrow. It keeps its shape during a drag.
 local core = require "core"
 local window = require "window"
 local view = require "view"
+local edit = require "edit"
+local config = require "config"
+local commands = require "commands"
+local echo = require "echo"
+local vars = require "vars"
+local hooks = require "hooks"
+local completion_list = require "completion_list"
+local minibuffer = require "minibuffer"
 
 local M = {}
 
 local EV = core.EV
+local POINTER = core.POINTER
 local MOD_SHIFT = core.MOD.SHIFT
 local SHOW_MODE_LINE = core.ui.VIEW.SHOW_MODE_LINE
 local band = bit.band
 
--- Active left-button drag: { view, anchor, win?, minibuffer? }.
+-- How far (pixels) the pointer may wander and still be at the same place.
+local CLICK_SLOP = 3
+-- The scrollbar is grabbed this many pixels left of where it is drawn too, unless a divider
+-- is there.
+local SCROLLBAR_SLOP = 4
+
+vars.define("double_click_time", {
+  default = 500,
+  type = { number = { min = 0 } },
+  doc = "Milliseconds within which another press at the same place makes a double or triple click.",
+})
+
+vars.define("mouse_wheel_scroll_lines", {
+  default = 3,
+  type = { integer = { min = 1 } },
+  doc = "Lines the wheel scrolls per step; with Shift (or a sideways wheel), columns.",
+})
+
+-- The drag begun by the last left press: { kind, x, y, moved, ... }.
+--   "text"      view, buf, win (nil in the minibuffer), unit (1 char, 2 word, 3 line),
+--               from, to (the anchor unit), link (activated by a release in place)
+--   "click"     link only: a press that does nothing until released
+--   "scrollbar" view, win, grab (pointer offset inside the thumb)
+--   "divider"   split, dir, grab (pointer offset from the boundary)
 local drag = nil
+local click = { time = -math.huge, x = 0, y = 0, view = 0, buf = nil, count = 0 }
+local published = { view = 0, a = 0, b = 0, gen = 0 }
+local pointer = POINTER.ARROW
 
--- Lines (or columns) to scroll for a wheel delta.
-local function scroll_steps(delta)
-  local steps = -delta * 3
-  if steps > 0 then return math.ceil(steps) end
-  return math.floor(steps)
-end
-
-local function ensure_layout(m)
-  local area = 0
-  local complete = true
-  for _, win in ipairs(window.list()) do
-    local r = win.rect
-    if not r then
-      complete = false
-      break
-    end
-    area = area + r.w * r.h
-  end
-  if not complete or area ~= m.fb_w * math.max(0, m.fb_h - m.echo_h) then window.layout() end
-end
+function M.pointer() return pointer end
 
 function M.window_at(x, y)
+  window.ensure_layout()
   local m = core.ui.metrics()
-  ensure_layout(m)
   if window.minibuffer_view() then
     local my = m.fb_h - m.echo_h
     if x >= 0 and x < m.fb_w and y >= my and y < my + m.echo_h then
@@ -78,59 +120,364 @@ function M.window_at(x, y)
   return nil, nil
 end
 
--- Sets point for a press at (x, y) in v and returns the position the drag anchors at.
-local function press_view(v, x, y, mods)
-  local pos = core.ui.pos_at(v.id, x, y)
-  if band(mods, MOD_SHIFT) ~= 0 then
-    local anchor = v.mark_active and v:raw_mark() or v:point()
-    v:set_point(pos, { extend = true })
-    return anchor
+-- What is under (x, y): "tab", index | "minibuffer" | "scrollbar", win |
+-- "divider", split, dir, win?, part? | "text", win | "mode_line", win | nil.
+local function hit(x, y)
+  local index = require("tabs").at(x, y)
+  if index then return "tab", index end
+  local target, part = M.window_at(x, y)
+  if target == "minibuffer" then return "minibuffer" end
+  local near_bar = false
+  if target then
+    local bar_x, _, top, height = core.ui.scrollbar(target.view.id)
+    if bar_x and y >= top and y < top + height and x >= bar_x - SCROLLBAR_SLOP then
+      if x >= bar_x then return "scrollbar", target end
+      near_bar = true
+    end
   end
+  local split, dir = window.divider_at(x, y)
+  if split then return "divider", split, dir, target, part end
+  if near_bar then return "scrollbar", target end
+  if target then return part, target end
+end
+
+-- The character under (x, y), where core.ui.pos_at gives the nearest gap between two.
+local function char_pos(v, x, y)
+  return core.ui.pos_at(v.id, x - math.floor(core.ui.metrics().char_w / 2), y)
+end
+
+-- What a click at (x, y) in win does instead of only placing point: "follow", pos or
+-- "choose", candidate, result, or nil.
+local function link_at(win, x, y)
+  local v = win.view
+  local buf = v.buf
+  local prompting = minibuffer.active() ~= nil
+  if not prompting and not buf._help_links then return nil end
+  local pos = char_pos(v, x, y)
+  if prompting then
+    -- pos_at clamps to the last line: the row below it must not count as that line.
+    local line = buf:byte_to_line(pos)
+    if line > v.scroll_line
+        and buf:byte_to_line(core.ui.pos_at(v.id, x, y - core.ui.metrics().line_h)) == line then
+      return nil
+    end
+    local cand, result = completion_list.at(buf, pos)
+    if cand then return "choose", cand, result end
+    return nil
+  end
+  for _, link in ipairs(buf._help_links) do
+    if pos >= link.start and pos < link.finish then return "follow", pos end
+  end
+end
+
+local function activate(link)
+  click.time = -math.huge
+  if link[1] == "choose" then
+    minibuffer.choose(link[2], link[3])
+  else
+    local win = link.win
+    if win.deleted then return end
+    window.select(win)
+    win.view:set_point(link[2])
+    commands.run("help_follow")
+  end
+end
+
+local function shape_at(x, y)
+  local kind, a, b = hit(x, y)
+  if kind == "tab" then return POINTER.HAND end
+  if kind == "minibuffer" then return POINTER.TEXT end
+  if kind == "divider" then return b == "right" and POINTER.RESIZE_H or POINTER.RESIZE_V end
+  if kind == "text" then
+    if not minibuffer.active() and link_at(a, x, y) then return POINTER.HAND end
+    return POINTER.TEXT
+  end
+  return POINTER.ARROW
+end
+
+local function update_pointer(x, y)
+  local shape = shape_at(x, y)
+  if shape == pointer then return end
+  pointer = shape
+  core.sys.set_pointer(shape)
+end
+
+---------------------------------------------------------------------------
+-- Primary selection
+---------------------------------------------------------------------------
+
+-- Makes v's region the primary selection. Unless `always`, a region already published is
+-- left alone, so another client that took the selection since keeps it.
+local function publish(v, always)
+  local a, b = v:selection()
+  if not a then return end
+  local buf = v.buf
+  if not always and published.view == v.id and published.a == a and published.b == b
+      and published.gen == buf.gen then
+    return
+  end
+  published.view, published.a, published.b, published.gen = v.id, a, b, buf.gen
+  core.sys.primary_set(buf:read(a, b - a))
+end
+
+hooks.add("post_command", function()
+  local v = view.current()
+  if v and v.mark_active then publish(v) end
+end)
+
+-- v, pos: where a middle click landed; the current view and point when run by name.
+commands.define("mouse_yank_primary", function(v, pos)
+  v = v or view.current()
+  local text = core.sys.primary_get()
+  if text == "" then return echo.error("No selection is available") end
+  local start = pos or v:point()
+  v:set_point(edit.insert(v.buf, start, text))
+  v:set_mark(start)
   v:deactivate_mark()
-  v:set_point(pos)
-  return pos
+end, "Insert the primary selection at point")
+
+---------------------------------------------------------------------------
+-- Buttons
+---------------------------------------------------------------------------
+
+local function blank(ch) return ch == " " or ch == "\t" end
+
+-- The word (run of blanks, or character) at pos for unit 2, its line for unit 3.
+local function unit_bounds(unit, buf, pos)
+  local len = buf:len()
+  if unit == 3 then
+    local line = buf:byte_to_line(pos)
+    return buf:line_to_byte(line), line + 1 < buf:line_count() and buf:line_to_byte(line + 1) or len
+  end
+  if pos >= len then return len, len end
+  local start, finish = pos, buf:next_char(pos)
+  local ch = buf:read(start, finish - start)
+  local word_char = config.word_char
+  local same = word_char(ch) and word_char or blank(ch) and blank
+  if same then
+    while start > 0 do
+      local p = buf:prev_char(start)
+      if not same(buf:read(p, start - p)) then break end
+      start = p
+    end
+    while finish < len do
+      local n = buf:next_char(finish)
+      if not same(buf:read(finish, n - finish)) then break end
+      finish = n
+    end
+  end
+  return start, finish
+end
+
+-- 1, 2 or 3: the unit a left press selects.
+local function count_click(v, ev)
+  local again = ev.time_ms - click.time <= vars.get("double_click_time")
+    and math.abs(ev.x - click.x) <= CLICK_SLOP and math.abs(ev.y - click.y) <= CLICK_SLOP
+    and click.view == v.id and click.buf == v.buf
+  click.count = again and click.count % 3 + 1 or 1
+  click.time, click.x, click.y, click.view, click.buf = ev.time_ms, ev.x, ev.y, v.id, v.buf
+  return click.count
+end
+
+local function select_units(v, mark, point, unit)
+  v:set_mark(mark, true)
+  v:set_point(point)
+  -- A line's end is the start of the next one, maybe just below the window: following it
+  -- there would move the text from under the pointer.
+  if unit == 3 then v.follow = false end
+end
+
+-- Places point (and the region) for a left press in v and begins the drag.
+local function press_text(v, win, ev)
+  local pos = core.ui.pos_at(v.id, ev.x, ev.y)
+  drag = { kind = "text", view = v, buf = v.buf, win = win, unit = 1, from = pos, to = pos,
+    x = ev.x, y = ev.y }
+  if band(ev.mods, MOD_SHIFT) ~= 0 then
+    click.time = -math.huge
+    local anchor = v.mark_active and v:raw_mark() or v:point()
+    drag.from, drag.to = anchor, anchor
+    v:set_point(pos, { extend = true })
+    return
+  end
+  drag.unit = count_click(v, ev)
+  if drag.unit == 1 then
+    v:deactivate_mark()
+    v:set_point(pos)
+    return
+  end
+  drag.from, drag.to = unit_bounds(drag.unit, v.buf, drag.unit == 2 and char_pos(v, ev.x, ev.y) or pos)
+  select_units(v, drag.from, drag.to, drag.unit)
+end
+
+local function press_scrollbar(win, ev)
+  local v = win.view
+  local _, _, _, _, thumb_y, thumb_h = core.ui.scrollbar(v.id)
+  if ev.y < thumb_y or ev.y >= thumb_y + thumb_h then
+    local page = math.max(1, v:visible_lines() - 2)
+    v:scroll(ev.y < thumb_y and -page or page)
+    return
+  end
+  drag = { kind = "scrollbar", view = v, win = win, grab = ev.y - thumb_y, x = ev.x, y = ev.y }
+end
+
+local function press_divider(split, dir, ev)
+  local a = split.a.rect
+  local grab
+  if dir == "right" then grab = ev.x - (a.x + a.w) else grab = ev.y - (a.y + a.h) end
+  drag = { kind = "divider", split = split, dir = dir, grab = grab, x = ev.x, y = ev.y }
+end
+
+local function press_left(ev)
+  local kind, a, b, target, part = hit(ev.x, ev.y)
+  if kind == "tab" then
+    require("tabs").select(a)
+  elseif kind == "minibuffer" then
+    press_text(window.minibuffer_view(), nil, ev)
+  elseif kind == "scrollbar" then
+    press_scrollbar(a, ev)
+  elseif kind == "divider" then
+    if part == "mode_line" then window.select(target) end
+    press_divider(a, b, ev)
+  elseif kind == "mode_line" then
+    window.select(a)
+  elseif kind == "text" then
+    local link
+    if band(ev.mods, MOD_SHIFT) == 0 then
+      local action, first, second = link_at(a, ev.x, ev.y)
+      if action then link = { action, first, second, win = a } end
+    end
+    if link and link[1] == "choose" then
+      drag = { kind = "click", link = link, x = ev.x, y = ev.y }
+      return
+    end
+    window.select(a)
+    press_text(a.view, a, ev)
+    drag.link = link
+  end
+end
+
+local function press_middle(ev)
+  local kind, a = hit(ev.x, ev.y)
+  local v
+  if kind == "minibuffer" then
+    v = window.minibuffer_view()
+  elseif kind == "text" then
+    local action, first, second = link_at(a, ev.x, ev.y)
+    if action then return activate({ action, first, second, win = a }) end
+    window.select(a)
+    v = a.view
+  else
+    return
+  end
+  commands.run("mouse_yank_primary", v, core.ui.pos_at(v.id, ev.x, ev.y))
 end
 
 local function drag_alive()
   if not drag then return false end
-  if drag.minibuffer then
-    if window.minibuffer_view() ~= drag.view then
+  if drag.kind == "text" then
+    local shown
+    if drag.win then
+      shown = not drag.win.deleted
+    else
+      shown = window.minibuffer_view() == drag.view
+    end
+    if not shown or drag.view.buf ~= drag.buf then
       drag = nil
       return false
     end
-  elseif drag.win.deleted then
+  elseif drag.kind == "scrollbar" and drag.win.deleted then
     drag = nil
     return false
   end
   return true
 end
 
-local function press(ev)
-  local target, part = M.window_at(ev.x, ev.y)
-  if target == "minibuffer" then
-    local mbv = window.minibuffer_view()
-    if part == "text" and mbv then
-      local anchor = press_view(mbv, ev.x, ev.y, ev.mods)
-      drag = { view = mbv, anchor = anchor, minibuffer = true }
-      return
-    end
-  elseif target then
-    window.select(target)
-    if part == "text" then
-      local anchor = press_view(target.view, ev.x, ev.y, ev.mods)
-      drag = { view = target.view, anchor = anchor, win = target }
-      return
-    end
+local function move_text(ev)
+  local v = drag.view
+  local pos = core.ui.pos_at(v.id, ev.x, ev.y)
+  if drag.unit == 1 then
+    if pos ~= drag.from then v:set_mark(drag.from, true) end
+    v:set_point(pos)
+    return
   end
-  drag = nil
+  local start, finish = unit_bounds(drag.unit, v.buf,
+    drag.unit == 2 and char_pos(v, ev.x, ev.y) or pos)
+  -- The anchor unit stays selected whichever side of it the pointer is on.
+  if start < drag.from then
+    select_units(v, drag.to, start, drag.unit)
+  else
+    select_units(v, drag.from, math.max(finish, drag.to), drag.unit)
+  end
+end
+
+local function move_scrollbar(ev)
+  local v = drag.view
+  local _, _, top, height, thumb_y, thumb_h = core.ui.scrollbar(v.id)
+  if not top then return end
+  local want = ev.y - drag.grab
+  local range = height - thumb_h
+  if want == thumb_y or range <= 0 then return end
+  want = math.max(0, math.min(range, want - top))
+  local max = v.buf:line_count() - v:visible_lines()
+  -- The first line whose thumb is at `want` or just past it.
+  v:scroll(math.floor((want * max + range - 1) / range) - v.scroll_line)
+end
+
+local function move_divider(ev)
+  local r = drag.split.rect
+  local at, size
+  if drag.dir == "right" then
+    at, size = ev.x - drag.grab - r.x, r.w
+  else
+    at, size = ev.y - drag.grab - r.y, r.h
+  end
+  -- The middle of the pixel, so that floor(size * ratio) is `at` again.
+  window.set_ratio(drag.split, math.max(0, math.min(1, (at + 0.5) / size)))
 end
 
 local function move(ev)
-  if ev.button ~= 1 or not drag_alive() then return end
-  local v = drag.view
-  local pos = core.ui.pos_at(v.id, ev.x, ev.y)
-  if pos ~= drag.anchor then v:set_mark(drag.anchor, true) end
-  v:set_point(pos)
+  if not drag_alive() then return end
+  if math.abs(ev.x - drag.x) > CLICK_SLOP or math.abs(ev.y - drag.y) > CLICK_SLOP then
+    drag.moved = true
+  end
+  if drag.kind == "text" then
+    move_text(ev)
+  elseif drag.kind == "scrollbar" then
+    move_scrollbar(ev)
+  elseif drag.kind == "divider" then
+    move_divider(ev)
+  end
+end
+
+-- Ends the drag; `released` is false when the release never arrived.
+local function finish(released)
+  if not drag_alive() then return end
+  local done = drag
+  drag = nil
+  if released and done.link and not done.moved then
+    activate(done.link)
+  elseif done.kind == "text" then
+    publish(done.view, true)
+  end
+end
+
+local function release(ev)
+  if not drag then return end
+  -- The release may be elsewhere than the last motion seen; a click that stayed put must
+  -- not select anything, even if the view scrolled under it.
+  if drag.moved or ev.x ~= drag.x or ev.y ~= drag.y then move(ev) end
+  finish(true)
+end
+
+---------------------------------------------------------------------------
+-- Events
+---------------------------------------------------------------------------
+
+-- Lines (or columns) to scroll for a wheel delta.
+local function scroll_steps(delta, per_step)
+  local steps = -delta * per_step
+  if steps > 0 then return math.ceil(steps) end
+  return math.floor(steps)
 end
 
 local function scroll(ev)
@@ -143,23 +490,42 @@ local function scroll(ev)
     v = win and win.view or view.current()
   end
   if not v then return end
-  local lines, cols = scroll_steps(ev.dy), scroll_steps(ev.dx)
+  local per_step = vars.get("mouse_wheel_scroll_lines")
+  local lines, cols = scroll_steps(ev.dy, per_step), scroll_steps(ev.dx, per_step)
+  if band(ev.mods, MOD_SHIFT) ~= 0 and cols == 0 then lines, cols = 0, lines end
   if lines ~= 0 then v:scroll(lines) end
   if cols ~= 0 then v:scroll_columns(cols) end
+end
+
+function M.hover(ev)
+  finish(false)
+  update_pointer(ev.x, ev.y)
 end
 
 function M.handle(ev)
   local kind = ev.kind
   if kind == EV.MOUSE_DOWN then
-    if ev.button == 1 then press(ev) end
+    if ev.button == 1 then
+      finish(false)
+      press_left(ev)
+    elseif ev.button == 2 then
+      press_middle(ev)
+    end
   elseif kind == EV.MOUSE_UP then
-    if ev.button == 1 then drag = nil end
+    if ev.button == 1 then
+      release(ev)
+      update_pointer(ev.x, ev.y)
+    end
   elseif kind == EV.MOUSE_MOVE then
-    move(ev)
+    if ev.button == 1 then
+      move(ev)
+    elseif ev.button == 0 then
+      M.hover(ev)
+    end
   elseif kind == EV.SCROLL then
     scroll(ev)
   elseif kind == EV.FOCUS then
-    if ev.button == 0 then drag = nil end
+    if ev.button == 0 then finish(false) end
   end
 end
 

@@ -61,7 +61,7 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | Undo | Entirely Lua: one step per command across all modified buffers (`undo.take_touched`), typed runs merged (up to 20 characters, split at whitespace changes), runs of backspace / forward delete likewise (split at newlines and point moves), oldest steps dropped beyond `undo_limit` bytes, undone steps and their reversals stay in the history once you edit, undo in region reverts the newest step inside the region, dirty = text state ≠ saved state. |
 | Key events | A keystroke may arrive as a KEY and a TEXT event in either order (X11 vs Wayland); `keymap` de-duplicates them. AltGr is not Alt: it produces text and never Meta bindings. |
 | Protected ranges & Dired | `edit.protect` maintains marker-backed read-only ranges so `wdired` allows editing only filenames and symlink targets while keeping columns read-only. Dired listings are built directly in Lua from C3 `lstat` with customizable column/sorter/filter registries, single-line incremental mark/hide updates, and cycle-safe batch renames with open-buffer path updates. |
-| Mouse | `mouse.lua` hit-tests window rects and the minibuffer row: left click selects the window and places point (`cub_view_pos_at`), mode-line click selects without moving point, drag selects a persistent region clamped to the origin window, Shift+click extends, and wheel scrolls the hovered window. |
+| Mouse | `mouse.lua` hit-tests tabs, the minibuffer row, scrollbars, split dividers and window rects: left click selects the window and places point (`cub_view_pos_at`), double/triple click select words/lines, drags select, resize splits or scroll, clicks follow `*Help*` links and pick completions, middle click yanks the primary selection, the wheel scrolls the hovered window. A pointer move with no button only sets the pointer shape (no hooks, sync or redraw). `desktop.c3` supplies what `std::gfx` lacks: pointer shapes and the primary selection on Wayland and X11. |
 | Windowing & font | Built with `std::gfx` Wayland + X11 fallback (`WAYLAND` feature). Fonts live in a reference-counted table and families map bold / italic to a font (`lua/fonts.lua` resolves them with `fc-match`); glyphs are cached per (font, size) and missing ones come from a per-family fallback chain. All layout uses the main font's advances. Invalid fonts are rejected before `stb_truetype` parsing and the previous font keeps drawing; scaled metrics clamp to `>= 1`. |
 
 ---
@@ -85,6 +85,7 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | :--- | :--- |
 | `app.c3` | `main`: window mode and `--batch` headless mode, event loop, render |
 | `events.c3` | Drains and normalizes gfx events into `CubEvent` (KEY/TEXT/mouse/scroll/resize/close/timer/focus) |
+| `desktop.c3` | Pointer shapes and the primary selection, inside the `std::gfx` Wayland and X11 backends |
 | `lua.c3`, `lua_embed.c3` | `LuaRt`: LuaJIT state, embedded module loader, startup, one `pcall` per event |
 | `api_types.c3` | ABI types, generational handle tables, status codes, rules and the full function list |
 | `api_text.c3`, `api_sys.c3`, `api_ui.c3` | The `cub_*` exports: text and filesystem operations, platform, pixels/views/faces/spans |

@@ -96,6 +96,11 @@ the main font. Control characters show as `^L`, `^?` in the `escape` face.
 | Save modified buffers, asking about each | `C-x s` |
 | Quit (asks about each modified buffer) | `C-x C-c` or window close |
 | Focus window, place point, drag select, shift-click, wheel scroll | Mouse left click / drag / Shift+click / wheel |
+| Select word / line (drag extends by it) | Double / triple click |
+| Paste the primary selection | Middle click |
+| Resize a split, scroll by the scrollbar, switch tabs | Drag the divider / drag or click the scrollbar / click the tab |
+| Follow a `*Help*` link, pick a completion | Click it |
+| Scroll sideways | Shift+wheel |
 
 ### Typing aids
 On by default; turn one off with `M-x electric_pair_mode`, or in `init.lua` with `cub.modes.disable_minor(nil, "electric_pair_mode")`.

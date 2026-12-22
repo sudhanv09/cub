@@ -2,7 +2,8 @@
 -- C3 once per normalized event (ev is a CubEvent*).
 --
 -- Routing: KEY/TEXT -> keymap.handle; MOUSE_DOWN/UP/MOVE, SCROLL and FOCUS -> mouse.handle
--- (click/select/drag, wheel scrolling and focus-out drag cancellation, see mouse.lua);
+-- (click/select/drag, wheel scrolling and focus-out drag cancellation, see mouse.lua), except
+-- a hover (MOUSE_MOVE with no button), which goes to mouse.hover and nothing else;
 -- RESIZE -> window.layout() (new rects, every view invalidated); CLOSE -> command "quit"
 -- (state.save_all then core.sys.quit when undefined); TIMER -> timer.fire(). After every event every visible
 -- view is synced (window.sync_all) and a redraw is requested. An error while routing is
@@ -54,6 +55,12 @@ end
 
 function cub_dispatch(ev)
   ev = ffi.cast("CubEvent*", ev)
+  if ev.kind == EV.MOUSE_MOVE and ev.button == 0 then
+    -- Only the pointer shape follows a hover: no hooks, sync or redraw per motion.
+    local ok, err = pcall(mouse.hover, ev)
+    if not ok then echo.error(tostring(err)) end
+    return
+  end
   hooks.run("pre_event", ev)
   local ok, err = pcall(route, ev)
   if not ok then echo.error(tostring(err)) end
