@@ -47,6 +47,7 @@ struct TextBuf
   Node* root;
   ulong edits;      // incremented by every mutation
   sz last_edit_pos; // start byte of the most recent mutation (0 for load)
+  bool crlf;        // the text's '\n' are "\r\n" in its file
 }
 
 fn LeafNode* as_leaf(Node* n) @inline => (LeafNode*)n;

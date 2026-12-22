@@ -18,9 +18,10 @@
 --   at the anchor (only once the pointer leaves the anchor position) and moves point to
 --   pos_at of the same view, clamped to that view's rect when the pointer leaves it.
 --   Left release ends the drag; a FOCUS event with button == 0 (focus out) clears it too.
---   SCROLL scrolls the window under the pointer (not the selected one) by -dy * 3 lines
---   rounded away from zero; with no window under the pointer it scrolls the selected
---   window. Keymap state is left untouched.
+--   SCROLL scrolls the window under the pointer (not the selected one) by -dy * 3 lines and
+--   -dx * 3 columns (positive dy is up, positive dx is left), rounded away from zero; with
+--   no window under the pointer it scrolls the selected window. Keymap state is left
+--   untouched.
 local core = require "core"
 local window = require "window"
 local view = require "view"
@@ -35,10 +36,11 @@ local band = bit.band
 -- Active left-button drag: { view, anchor, win?, minibuffer? }.
 local drag = nil
 
-local function scroll_lines(dy)
-  local lines = -dy * 3
-  if lines > 0 then return math.ceil(lines) end
-  return math.floor(lines)
+-- Lines (or columns) to scroll for a wheel delta.
+local function scroll_steps(delta)
+  local steps = -delta * 3
+  if steps > 0 then return math.ceil(steps) end
+  return math.floor(steps)
 end
 
 local function ensure_layout(m)
@@ -140,8 +142,10 @@ local function scroll(ev)
     local win = window.current()
     v = win and win.view or view.current()
   end
-  local lines = scroll_lines(ev.dy)
-  if v and lines ~= 0 then v:scroll(lines) end
+  if not v then return end
+  local lines, cols = scroll_steps(ev.dy), scroll_steps(ev.dx)
+  if lines ~= 0 then v:scroll(lines) end
+  if cols ~= 0 then v:scroll_columns(cols) end
 end
 
 function M.handle(ev)

@@ -217,3 +217,28 @@ H.ok(view.current() == s.view, "minibuffer view stays current")
 up(0, mb_click_y)
 H.keys("escape")
 H.eq(minibuffer.active(), nil, "minibuffer cancelled")
+
+-- horizontal wheel: dx < 0 scrolls right, dx > 0 back left, within the visible lines
+do
+  window.delete_others()
+  H.set_text("short\n" .. ("w"):rep(500) .. "\nshort", 0)
+  local v = H.view()
+  v:sync()
+  local function hscroll(dx)
+    local ev = ffi.new("CubEvent")
+    ev.kind = core.EV.SCROLL
+    ev.x, ev.y = 50, 20
+    ev.dx = dx
+    H.dispatch(ev)
+  end
+  hscroll(-1)
+  H.eq(v.scroll_x, 3 * m.char_w, "three columns right")
+  H.eq(v.scroll_line, 0, "no vertical scroll")
+  hscroll(1)
+  hscroll(1)
+  H.eq(v.scroll_x, 0, "not left of the line start")
+  hscroll(-1000)
+  H.eq(v.scroll_x, 499 * m.char_w, "stops at the widest visible line")
+  H.keys("right")
+  H.eq(v.scroll_x, m.char_w, "point motion scrolls back to point")
+end

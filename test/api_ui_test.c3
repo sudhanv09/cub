@@ -1118,18 +1118,36 @@ fn void test_mode_line_expand() @test
   text.load_bytes("é\tx\nsec");
 
   char[64] out;
-  assert(expand_mode_line(out[..], "plain", &text, 0) == "plain");
-  assert(expand_mode_line(out[..], "L%l C%c T%L 100%%", &text, 4) == "L1 C4 T2 100%");
-  assert(expand_mode_line(out[..], "%l:%c/%L", &text, 8) == "2:4/2");
-  assert(expand_mode_line(out[..], "%q % %x", &text, 0) == "%q % %x");
-  assert(expand_mode_line(out[..], "%l %q", &text, 0) == "1 %q");
-  assert(expand_mode_line(out[..], "%l %c %L", null, 0) == "1 1 1");
+  assert(expand_mode_line(out[..], "plain", &text, 0, 1, 0, 9) == "plain");
+  assert(expand_mode_line(out[..], "L%l C%c T%L 100%%", &text, 4, 1, 0, 9) == "L1 C4 T2 100%");
+  assert(expand_mode_line(out[..], "%l:%c/%L", &text, 8, 1, 0, 9) == "2:4/2");
+  assert(expand_mode_line(out[..], "%q % %x", &text, 0, 1, 0, 9) == "%q % %x");
+  assert(expand_mode_line(out[..], "%l %q", &text, 0, 1, 0, 9) == "1 %q");
+  assert(expand_mode_line(out[..], "%l %c %L %p", null, 0, 1, 0, 9) == "1 1 1 All");
+
+  // %c is the display column: the tab after "é" reaches the next multiple of the tab width.
+  assert(expand_mode_line(out[..], "%c", &text, 3, 4, 0, 9) == "5");
+  assert(expand_mode_line(out[..], "%c", &text, 4, 4, 0, 9) == "6");
 
   // Truncation stops on a UTF-8 character boundary.
   char[3] small;
-  assert(expand_mode_line(small[..], "%l é", &text, 0) == "1 ");
+  assert(expand_mode_line(small[..], "%l é", &text, 0, 1, 0, 9) == "1 ");
   char[4] fits;
-  assert(expand_mode_line(fits[..], "%l é", &text, 0) == "1 é");
+  assert(expand_mode_line(fits[..], "%l é", &text, 0, 1, 0, 9) == "1 é");
+}
+
+fn void test_mode_line_position() @test
+{
+  TextBuf text;
+  defer text.free();
+  text.load_bytes("a\nb\nc\nd\ne\nf\ng\nh\ni\nj");
+
+  char[16] out;
+  assert(expand_mode_line(out[..], "%p", &text, 0, 1, 0, 10) == "All");
+  assert(expand_mode_line(out[..], "%p", &text, 0, 1, 0, 4) == "Top");
+  assert(expand_mode_line(out[..], "%p", &text, 0, 1, 3, 4) == "32%"); // 6 of 19 bytes above
+  assert(expand_mode_line(out[..], "%p", &text, 0, 1, 6, 4) == "Bot");
+  assert(expand_mode_line(out[..], "%p", &text, 0, 1, 99, 4) == "Bot");
 }
 
 fn void snapshot_rows(uint* out, int y0, int y1)

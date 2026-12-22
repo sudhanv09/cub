@@ -43,8 +43,12 @@ import std;
 //   int64_t cub_buf_find(int64_t buf, const char* needle, int64_t len, int64_t from, int flags);
 // Files [src/api_text.c3]
 //   int     cub_file_load(int64_t buf, const char* path, int64_t path_len);
+//           a file whose line endings are all "\r\n" is loaded with "\n" and marks the buffer CRLF
 //   int     cub_file_write(int64_t buf, const char* path, int64_t path_len, int mode);
-//           mode >= 0 sets the file mode; mode < 0 keeps the existing mode (0644 when new)
+//           mode >= 0 sets the file mode; mode < 0 keeps the existing mode (0644 when new);
+//           a CRLF buffer is written with "\r\n"
+//   int     cub_buf_crlf(int64_t buf);                   1 when the buffer is CRLF, else 0
+//   int     cub_buf_set_crlf(int64_t buf, int crlf);
 //   int     cub_file_stat(const char* path, int64_t path_len, CubStat* out);
 //   int     cub_file_remove(const char* path, int64_t path_len);
 //   int64_t cub_dir_list(const char* path, int64_t path_len, char* out, int64_t cap);
@@ -85,8 +89,9 @@ import std;
 //   int     cub_ui_set_echo(const char* text, int64_t len, int is_error);
 //   int     cub_ui_set_mode_line(const char* left, int64_t left_len, const char* right, int64_t right_len);
 //           left/right are format templates expanded when drawn: %l point line (1-based),
-//           %c point column (1-based, characters from the line start, a tab counts 1),
-//           %L total line count, %% a literal '%'; any other %x is literal
+//           %c point column (1-based; a tab advances to the next multiple of tab_width),
+//           %L total line count, %p position of the view in the text ("All", "Top", "Bot"
+//           or "NN%"), %% a literal '%'; any other %x is literal
 //   void    cub_ui_redraw(void);
 // Views, layout, faces and spans (0.3) [src/api_ui.c3, src/spans.c3]
 //   int     cub_view_free(int64_t view);

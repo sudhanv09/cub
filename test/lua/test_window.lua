@@ -155,7 +155,7 @@ window.set_buffer(other, mbuf)
 window.sync_all()
 H.eq(w0.view.mode_left, "* " .. buf.name, "selected mode line")
 H.eq(other.view.mode_left, "  mode-line-test", "other mode line")
-H.eq(other.view.mode_right, "Ln %l, Col %c   %L lines   (Fundamental)", "other mode right")
+H.eq(other.view.mode_right, "Ln %l, Col %c   %p   %L lines   (Fundamental)", "other mode right")
 H.ok(H.buf() == buf, "set_buffer on unselected window keeps current buffer")
 
 -- Killing a buffer shown in two windows

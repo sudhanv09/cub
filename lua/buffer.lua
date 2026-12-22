@@ -21,8 +21,9 @@
 --     buf:char_index(pos) buf:char_to_byte(ci) buf:next_char(pos) buf:prev_char(pos)
 --     buf:find(needle, from, opts) -> pos|nil  (opts.backward, opts.case_fold)
 --   Files:
---     buf:load(path) -> true | nil, err
---     buf:save(path?) -> true | nil, err
+--     buf:load(path) -> true | nil, err   a CRLF file (every line ends "\r\n") is held with
+--                                         "\n" and marked CRLF (core.buf.crlf)
+--     buf:save(path?) -> true | nil, err  writes "\r\n" for a CRLF buffer
 --     buf:is_dirty() -> bool
 -- Mutations never happen here: use the `edit` module.
 local core = require "core"

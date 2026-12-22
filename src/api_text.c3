@@ -198,7 +198,9 @@ fn int cub_file_load(long buf, char* path, long path_len) @export("cub_file_load
     }
     else if (try bytes = file::load(mem, p))
     {
-      t.load_bytes(bytes);
+      char[] text = bytes;
+      t.crlf = decode_crlf(&text);
+      t.load_bytes(text);
       free(bytes);
     }
     else
@@ -207,6 +209,22 @@ fn int cub_file_load(long buf, char* path, long path_len) @export("cub_file_load
     }
   };
   return result;
+}
+
+// 1 when the buffer's '\n' are written as "\r\n" (cub_file_load sets it), else 0.
+fn int cub_buf_crlf(long buf) @export("cub_buf_crlf")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  return t.crlf ? 1 : 0;
+}
+
+fn int cub_buf_set_crlf(long buf, int crlf) @export("cub_buf_set_crlf")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  t.crlf = crlf != 0;
+  return CUB_OK;
 }
 
 // mode >= 0 sets the file mode (0..0o7777); mode < 0 keeps the existing mode (0644 when new).

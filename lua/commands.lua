@@ -20,7 +20,10 @@
 --                                       coroutine, no hooks, errors propagate to the caller).
 --   commands.this / commands.last      name of the running (or prompt-suspended) command /
 --                                       previously finished command
---   commands.prefix_arg                nil, {4}, {16}, integer, or "-"
+--   commands.prefix_arg                nil, {4}, {16}, integer, or "-". Built by the commands
+--                                       universal_argument (C-u), digit_argument (bound to keys
+--                                       ending in a digit) and negative_argument, which then
+--                                       read further digits until another key
 --   commands.set_prefix_arg(val)       sets prefix_arg
 --   commands.clear_prefix_arg()        clears prefix_arg to nil
 --   commands.keep_prefix()             marks current command as a prefix builder so finish()
@@ -299,20 +302,30 @@ local function make_text_event(text)
   return ev
 end
 
-M.define("universal_argument", function()
-  late_keymap()
-  M.keep_prefix()
-  if type(M.prefix_arg) == "table" then
-    M.prefix_arg = { (M.prefix_arg[1] or 1) * 4 }
+local function set_prefix(p)
+  M.prefix_arg = p
+  echo.show(format_prefix(p))
+end
+
+local function multiply_prefix()
+  local p = M.prefix_arg
+  set_prefix({ type(p) == "table" and (p[1] or 1) * 4 or 4 })
+end
+
+local function add_digit(digit)
+  local p = M.prefix_arg
+  if type(p) == "number" then
+    set_prefix(p * 10 + (p < 0 and -digit or digit))
+  elseif p == "-" then
+    set_prefix(digit == 0 and "-" or -digit)
   else
-    M.prefix_arg = { 4 }
+    set_prefix(digit)
   end
-  echo.show(format_prefix(M.prefix_arg))
+end
 
-  local digit_mode = false
-  local neg = false
-  local digits = ""
-
+-- Reads the rest of a prefix argument: digits, C-u, and "-" right after C-u. Any other
+-- key is handled as usual and ends the reading.
+local function read_prefix()
   local u_map = keymap_mod.new()
   u_map.exclusive = true
   u_map.direct = true
@@ -322,31 +335,14 @@ M.define("universal_argument", function()
     echo.clear()
   end
 
-  keymap_mod.bind(u_map, "C-u", function()
-    if type(M.prefix_arg) == "table" then
-      M.prefix_arg = { (M.prefix_arg[1] or 1) * 4 }
-    else
-      M.prefix_arg = { 4 }
-    end
-    digit_mode = false
-    neg = false
-    digits = ""
-    echo.show(format_prefix(M.prefix_arg))
-  end)
+  keymap_mod.bind(u_map, "C-u", multiply_prefix)
 
   u_map.text = function(text)
-    if #text == 1 and text:byte() >= 48 and text:byte() <= 57 then
-      digit_mode = true
-      digits = digits .. text
-      M.prefix_arg = (neg and -1 or 1) * tonumber(digits)
-      echo.show(format_prefix(M.prefix_arg))
+    if text:match("^%d$") then
+      add_digit(tonumber(text))
       return
-    elseif text == "-" and not digit_mode then
-      digit_mode = true
-      neg = true
-      digits = ""
-      M.prefix_arg = "-"
-      echo.show(format_prefix(M.prefix_arg))
+    elseif text == "-" and type(M.prefix_arg) == "table" then
+      set_prefix("-")
       return
     end
     finish_map()
@@ -364,6 +360,40 @@ M.define("universal_argument", function()
   end
 
   keymap_mod.push(u_map)
+end
+
+M.define("universal_argument", function()
+  late_keymap()
+  M.keep_prefix()
+  multiply_prefix()
+  read_prefix()
 end, "set or multiply the numeric prefix argument")
+
+M.define("digit_argument", function()
+  late_keymap()
+  local digit = tonumber(keymap_mod.last_key():match("%d$"))
+  if not digit then
+    echo.error("digit_argument must be bound to a key ending in a digit")
+    return
+  end
+  M.keep_prefix()
+  add_digit(digit)
+  read_prefix()
+end, "Add the digit of the key pressed to the numeric prefix argument")
+
+M.define("negative_argument", function()
+  late_keymap()
+  M.keep_prefix()
+  local p = M.prefix_arg
+  if type(p) == "number" then
+    set_prefix(-p)
+  elseif p == "-" then
+    M.prefix_arg = nil
+    echo.clear()
+  else
+    set_prefix("-")
+  end
+  read_prefix()
+end, "Begin or negate a negative numeric prefix argument")
 
 return M

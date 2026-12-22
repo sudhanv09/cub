@@ -117,28 +117,49 @@ local function class_of(chars)
   return table.concat(chars):find("%S") and "word" or "space"
 end
 
+local MERGED = { self_insert = true, delete_backward = true, delete_forward = true }
+
+-- Whether delete entry `cur` starts where `prev` ended for consecutive `name` commands.
+local function adjacent(prev, cur, name)
+  if prev.kind ~= "delete" or cur.kind ~= "delete" then return false end
+  if name == "delete_backward" then return cur.pos + #cur.text == prev.pos end
+  return cur.pos == prev.pos
+end
+
 -- Records the entries of the command that just ran as undo steps.
 local function finish(name, typed)
   local entries = M.cur
   M.cur = {}
   if #entries == 0 then
-    if name ~= "self_insert" then M.run = nil end
+    if not MERGED[name] then M.run = nil end
     return
   end
   M.redo = {}
-  if name == "self_insert" then
-    local top = M.done[#M.done]
-    local class = class_of(typed)
-    if M.run and M.run.step == top and M.run.chars < 20 and M.run.class == class then
-      for _, en in ipairs(entries) do top[#top + 1] = en end
-      M.run.chars = M.run.chars + #typed
-    else
-      M.done[#M.done + 1] = entries
-      M.run = { step = entries, chars = #typed, class = class }
-    end
-  else
+  if not MERGED[name] then
     M.done[#M.done + 1] = entries
     M.run = nil
+    return
+  end
+  local class, chars
+  if name == "self_insert" then
+    class, chars = class_of(typed), #typed
+  else
+    class, chars = "text", 0
+    for _, en in ipairs(entries) do
+      chars = chars + #en.text
+      if table.concat(en.text):find("\n") then class = "newline" end
+    end
+  end
+  local top = M.done[#M.done]
+  local run = M.run
+  if run and run.step == top and run.name == name and run.class == class and class ~= "newline"
+      and (name == "self_insert" and run.chars < 20
+        or name ~= "self_insert" and run.chars + chars <= 20 and adjacent(top[#top], entries[1], name)) then
+    for _, en in ipairs(entries) do top[#top + 1] = en end
+    run.chars = run.chars + chars
+  else
+    M.done[#M.done + 1] = entries
+    M.run = { step = entries, name = name, chars = chars, class = class }
   end
 end
 
@@ -157,7 +178,13 @@ local function apply_undo()
   end
   M.redo[#M.redo + 1] = step
   local first = step[1]
-  put(first.kind == "insert" and first.pos or first.pos + #first.text)
+  if first.kind == "insert" then return put(first.pos) end
+  local pos = first.pos + #first.text
+  for i = 2, #step do
+    if step[i].kind ~= "delete" or step[i].pos ~= first.pos then break end
+    pos = pos + #step[i].text
+  end
+  put(pos)
 end
 
 local function apply_redo()

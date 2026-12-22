@@ -6,11 +6,19 @@
 --   undo.command_done(buf, name)        called by the command loop after every command:
 --                                        consecutive "self_insert" commands are merged into one
 --                                        step (at most 20 characters, split when switching between
---                                        whitespace and non-whitespace); anything else ends the step
+--                                        whitespace and non-whitespace), and so are consecutive
+--                                        "delete_backward" or "delete_forward" commands (at most
+--                                        20 characters; a deleted newline is a step of its own,
+--                                        and a delete that does not continue where the previous
+--                                        one ended, i.e. point moved, starts a new step).
+--                                        Anything else ends the step. Then the oldest steps are
+--                                        dropped while the history
+--                                        holds more than undo_limit bytes (never the newest)
 --   undo.undo(buf) -> pos|nil           reverts one step; returns where point should go:
 --                                        for a reverted insert the insert position, for a reverted
 --                                        delete the position after the re-inserted text (both taken
---                                        from the step's earliest entry). nil when nothing to undo
+--                                        from the step's earliest entry, or all of a run of
+--                                        forward deletes). nil when nothing to undo
 --   undo.redo(buf) -> pos|nil           re-applies the last undone step; returns the end of its last
 --                                        entry (insert -> pos + #text, delete -> pos). nil when
 --                                        nothing to redo. Any newly recorded edit clears redo
@@ -23,20 +31,32 @@
 -- Undo and redo apply their inverse edits through `edit` with { undo = false}, so markers and
 -- change hooks keep working.
 local hooks = require "hooks"
+local vars = require "vars"
 
 local M = {}
 
-local MAX_RUN = 20 -- characters merged into one step of typed text
+local MAX_RUN = 20 -- characters merged into one step of typed or deleted text
 local MAX_RECORD = 256 -- bytes merged into one insert record (keeps concatenation cheap)
+local RECORD_BYTES = 32 -- counted against undo_limit for each record besides its text
+
+vars.define("undo_limit", {
+  default = 8 * 1024 * 1024,
+  type = { integer = { min = 0 } },
+  doc = "Bytes of undo history kept per buffer; the oldest steps are dropped beyond it, never "
+    .. "the newest.",
+})
 
 -- A step is a list of entries { kind, pos, text }. State per buffer:
 --   done, redo   stacks of steps
+--   bytes        size of `done`: text plus RECORD_BYTES per entry
 --   open         true while the top of `done` still accepts new entries
---   saved        the step on top of `done` when last saved (EMPTY when `done` was empty)
---   run          { step, chars, class } of the typed text being merged, or nil
+--   saved        the step on top of `done` when last saved; EMPTY for the state below the
+--                oldest step, LOST when the saved state was dropped from the history
+--   run          { step, command, chars, class } of the commands being merged, or nil
 --   cmd_mark     entries the open step held before the current command's first edit (nil: no edit yet)
 --   cmd_merged   bytes the current command appended to the entry before cmd_mark
 local EMPTY = {}
+local LOST = {}
 local EMPTY_TOUCHED = {}
 local states = setmetatable({}, { __mode = "k" })
 local touched = {}
@@ -59,8 +79,36 @@ hooks.add("buffer_killed", function(buf)
 end)
 
 local function fresh()
-  return { done = {}, redo = {}, open = false, saved = EMPTY, run = nil, cmd_mark = nil,
+  return { done = {}, redo = {}, bytes = 0, open = false, saved = EMPTY, run = nil, cmd_mark = nil,
     cmd_merged = 0 }
+end
+
+local function step_bytes(step)
+  local n = 0
+  for i = 1, #step do n = n + #step[i].text + RECORD_BYTES end
+  return n
+end
+
+-- Drops the oldest steps beyond undo_limit. The state below the remaining steps is the one
+-- after the last dropped step.
+local function trim(st)
+  local limit = vars.get("undo_limit")
+  local done = st.done
+  if st.bytes <= limit or #done < 2 then return end
+  local drop = 0
+  repeat
+    drop = drop + 1
+    local step = done[drop]
+    st.bytes = st.bytes - step_bytes(step)
+    if st.saved == step then
+      st.saved = EMPTY
+    elseif st.saved == EMPTY then
+      st.saved = LOST
+    end
+  until st.bytes <= limit or drop == #done - 1
+  local n = #done
+  for i = drop + 1, n do done[i - drop] = done[i] end
+  for i = n - drop + 1, n do done[i] = nil end
 end
 
 local function state(buf)
@@ -106,10 +154,12 @@ function M.record(buf, kind, pos, text)
   if kind == "insert" and last and last.kind == "insert"
       and pos == last.pos + #last.text and #last.text + #text <= MAX_RECORD then
     last.text = last.text .. text
+    st.bytes = st.bytes + #text
     if #top == st.cmd_mark then st.cmd_merged = st.cmd_merged + #text end
     return
   end
   top[#top + 1] = { kind = kind, pos = pos, text = text }
+  st.bytes = st.bytes + #text + RECORD_BYTES
 end
 
 -- Callers consume the returned list before the next take, so rotate two reusable lists.
@@ -147,7 +197,7 @@ end
 -- Class and character count of the text the current command inserted (entries after `mark`,
 -- plus the bytes it appended to the entry before `mark`).
 -- A command mixing classes counts as "word" if any inserted text has a non-space.
-local function command_run(top, mark, merged)
+local function typed_run(top, mark, merged)
   local class, chars = "space", 0
   if merged > 0 then
     local text = top[mark].text:sub(-merged)
@@ -162,6 +212,26 @@ local function command_run(top, mark, merged)
     end
   end
   return class, chars
+end
+
+-- Class ("newline" or "text") and character count of what a delete command removed.
+local function deleted_run(top, mark)
+  local class, chars = "text", 0
+  for i = mark + 1, #top do
+    local text = top[i].text
+    if text:find("\n", 1, true) then class = "newline" end
+    chars = chars + char_count(text)
+  end
+  return class, chars
+end
+
+-- Whether the current delete command's first edit starts where the previous one's last
+-- edit ended (point has not moved between them).
+local function adjacent(top, mark, name)
+  local prev, cur = top[mark], top[mark + 1]
+  if prev.kind ~= "delete" or cur.kind ~= "delete" then return false end
+  if name == "delete_backward" then return cur.pos + #cur.text == prev.pos end
+  return cur.pos == prev.pos
 end
 
 -- Moves the entries the current command added to the open step into a step of their own.
@@ -185,30 +255,54 @@ local function split_command(st, top)
   return fresh_step
 end
 
-function M.command_done(buf, name)
-  local st = states[buf]
-  if not st then return end
+local MERGED = { self_insert = true, delete_backward = true, delete_forward = true }
+
+-- Keeps the current command's edits in the open step when they continue its run, else
+-- moves them to a new step.
+local function merge_command(st, name)
   local top = st.done[#st.done]
   local run = st.run
   local continues = run and run.step == top
-  if name ~= "self_insert" then
-    -- Edits of another command never join a run of typed text.
+  if not MERGED[name] then
+    -- Edits of another command never join a run.
     if st.cmd_mark and st.cmd_mark > 0 and continues then split_command(st, top) end
     end_step(st)
     return
   end
   if st.cmd_mark == nil then return end -- the command changed nothing
-  local class, chars = command_run(top, st.cmd_mark, st.cmd_merged)
-  if st.cmd_mark > 0 and not (continues and run.chars < MAX_RUN and run.class == class) then
-    top, continues = split_command(st, top), false
+  local typed = name == "self_insert"
+  local class, chars
+  if typed then
+    class, chars = typed_run(top, st.cmd_mark, st.cmd_merged)
+  else
+    class, chars = deleted_run(top, st.cmd_mark)
+  end
+  if st.cmd_mark > 0 then
+    local joins = continues and run.command == name and run.class == class
+    if typed then
+      joins = joins and run.chars < MAX_RUN
+    else
+      joins = joins and class ~= "newline" and run.chars + chars <= MAX_RUN
+        and adjacent(top, st.cmd_mark, name)
+    end
+    if not joins then
+      top, continues = split_command(st, top), false
+    end
   end
   if continues then
     run.chars = run.chars + chars
   else
-    st.run = { step = top, chars = chars, class = class }
+    st.run = { step = top, command = name, chars = chars, class = class }
   end
   st.cmd_mark = nil
   st.cmd_merged = 0
+end
+
+function M.command_done(buf, name)
+  local st = states[buf]
+  if not st then return end
+  merge_command(st, name)
+  trim(st)
 end
 
 function M.undo(buf)
@@ -216,6 +310,7 @@ function M.undo(buf)
   if not st or #st.done == 0 then return nil end
   local edit = require "edit"
   local step = table.remove(st.done)
+  st.bytes = st.bytes - step_bytes(step)
   end_step(st)
   for i = #step, 1, -1 do
     local en = step[i]
@@ -228,7 +323,14 @@ function M.undo(buf)
   st.redo[#st.redo + 1] = step
   local first = step[1]
   if first.kind == "insert" then return first.pos end
-  return first.pos + #first.text
+  -- A run of forward deletes removed one contiguous text, entry by entry.
+  local pos = first.pos + #first.text
+  for i = 2, #step do
+    local en = step[i]
+    if en.kind ~= "delete" or en.pos ~= first.pos then break end
+    pos = pos + #en.text
+  end
+  return pos
 end
 
 function M.redo(buf)
@@ -245,6 +347,7 @@ function M.redo(buf)
     end
   end
   st.done[#st.done + 1] = step
+  st.bytes = st.bytes + step_bytes(step)
   end_step(st)
   local last = step[#step]
   if last.kind == "insert" then return last.pos + #last.text end

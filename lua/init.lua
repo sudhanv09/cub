@@ -1,24 +1,30 @@
--- init: startup. Applies config, creates the buffer and view, opens the file
+-- init: startup. Applies config, creates the buffer and view, opens the files
 -- from the command line, loads the default bindings and the user's init file.
+--
+-- Command line: files and directories, in order. "+LINE[:COL]" positions the next file. A
+-- path that does not exist but ends in ":LINE[:COL]" names that position in the file before
+-- the suffix. LINE and COL are 1-based (COL is a display column) and clamped.
 --
 -- Order
 --   1. buffer.new() + view.new(buf), both current
---   2. cub_args[1]: load it (directories are deferred until after require "bindings" so
---      dired-mode is registered); a missing file starts an empty buffer with that path and
---      echoes "(New file)"; other errors are echoed
---   3. require "bindings" (default keymap), then open deferred directory if any
+--   2. require "bindings" (default keymap; registers dired-mode)
+--   3. every argument is opened in its own buffer (the startup buffer takes the first file);
+--      a missing file starts an empty buffer with that path and echoes "(New file)"; other
+--      errors are echoed and leave no buffer
 --   4. ~/.config/cub/init.lua, loaded with pcall, skipped when headless; errors are echoed
 --   5. config.apply() under pcall, once, so the user's settings (e.g. font_path) are used and
 --      the `fc-match` lookup only runs when no font is configured; invalid settings fall back to
 --      their defaults (see config.lua) and a failure is echoed, never fatal
---   6. "buffer_opened" hooks run for the startup buffer (user hooks exist only now), then the
---      view is synced so the first frame has its mode line
+--   6. "buffer_opened" hooks run for the opened buffers, or the startup buffer (user hooks
+--      exist only now); recover_autosave and the positions are applied, leaving the first
+--      file current; then the view is synced so the first frame has its mode line
 -- Global `cub` table for user config:
 --   cub.config, cub.bind(keys, cmd), cub.command(name, fn, doc), cub.hook(name, fn),
 --   cub.buffer, cub.view, cub.edit, cub.echo, cub.vars, cub.modes,
 --   cub.faces, cub.decor, cub.window, cub.keymap, cub.prompt, cub.timer, cub.commands
 -- Returns a module table:
---   init.open(path)   loads path into the current buffer (same rules as step 2)
+--   init.view         the view created at startup
+--   init.open(path)   loads path into the current buffer (same rules as step 3)
 --   init.load_user(path)  runs the user init file at path with pcall; errors are echoed
 local config = require "config"
 local buffer = require "buffer"
@@ -78,22 +84,80 @@ function M.open(path)
   return nil, err
 end
 
-local buf = buffer.new()
-view.new(buf)
-
-local deferred_dir
-if cub_args and cub_args[1] then
-  local st = core.file.stat(cub_args[1])
-  if st and st.is_dir then
-    deferred_dir = cub_args[1]
-  else
-    M.open(cub_args[1])
+-- The command line as { path, line?, col? } per file, in order.
+local function parse_args(args)
+  local files = {}
+  local line, col
+  for i = 1, #args do
+    local arg = args[i]
+    local l, c = arg:match("^%+(%d+):?(%d*)$")
+    if l then
+      line, col = tonumber(l), tonumber(c)
+    elseif arg ~= "" then
+      local path = arg
+      if not core.file.stat(arg) then
+        local p, pl, pc = arg:match("^(.-):(%d+):(%d+):?$")
+        if not p then p, pl = arg:match("^(.-):(%d+):?$") end
+        if p and p ~= "" then
+          path, line, col = p, tonumber(pl), tonumber(pc)
+        end
+      end
+      files[#files + 1] = { path = path, line = line, col = col }
+      line, col = nil, nil
+    end
   end
+  return files
 end
+
+local function show(buf)
+  view.current():set_buffer(buf)
+  buffer.set_current(buf)
+end
+
+-- Opens `files`, one buffer each, and returns those opened as { buf, line, col }.
+local function open_files(files)
+  local startup = buffer.current()
+  local opened, by_buf = {}, {}
+  for _, file in ipairs(files) do
+    local buf = buffer.find_by_path(file.path)
+    if not buf then
+      local st = core.file.stat(file.path)
+      local target
+      if not (st and st.is_dir) then
+        target = (startup.alive and not startup.path) and startup or buffer.new()
+        show(target)
+      end
+      if M.open(file.path) then
+        buf = buffer.current()
+      elseif target and target ~= startup then
+        buffer.kill(target)
+      end
+    end
+    if buf then
+      local entry = by_buf[buf]
+      if not entry then
+        entry = { buf = buf }
+        by_buf[buf] = entry
+        opened[#opened + 1] = entry
+      end
+      if file.line then entry.line, entry.col = file.line, file.col end
+    end
+  end
+  return opened
+end
+
+local function goto_position(line, col)
+  local buf, v = buffer.current(), view.current()
+  local l = math.max(1, math.min(line, buf:line_count())) - 1
+  v:set_point(v:pos_at_column(l, (col or 1) - 1))
+  v.scroll_line = math.max(0, l - math.floor(v:visible_lines() / 2))
+end
+
+M.view = view.new(buffer.new())
 
 require "bindings"
 
-if deferred_dir then M.open(deferred_dir) end
+local opened = cub_args and open_files(parse_args(cub_args)) or {}
 
 cub = {
   config = config,
@@ -132,10 +196,23 @@ local ok, err = pcall(config.apply)
 if not ok then echo.error("config: " .. tostring(err)) end
 config.base_font_px = config.font_px
 
-buf = buffer.current()
-hooks.run("buffer_opened", buf)
-if commands.get("recover_autosave") and buf.path then
-  commands.run("recover_autosave")
+-- Walking backwards leaves the first file current and the buffer list in command-line order.
+if #opened == 0 then
+  hooks.run("buffer_opened", buffer.current())
+else
+  for i = #opened, 1, -1 do
+    show(opened[i].buf)
+    hooks.run("buffer_opened", opened[i].buf)
+  end
+  -- One command, so a recovery prompt suspends the remaining files with it.
+  commands.run(function()
+    for i = #opened, 1, -1 do
+      local file = opened[i]
+      show(file.buf)
+      if file.buf.path then commands.run("recover_autosave") end
+      if file.line then goto_position(file.line, file.col) end
+    end
+  end)
 end
 view.current():sync()
 

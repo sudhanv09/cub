@@ -12,7 +12,7 @@ local core = require "core"
 local ffi = core.ffi
 
 require "faces" -- face ids (mode_line = 1, mode_line_inactive = 2) exist before the first frame
-require "init"
+local init = require "init"
 require "cmd.windows"
 
 local keymap = require "keymap"
@@ -24,7 +24,8 @@ local window = require "window"
 local mouse = require "mouse"
 local hooks = require "hooks"
 
-window.init(view.current())
+-- Not view.current(): a startup prompt (recover autosave) makes that the minibuffer view.
+window.init(init.view)
 
 local EV = core.EV
 

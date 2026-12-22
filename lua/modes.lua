@@ -27,6 +27,21 @@
 --   modes.keymaps_for(buf) -> map[]   ordered { minor_maps..., major_map }, highest priority first
 --   modes.mode_line(buf) -> string    e.g. "(Fundamental)" or "(Lua RO)"
 --   modes.gen  bumped on every mode change; cheap change check for mode lines
+--   Mode line segments:
+--     modes.define_segment(name, side, order, fn)
+--       side "left" | "right"; fn(v) -> template text | nil for the view v. The text may use
+--       the codes C3 expands at draw time (%l line, %c column, %L line count, %p scroll
+--       position); a literal '%' is written "%%". A side lists its segments by ascending
+--       order (ties by name), left ones joined by " ", right ones by "   ". Defining a name
+--       again replaces it. A segment that raises is left out and reported once on the echo
+--       line. view:sync calls fn only when something it watches changed (point, mark,
+--       scroll, text, name, dirty state, read_only, modes.gen).
+--     modes.update_mode_line()        call after changing other state a segment reads
+--     modes.mode_line_templates(v) -> left, right
+--   Built-in segments (order): left status (10; "%%" read-only, "%*" read-only and modified,
+--   "*" modified), buffer_name (20); right line_column (10), position (20), line_count (30),
+--   region_size (40), line_ending (50, "CRLF"), modes (90).
+local core = require "core"
 local keymap = require "keymap"
 local hooks = require "hooks"
 local echo = require "echo"
@@ -331,6 +346,99 @@ function M.mode_line(buf)
   end
   return "(" .. table.concat(parts, " ") .. ")"
 end
+
+local segments = {} -- name -> segment
+local sides = { left = {}, right = {} } -- sorted by order, then name
+
+local function segment_before(a, b)
+  if a.order ~= b.order then return a.order < b.order end
+  return a.name < b.name
+end
+
+function M.update_mode_line() M.gen = M.gen + 1 end
+
+function M.define_segment(name, side, order, fn)
+  if type(name) ~= "string" or not sides[side] or type(order) ~= "number" or type(fn) ~= "function" then
+    error("modes.define_segment: expects (name, \"left\"|\"right\", order, fn)", 2)
+  end
+  local old = segments[name]
+  if old then
+    local list = sides[old.side]
+    for i = 1, #list do
+      if list[i] == old then
+        table.remove(list, i)
+        break
+      end
+    end
+  end
+  local seg = { name = name, side = side, order = order, fn = fn }
+  segments[name] = seg
+  local list = sides[side]
+  list[#list + 1] = seg
+  table.sort(list, segment_before)
+  M.update_mode_line()
+end
+
+local function side_template(list, separator, v)
+  local parts, n = {}, 0
+  for i = 1, #list do
+    local seg = list[i]
+    local ok, text = pcall(seg.fn, v)
+    if not ok then
+      if not seg.reported then
+        seg.reported = true
+        echo.error("mode line segment " .. seg.name .. ": " .. tostring(text))
+      end
+    elseif text then
+      n = n + 1
+      parts[n] = text
+    end
+  end
+  return table.concat(parts, separator)
+end
+
+function M.mode_line_templates(v)
+  return side_template(sides.left, " ", v), side_template(sides.right, "   ", v)
+end
+
+M.define_segment("status", "left", 10, function(v)
+  local dirty = v.buf:is_dirty()
+  if v.buf.read_only then return dirty and "%%*" or "%%%%" end
+  return dirty and "*" or " "
+end)
+M.define_segment("buffer_name", "left", 20, function(v)
+  return (v.buf.name:gsub("%%", "%%%%"))
+end)
+M.define_segment("line_column", "right", 10, function() return "Ln %l, Col %c" end)
+M.define_segment("position", "right", 20, function() return "%p" end)
+M.define_segment("line_count", "right", 30, function() return "%L lines" end)
+M.define_segment("region_size", "right", 40, function(v)
+  local s, e = v:selection()
+  if not s then return nil end
+  local buf = v.buf
+  local chars = buf:char_index(e) - buf:char_index(s)
+  local lines = buf:byte_to_line(e - 1) - buf:byte_to_line(s) + 1
+  local text = chars .. (chars == 1 and " char" or " chars")
+  if lines > 1 then return lines .. " lines, " .. text end
+  return text
+end)
+M.define_segment("line_ending", "right", 50, function(v)
+  if core.buf.crlf(v.buf.id) then return "CRLF" end
+end)
+
+local lighter_cache = setmetatable({}, { __mode = "k" }) -- buf -> { gen, text }
+
+M.define_segment("modes", "right", 90, function(v)
+  local cached = lighter_cache[v.buf]
+  if not cached then
+    cached = {}
+    lighter_cache[v.buf] = cached
+  end
+  if cached.gen ~= M.gen then
+    cached.gen, cached.text = M.gen, (M.mode_line(v.buf):gsub("%%", "%%%%"))
+  end
+  return cached.text
+end)
 
 -- Built-in starter major modes
 M.define_major("fundamental-mode", { label = "Fundamental", doc = "Default major mode with no special behavior." })
