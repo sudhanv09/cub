@@ -13,7 +13,10 @@
 --   show_paren_mode      highlights the bracket at (or just before) point and its partner with
 --                        the face show_paren_match, or show_paren_mismatch when the partner is
 --                        of another kind or missing. Only in the current view; refreshed by
---                        the post_event hook. show_paren_max_distance caps the scan.
+--                        the post_event hook. show_paren_max_distance caps the scan. When the
+--                        opener of the bracket before point is above the visible lines, its
+--                        line is echoed ("Matches: ..."), once per position and not while a
+--                        minibuffer is open.
 --
 -- API
 --   M.electric(buf) -> bool       typed-input assistance applies (writable, and not special
@@ -227,6 +230,29 @@ local function clear()
   end
 end
 
+-- Where "Matches:" was last echoed.
+local echoed_buf, echoed_point
+
+local PREVIEW = 200 -- bytes of the opener's line that are echoed
+
+local function echo_opener(v, buf, point, opener)
+  if echoed_buf == buf and echoed_point == point then return end
+  local minibuffer = package.loaded.minibuffer
+  if minibuffer and minibuffer.active() then return end
+  -- The view has not scrolled to point yet: work out where its top line will be.
+  local top = v.scroll_line
+  if v.follow then
+    local line = buf:byte_to_line(point)
+    top = math.min(math.max(top, line - v:visible_lines() + 1), line)
+  end
+  local line = buf:byte_to_line(opener)
+  if line >= top then return end
+  local s, e = buf:line_bounds(line)
+  if e - s > PREVIEW then e = buf:prev_char(s + PREVIEW + 1) end
+  echoed_buf, echoed_point = buf, point
+  echo.show("Matches: " .. buf:read(s, e - s):match("^%s*(.-)%s*$"))
+end
+
 local function highlight(v, buf, point)
   local map = pairs_of(buf)
   local d = derive(map)
@@ -255,6 +281,7 @@ local function highlight(v, buf, point)
     local partner = buf:read(other, 1)
     local matches
     if dir == 1 then matches = map[char] == partner else matches = map[partner] == char end
+    if dir == -1 and matches then echo_opener(v, buf, point, other) end
     local face = matches and "show_paren_match" or "show_paren_mismatch"
     spans = {
       { start = from, finish = from + 1, face = face },
@@ -278,6 +305,7 @@ hooks.add("post_event", function()
     return
   end
   seen_view, seen_buf, seen_gen, seen_point, seen_modes = v, buf, buf.gen, point, modes.gen
+  if buf ~= echoed_buf or point ~= echoed_point then echoed_buf = nil end
   clear()
   highlight(v, buf, point)
 end)

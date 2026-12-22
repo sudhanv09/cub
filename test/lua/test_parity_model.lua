@@ -284,7 +284,17 @@ local others = {
       if #M.clip > 0 then insert_text(M.clip) end
     end) },
   { 2, simple("C-g", "keyboard_quit", function() M.active = false end) },
-  { 5, simple("C-z", "undo", apply_undo) },
+  { 5, function()
+      -- The model knows linear undo only, so a region is cancelled first.
+      if sel_range() then
+        H.keys("C-g")
+        M.active = false
+        finish("keyboard_quit")
+      end
+      H.keys("C-z")
+      apply_undo()
+      finish("undo")
+    end },
   { 3, simple("C-S-z", "redo", apply_redo) },
 }
 
