@@ -91,28 +91,31 @@ H.eq(last, 255, "last id")
 fails("too many", function() faces.define("t_overflow", {}) end)
 H.eq(faces.define("t_fill255", { fg = 1 }), 255, "redefine at the limit")
 
--- apply_theme: updates theme-derived colors, falls back for missing fields, preserves ids & docs
+-- set_theme: the theme's specs stand in for the defaults; a spec the user set stays.
 local ml_doc = faces.get("mode_line").doc
-local err_doc = faces.get("error").doc
-local def_fg = core.ui.default_config.colors.fg
-local link_before = faces.define("link", { fg = 0x123456, underline = true }, "Custom link.")
-local warn_before = faces.define("warning", { fg = 0x654321 }, "Custom warning.")
-faces.apply_theme({ bg = 0x000000, cursor = 0x112233, echo_error_fg = 0xaa0011, match_bg = 0x223344 })
+local link_id = faces.define("link", { fg = 0x123456, underline = true }, "Custom link.")
+faces.set_theme("t", "themes/t.lua", { mode_line = { fg = 1, bg = 2 }, link = { fg = 3 }, nope = { fg = 4 } })
 H.eq(faces.id("mode_line"), 1, "mode_line id preserved")
-H.eq(faces.id("mode_line_inactive"), 2, "mode_line_inactive id preserved")
-H.eq(faces.get("mode_line").doc, ml_doc, "mode_line doc preserved")
-H.eq(faces.get("error").doc, err_doc, "error doc preserved")
-H.eq(faces.get("default").spec.bg, 0x000000, "0x000000 theme color applied (not fallback)")
-H.eq(faces.get("default").spec.fg, def_fg, "missing field falls back to default_config")
-H.eq(faces.get("isearch").spec.fg, 0x000000, "isearch fg updated")
-H.eq(faces.get("isearch").spec.bg, 0x112233, "isearch bg updated")
-H.eq(faces.get("minibuffer_prompt").spec.fg, 0x112233, "minibuffer_prompt updated")
-H.eq(faces.get("error").spec.fg, 0xaa0011, "error updated")
-H.eq(faces.get("match").spec.bg, 0x223344, "match updated")
-H.eq(faces.id("link"), link_before, "link id preserved")
-H.eq(faces.get("link").spec.fg, 0x123456, "custom link not overwritten by apply_theme")
-H.eq(faces.id("warning"), warn_before, "warning id preserved")
-H.eq(faces.get("warning").spec.fg, 0x654321, "custom warning not overwritten by apply_theme")
+H.eq(faces.id("nope"), nil, "a theme creates no faces")
+local mode_line = faces.get("mode_line")
+H.eq(mode_line.spec.bg, 2, "theme spec in effect")
+H.eq(mode_line.doc, ml_doc, "doc preserved")
+H.eq(mode_line.theme, "t")
+H.eq(mode_line.source_file, "themes/t.lua")
+local link = faces.get("link")
+H.eq(faces.id("link"), link_id)
+H.eq(link.spec.fg, 0x123456, "the user's spec wins over the theme")
+H.eq(link.theme, nil)
+H.ok(link.source_file:match("test_faces%.lua$"), link.source_file)
+faces.set_theme("u", "themes/u.lua", {})
+H.ok(faces.get("mode_line").theme == nil, "a face the theme leaves out has its default")
+H.eq(faces.get("mode_line").spec.bg, core.ui.default_config.colors.mode_line_bg)
+for _, name in ipairs { "comment", "doc_comment", "keyword", "string", "escape", "number",
+                        "constant", "function", "builtin", "type", "variable", "parameter",
+                        "property", "operator", "punctuation", "module", "attribute", "tag",
+                        "label" } do
+  H.ok(faces.get("syntax_" .. name).doc, "syntax_" .. name .. " is defined and documented")
+end
 
 core.ui.set_face = real_set_face
 

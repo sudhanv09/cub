@@ -222,11 +222,14 @@ vars.define("ui.gamma_correct", {
   doc = "Blend glyph edges in linear light.",
 })
 
+-- The current theme writes these (with set_raw); any other write is the user's choice, which
+-- wins over every theme.
 for k, v in pairs(d.colors) do
   vars.define("ui.colors." .. k, {
     default = v,
     type = "color",
     doc = "UI color for " .. k .. ".",
+    on_change = function(color) require("themes").user_color(k, color) end,
   })
 end
 
@@ -244,6 +247,7 @@ local colors_proxy = setmetatable({}, {
     local name = "ui.colors." .. tostring(k)
     if vars.info(name) then
       vars.set_raw(name, v)
+      require("themes").user_color(k, v)
     else
       bad_extra[#bad_extra + 1] = name .. " = " .. tostring(v) .. " is invalid"
     end
@@ -294,6 +298,13 @@ function M.apply()
   end
   bad_extra = {}
 
+  local themes = require "themes"
+  local missing = themes.missing(vars.get("theme"))
+  if missing then
+    bad[#bad + 1] = missing
+    vars.set_raw("theme", "dark")
+  end
+
   local vbad = vars.validate_all()
   for i = 1, #vbad do bad[#bad + 1] = vbad[i] end
 
@@ -310,7 +321,7 @@ function M.apply()
     end
     if problems then echo.error("font: " .. problems) end
   end
-  require("themes").apply(ui_proxy) -- pushes the ui settings and builds the faces
+  themes.apply(ui_proxy) -- pushes the ui settings and builds the faces
   local win = package.loaded.window
   if win and win.layout and win.current and win.current() then
     win.layout()
@@ -340,7 +351,10 @@ setmetatable(M, {
       end
       return
     end
-    if vars.info(k) then
+    if k == "theme" and require("themes").applied() then
+      local ok, err = vars.set(k, v)
+      if not ok then echo.error(err) end
+    elseif vars.info(k) then
       vars.set_raw(k, v)
       if k == "keys" and (v == "emacs" or v == "cua") then
         local b = package.loaded.bindings
