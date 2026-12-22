@@ -10,7 +10,7 @@ end
 local function n(x) return tonumber(x) end
 
 eq(ffi.sizeof("CubEvent"), 80, "CubEvent size")
-eq(ffi.sizeof("CubViewState"), 64, "CubViewState size")
+eq(ffi.sizeof("CubViewState"), 72, "CubViewState size")
 eq(ffi.sizeof("CubFoldRange"), 16, "CubFoldRange size")
 eq(ffi.sizeof("CubScrollAnchor"), 24, "CubScrollAnchor size")
 eq(ffi.sizeof("CubVisibleRange"), 40, "CubVisibleRange size")
@@ -340,10 +340,20 @@ local checks = {
     local st = ffi.new("CubViewState")
     st.buf = b
     st.point = 7
+    st.tab_width = -1
+    eq(C.cub_view_set(view, st), -7, "negative tab_width")
+    st.tab_width = 8
+    eq(C.cub_view_set(view, st), 0, "per-view tab_width override")
+    st.tab_width = 0
     eq(C.cub_view_set(view, st), 0)
     st.point = 10 ^ 6
     eq(C.cub_view_set(view, st), -2, "point past end")
     st.point = 7
+    st.tab_width = -1
+    eq(C.cub_view_set(view, st), -7, "negative tab_width")
+    st.tab_width = 8
+    eq(C.cub_view_set(view, st), 0, "per-view tab_width override")
+    st.tab_width = 0
     eq(C.cub_view_set(view, st), 0)
   end,
   cub_view_visible_lines = function() assert(C.cub_view_visible_lines(view) > 0) end,
