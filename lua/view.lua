@@ -3,7 +3,9 @@
 -- API
 --   view.new(buf) -> v              creates the core view; v.buf, v.id
 --   view.current() -> v             view.set_current(v)
---   v:set_buffer(buf)               migrates markers and restores saved point/mark
+--   v:set_buffer(buf)               migrates markers and restores saved point/mark; scroll_line
+--                                    (clamped to the line count), scroll_x and follow are those
+--                                    this view last showed buf with
 --   v:destroy()                     releases markers, drops the view's decorations (decor.forget)
 --                                    and frees the core view
 --   v:point() -> pos                v:set_point(pos, opts)
@@ -16,19 +18,23 @@
 --   v:deactivate_mark()             sets mark_active = false
 --   v.mark_active                   false | "shift" | true
 --   v:selection() -> start, finish | nil (nil when empty)
---   v:column(pos) -> character column of pos in its line (tabs count as one character)
---   v:pos_at_column(line, col) -> byte position, clamped to the line end
+--   v:column(pos) -> display column of pos in its line: a tab advances to the next multiple
+--                    of ui.tab_width, every other character takes one column
+--   v:pos_at_column(line, col) -> byte position of the character covering display column
+--                    col, clamped to the line end
 --   v.goal_col                      goal column for vertical motion (nil = use current column)
 --   v.scroll_line, v.scroll_x       v:scroll(lines) (positive = down, stops following point)
+--   v:scroll_columns(cols)          sideways (positive = right), not past the widest visible
+--                                    line; stops following point
 --   v:visible_lines()               cached line count from core; drops on v:invalidate()
 --   v:ensure_visible()              scrolls so point is on screen
 --   v:sync()                        ensure_visible when following point, push state to core,
---                                    push the view's mode line templates ("* name" /
---                                    "Ln %l, Col %c   %L lines   (Mode)") and its decorations
+--                                    push the view's mode line templates
+--                                    (modes.mode_line_templates) and its decorations
 --                                    (decor.slice_and_push, on every sync: it is memoized).
 --                                    The mode line is pushed only when its templates change;
---                                    C3 expands %l (line), %c (column), %L (line count) and
---                                    %% (literal %) at draw time.
+--                                    C3 expands %l (line), %c (column), %L (line count),
+--                                    %p (scroll position) and %% (literal %) at draw time.
 --   v.follow                        true while the view scrolls to keep point visible
 --                                    (set_point resumes it, scroll() stops it)
 --   v.mode_left, v.mode_right       the mode line templates of the last sync()
@@ -36,12 +42,13 @@
 --                                    pushing the mode line) and drops the cached visible
 --                                    line count (window resize, config change); otherwise
 --                                    sync skips work when point, mark, scroll, text
---                                    (buf.gen), name, dirty state and modes.gen are
---                                    unchanged since the last sync
+--                                    (buf.gen), name, dirty state, read_only and modes.gen
+--                                    are unchanged since the last sync
 local core = require "core"
 local edit = require "edit"
 local decor = require "decor"
 local modes = require "modes"
+local vars = require "vars"
 
 local View = {}
 View.__index = View
@@ -58,6 +65,7 @@ function M.new(buf)
     scroll_line = 0,
     scroll_x = 0,
     follow = true,
+    _scroll = setmetatable({}, { __mode = "k" }), -- buf -> { line, x, follow }
   }, View)
   v._point = edit.marker(buf, 0, false)
   v._mark = edit.marker(buf, 0, false)
@@ -74,6 +82,7 @@ function View:set_buffer(buf)
     old.saved_point = self._point.pos
     old.saved_mark = self._mark.pos
     old.saved_mark_active = self.mark_active
+    self._scroll[old] = { line = self.scroll_line, x = self.scroll_x, follow = self.follow }
   end
   edit.release(self._point)
   edit.release(self._mark)
@@ -85,9 +94,13 @@ function View:set_buffer(buf)
   self._mark = edit.marker(buf, mk, false)
   self.mark_active = buf.saved_mark_active or false
   self.goal_col = nil
-  self.scroll_line = 0
-  self.scroll_x = 0
-  self.follow = true
+  local kept = self._scroll[buf]
+  if kept then
+    self.scroll_line = math.min(kept.line, buf:line_count() - 1)
+    self.scroll_x, self.follow = kept.x, kept.follow
+  else
+    self.scroll_line, self.scroll_x, self.follow = 0, 0, true
+  end
   self:invalidate()
   self:push()
 end
@@ -133,18 +146,54 @@ function View:selection()
   return a, b
 end
 
+local CHUNK = 4096
+
+-- Calls fn(t) for every tab at t in [s, e), in order, until it returns true.
+local function each_tab(buf, s, e, fn)
+  while s < e do
+    local chunk = buf:read(s, math.min(CHUNK, e - s))
+    local i = chunk:find("\t", 1, true)
+    while i do
+      if fn(s + i - 1) then return end
+      i = chunk:find("\t", i + 1, true)
+    end
+    s = s + #chunk
+  end
+end
+
 function View:column(pos)
   local buf = self.buf
-  local line_start = buf:line_to_byte(buf:byte_to_line(pos))
-  return buf:char_index(pos) - buf:char_index(line_start)
+  local start = buf:line_to_byte(buf:byte_to_line(pos))
+  local width = vars.get("ui.tab_width")
+  local col, ci = 0, buf:char_index(start) -- the character with index ci is in column col
+  each_tab(buf, start, pos, function(t)
+    local ti = buf:char_index(t)
+    col = col + ti - ci
+    col = col + width - col % width
+    ci = ti + 1
+  end)
+  return col + buf:char_index(pos) - ci
 end
 
 function View:pos_at_column(line, col)
   local buf = self.buf
   local start, finish = buf:line_bounds(line)
-  local first = buf:char_index(start)
-  col = math.min(math.max(col, 0), buf:char_index(finish) - first)
-  return buf:char_to_byte(first + col)
+  local width = vars.get("ui.tab_width")
+  col = math.max(col, 0)
+  local at, ci = 0, buf:char_index(start)
+  local found
+  -- `col` columns span at most `col` characters of at most 4 bytes.
+  each_tab(buf, start, math.min(finish, start + 4 * col + 4), function(t)
+    local ti = buf:char_index(t)
+    local tab_col = at + ti - ci
+    local after = tab_col + width - tab_col % width
+    if col < after then
+      found = col >= tab_col and t or buf:char_to_byte(ci + col - at)
+      return true
+    end
+    at, ci = after, ti + 1
+  end)
+  return found or buf:char_to_byte(math.min(ci + col - at, buf:char_index(finish)))
 end
 
 function View:scroll(lines)
@@ -156,6 +205,24 @@ end
 function View:visible_lines()
   if not self._visible then self._visible = core.ui.visible_lines(self.id) end
   return self._visible
+end
+
+function View:scroll_columns(cols)
+  local char_w = core.ui.metrics().char_w
+  local x = self.scroll_x + cols * char_w
+  if cols > 0 then
+    local buf = self.buf
+    local widest = 0
+    local last = math.min(self.scroll_line + self:visible_lines(), buf:line_count()) - 1
+    for line = self.scroll_line, last do
+      local s, e = buf:line_bounds(line)
+      -- A very long line is measured in bytes rather than scanned.
+      widest = math.max(widest, e - s <= CHUNK and self:column(e) or e - s)
+    end
+    x = math.min(x, math.max(self.scroll_x, (widest - 1) * char_w))
+  end
+  self.scroll_x = math.max(0, x)
+  self.follow = false
 end
 
 function View:push()
@@ -207,7 +274,7 @@ local function same_as_last(self, dirty)
   return s ~= nil and s.gen == buf.gen and s.point == self._point.pos and s.mark == self._mark.pos
     and s.mark_active == self.mark_active and s.scroll_line == self.scroll_line
     and s.scroll_x == self.scroll_x and s.follow == self.follow and s.name == buf.name
-    and s.dirty == dirty and s.mode_gen == modes.gen
+    and s.dirty == dirty and s.read_only == buf.read_only and s.mode_gen == modes.gen
 end
 
 function View:sync()
@@ -217,27 +284,8 @@ function View:sync()
     decor.slice_and_push(self)
     return
   end
-  local prev = self._synced
   local mode_gen = modes.gen
-  local mode, mode_changed
-  if prev and prev.mode_gen == mode_gen and prev.mode_buf == buf and prev.mode then
-    mode = prev.mode
-  else
-    mode = modes.mode_line(buf)
-    mode_changed = true
-  end
-
-  local left, right
-  if prev and prev.left and prev.name == buf.name and prev.dirty == dirty then
-    left = prev.left
-  else
-    left = (dirty and "* " or "  ") .. buf.name:gsub("%%", "%%%%")
-  end
-  if prev and prev.right and not mode_changed then
-    right = prev.right
-  else
-    right = "Ln %l, Col %c   %L lines   " .. mode
-  end
+  local left, right = modes.mode_line_templates(self)
   self.mode_left, self.mode_right = left, right
 
   local pos = self._point.pos
@@ -249,11 +297,10 @@ function View:sync()
     core.ui.view_mode_line(self.id, left, right)
   end
 
-  local s = prev or {}
+  local s = self._synced or {}
   s.gen, s.point, s.mark, s.mark_active = buf.gen, pos, self._mark.pos, self.mark_active
   s.scroll_line, s.scroll_x, s.follow = self.scroll_line, self.scroll_x, self.follow
-  s.name, s.dirty, s.mode, s.mode_gen, s.mode_buf = buf.name, dirty, mode, mode_gen, buf
-  s.left, s.right = left, right
+  s.name, s.dirty, s.read_only, s.mode_gen = buf.name, dirty, buf.read_only, mode_gen
   self._synced = s
 end
 

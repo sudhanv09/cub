@@ -25,6 +25,7 @@ function M.apply(map)
   bind("M-{", "backward_paragraph")
   bind("M-}", "forward_paragraph")
   bind("M-,", "jump_back")
+  bind("C-]", "matching_bracket")
   bind("M-m", "back_to_indentation")
   bind("C-M-f", "forward_sexp")
   bind("C-M-b", "backward_sexp")
@@ -77,8 +78,15 @@ function M.apply(map)
   bind("C-x =", "what_cursor_position")
   bind("M-=", "count_words")
 
+  -- Indentation & comments.
+  bind("C-M-\\", "indent_region")
+  bind("C-x tab", "indent_rigidly")
+  bind("M-;", "comment_dwim")
+  bind("C-x C-;", "comment_line")
+
   -- Region.
   bind("C-space", "set_mark")
+  bind("C-x C-space", "pop_global_mark")
   bind("C-x C-x", "exchange_point_and_mark")
   bind("C-x h", "select_all")
 
@@ -99,6 +107,10 @@ function M.apply(map)
   bind("M-l", "downcase_word")
   bind("M-c", "capitalize_word")
 
+  -- Dynamic abbreviation.
+  bind("M-/", "dabbrev_expand")
+  bind("C-M-/", "dabbrev_completion")
+
   -- Undo.
   bind("C-/", "undo")
   bind("C-_", "undo")
@@ -110,6 +122,11 @@ function M.apply(map)
   bind("C-s", "isearch_forward")
   bind("C-r", "isearch_backward")
   bind("M-%", "query_replace")
+  bind("C-M-s", "isearch_forward_pattern")
+  bind("C-M-r", "isearch_backward_pattern")
+  bind("C-M-%", "query_replace_pattern")
+  bind("M-s .", "isearch_symbol_at_point")
+  bind("M-s o", "occur")
 
   -- Files & buffers.
   bind("C-x C-f", "open_file")
@@ -142,6 +159,8 @@ function M.apply(map)
 
   -- Prefix, M-x, quit & help.
   bind("C-u", "universal_argument")
+  for digit = 0, 9 do bind("M-" .. digit, "digit_argument") end
+  bind("M--", "negative_argument")
   bind("M-x", "execute_extended_command")
   bind("C-g", "keyboard_quit")
   bind("escape", "keyboard_quit")
@@ -154,6 +173,10 @@ function M.apply(map)
   bind("C-h a", "apropos_command")
   bind("C-h l", "view_lossage")
   bind("C-h e", "view_messages")
+
+  -- Live Lua eval.
+  bind("M-:", "eval_expression")
+  bind("C-x C-e", "eval_last_sexp")
 end
 
 return M

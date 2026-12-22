@@ -8,6 +8,7 @@ local MODULES = {
   "cmd.indent",  -- newline_and_indent, indent, dedent, save hooks
   "cmd.kill",    -- copy / cut / paste, kill_region, copy_region, kill ring
   "cmd.word",    -- word motion, kills, case
+  "cmd.dabbrev", -- dynamic abbreviation (M-/, C-M-/)
   "cmd.line",    -- line editing
   "cmd.search",  -- search, query-replace
   "cmd.nav",     -- go to line, brackets, paragraphs, mark ring, recenter
@@ -15,18 +16,25 @@ local MODULES = {
   "cmd.buffers", -- multi-buffer switching, killing, *Messages*, read-only
   "cmd.windows", -- splits, window focus, scroll-other-window
   "cmd.help",    -- M-x, help-mode, describe-*, where-is, apropos, lossage, list-buffers
+  "cmd.eval",    -- live Lua eval, result formatting, reload_init
   "cmd.dired",   -- Dired browse commands, dired-mode
   "cmd.pairs",
   "cmd.comment",
   "cmd.text",
   "cmd.sexp",
   "cmd.occur",
+  "cmd.macro",
+  "cmd.register",
+  "cmd.rect",
+  "cmd.file_ops",
   "cmd.wdired",  -- editable Dired file names
 }
 
 for _, name in ipairs(MODULES) do
   require(name)
 end
+
+require "which_key"
 
 local PRESETS = {
   emacs = "keys.emacs",

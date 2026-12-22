@@ -39,6 +39,7 @@
 --                                       yields inside a command coroutine to read the next key
 --                                       sequence without executing it (reuses KEY/TEXT dedup)
 --   keymap.lossage() -> list            last 100 handled keys/commands, oldest to newest
+--   keymap.last_key() -> string|nil     the newest of them; for a command, the key that ran it
 --   keymap.pending() -> string|nil     the pending prefix ("C-x") or nil
 --   keymap.clear_prefix()              clears the pending prefix
 --   keymap.reset()                     drops the pending prefix, read_key_sequence state, and
@@ -382,6 +383,11 @@ local function record_lossage(key, cmd)
   if lossage_count < LOSSAGE_MAX then
     lossage_count = lossage_count + 1
   end
+end
+
+function M.last_key()
+  local entry = lossage_buf[lossage_head]
+  return entry and entry.key
 end
 
 function M.lossage()

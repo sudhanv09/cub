@@ -2,10 +2,12 @@
 --
 -- Commands (name -> default keys). Motion commands extend the selection when the
 -- triggering key had Shift (keymap.shift_held()), so each is bound with and without S-.
---   self_insert(text)  TEXT events       replaces an active selection
+--   self_insert(text)  TEXT events       replaces an active selection; C-u N types it N times.
+--                                        cmd.pairs may pair it, cmd.indent reindents on a closer
 --   newline            enter
 --   insert_tab         tab
 --   delete_backward    backspace         deletes the selection if active, else one character
+--                                        (both of an empty pair, see cmd.pairs)
 --   delete_forward     delete            idem, forward
 --   forward_char       right / S-right   backward_char  left / S-left    (UTF-8 aware)
 --   next_line          down / S-down     previous_line  up / S-up        (goal column)
@@ -14,7 +16,18 @@
 --   buffer_start       C-home / C-S-home buffer_end     C-end / C-S-end
 --   select_all         C-a
 --   keyboard_quit      C-g / escape      clears the selection and the echo line
+--   set_mark                             sets the mark; with C-u jumps to it and cycles the
+--                                        buffer's mark ring
+--   pop_global_mark                      jumps to the newest global mark and rotates that ring
 --   undo               C-z               redo  C-S-z / C-y
+-- Mark ring: every buffer keeps the 16 marks before its current one. The global ring holds
+-- 16 marks across buffers; a mark is added to it when its newest entry is in another buffer.
+-- Entries are edit markers, so they follow edits. A killed buffer leaves the global ring.
+--   M.push_mark(pos, old?)             old (when given) goes to the buffer's ring and pos
+--                                        becomes the mark, inactive
+--   M.go_back() -> bool                moves point to the newest mark not at point, spending
+--                                        it: the buffer's marks first, then the newest global
+--                                        mark of another buffer
 -- As in 0.1, Shift is ignored on enter, backspace, delete and on the Ctrl shortcuts a, g, y (and
 -- C-S-c / C-S-x / C-S-v / C-S-f / C-S-q in their modules): each shifted key runs the command of
 -- the unshifted one. C-S-z, C-S-s, C-S-k, C-S-d, C-S-r have their own meaning.
@@ -26,6 +39,7 @@ local view = require "view"
 local edit = require "edit"
 local undo = require "undo"
 local echo = require "echo"
+local hooks = require "hooks"
 
 local M = {}
 
@@ -74,7 +88,17 @@ end
 
 local function define(name, fn, doc) commands.define(name, fn, doc) end
 
-define("self_insert", function(text) insert_text(text) end, "Insert the typed text")
+define("self_insert", function(text)
+  local n = commands.numeric_prefix()
+  if n < 1 then return end
+  -- A prefixed insert is an undo step of its own, not part of the run of typed text.
+  if commands.prefix_arg ~= nil then undo.boundary(buffer.current()) end
+  -- Required here: both modules load after this one.
+  if not require("cmd.pairs").insert(text, n) then
+    insert_text(n == 1 and text or text:rep(n))
+  end
+  require("cmd.indent").electric_close(text)
+end, "Insert the typed text")
 define("newline", function() insert_text("\n") end, "Insert a newline")
 define("insert_tab", function() insert_text("\t") end, "Insert a tab")
 
@@ -99,7 +123,7 @@ end
 define("delete_backward", function()
   if delete_selection() then return end
   local n = commands.numeric_prefix()
-  if n == 0 then return end
+  if n == 0 or (n == 1 and require("cmd.pairs").delete_pair()) then return end
   local buf, v = buffer.current(), view.current()
   local pos = v:point()
   if n > 0 then
@@ -158,6 +182,80 @@ define("buffer_start", function() move(0) end, "Move to the start of the buffer"
 define("buffer_end", function() move(buffer.current():len()) end, "Move to the end of the buffer")
 
 local MARK_RING_MAX = 16
+local global_ring = {} -- markers, newest last
+
+local function push_ring(ring, marker)
+  ring[#ring + 1] = marker
+  if #ring > MARK_RING_MAX then edit.release(table.remove(ring, 1)) end
+end
+
+function M.push_mark(pos, old)
+  local buf, v = buffer.current(), view.current()
+  if old and old ~= pos then push_ring(buf.mark_ring, edit.marker(buf, old)) end
+  buf._mark_ever_set = true
+  v:set_mark(pos)
+  v:deactivate_mark()
+  local newest = global_ring[#global_ring]
+  -- Buffers named with a leading space (minibuffers) are not places to return to.
+  if (not newest or newest.buf ~= buf) and buf.name:byte() ~= 32 then
+    push_ring(global_ring, edit.marker(buf, pos))
+  end
+end
+
+local function show_at(buf, pos)
+  local v = view.current()
+  if buf ~= v.buf then
+    v:set_buffer(buf)
+    buffer.set_current(buf)
+  end
+  v:set_point(pos)
+end
+
+function M.go_back()
+  local buf, v = buffer.current(), view.current()
+  v:deactivate_mark()
+  while buf._mark_ever_set do
+    local pos = v:raw_mark()
+    local older = table.remove(buf.mark_ring)
+    if older then
+      v:set_mark(older.pos)
+      v:deactivate_mark()
+      edit.release(older)
+    else
+      buf._mark_ever_set = nil
+    end
+    if pos ~= v:point() then
+      v:set_point(pos)
+      return true
+    end
+  end
+  for i = #global_ring, 1, -1 do
+    local m = global_ring[i]
+    if m.buf ~= buf then
+      table.remove(global_ring, i)
+      edit.release(m)
+      show_at(m.buf, m.pos)
+      return true
+    end
+  end
+  return false
+end
+
+hooks.add("buffer_killed", function(buf)
+  for i = #global_ring, 1, -1 do
+    if global_ring[i].buf == buf then edit.release(table.remove(global_ring, i)) end
+  end
+end)
+
+define("pop_global_mark", function()
+  local m = table.remove(global_ring)
+  if not m then
+    echo.error("No global mark set")
+    return
+  end
+  table.insert(global_ring, 1, m)
+  show_at(m.buf, m.pos)
+end, "Jump to the newest global mark, moving it to the end of the global ring")
 
 define("set_mark", function()
   local buf, v = buffer.current(), view.current()
@@ -189,15 +287,7 @@ define("set_mark", function()
     echo.show("Mark deactivated")
     return
   end
-  if (buf._mark_ever_set or v.mark_active) and old_mark ~= pt then
-    buf.mark_ring = buf.mark_ring or {}
-    local ring = buf.mark_ring
-    ring[#ring + 1] = edit.marker(buf, old_mark)
-    if #ring > MARK_RING_MAX then
-      edit.release(table.remove(ring, 1))
-    end
-  end
-  buf._mark_ever_set = true
+  M.push_mark(pt, (buf._mark_ever_set or v.mark_active) and old_mark or nil)
   v:set_mark(pt, true)
   echo.show("Mark set")
 end, "Set the mark at point, or pop the mark ring with C-u")

@@ -189,8 +189,8 @@ repeat
   H.keys("M-,")
   back = back + 1
 until H.echo() == "Mark ring empty" or back > 30
-H.eq(back, 17, "16 entries kept")
-H.eq(H.point(), 28, "oldest kept: line 5 start")
+H.eq(back, 18, "the mark and 16 ring entries kept")
+H.eq(H.point(), 21, "oldest kept: line 4 start")
 
 -- recenter
 H.set_text(lines(200), 0)

@@ -203,3 +203,197 @@ config.trim_trailing_whitespace = false
 config.ensure_final_newline = false
 
 os.remove(path)
+
+---------------------------------------------------------------------------
+-- electric_indent_mode, indent_region, indent_rigidly
+---------------------------------------------------------------------------
+
+require("bindings").apply("emacs")
+local commands = require "commands"
+local modes = require "modes"
+local vars = require "vars"
+
+-- "|" in the text marks point; the result is compared the same way.
+local function set(text)
+  local point = text:find("|", 1, true) - 1
+  H.set_text(text:sub(1, point) .. text:sub(point + 2), point)
+end
+local function show()
+  local text, point = H.text(), H.point()
+  return text:sub(1, point) .. "|" .. text:sub(point + 1)
+end
+local function ret(before, after, msg)
+  set(before)
+  H.keys("enter")
+  H.eq(show(), after, msg)
+end
+
+-- RET after an opener, and between a pair.
+ret("foo {|", "foo {\n  |", "deeper after an opener")
+ret("  a(|", "  a(\n    |", "relative to the line")
+ret("{|}", "{\n  |\n}", "split a pair")
+ret("  x = [|]", "  x = [\n    |\n  ]", "split keeps the outer level")
+ret("{\n  {|}\n}", "{\n  {\n    |\n  }\n}", "nested")
+H.keys("C-/")
+H.eq(show(), "{\n  {|}\n}", "one undo step")
+ret("foo(a, |b)", "foo(a,\n  |b)", "arguments")
+ret("foo(a,\n    b)|", "foo(a,\n    b)\n|", "back to the opening line's level")
+ret("  if (a &&\n      b) {|", "  if (a &&\n      b) {\n    |", "continued condition")
+ret("{\n  foo(a,|)", "{\n  foo(a,\n  |)", "closer goes to the opener's level")
+ret("é(|)", "é(\n  |\n)", "UTF-8 before the pair")
+ret("x = 1 |", "x = 1\n|", "trailing whitespace is dropped")
+ret("{\n  |}", "{\n  \n|}", "closer after point")
+
+-- Typed pairs and RET together.
+H.set_text("", 0)
+H.type("{")
+H.keys("enter")
+H.type("{")
+H.keys("enter")
+H.type("a")
+H.eq(show(), "{\n  {\n    a|\n  }\n}", "nested typing")
+
+-- A closer typed as the first character of a line takes its opener's level.
+local function closer(before, ch, after, msg)
+  set(before)
+  H.type(ch)
+  H.eq(show(), after, msg)
+end
+closer("  {\n      |", "}", "  {\n  }|", "reindent }")
+closer("a(\n  b(),\n      |", ")", "a(\n  b(),\n)|", "reindent ) past a closed pair")
+closer("  [\n|", "]", "  [\n  ]|", "indent ]")
+closer("{\n  x |", "}", "{\n  x }|", "not first: untouched")
+closer("    |", "}", "    }|", "no opener: untouched")
+closer("{\n    |\n}", "}", "{\n}|\n}", "unmatched pair after")
+closer("{\n  a\n    |}", "}", "{\n  a\n}|", "reindent when stepping over")
+set("  {\n      |")
+H.type("}")
+H.keys("C-/")
+H.eq(show(), "  {\n      |", "typed closer is one step")
+
+-- Lua rules.
+modes.set_major(H.buf(), "lua-mode")
+ret("if x then|", "if x then\n  |", "then")
+ret("for i = 1, n do|", "for i = 1, n do\n  |", "do")
+ret("local function f(a)|", "local function f(a)\n  |", "function")
+ret("map(function(x)|", "map(function(x)\n  |", "function in a call")
+ret("repeat|", "repeat\n  |", "repeat")
+ret("if x then return end|", "if x then return end\n|", "closed on the line")
+ret("local f = function(a) return a end|", "local f = function(a) return a end\n|",
+  "inline function")
+ret("  a()|", "  a()\n  |", "plain line")
+ret('  x = "then do ( {"|', '  x = "then do ( {"\n  |', "strings are ignored")
+ret("  x = 1 -- then (|", "  x = 1 -- then (\n  |", "comments are ignored")
+ret("  ending = do_x|", "  ending = do_x\n  |", "keywords are whole words")
+ret("if x then\n  a()\n  end|", "if x then\n  a()\nend\n|", "end is reindented")
+ret("if x then\n  a()\n  else|", "if x then\n  a()\nelse\n  |", "else")
+ret("if x then\n  a()\n  elseif y then|", "if x then\n  a()\nelseif y then\n  |", "elseif")
+ret("repeat\n  a()\n  until x|", "repeat\n  a()\nuntil x\n|", "until")
+ret("do\n  if x then\n  end\n  end|", "do\n  if x then\n  end\nend\n|", "nested end")
+ret("if x then|end", "if x then\n  |\nend", "split then|end")
+ret("m(function()\n  end)|", "m(function()\nend)\n|", "end)")
+
+-- indent_region uses the same rules.
+local messy = "local t = {\na = 1,\n      f = function()\nif x then\ny()\n   else\nz()\nend\n"
+  .. "  end,\n}\n\n      g(a,\nb)\n  h()"
+local tidy = "local t = {\n  a = 1,\n  f = function()\n    if x then\n      y()\n    else\n"
+  .. "      z()\n    end\n  end,\n}\n\ng(a,\n  b)\nh()"
+H.set_text(messy, 0)
+H.keys("C-x h C-M-\\")
+H.eq(H.text(), tidy, "indent_region")
+H.eq(H.selection(), nil, "region gone")
+H.keys("C-/")
+H.eq(H.text(), messy, "one step")
+-- Only the region's lines change, based on the line above them.
+H.set_text("  {\nx\n }", 4)
+H.keys("C-space C-e C-M-\\")
+H.eq(H.text(), "  {\n    x\n }", "relative to context")
+H.set_text(" a", 0)
+H.keys("C-M-\\")
+H.eq(H.text(), " a", "no region")
+H.eq(H.echo(), "No active region", "message")
+
+-- Tabs.
+config.indent_with_tabs = true
+modes.set_major(H.buf(), "fundamental-mode")
+ret("\tfoo {|", "\tfoo {\n\t\t|", "tab unit")
+ret("\t{|}", "\t{\n\t\t|\n\t}", "tab split")
+closer("\t{\n\t\t\t|", "}", "\t{\n\t}|", "tab closer")
+H.set_text("{\na\n{\nb\n}\n}", 0)
+H.keys("C-x h C-M-\\")
+H.eq(H.text(), "{\n\ta\n\t{\n\t\tb\n\t}\n}", "tab region")
+config.indent_with_tabs = false
+
+-- text-mode has no rules.
+modes.set_major(H.buf(), "text-mode")
+ret("  a (|", "  a (\n  |", "text: copy only")
+H.set_text("(\nx", 0)
+H.keys("C-x h C-M-\\")
+H.eq(H.text(), "(\nx", "text: indent_region leaves text alone")
+modes.set_major(H.buf(), "fundamental-mode")
+
+-- Off: RET copies the indentation and closers stay.
+commands.run("electric_indent_mode")
+ret("  {|", "  {\n  |", "mode off")
+closer("{\n    |", "}", "{\n    }|", "mode off closer")
+commands.run("electric_indent_mode")
+
+-- Off in special buffers.
+local buffer = require "buffer"
+local scratch = H.buf()
+local special = buffer.new("*Special*", { special = true })
+H.view():set_buffer(special)
+buffer.set_current(special)
+H.type("{")
+H.keys("enter")
+H.eq(H.text(), "{\n", "special buffer")
+H.view():set_buffer(scratch)
+buffer.set_current(scratch)
+
+-- indent_rigidly with a prefix.
+local function rigid(text)
+  H.set_text(text, 0)
+  H.keys("C-x h")
+end
+rigid("a\n  b\n\n\tc\nd")
+H.keys("C-u")
+H.type("2")
+H.keys("C-x tab")
+H.eq(H.text(), "  a\n    b\n\n" .. string.rep(" ", vars.get("ui.tab_width") + 2) .. "c\n  d",
+  "shift right")
+H.keys("C-/")
+H.eq(H.text(), "a\n  b\n\n\tc\nd", "one step")
+rigid("    a\n  b")
+H.keys("C-u")
+H.type("-3")
+H.keys("C-x tab")
+H.eq(H.text(), " a\nb", "shift left stops at column 0")
+
+-- Transient arrows.
+rigid("a\nb")
+H.keys("C-x tab")
+H.eq(H.text(), "a\nb", "no initial shift")
+H.keys("right right right left")
+H.eq(H.text(), "  a\n  b", "columns")
+H.keys("S-right")
+H.eq(H.text(), "    a\n    b", "unit right")
+H.keys("S-left")
+H.eq(H.text(), "  a\n  b", "unit left")
+H.keys("C-/")
+H.eq(H.text(), "    a\n    b", "a step per shift")
+rigid("a\nb")
+H.keys("C-x tab right")
+H.type("x")
+H.eq(H.text(), "x", "typing ends it and runs normally")
+H.set_text("ab\ncd", 0)
+H.keys("right")
+H.eq(H.point(), 1, "arrows move again")
+rigid("a\nb")
+H.keys("C-x tab C-g right")
+H.eq(H.text(), "a\nb", "C-g ends it")
+config.indent_with_tabs = true
+rigid("a")
+H.keys("C-x tab S-right right")
+H.eq(H.text(), "\t a", "tab unit shift")
+H.keys("C-g")
+config.indent_with_tabs = false

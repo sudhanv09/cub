@@ -90,27 +90,34 @@ end
 
 function H.selection() return H.view():selection() end
 function H.echo() return require("echo").last end
-local function expand_mode(template, line, col, lines)
-  return (template:gsub("%%(.)", function(c)
-    if c == "l" then return tostring(line) end
-    if c == "c" then return tostring(col) end
-    if c == "L" then return tostring(lines) end
-    if c == "%" then return "%" end
-    return "%" .. c
-  end))
+-- The %p of a view, like C3.
+local function mode_position(v)
+  local buf = v.buf
+  local total = buf:line_count()
+  local top = math.max(0, math.min(v.scroll_line, total - 1))
+  local bottom = top + v:visible_lines() >= total
+  if top == 0 then return bottom and "All" or "Top" end
+  if bottom then return "Bot" end
+  local len = buf:len()
+  return math.min(99, math.ceil(buf:line_to_byte(top) * 100 / len)) .. "%"
 end
 
--- The mode line as drawn: expands %l, %c, %L and %% like C3.
+-- The mode line as drawn: expands %l, %c, %L, %p and %% like C3.
 function H.mode_line()
   local v = H.view()
   local buf = v.buf
   local pos = v:point()
-  local line_index = buf:byte_to_line(pos)
-  local line_start = buf:line_to_byte(line_index)
-  local col = buf:char_index(pos) - buf:char_index(line_start) + 1
-  local lines = buf:line_count()
-  local line = line_index + 1
-  return expand_mode(v.mode_left, line, col, lines), expand_mode(v.mode_right, line, col, lines)
+  local codes = {
+    l = tostring(buf:byte_to_line(pos) + 1),
+    c = tostring(v:column(pos) + 1),
+    L = tostring(buf:line_count()),
+    p = mode_position(v),
+    ["%"] = "%",
+  }
+  local function expand(template)
+    return (template:gsub("%%(.)", function(c) return codes[c] or "%" .. c end))
+  end
+  return expand(v.mode_left), expand(v.mode_right)
 end
 
 return H

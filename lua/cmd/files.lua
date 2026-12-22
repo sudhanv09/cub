@@ -26,11 +26,13 @@
 --                    echoes "Revert cancelled". Needs a path ("No file to revert", error).
 --   recover_autosave (unbound) if "#<name>#" in the file's directory exists and is newer than the
 --                    file (or the file is missing), asks yes_no "Recover autosave?"; yes replaces
---                    the text with the autosave as one undoable edit, so the buffer is dirty. It
---                    runs after open_file and at startup for the file given on the command line.
+--                    the text with the autosave as one undoable edit, so the buffer is dirty.
+--                    Line endings follow the file (a missing file takes the autosave's). It
+--                    runs after open_file and at startup for the files given on the command line.
 --   quit     C-q     clean buffer: quit. Dirty: the first quit echoes "Unsaved changes!
---                    Press Ctrl+Q again to quit" (error); a second consecutive quit quits;
---                    any other command in between cancels. Window close runs this command.
+--                    Press <key> again to quit" (error; <key> is what quit is bound to); a second
+--                    consecutive quit quits; any other command in between cancels. Window close
+--                    runs this command.
 --
 -- Autosave: a buffer with a path that is dirty is written to "#<name>#" next to its file (the
 -- buffer itself is not marked saved) after config.autosave_idle_ms without edits (timer re-armed
@@ -54,6 +56,7 @@ local hooks = require "hooks"
 local timer = require "timer"
 local config = require "config"
 local echo = require "echo"
+local keymap = require "keymap"
 local sources = require "completion_sources"
 
 local M = {}
@@ -263,10 +266,17 @@ commands.define("recover_autosave", function()
   local tmp = core.buf.new()
   local ok, err = core.file.load(tmp, apath)
   local text = ok and core.buf.read(tmp, 0, core.buf.len(tmp))
+  local crlf = ok and core.buf.crlf(tmp)
   core.buf.free(tmp)
   if not ok then
     echo.error("cannot read " .. apath .. ": " .. tostring(err))
     return
+  end
+  if not fst then
+    core.buf.set_crlf(buf.id, crlf)
+  elseif crlf and not core.buf.crlf(buf.id) then
+    -- The file is not CRLF, so the autosave's "\r" belong to the text.
+    text = text:gsub("\n", "\r\n")
   end
   edit.replace(buf, 0, buf:len(), text)
   view.current():set_point(0)
@@ -392,7 +402,13 @@ commands.define("quit", function()
   if not any_dirty_buffer() or commands.last == "quit" then
     core.sys.quit()
   else
-    echo.error("Unsaved changes! Press Ctrl+Q again to quit")
+    -- The shortest of the bindings: "C-q" rather than its shifted twin.
+    local key
+    for _, keys in ipairs(keymap.where_is("quit")) do
+      if not key or #keys < #key then key = keys end
+    end
+    local again = key and ("Press " .. key .. " again to quit") or "Run quit again to quit"
+    echo.error("Unsaved changes! " .. again)
   end
 end, "quit (twice when there are unsaved changes)")
 

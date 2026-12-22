@@ -120,6 +120,8 @@ int     cub_buf_delete(int64_t buf, int64_t start, int64_t end);
 int64_t cub_buf_read(int64_t buf, int64_t start, int64_t len, char* out);
 int64_t cub_buf_find(int64_t buf, const char* needle, int64_t len, int64_t from, int flags);
 
+int     cub_buf_crlf(int64_t buf);
+int     cub_buf_set_crlf(int64_t buf, int crlf);
 int     cub_file_load(int64_t buf, const char* path, int64_t path_len);
 int     cub_file_write(int64_t buf, const char* path, int64_t path_len, int mode);
 int     cub_file_stat(const char* path, int64_t path_len, CubStat* out);
@@ -242,6 +244,8 @@ function buf.line_count(b) return check(C.cub_buf_line_count(b), "buf.line_count
 function buf.line_to_byte(b, line) return check(C.cub_buf_line_to_byte(b, line), "buf.line_to_byte") end
 function buf.byte_to_line(b, pos) return check(C.cub_buf_byte_to_line(b, pos), "buf.byte_to_line") end
 function buf.char_index(b, pos) return check(C.cub_buf_char_index(b, pos), "buf.char_index") end
+function buf.crlf(b) return check(C.cub_buf_crlf(b), "buf.crlf") == 1 end
+function buf.set_crlf(b, on) check(C.cub_buf_set_crlf(b, on and 1 or 0), "buf.set_crlf") end
 function buf.char_to_byte(b, ci) return check(C.cub_buf_char_to_byte(b, ci), "buf.char_to_byte") end
 function buf.next_char(b, pos) return check(C.cub_buf_next_char(b, pos), "buf.next_char") end
 function buf.prev_char(b, pos) return check(C.cub_buf_prev_char(b, pos), "buf.prev_char") end

@@ -6,12 +6,12 @@
 --                                  echo "No matching bracket" when none
 --   forward_paragraph   C-down / C-S-down   to the next blank line (or buffer end)
 --   backward_paragraph  C-up / C-S-up       to the previous blank line (or buffer start)
---   jump_back           M-,        pops the mark ring (echo "Mark ring empty" when empty)
+--   jump_back           M-,        returns through the mark rings (basic.go_back); echo "Mark
+--                                  ring empty" when there is nowhere to return to
 --   recenter            C-l        scrolls so point's line is in the middle of the view
--- Mark ring: jumps push the position they left. A jump is any of buffer_start, buffer_end,
--- search, goto_line, matching_bracket that moved point (detected with pre/post_command hooks).
--- Ring size 16; entries are edit markers, so they follow edits. Ring entries are held strongly and
--- released when popped or dropped. A blank line is empty or whitespace-only.
+-- A jump is any of buffer_start, buffer_end, search, goto_line, matching_bracket that moved
+-- point (detected with pre/post_command hooks); unless the region is active it sets the mark
+-- where it left (basic.push_mark). A blank line is empty or whitespace-only.
 -- M.bind(map)
 local keymap = require "keymap"
 local commands = require "commands"
@@ -19,57 +19,32 @@ local prompt = require "prompt"
 local buffer = require "buffer"
 local view = require "view"
 local hooks = require "hooks"
-local edit = require "edit"
 local echo = require "echo"
+local basic = require "cmd.basic"
 
 local M = {}
 
-local RING_SIZE = 16
 local JUMPS = {
   buffer_start = true, buffer_end = true, search = true,
   isearch_forward = true, isearch_backward = true,
   goto_line = true, matching_bracket = true,
 }
 
-local ring = {}
-local before -- fallback point when commands.frame is unavailable
-
-local function origin_store()
-  if commands.frame then
-    local f = commands.frame()
-    if f and f.data then return f.data end
-  end
-  return nil
-end
-
 hooks.add("pre_command", function(name)
   if not JUMPS[name] then return end
-  local from = view.current():point()
-  local store = origin_store()
-  if store then
-    store.nav_before = from
-  else
-    before = from
-  end
+  local buf, v = buffer.current(), view.current()
+  local data = commands.frame().data
+  data.nav_from, data.nav_buf = v:point(), buf
+  -- The mark as it was: a jump may overwrite it (isearch does) before it is saved.
+  data.nav_mark = (buf._mark_ever_set or v.mark_active) and v:raw_mark() or nil
 end)
-
-local function drop(m) edit.release(m) end
 
 hooks.add("post_command", function(name)
   if not JUMPS[name] then return end
-  local from
-  local store = origin_store()
-  if store then
-    from = store.nav_before
-    store.nav_before = nil
-  else
-    from = before
-    before = nil
-  end
-  if not from then return end
-  if view.current():point() == from then return end
-  ring[#ring + 1] = edit.marker(buffer.current(), from)
-  if #ring > RING_SIZE then drop(table.remove(ring, 1)) end
+  local data = commands.frame().data
+  local v = view.current()
+  if buffer.current() ~= data.nav_buf or v:point() == data.nav_from or v.mark_active then return end
+  basic.push_mark(data.nav_from, data.nav_mark)
 end)
 
 local function move(pos)
@@ -126,6 +101,7 @@ local function scan_bracket(buf, from, open, close, dir)
     pos = dir == 1 and start + n or start - 1
   end
 end
+M.scan_bracket = scan_bracket
 
 commands.define("matching_bracket", function()
   local buf, v = buffer.current(), view.current()
@@ -180,21 +156,7 @@ commands.define("backward_paragraph", function()
 end, "Move to the previous blank line")
 
 commands.define("jump_back", function()
-  while #ring > 0 do
-    local m = table.remove(ring)
-    local target_buf = m.buf
-    local pos = m.pos
-    drop(m)
-    if target_buf and target_buf.alive ~= false then
-      if target_buf ~= buffer.current() then
-        view.current():set_buffer(target_buf)
-        buffer.set_current(target_buf)
-      end
-      view.current():set_point(pos)
-      return
-    end
-  end
-  echo.show("Mark ring empty")
+  if not basic.go_back() then echo.show("Mark ring empty") end
 end, "Return to the position before the last jump")
 
 commands.define("recenter", function()

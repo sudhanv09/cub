@@ -6,12 +6,13 @@
 -- RESIZE -> window.layout() (new rects, every view invalidated); CLOSE -> command "quit"
 -- (core.sys.quit when undefined); TIMER -> timer.fire(). After every event every visible
 -- view is synced (window.sync_all) and a redraw is requested. An error while routing is
--- shown on the echo line.
+-- shown on the echo line. The pre_event hook runs before routing, post_event
+-- between routing and syncing.
 local core = require "core"
 local ffi = core.ffi
 
 require "faces" -- face ids (mode_line = 1, mode_line_inactive = 2) exist before the first frame
-require "init"
+local init = require "init"
 require "cmd.windows"
 
 local keymap = require "keymap"
@@ -21,8 +22,10 @@ local view = require "view"
 local echo = require "echo"
 local window = require "window"
 local mouse = require "mouse"
+local hooks = require "hooks"
 
-window.init(view.current())
+-- Not view.current(): a startup prompt (recover autosave) makes that the minibuffer view.
+window.init(init.view)
 
 local EV = core.EV
 
@@ -44,8 +47,10 @@ end
 
 function cub_dispatch(ev)
   ev = ffi.cast("CubEvent*", ev)
+  hooks.run("pre_event", ev)
   local ok, err = pcall(route, ev)
   if not ok then echo.error(tostring(err)) end
+  hooks.run("post_event")
   local sok, serr = pcall(window.sync_all)
   if not sok then echo.error(tostring(serr)) end
   core.ui.redraw()
