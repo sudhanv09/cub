@@ -188,6 +188,10 @@ function M.apply_theme(colors)
     "Dimmed, less important text.")
   M.define("completions_highlight", { bg = col("match_bg") },
     "Highlighted candidate in *Completions*.")
+  M.define("hi_lock_1", { bg = 0x3a4a1f }, "First rotating hi-lock highlight colour.")
+  M.define("hi_lock_2", { bg = 0x1f3a4a }, "Second rotating hi-lock highlight colour.")
+  M.define("hi_lock_3", { bg = 0x4a1f3a }, "Third rotating hi-lock highlight colour.")
+  M.define("hi_lock_4", { bg = 0x4a3a1f }, "Fourth rotating hi-lock highlight colour.")
 end
 
 M.apply_theme(core.ui.default_config.colors)

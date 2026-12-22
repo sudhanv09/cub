@@ -127,6 +127,9 @@ function M.apply(map)
   bind("C-M-%", "query_replace_pattern")
   bind("M-s .", "isearch_symbol_at_point")
   bind("M-s o", "occur")
+  bind("M-s h .", "highlight_symbol_at_point")
+  bind("M-s h r", "highlight_pattern")
+  bind("M-s h u", "unhighlight_pattern")
 
   -- Files & buffers.
   bind("C-x C-f", "open_file")

@@ -11,6 +11,7 @@ local MODULES = {
   "cmd.dabbrev", -- dynamic abbreviation (M-/, C-M-/)
   "cmd.line",    -- line editing
   "cmd.search",  -- search, query-replace
+  "cmd.hi_lock", -- persistent highlights (M-s h)
   "cmd.nav",     -- go to line, brackets, paragraphs, mark ring, recenter
   "cmd.files",   -- save, save as, open, revert, autosave, quit
   "cmd.buffers", -- multi-buffer switching, killing, *Messages*, read-only
