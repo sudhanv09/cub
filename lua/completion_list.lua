@@ -11,8 +11,8 @@
 -- Buffer text: a header line, a blank line, then one candidate per line.
 --
 -- Details
---   A line is cand.prefix .. cand.text for candidates with a prefix, else cand.text. The buffer
---   is read-only and the highlighted line carries the completions_highlight face. show() drops
+--   A line is cand.text, preceded by cand.prefix when that differs from the typed prefix. The
+--   buffer is read-only and the highlighted line carries the completions_highlight face. show() drops
 --   the highlight; while the list is up it rewrites the buffer in place, and only when the lines
 --   changed. A window split off for the list is at most half of what was split, smaller when the
 --   lines need less. hide() also restores the scroll of the window the list took space from.
@@ -84,7 +84,7 @@ end
 function M.show(owner, result)
   local rows = {}
   for i, c in ipairs(result.items) do
-    rows[i] = c.prefix and c.prefix .. c.text or c.text
+    rows[i] = c.prefix and c.prefix ~= result.prefix and c.prefix .. c.text or c.text
   end
   if visible() then
     shown.owner, shown.result = owner, result
