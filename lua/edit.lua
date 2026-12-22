@@ -18,6 +18,11 @@
 --                                              opts.undo == false (undo/redo replaying history)
 --                                              bypass protection
 --   edit.unprotect(h) / edit.unprotect_all(buf)
+--   edit.set_guard(fn)                         fn(buf) runs before every change that records
+--                                              undo; it may prompt (commands are coroutines),
+--                                              and an error from it cancels the change
+--   edit.check_guard(buf)                      runs the guard ahead of changes made with
+--                                              opts.undo == false (undo, redo)
 -- Empty edits (empty insert text, start == finish delete) do nothing: no hooks, no undo entry.
 -- Markers are held weakly: one nobody references any more is dropped by the GC.
 -- Marker rules for an insert of n bytes at pos: m.pos > pos moves by +n; m.pos == pos moves
@@ -43,6 +48,14 @@ local protect_sets = setmetatable({}, { __mode = "k" })
 hooks.add("buffer_killed", function(buf)
   M.unprotect_all(buf)
 end)
+
+local guard
+
+function M.set_guard(fn) guard = fn end
+
+function M.check_guard(buf)
+  if guard then guard(buf) end
+end
 
 local function record(buf, kind, pos, text, opts)
   if opts and opts.undo == false then return end
@@ -101,6 +114,7 @@ function M.insert(buf, pos, text, opts)
   if n == 0 then return pos end
   check_writable(buf, opts)
   check_unprotected(buf, opts, pos)
+  if guard and not (opts and opts.undo == false) then guard(buf) end
   hooks.run("before_change", buf, pos, pos)
   cbuf.insert(buf.id, pos, text)
   buf.gen = (buf.gen or 0) + 1
@@ -119,6 +133,7 @@ function M.delete(buf, s, e, opts)
   if s == e then return "" end
   check_writable(buf, opts)
   check_unprotected(buf, opts, nil, s, e)
+  if guard and not (opts and opts.undo == false) then guard(buf) end
   hooks.run("before_change", buf, s, e)
   local removed = cbuf.read(buf.id, s, e - s)
   cbuf.delete(buf.id, s, e)

@@ -126,6 +126,8 @@ int     cub_file_load(int64_t buf, const char* path, int64_t path_len);
 int     cub_file_write(int64_t buf, const char* path, int64_t path_len, int mode);
 int     cub_file_stat(const char* path, int64_t path_len, CubStat* out);
 int     cub_file_remove(const char* path, int64_t path_len);
+int     cub_file_writable(const char* path, int64_t len);
+int64_t cub_file_realpath(const char* path, int64_t len, char* out, int64_t cap);
 int64_t cub_dir_list(const char* path, int64_t path_len, char* out, int64_t cap);
 int     cub_file_lstat(const char* path, int64_t len, CubLstat* out);
 int64_t cub_file_readlink(const char* path, int64_t len, char* out, int64_t cap);
@@ -304,6 +306,13 @@ function file.load(b, path) return status(C.cub_file_load(b, path, #path)) end
 -- mode (optional): file mode to set; nil keeps the existing mode (0644 for a new file).
 function file.write(b, path, mode) return status(C.cub_file_write(b, path, #path, mode or -1)) end
 function file.remove(path) return status(C.cub_file_remove(path, #path)) end
+function file.writable(path) return C.cub_file_writable(path, #path) == 1 end
+-- Canonical name (symlinks resolved; the last component may be missing), or nil, err.
+function file.realpath(path)
+  local s, rc = copy_out(function(out, cap) return C.cub_file_realpath(path, #path, out, cap) end)
+  if not s then return nil, err_name(rc) end
+  return s
+end
 
 local stat_out = ffi.new("CubStat")
 -- nil when the path does not exist. mtime_ns stays int64 cdata (compare with ==).

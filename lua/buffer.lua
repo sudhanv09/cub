@@ -10,7 +10,10 @@
 --   buffer.current() -> buf           buffer.set_current(buf)
 --   buffer.list() -> buf[]            shallow copy in MRU order (newest first)
 --   buffer.get(name) -> buf|nil       exact name match among live buffers
---   buffer.find_by_path(path) -> buf|nil
+--   buffer.find_by_path(path) -> buf|nil  the buffer visiting the same file: symlinks are
+--                                     resolved (a link and its target are one file), hard
+--                                     links are different files
+--   buffer.large_file(path) -> bytes|nil  size of a file above large_file_warning_bytes
 --   buffer.get_or_create(name, opts?) -> buf
 --   buffer.kill(buf) -> bool          frees core buffer, runs buffer_killed hook
 --   buffer.with_writable(buf, fn)     temporarily allows writes to a read_only buffer
@@ -22,13 +25,33 @@
 --     buf:find(needle, from, opts) -> pos|nil  (opts.backward, opts.case_fold)
 --   Files:
 --     buf:load(path) -> true | nil, err   a CRLF file (every line ends "\r\n") is held with
---                                         "\n" and marked CRLF (core.buf.crlf)
+--                                         "\n" and marked CRLF (core.buf.crlf). Inside a
+--                                         command, a large file not yet visited by buf is
+--                                         asked about first (err "cancelled")
+--     buf:visit_new(path)                 sets the path of a file that does not exist yet
 --     buf:save(path?) -> true | nil, err  writes "\r\n" for a CRLF buffer
+--     buf:disk_state() -> "same"|"changed"|"deleted", stat?   the file against what was
+--                                         last loaded or saved (buf.mtime_ns, buf.disk_size)
+--     buf:stamp(st)                       records `st` (core.file.stat) as that state
+--     buf:apply_file_properties()         after the text was read from buf.path: buf.binary (a
+--                                         NUL in the first 8 KB), read-only for a binary or
+--                                         unwritable file, project settings (editorconfig).
+--                                         read_only changes only when that verdict does, so a
+--                                         manual toggle survives a reload
 --     buf:is_dirty() -> bool
 -- Mutations never happen here: use the `edit` module.
 local core = require "core"
 local hooks = require "hooks"
+local vars = require "vars"
 local cbuf = core.buf
+
+local BINARY_SNIFF = 8192
+
+vars.define("large_file_warning_bytes", {
+  default = 50 * 1024 * 1024,
+  type = { integer = { min = 0 } },
+  doc = "Ask before opening a file larger than this many bytes (0 never asks).",
+})
 
 local Buffer = {}
 Buffer.__index = Buffer
@@ -253,15 +276,29 @@ function M.normalize_path(path)
   return "/" .. table.concat(parts, "/")
 end
 
+-- What `path` names on disk, with symlinks resolved.
+local function identity(path)
+  if path:sub(1, 1) == "~" then path = M.normalize_path(path) end
+  return core.file.realpath(path) or M.normalize_path(path)
+end
+
 function M.find_by_path(path)
   if not path then return nil end
   for _, b in ipairs(buffers) do
     if b.alive and b.path == path then return b end
   end
-  local norm = M.normalize_path(path)
+  local id = identity(path)
   for _, b in ipairs(buffers) do
-    if b.alive and b.path and M.normalize_path(b.path) == norm then return b end
+    if b.alive and b.path and identity(b.path) == id then return b end
   end
+  return nil
+end
+
+function M.large_file(path)
+  local limit = vars.get("large_file_warning_bytes")
+  if limit == 0 then return nil end
+  local st = core.file.stat(path)
+  if st and not st.is_dir and st.size > limit then return st.size end
   return nil
 end
 
@@ -332,37 +369,86 @@ function Buffer:next_char(p) return cbuf.next_char(self.id, p) end
 function Buffer:prev_char(p) return cbuf.prev_char(self.id, p) end
 function Buffer:find(needle, from, opts) return cbuf.find(self.id, needle, from, opts) end
 
-local function refresh_mtime(self)
-  local st = core.file.stat(self.path)
-  self.mtime_ns = st and st.mtime_ns or nil
-end
-
 function Buffer:set_path(path)
   self.path = path
   if path then self.special = false end
   recompute_file_names()
 end
 
+function Buffer:stamp(st)
+  self.mtime_ns = st and st.mtime_ns or nil
+  self.disk_size = st and st.size or nil
+  self.disk_reported = nil
+end
+
+function Buffer:disk_state()
+  local st = core.file.stat(self.path)
+  if not st then return self.mtime_ns and "deleted" or "same" end
+  if st.mtime_ns ~= self.mtime_ns or st.size ~= self.disk_size then return "changed", st end
+  return "same", st
+end
+
+function Buffer:apply_file_properties()
+  local head = cbuf.read(self.id, 0, math.min(cbuf.len(self.id), BINARY_SNIFF))
+  self.binary = head:find("\0", 1, true) ~= nil
+  local locked = self.binary or not core.file.writable(self.path)
+  if locked ~= (self.file_locked or false) then
+    self.read_only, self.file_locked = locked, locked
+  end
+  require("editorconfig").apply(self, self.path, true)
+end
+
+-- Prompts only inside a command; elsewhere (startup, timers) the file is loaded.
+local function confirm_large(path)
+  local size = M.large_file(path)
+  if not size or not require("commands").running() then return true end
+  return require("prompt").yes_no(string.format("File %s is large (%.1f MB), really open?",
+    basename(path), size / 1048576))
+end
+
 function Buffer:load(path)
+  if path ~= self.path and not confirm_large(path) then return nil, "cancelled" end
+  -- Before reading, so that a change made while reading shows up as one.
+  local st = core.file.stat(path)
   local ok, err = core.file.load(self.id, path)
   if not ok then return nil, err end
   self:set_path(path)
-  refresh_mtime(self)
+  self:stamp(st)
   require("edit").reset_markers(self)
   require("undo").reset(self)
   self.gen = (self.gen or 0) + 1
+  self:apply_file_properties()
   return true
+end
+
+function Buffer:visit_new(path)
+  self:set_path(path)
+  self:stamp(nil)
+  self.binary, self.file_locked = false, false
+  require("editorconfig").apply(self, path, true)
 end
 
 function Buffer:save(path)
   path = path or self.path
   if not path then return nil, "no_path" end
+  local old = self.path
+  -- The new name's settings apply to this save already.
+  local settings = path ~= old and require "editorconfig"
+  if settings then settings.apply(self, path) end
   require("undo").boundary(self) -- hook edits (trim, final newline) get their own undo step
+  self.saving = true
   hooks.run("before_save", self)
+  self.saving = nil
   local ok, err = core.file.write(self.id, path)
-  if not ok then return nil, err end
+  if not ok then
+    if settings then settings.apply(self, old) end
+    return nil, err
+  end
   self:set_path(path)
-  refresh_mtime(self)
+  self:stamp(core.file.stat(path))
+  if path ~= old and self.file_locked and not self.binary and core.file.writable(path) then
+    self.read_only, self.file_locked = false, false
+  end
   require("undo").mark_saved(self)
   hooks.run("after_save", self)
   return true
