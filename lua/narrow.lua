@@ -62,7 +62,7 @@ local function live_views_for(buf)
     end
   end
   local winmod = package.loaded.window
-  if winmod and winmod.list then
+  if winmod and winmod.current and winmod.current() and winmod.list then
     for _, w in ipairs(winmod.list()) do add(w.view) end
   end
   add(view.current())

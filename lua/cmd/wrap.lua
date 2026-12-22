@@ -41,7 +41,7 @@ end
 local function invalidate_buf_views(buf)
   local seen = {}
   local win_mod = package.loaded.window
-  if win_mod and win_mod.list then
+  if win_mod and win_mod.current and win_mod.current() and win_mod.list then
     for _, w in ipairs(win_mod.list()) do
       local v = w.view
       if v and v.buf == buf and not seen[v] then
