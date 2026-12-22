@@ -38,69 +38,7 @@ local vars = require "vars"
 
 local M = {}
 
----------------------------------------------------------------------------
--- The built-in themes, in the family file format
----------------------------------------------------------------------------
-
-local BUILTIN = {
-  dark = {
-    kind = "dark",
-    palette = {
-      bg = 0x1e1e24, fg = 0xf0f0f5, bg_dim = 0x2a2a34, bg_line = 0x26262e,
-      bg_selection = 0x3e4a66, bg_match = 0x54482c, fg_dim = 0x626476, fg_bar = 0xd7dae4,
-      border = 0x3a3c4a, accent = 0xebbe64, red = 0xe67878, orange = 0xd19a66,
-      yellow = 0xe6b450, green = 0x98c379, cyan = 0x56b6c2, blue = 0x78aae6,
-      magenta = 0xc678dd,
-      cream = 0xdcd2b4, ash = 0xb9bcc8, iron = 0x4e5264, olive = 0x3a4a1f, navy = 0x1f3a4a,
-      plum = 0x4a1f3a, umber = 0x4a3a1f, slate = 0x45607a, maroon = 0x8c3636,
-    },
-    colors = { gutter_active_fg = "cream", echo_bg = "bg", echo_fg = "ash", scrollbar_fg = "iron" },
-    faces = {
-      hi_lock_1 = { bg = "olive" }, hi_lock_2 = { bg = "navy" },
-      hi_lock_3 = { bg = "plum" }, hi_lock_4 = { bg = "umber" },
-      show_paren_match = { bg = "slate" }, show_paren_mismatch = { bg = "maroon" },
-    },
-  },
-  light = {
-    kind = "light",
-    palette = {
-      bg = 0xfbfbf8, fg = 0x22242c, bg_dim = 0xdadbe3, bg_line = 0xefefea,
-      bg_selection = 0xc6d6f5, bg_match = 0xf5e2a0, fg_dim = 0x83858f, fg_bar = 0x1c1e26,
-      border = 0xb4b6c4, accent = 0x8a5a00, red = 0xb3261e, orange = 0x9a4a00,
-      yellow = 0x8a5a00, green = 0x376f1c, cyan = 0x0b7280, blue = 0x1d5cbf,
-      magenta = 0x8a2da5,
-      umber = 0x5a4a14, ash = 0x44475a, lime = 0xd3e8b0, sky = 0xb9dff0, rose = 0xf3c6e0,
-      sand = 0xf6d9a6, ice = 0xb6d3f2, pink = 0xf2b4b4,
-    },
-    colors = { gutter_active_fg = "umber", echo_bg = "bg", echo_fg = "ash" },
-    faces = {
-      hi_lock_1 = { bg = "lime" }, hi_lock_2 = { bg = "sky" },
-      hi_lock_3 = { bg = "rose" }, hi_lock_4 = { bg = "sand" },
-      show_paren_match = { bg = "ice" }, show_paren_mismatch = { bg = "pink" },
-    },
-  },
-  ["high-contrast"] = {
-    kind = "dark",
-    palette = {
-      bg = 0x000000, fg = 0xffffff, bg_dim = 0x262626, bg_line = 0x1c1c1c,
-      bg_selection = 0x1f4fbf, bg_match = 0x7a5a00, fg_dim = 0xbdbdbd, fg_bar = 0xffffff,
-      border = 0xd0d0d0, accent = 0xffff00, red = 0xff6060, orange = 0xffa040,
-      yellow = 0xffc400, green = 0x60ff60, cyan = 0x00ffff, blue = 0x6fd0ff,
-      magenta = 0xff80ff,
-      moss = 0x2f6000, petrol = 0x005a80, wine = 0x80005a, bronze = 0x7a4a00,
-      cobalt = 0x005fd7, crimson = 0xc00000,
-    },
-    colors = {
-      mode_line_bg = "fg", mode_line_fg = "bg", mode_line_border = "fg",
-      echo_bg = "bg", echo_fg = "fg",
-    },
-    faces = {
-      hi_lock_1 = { bg = "moss" }, hi_lock_2 = { bg = "petrol" },
-      hi_lock_3 = { bg = "wine" }, hi_lock_4 = { bg = "bronze" },
-      show_paren_match = { bg = "cobalt" }, show_paren_mismatch = { bg = "crimson" },
-    },
-  },
-}
+local builtin = {} -- name -> { theme, file }: cub's own themes and the families
 
 ---------------------------------------------------------------------------
 -- Colors
@@ -176,7 +114,7 @@ local STANDARD = {
 
 -- Fills the standard names a palette leaves out.
 local function complete(p, kind)
-  local like = BUILTIN[kind].palette
+  local like = builtin[kind].theme.palette
   for _, key in ipairs { "bg", "fg", "red", "yellow", "green", "cyan", "blue", "magenta" } do
     p[key] = p[key] or like[key]
   end
@@ -332,7 +270,6 @@ end
 local defined = {}   -- name -> { theme, file }, from themes.define
 local user = {}      -- name -> { theme, file }, from the user's theme files
 local user_files     -- path -> the table it returned; nil before the first lookup
-local builtin = {}   -- name -> { theme, file }
 local resolved = {}  -- name -> resolved theme
 local applied = nil  -- the resolved theme last applied
 
@@ -346,8 +283,6 @@ local function add_family(into, family, file)
     end
   end
 end
-
-add_family(builtin, BUILTIN, "lua/themes.lua")
 
 local function theme_dir()
   local dir = vars.get("theme_dir")
@@ -470,7 +405,8 @@ end
 local function collect(name, level, seen, problems)
   local entry = entries(name)[level]
   if not entry then return nil end
-  local at = entry.file .. ': theme "' .. name .. '": '
+  local where = entry.line and (entry.file .. ":" .. entry.line) or entry.file
+  local at = where .. ': theme "' .. name .. '": '
   seen[name .. level] = true
   local theme = entry.theme
   for _, key in ipairs(sorted_keys(theme)) do
@@ -499,7 +435,7 @@ local function collect(name, level, seen, problems)
     end
   end
   out = out or { palette = {}, syntax = {}, faces = {}, colors = {}, names = {} }
-  out.file, out.names[name] = entry.file, true
+  out.file, out.line, out.names[name] = entry.file, entry.line, true
 
   if theme.kind ~= nil then
     if theme.kind == "dark" or theme.kind == "light" then
@@ -651,7 +587,7 @@ local function resolve(name)
 
   local out = {
     kind = kind, palette = palette, colors = colors, own = own,
-    names = theme.names, file = theme.file, problems = problems,
+    names = theme.names, file = theme.file, line = theme.line, problems = problems,
   }
   resolved[name] = out
   return out
@@ -770,7 +706,7 @@ function M.apply(ui)
     vars.set_raw("ui.colors." .. key, colors[key])
   end
   core.ui.set_config(ui)
-  faces.set_theme(name, theme.file, face_specs(theme, colors, chosen))
+  faces.set_theme(name, face_specs(theme, colors, chosen), theme.file, theme.line)
   local changed = applied ~= theme
   applied = theme
   report(theme)
@@ -795,7 +731,10 @@ function M.define(name, theme)
   end
   if type(theme) ~= "table" then error("themes.define " .. name .. ": expected a theme table", 2) end
   local info = debug.getinfo(2, "Sl")
-  defined[name] = { theme = theme, file = info.source:gsub("^@", "") .. ":" .. info.currentline }
+  -- Like faces.define: a call from cub's own modules defines a default, which the user's
+  -- files and init.lua override.
+  local into = info.source:sub(1, 5) == "@lua/" and builtin or defined
+  into[name] = { theme = theme, file = info.source:gsub("^@", ""), line = info.currentline }
   resolved = {}
   if applied and applied.names[name] or M.current() == name then refresh() end
 end
@@ -826,6 +765,70 @@ hooks.add("post_command", function()
   saved = false
   M.reload()
 end)
+
+---------------------------------------------------------------------------
+-- The built-in themes
+---------------------------------------------------------------------------
+
+M.define("dark", {
+  kind = "dark",
+  palette = {
+    bg = 0x1e1e24, fg = 0xf0f0f5, bg_dim = 0x2a2a34, bg_line = 0x26262e,
+    bg_selection = 0x3e4a66, bg_match = 0x54482c, fg_dim = 0x626476, fg_bar = 0xd7dae4,
+    border = 0x3a3c4a, accent = 0xebbe64, red = 0xe67878, orange = 0xd19a66,
+    yellow = 0xe6b450, green = 0x98c379, cyan = 0x56b6c2, blue = 0x78aae6,
+    magenta = 0xc678dd,
+    cream = 0xdcd2b4, ash = 0xb9bcc8, iron = 0x4e5264, olive = 0x3a4a1f, navy = 0x1f3a4a,
+    plum = 0x4a1f3a, umber = 0x4a3a1f, slate = 0x45607a, maroon = 0x8c3636,
+  },
+  colors = { gutter_active_fg = "cream", echo_bg = "bg", echo_fg = "ash", scrollbar_fg = "iron" },
+  faces = {
+    hi_lock_1 = { bg = "olive" }, hi_lock_2 = { bg = "navy" },
+    hi_lock_3 = { bg = "plum" }, hi_lock_4 = { bg = "umber" },
+    show_paren_match = { bg = "slate" }, show_paren_mismatch = { bg = "maroon" },
+  },
+})
+
+M.define("light", {
+  kind = "light",
+  palette = {
+    bg = 0xfbfbf8, fg = 0x22242c, bg_dim = 0xdadbe3, bg_line = 0xefefea,
+    bg_selection = 0xc6d6f5, bg_match = 0xf5e2a0, fg_dim = 0x83858f, fg_bar = 0x1c1e26,
+    border = 0xb4b6c4, accent = 0x8a5a00, red = 0xb3261e, orange = 0x9a4a00,
+    yellow = 0x8a5a00, green = 0x376f1c, cyan = 0x0b7280, blue = 0x1d5cbf,
+    magenta = 0x8a2da5,
+    umber = 0x5a4a14, ash = 0x44475a, lime = 0xd3e8b0, sky = 0xb9dff0, rose = 0xf3c6e0,
+    sand = 0xf6d9a6, ice = 0xb6d3f2, pink = 0xf2b4b4,
+  },
+  colors = { gutter_active_fg = "umber", echo_bg = "bg", echo_fg = "ash" },
+  faces = {
+    hi_lock_1 = { bg = "lime" }, hi_lock_2 = { bg = "sky" },
+    hi_lock_3 = { bg = "rose" }, hi_lock_4 = { bg = "sand" },
+    show_paren_match = { bg = "ice" }, show_paren_mismatch = { bg = "pink" },
+  },
+})
+
+M.define("high-contrast", {
+  kind = "dark",
+  palette = {
+    bg = 0x000000, fg = 0xffffff, bg_dim = 0x262626, bg_line = 0x1c1c1c,
+    bg_selection = 0x1f4fbf, bg_match = 0x7a5a00, fg_dim = 0xbdbdbd, fg_bar = 0xffffff,
+    border = 0xd0d0d0, accent = 0xffff00, red = 0xff6060, orange = 0xffa040,
+    yellow = 0xffc400, green = 0x60ff60, cyan = 0x00ffff, blue = 0x6fd0ff,
+    magenta = 0xff80ff,
+    moss = 0x2f6000, petrol = 0x005a80, wine = 0x80005a, bronze = 0x7a4a00,
+    cobalt = 0x005fd7, crimson = 0xc00000,
+  },
+  colors = {
+    mode_line_bg = "fg", mode_line_fg = "bg", mode_line_border = "fg",
+    echo_bg = "bg", echo_fg = "fg",
+  },
+  faces = {
+    hi_lock_1 = { bg = "moss" }, hi_lock_2 = { bg = "petrol" },
+    hi_lock_3 = { bg = "wine" }, hi_lock_4 = { bg = "bronze" },
+    show_paren_match = { bg = "cobalt" }, show_paren_mismatch = { bg = "crimson" },
+  },
+})
 
 vars.define("theme", {
   default = "dark",

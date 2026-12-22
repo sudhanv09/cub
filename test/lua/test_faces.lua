@@ -94,7 +94,7 @@ H.eq(faces.define("t_fill255", { fg = 1 }), 255, "redefine at the limit")
 -- set_theme: the theme's specs stand in for the defaults; a spec the user set stays.
 local ml_doc = faces.get("mode_line").doc
 local link_id = faces.define("link", { fg = 0x123456, underline = true }, "Custom link.")
-faces.set_theme("t", "themes/t.lua", { mode_line = { fg = 1, bg = 2 }, link = { fg = 3 }, nope = { fg = 4 } })
+faces.set_theme("t", { mode_line = { fg = 1, bg = 2 }, link = { fg = 3 }, nope = { fg = 4 } }, "themes/t.lua")
 H.eq(faces.id("mode_line"), 1, "mode_line id preserved")
 H.eq(faces.id("nope"), nil, "a theme creates no faces")
 local mode_line = faces.get("mode_line")
@@ -107,7 +107,7 @@ H.eq(faces.id("link"), link_id)
 H.eq(link.spec.fg, 0x123456, "the user's spec wins over the theme")
 H.eq(link.theme, nil)
 H.ok(link.source_file:match("test_faces%.lua$"), link.source_file)
-faces.set_theme("u", "themes/u.lua", {})
+faces.set_theme("u", {}, "themes/u.lua")
 H.ok(faces.get("mode_line").theme == nil, "a face the theme leaves out has its default")
 H.eq(faces.get("mode_line").spec.bg, core.ui.default_config.colors.mode_line_bg)
 for _, name in ipairs { "comment", "doc_comment", "keyword", "string", "escape", "number",

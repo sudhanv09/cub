@@ -18,7 +18,7 @@
 --     spec is the one in effect: the user's, else the theme's, else the default. The source
 --     is where it was set; theme names the theme when the theme's spec is in effect.
 --   faces.list() -> array of faces.get records, sorted by name
---   faces.set_theme(theme, file, specs)
+--   faces.set_theme(theme, specs, file, line)
 --                                       replaces the theme's specs ({ [face] = spec }, unknown
 --                                       faces ignored) and re-pushes every face (lua/themes.lua)
 --
@@ -39,7 +39,7 @@ local M = {}
 -- user_file, user_line }: base, theme and user are specs
 local by_name = {}
 local by_id = {}   -- id -> record
-local theme_name, theme_file
+local theme_name, theme_file, theme_line
 local face_out = { fg = 0, bg = 0, ul_color = 0, flags = 0, family_id = 0 }
 
 local SPEC_KEYS = {
@@ -163,8 +163,8 @@ function M.define(name, spec, doc)
   return rec.id
 end
 
-function M.set_theme(theme, file, specs)
-  theme_name, theme_file = theme, file
+function M.set_theme(theme, specs, file, line)
+  theme_name, theme_file, theme_line = theme, file, line
   for id = 1, #by_id do by_id[id].theme = specs[by_id[id].name] end
   for id = 1, #by_id do push(by_id[id]) end
 end
@@ -179,7 +179,7 @@ local function copy(rec)
   if rec.user then
     out.source_file, out.source_line = rec.user_file, rec.user_line
   elseif rec.theme then
-    out.source_file, out.theme = theme_file, theme_name
+    out.source_file, out.source_line, out.theme = theme_file, theme_line, theme_name
   else
     out.source_file, out.source_line = rec.base_file, rec.base_line
   end
