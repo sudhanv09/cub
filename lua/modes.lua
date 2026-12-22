@@ -2,8 +2,13 @@
 --
 -- API
 --   modes.define_major(name, spec)
---     spec = { label, keymap?, doc?, init?(buf), cleanup?(buf), auto_mode? }
+--     spec = { label, keymap?, doc?, init?(buf), cleanup?(buf), auto_mode?, pairs?,
+--              indent_open?, indent_close?, comment_start?, comment_end? }
 --     auto_mode: optional array of Lua patterns matched against buf.path or buf.name.
+--     pairs: opener -> closer map (a quote is its own closer), default vars electric_pairs.
+--     indent_open / indent_close: arrays of Lua patterns that open / close one indentation
+--     level (default: the brackets ([{ and )]}; empty arrays: no indentation rules).
+--     comment_start / comment_end: comment delimiters (no comment_start: no comments).
 --     If spec.keymap is omitted, an empty keymap.new() is created automatically.
 --     Captures source_file and source_line via debug.getinfo(2, "Sl").
 --   modes.define_minor(name, spec)
@@ -332,17 +337,33 @@ M.define_major("fundamental-mode", { label = "Fundamental", doc = "Default major
 M.define_major("text-mode", {
   label = "Text",
   auto_mode = { "%.txt$", "%.md$", "%.org$" },
+  pairs = { ["("] = ")", ["["] = "]", ["{"] = "}", ['"'] = '"', ["`"] = "`" },
+  indent_open = {},
+  indent_close = {},
   doc = "Major mode for editing plain text and markup files.",
 })
 M.define_major("messages-mode", { label = "Messages", doc = "Major mode for the *Messages* buffer." })
+local function keyword(word) return "%f[%w_]" .. word .. "%f[^%w_]" end
+
 M.define_major("lua-mode", {
   label = "Lua",
   auto_mode = { "%.lua$" },
+  pairs = { ["("] = ")", ["["] = "]", ["{"] = "}", ['"'] = '"', ["'"] = "'" },
+  indent_open = {
+    "[%(%[{]", keyword("then"), keyword("do"), keyword("function"), keyword("repeat"),
+    keyword("else"),
+  },
+  indent_close = {
+    "[%)%]}]", keyword("end"), keyword("until"), keyword("else"), keyword("elseif"),
+  },
+  comment_start = "--",
   doc = "Major mode for editing Lua source files.",
 })
 M.define_major("c3-mode", {
   label = "C3",
   auto_mode = { "%.c3$", "%.c3i$" },
+  pairs = { ["("] = ")", ["["] = "]", ["{"] = "}", ['"'] = '"', ["'"] = "'", ["`"] = "`" },
+  comment_start = "//",
   doc = "Major mode for editing C3 source files.",
 })
 

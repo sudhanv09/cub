@@ -126,6 +126,7 @@ local function scan_bracket(buf, from, open, close, dir)
     pos = dir == 1 and start + n or start - 1
   end
 end
+M.scan_bracket = scan_bracket
 
 commands.define("matching_bracket", function()
   local buf, v = buffer.current(), view.current()
