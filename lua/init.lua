@@ -195,6 +195,7 @@ end
 local ok, err = pcall(config.apply)
 if not ok then echo.error("config: " .. tostring(err)) end
 config.base_font_px = config.font_px
+require("cmd.tutorial").init_scratch(buffer.current())
 
 -- Walking backwards leaves the first file current and the buffer list in command-line order.
 if #opened == 0 then

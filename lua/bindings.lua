@@ -17,6 +17,7 @@ local MODULES = {
   "cmd.windows", -- splits, window focus, scroll-other-window
   "cmd.help",    -- M-x, help-mode, describe-*, where-is, apropos, lossage, list-buffers
   "cmd.eval",    -- live Lua eval, result formatting, reload_init
+  "cmd.tutorial", -- C-h t tutorial and initial *scratch* text
   "cmd.dired",   -- Dired browse commands, dired-mode
   "cmd.pairs",
   "cmd.comment",
