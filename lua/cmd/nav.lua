@@ -76,7 +76,12 @@ commands.define("goto_line", function()
   local first_line, last_line = narrow_line_bounds(buf)
   local lo, hi = narrow_bounds(buf)
   local line = math.max(1, math.min(tonumber(n), last_line - first_line + 1))
-  v:set_point(math.max(lo, math.min(buf:line_to_byte(first_line + line - 1), hi)))
+  local raw = buf:line_to_byte(first_line + line - 1)
+  v:set_point(math.max(lo, math.min(raw, hi)))
+  local nmod = package.loaded.narrow
+  if nmod and nmod.active and nmod.active(buf) and (raw < lo or raw > hi) then
+    echo.show("Position is outside the narrowed part")
+  end
 end, "Go to a line number")
 
 local PAIRS = { ["("] = ")", ["["] = "]", ["{"] = "}" }
@@ -139,6 +144,13 @@ commands.define("matching_bracket", function()
   local found = scan_bracket(buf, from, open, close, dir)
   if found then
     v:set_point(found)
+    local nmod = package.loaded.narrow
+    if nmod and nmod.active and nmod.active(buf) then
+      local lo, hi = narrow_bounds(buf)
+      if found < lo or found > hi then
+        echo.show("Position is outside the narrowed part")
+      end
+    end
   else
     echo.show("No matching bracket")
   end

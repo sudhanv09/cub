@@ -116,6 +116,22 @@ local function slice(buf, line, left, right, tw)
   }
 end
 
+local function narrow_bounds(buf)
+  local n = package.loaded.narrow
+  if n and n.bounds then return n.bounds(buf) end
+  return 0, buf:len()
+end
+
+local function narrow_line_bounds(buf)
+  local n = package.loaded.narrow
+  if n and n.line_bounds then return n.line_bounds(buf) end
+  return 0, buf:line_count() - 1
+end
+
+local function tab_width(buf)
+  return vars.get("tab_width", buf) or vars.get("ui.tab_width")
+end
+
 -- The rectangle between mark and point; nil (with an error) when no mark was ever set.
 local function bounds()
   local buf, v = buffer.current(), view.current()
@@ -123,31 +139,40 @@ local function bounds()
     echo.error("The mark is not set now")
     return nil
   end
-  local mark, point = v:raw_mark(), v:point()
+  local lo, hi = narrow_bounds(buf)
+  local first_line, last_line = narrow_line_bounds(buf)
+  local mark = math.max(lo, math.min(v:raw_mark(), hi))
+  local point = math.max(lo, math.min(v:point(), hi))
   local a = v:column(mark)
   -- In rectangle mark mode the column of vertical motion counts, past short lines.
   local b = buf.rectangle_mark and v.goal_col or v:column(point)
   local first, last = buf:byte_to_line(mark), buf:byte_to_line(point)
-  local point_line = last
+  local point_line = math.max(first_line, math.min(last, last_line))
   if first > last then first, last = last, first end
+  first = math.max(first_line, first)
+  last = math.min(last_line, last)
   return {
     buf = buf, view = v, first = first, last = last, point_line = point_line,
-    left = math.min(a, b), right = math.max(a, b), tw = vars.get("ui.tab_width"),
+    left = math.min(a, b), right = math.max(a, b), tw = tab_width(buf),
   }
 end
 
 local function goto_column(r, line, col)
+  local lo, hi = narrow_bounds(r.buf)
   local start, finish = r.buf:line_bounds(line)
   local pos = locate(r.buf, start, finish, col, r.tw)
-  r.view:set_point(pos)
+  r.view:set_point(math.max(lo, math.min(pos, hi)))
 end
 
 -- Replaces each line's part by fn(slice, index, line), nil leaving the line alone.
 local function rewrite(r, left, right, fn)
   for line = r.first, r.last do
+    local lo, hi = narrow_bounds(r.buf)
     local part = slice(r.buf, line, left, right, r.tw)
-    local new = fn(part, line - r.first + 1)
-    if new then edit.replace(r.buf, part.s, part.e, new) end
+    if part.s >= lo and part.e <= hi then
+      local new = fn(part, line - r.first + 1)
+      if new then edit.replace(r.buf, part.s, part.e, new) end
+    end
   end
 end
 
@@ -205,7 +230,8 @@ end
 
 function M.insert(lines)
   local buf, v = buffer.current(), view.current()
-  local tw = vars.get("ui.tab_width")
+  local lo, hi = narrow_bounds(buf)
+  local tw = tab_width(buf)
   local at = v:point()
   local col, line = v:column(at), buf:byte_to_line(at)
   local start = buf:line_to_byte(line)
@@ -214,17 +240,25 @@ function M.insert(lines)
   local mark, point
   for i = 1, #lines do
     local l = line + i - 1
-    if l >= buf:line_count() then edit.insert(buf, buf:len(), "\n") end
+    if l >= buf:line_count() then
+      local len = buf:len()
+      if len > hi then break end
+      edit.insert(buf, len, "\n")
+      hi = select(2, narrow_bounds(buf))
+    end
     local p = slice(buf, l, col, col, tw)
+    if p.s < lo or p.e > hi then break end
     local new = p.short and string.rep(" ", p.short) .. lines[i] or p.head .. lines[i] .. p.tail
     edit.replace(buf, p.s, p.e, new)
+    hi = select(2, narrow_bounds(buf))
     local first = p.s + (p.short or #p.head)
     if i == 1 then mark = first end
     point = first + #lines[i]
   end
-  local _, finish = buf:line_bounds(line + #lines - 1)
-  v:set_point(point)
-  return { start = start, finish = finish, before = before, at = at, mark = mark }
+  local last_l = math.min(line + #lines - 1, buf:line_count() - 1)
+  local _, finish = buf:line_bounds(last_l)
+  if point then v:set_point(point) end
+  return { start = start, finish = finish, before = before, at = at, mark = mark or at }
 end
 
 ---------------------------------------------------------------------------
@@ -393,7 +427,7 @@ function view.paint_rectangle(v)
     painted[v], v.rectangle_painted = nil, nil
     return
   end
-  local tw = vars.get("ui.tab_width")
+  local tw = tab_width(buf)
   local point, mark = v:point(), v:raw_mark()
   local scroll, visible = v.scroll_line, v:visible_lines()
   if seen and seen.buf == buf and seen.gen == buf.gen and seen.point == point

@@ -718,6 +718,15 @@ local function isearch(backward_init, pattern_mode, initial_opts)
   local saved = {
     mark_active = v.mark_active, scroll_line = v.scroll_line, scroll_x = v.scroll_x, follow = v.follow,
   }
+  local fold = package.loaded.fold
+  local saved_folds
+  if fold and fold.ranges then
+    local fr = fold.ranges(v)
+    if fr and #fr > 0 then
+      saved_folds = {}
+      for i = 1, #fr do saved_folds[i] = { fr[i][1], fr[i][2] } end
+    end
+  end
   v:deactivate_mark()
   local query = initial_opts.query or ""
   local backward = backward_init ~= false and backward_init or false
@@ -1024,9 +1033,12 @@ local function isearch(backward_init, pattern_mode, initial_opts)
   end
 
   local function yank_line(state)
+    local lo, hi = bounds()
     local base = v:point()
     local line = buf:byte_to_line(math.min(base, buf:len()))
     local ls, le = buf:line_bounds(line)
+    ls = math.max(ls, lo)
+    le = math.min(le, hi)
     local new_query
     if backward then
       if base > ls then new_query = buf:read(ls, base - ls) .. query end
@@ -1159,6 +1171,13 @@ local function isearch(backward_init, pattern_mode, initial_opts)
   if not ok then error(result, 0) end
   if result == nil then
     v:set_point(origin)
+    if saved_folds and fold and fold.close then
+      for i = 1, #saved_folds do
+        local r = saved_folds[i]
+        fold.close(v, r[1], r[2])
+      end
+      if fold.sync then fold.sync(v) end
+    end
     v.mark_active = saved.mark_active
     v.scroll_line, v.scroll_x, v.follow = saved.scroll_line, saved.scroll_x, saved.follow
     return

@@ -95,13 +95,22 @@ local function active(buf)
   return modes.is_minor_enabled(buf, "electric_pair_mode") and M.electric(buf)
 end
 
+local function narrow_bounds(buf)
+  local n = package.loaded.narrow
+  if n and n.bounds then return n.bounds(buf) end
+  return 0, buf:len()
+end
+
 local function word_at(buf, pos)
-  return pos < buf:len() and config.word_char(buf:read(pos, buf:next_char(pos) - pos))
+  local _, hi = narrow_bounds(buf)
+  return pos < hi and config.word_char(buf:read(pos, buf:next_char(pos) - pos))
 end
 
 local function word_before(buf, pos)
-  if pos == 0 then return false end
+  local lo = narrow_bounds(buf)
+  if pos <= lo then return false end
   local p = buf:prev_char(pos)
+  if p < lo then return false end
   return config.word_char(buf:read(p, pos - p))
 end
 
@@ -127,9 +136,10 @@ end
 
 -- True when the line around pos already holds a closer that a new opener would pair with.
 local function unbalanced(buf, pos, open, close)
+  local lo, hi = narrow_bounds(buf)
   local ls, le = buf:line_bounds(buf:byte_to_line(pos))
-  local from, to = math.max(ls, pos - MAX_LINE), math.min(le, pos + MAX_LINE)
-  local text = buf:read(from, to - from)
+  local from, to = math.max(ls, lo, pos - MAX_LINE), math.min(le, hi, pos + MAX_LINE)
+  local text = to > from and buf:read(from, to - from) or ""
   if open == close then return count_quotes(text, open) % 2 == 1 end
   local ob, cb, col = open:byte(), close:byte(), pos - from
   local depth = 0
@@ -170,7 +180,8 @@ function M.insert(text, n)
   local quote = close == text
   if quote and escaped(buf, pos) then return false end
   if open then
-    local ahead = buf:read(pos, math.min(n, buf:len() - pos))
+    local _, hi = narrow_bounds(buf)
+    local ahead = buf:read(pos, math.min(n, math.max(0, hi - pos)))
     local k = 0
     while k < n and ahead:byte(k + 1) == text:byte() do k = k + 1 end
     if k > 0 then
@@ -195,7 +206,8 @@ function M.delete_pair()
   if not active(buf) then return false end
   local v = view.current()
   local pos = v:point()
-  if pos == 0 or pos == buf:len() then return false end
+  local lo, hi = narrow_bounds(buf)
+  if pos <= lo or pos >= hi then return false end
   local open = buf:read(pos - 1, 1)
   local close = pairs_of(buf)[open]
   if not close or buf:read(pos, 1) ~= close then return false end

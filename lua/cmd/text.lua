@@ -91,10 +91,23 @@ local function is_ws_byte(b, include_newlines)
   return false
 end
 
+local function narrow_bounds(buf)
+  local n = package.loaded.narrow
+  if n and n.bounds then return n.bounds(buf) end
+  return 0, buf:len()
+end
+
+local function narrow_line_bounds(buf)
+  local n = package.loaded.narrow
+  if n and n.line_bounds then return n.line_bounds(buf) end
+  return 0, buf:line_count() - 1
+end
+
 -- Start of the whitespace run around pos (include_newlines controls newline/CR removal).
 local function scan_ws_back(buf, pos, include_newlines)
-  while pos > 0 do
-    local n = math.min(CHUNK, pos)
+  local lo = narrow_bounds(buf)
+  while pos > lo do
+    local n = math.min(CHUNK, pos - lo)
     local chunk = buf:read(pos - n, n)
     local i = n
     while i >= 1 do
@@ -103,12 +116,12 @@ local function scan_ws_back(buf, pos, include_newlines)
     end
     pos = pos - n
   end
-  return 0
+  return lo
 end
 
 -- End of the whitespace run around pos.
 local function scan_ws_forward(buf, pos, include_newlines)
-  local len = buf:len()
+  local _, len = narrow_bounds(buf)
   while pos < len do
     local n = math.min(CHUNK, len - pos)
     local chunk = buf:read(pos, n)
@@ -183,7 +196,10 @@ end
 
 commands.define("back_to_indentation", function()
   local buf, v = buffer.current(), view.current()
+  local lo, hi = narrow_bounds(buf)
   local s, e = buf:line_bounds(buf:byte_to_line(v:point()))
+  s = math.max(s, lo)
+  e = math.min(e, hi)
   local lead = buf:read(s, e - s):match("^[ \t]*")
   v:set_point(s + #lead, { extend = keymap.shift_held() })
 end, "Move to the first non-whitespace character on the line")
@@ -263,32 +279,41 @@ end, "Cycle spacing around point: one space, no space, original spacing")
 
 commands.define("delete_blank_lines", function()
   local buf, v = buffer.current(), view.current()
+  local lo, hi = narrow_bounds(buf)
+  local first_line, last_line = narrow_line_bounds(buf)
   local pos = v:point()
   local cur = buf:byte_to_line(pos)
   if is_blank_line(buf, cur) then
     local first, last = cur, cur
-    while first > 0 and is_blank_line(buf, first - 1) do first = first - 1 end
-    while last + 1 < buf:line_count() and is_blank_line(buf, last + 1) do last = last + 1 end
-    local first_start = buf:line_to_byte(first)
+    while first > first_line and is_blank_line(buf, first - 1) do first = first - 1 end
+    while last + 1 <= last_line and is_blank_line(buf, last + 1) do last = last + 1 end
+    local first_start = math.max(lo, buf:line_to_byte(first))
     local next_line = last + 1
     if first == last then
       local end_pos = next_line < buf:line_count() and buf:line_to_byte(next_line) or buf:len()
+      end_pos = math.min(end_pos, hi)
       if end_pos > first_start then edit.delete(buf, first_start, end_pos) end
     elseif next_line < buf:line_count() then
+      local end_pos = math.min(buf:line_to_byte(next_line), hi)
       local keep = buf:line_text(first) .. "\n"
-      edit.replace(buf, first_start, buf:line_to_byte(next_line), keep)
-    elseif first_start < buf:len() then
-      edit.delete(buf, first_start, buf:len())
+      if end_pos == buf:line_to_byte(next_line) then
+        if end_pos > first_start then edit.replace(buf, first_start, end_pos, keep) end
+      elseif end_pos > first_start then
+        edit.replace(buf, first_start, end_pos, buf:read(first_start, math.min(end_pos - first_start, #keep)))
+      end
+    elseif first_start < hi then
+      edit.delete(buf, first_start, hi)
     end
-    v:set_point(math.min(first_start, buf:len()))
+    v:set_point(math.max(lo, math.min(first_start, hi)))
   else
     local first = cur + 1
-    if first < buf:line_count() and is_blank_line(buf, first) then
+    if first <= last_line and is_blank_line(buf, first) then
       local last = first
-      while last + 1 < buf:line_count() and is_blank_line(buf, last + 1) do last = last + 1 end
+      while last + 1 <= last_line and is_blank_line(buf, last + 1) do last = last + 1 end
       local next_line = last + 1
       local end_pos = next_line < buf:line_count() and buf:line_to_byte(next_line) or buf:len()
-      local start_pos = buf:line_to_byte(first)
+      local start_pos = math.max(lo, buf:line_to_byte(first))
+      end_pos = math.min(end_pos, hi)
       if end_pos > start_pos then edit.delete(buf, start_pos, end_pos) end
     end
     v:set_point(pos)
@@ -310,7 +335,10 @@ local function swap_regions(buf, pos1, pos2)
   else
     left_start, left_end, right_start, right_end = a2, b2, a1, b1
   end
-  if left_end > right_start then error("Don't have two things to transpose") end
+  local lo, hi = narrow_bounds(buf)
+  if left_end > right_start or left_start < lo or right_end > hi then
+    error("Don't have two things to transpose")
+  end
   local left = buf:read(left_start, left_end - left_start)
   local mid = buf:read(left_end, right_start - left_end)
   local right = buf:read(right_start, right_end - right_start)
@@ -321,15 +349,18 @@ end
 
 -- Moves one character (negative: backward); returns the new position.
 local function char_mover(buf, pos, delta)
+  local lo, hi = narrow_bounds(buf)
   if delta >= 0 then
     for _ = 1, delta do
-      if pos >= buf:len() then return nil end
+      if pos >= hi then return nil end
       pos = buf:next_char(pos)
+      if pos > hi then return nil end
     end
   else
     for _ = 1, -delta do
-      if pos <= 0 then return nil end
+      if pos <= lo then return nil end
       pos = buf:prev_char(pos)
+      if pos < lo then return nil end
     end
   end
   return pos
@@ -364,13 +395,14 @@ commands.define("transpose_chars", function()
     transpose_zero(buf, v, mover)
     return
   end
+  local lo, hi = narrow_bounds(buf)
   local pos = v:point()
   -- At end of line move back before the character (Emacs transpose-chars).
-  if pos > 0 and pos < buf:len() then
+  if pos > lo and pos < hi then
     local line = buf:byte_to_line(pos)
     local _, le = buf:line_bounds(line)
-    if pos == le then pos = buf:prev_char(pos) end
-  elseif pos == buf:len() and pos > 0 then
+    if pos == math.min(le, hi) then pos = buf:prev_char(pos) end
+  elseif pos == hi and pos > lo then
     pos = buf:prev_char(pos)
   end
   if n > 0 then
@@ -435,42 +467,46 @@ commands.define("transpose_words", function()
 end, "Transpose words around point")
 
 local function forward_line_pos(buf, pos, count)
+  local lo, hi = narrow_bounds(buf)
+  local first_line, last_line = narrow_line_bounds(buf)
   if count > 0 then
     for _ = 1, count do
       local line = buf:byte_to_line(pos)
       local _, le = buf:line_bounds(line)
-      if pos < le then
-        -- forward-line moves to the start of the next line
-        if le < buf:len() then pos = le + 1 else pos = buf:len() end
-      elseif le < buf:len() then
-        pos = le + 1
+      if pos < math.min(le, hi) then
+        if line < last_line and le < hi then pos = math.min(le + 1, hi) else pos = hi end
+      elseif line < last_line and le < hi then
+        pos = math.min(le + 1, hi)
       else
-        return buf:len(), count
+        return hi, count
       end
     end
-    return pos, 0
+    return math.min(pos, hi), 0
   elseif count < 0 then
     for _ = 1, -count do
       local line = buf:byte_to_line(pos)
       local ls = buf:line_to_byte(line)
-      if pos > ls then
-        pos = ls
-      elseif line > 0 then
-        pos = buf:line_to_byte(line - 1)
+      if pos > math.max(ls, lo) then
+        pos = math.max(ls, lo)
+      elseif line > first_line then
+        pos = math.max(buf:line_to_byte(line - 1), lo)
       else
-        return 0, count
+        return lo, count
       end
     end
-    return pos, 0
+    return math.max(pos, lo), 0
   end
-  return buf:line_to_byte(buf:byte_to_line(pos)), 0
+  return math.max(buf:line_to_byte(buf:byte_to_line(pos)), lo), 0
 end
 
 local function line_mover(buf, pos, delta)
+  local lo, hi = narrow_bounds(buf)
   if delta > 0 then
     local newpos, left = forward_line_pos(buf, pos, delta)
+    if newpos < lo or newpos > hi then return nil end
     -- Emacs's transpose-lines mover creates missing newlines after the last line.
-    local prev = newpos > 0 and buf:read(newpos - 1, 1) or ""
+    if left > 0 and hi < buf:len() then return nil end
+    local prev = newpos > lo and buf:read(newpos - 1, 1) or ""
     if prev ~= "\n" then left = left + 1 end
     if left > 0 then
       local add = string.rep("\n", left)
@@ -479,13 +515,29 @@ local function line_mover(buf, pos, delta)
     end
     return newpos
   elseif delta < 0 then
-    return forward_line_pos(buf, pos, delta)
+    return (forward_line_pos(buf, pos, delta))
   end
   return pos
 end
 
 commands.define("transpose_lines", function()
   local buf, v = buffer.current(), view.current()
+  local nmod = package.loaded.narrow
+  if nmod and nmod.active and nmod.active(buf) then
+    local lo, hi = narrow_bounds(buf)
+    local pos = v:point()
+    local line = buf:byte_to_line(pos)
+    local first_line, last_line = narrow_line_bounds(buf)
+    local n = commands.numeric_prefix(1)
+    if n ~= 0 and (buf:line_to_byte(line) < lo or select(2, buf:line_bounds(line)) > hi) then
+      error("Don't have two things to transpose")
+    end
+    if n > 0 and (line <= first_line or line > last_line) then
+      error("Don't have two things to transpose")
+    elseif n < 0 and line <= first_line then
+      error("Don't have two things to transpose")
+    end
+  end
   transpose_subr(buf, v, commands.numeric_prefix(1), line_mover)
 end, "Transpose lines around point")
 
@@ -518,13 +570,20 @@ local function read_one_key()
 end
 
 local function find_nth(buf, ch, from, n, backward)
+  local lo, hi = narrow_bounds(buf)
   local opts = { case_fold = not ch:find("%u"), backward = backward }
   local pos = from
   local found
   for _ = 1, math.abs(n) do
     found = buf:find(ch, pos, opts)
     if not found then return nil end
-    if backward then pos = found else pos = found + #ch end
+    if backward then
+      if found < lo then return nil end
+      pos = found
+    else
+      if found + #ch > hi then return nil end
+      pos = found + #ch
+    end
   end
   return found
 end
@@ -622,6 +681,9 @@ commands.define("sort_lines", function()
     echo.show("No active region")
     return
   end
+  local lo, hi = narrow_bounds(buf)
+  if buf:line_to_byte(first) < lo then first = first + 1 end
+  if select(2, buf:line_bounds(last)) > hi then last = last - 1 end
   if last <= first then return end
   local lines = {}
   for line = first, last do lines[#lines + 1] = buf:line_text(line) end
@@ -643,6 +705,10 @@ commands.define("delete_duplicate_lines", function()
     echo.show("No active region")
     return
   end
+  local lo, hi = narrow_bounds(buf)
+  if buf:line_to_byte(first) < lo then first = first + 1 end
+  if select(2, buf:line_bounds(last)) > hi then last = last - 1 end
+  if last < first then return end
   local lines = {}
   for line = first, last do lines[#lines + 1] = buf:line_text(line) end
   local reverse, adjacent, keep_blanks = false, false, false
@@ -750,9 +816,12 @@ local function line_prefix(text)
 end
 
 local function fill_paragraph_lines(buf, v, first, last)
+  local lo, hi = narrow_bounds(buf)
   local lines = {}
   for line = first, last do
     local s, e = buf:line_bounds(line)
+    s = math.max(s, lo)
+    e = math.min(e, hi)
     lines[#lines + 1] = buf:read(s, e - s)
   end
   local first_line = lines[1]
@@ -781,25 +850,28 @@ local function fill_paragraph_lines(buf, v, first, last)
     end
   end
   if cur ~= "" then out[#out + 1] = prefix .. cur end
-  local start = buf:line_to_byte(first)
+  local start = math.max(buf:line_to_byte(first), lo)
   local _, finish = buf:line_bounds(last)
+  finish = math.min(finish, hi)
   replace_preserving(buf, v, start, finish, table.concat(out, "\n"))
 end
 
 commands.define("fill_paragraph", function()
   local buf, v = buffer.current(), view.current()
+  local nfirst, nlast = narrow_line_bounds(buf)
   local s, e = v:selection()
   if s then
-    local first = buf:byte_to_line(s)
+    local first = math.max(nfirst, buf:byte_to_line(s))
     local last = buf:byte_to_line(e)
     if last > first and e == buf:line_to_byte(last) then last = last - 1 end
+    last = math.min(nlast, last)
     local groups = {}
     local line = first
     while line <= last do
       if not is_blank_line(buf, line) then
         local ps, pe = line, line
-        while ps > 0 and not is_blank_line(buf, ps - 1) do ps = ps - 1 end
-        while pe + 1 < buf:line_count() and not is_blank_line(buf, pe + 1) do pe = pe + 1 end
+        while ps > nfirst and not is_blank_line(buf, ps - 1) do ps = ps - 1 end
+        while pe + 1 <= nlast and not is_blank_line(buf, pe + 1) do pe = pe + 1 end
         groups[#groups + 1] = { ps, pe }
         line = pe + 1
       else
@@ -814,13 +886,13 @@ commands.define("fill_paragraph", function()
   local line = buf:byte_to_line(v:point())
   if is_blank_line(buf, line) then
     local l = line + 1
-    while l < buf:line_count() and is_blank_line(buf, l) do l = l + 1 end
-    if l >= buf:line_count() then return end
+    while l <= nlast and is_blank_line(buf, l) do l = l + 1 end
+    if l > nlast then return end
     line = l
   end
   local first, last = line, line
-  while first > 0 and not is_blank_line(buf, first - 1) do first = first - 1 end
-  while last + 1 < buf:line_count() and not is_blank_line(buf, last + 1) do last = last + 1 end
+  while first > nfirst and not is_blank_line(buf, first - 1) do first = first - 1 end
+  while last + 1 <= nlast and not is_blank_line(buf, last + 1) do last = last + 1 end
   fill_paragraph_lines(buf, v, first, last)
 end, "Wrap the paragraph at or after point to fill_column characters")
 
@@ -854,6 +926,8 @@ local function auto_fill_line(buf, v, line, col, old_point)
   end
   if not break_byte then return end
   local abs = ls + break_byte - 1
+  local lo, hi = narrow_bounds(buf)
+  if abs < lo or abs + 1 > hi then return end
   local saved = old_point or v:point()
   auto_filling = true
   local ok, err = pcall(function()
@@ -937,30 +1011,34 @@ end, "Set the mark at the end of the next word or extend the region")
 
 -- Paragraph bounds around line or the next nonblank paragraph at/after it.
 local function paragraph_after(buf, line)
-  local l = line
-  if l >= buf:line_count() then return nil end
+  local first_line, last_line = narrow_line_bounds(buf)
+  local l = math.max(line, first_line)
+  if l > last_line then return nil end
   if is_blank_line(buf, l) then
-    while l < buf:line_count() and is_blank_line(buf, l) do l = l + 1 end
-    if l >= buf:line_count() then return nil end
+    while l <= last_line and is_blank_line(buf, l) do l = l + 1 end
+    if l > last_line then return nil end
   end
   local first, last = l, l
-  while first > 0 and not is_blank_line(buf, first - 1) do first = first - 1 end
-  while last + 1 < buf:line_count() and not is_blank_line(buf, last + 1) do last = last + 1 end
+  while first > first_line and not is_blank_line(buf, first - 1) do first = first - 1 end
+  while last + 1 <= last_line and not is_blank_line(buf, last + 1) do last = last + 1 end
   return first, last
 end
 
 local function paragraph_end_after(buf, pos, count)
+  local lo, hi = narrow_bounds(buf)
+  local _, last_line = narrow_line_bounds(buf)
   local line = buf:byte_to_line(pos)
   local cur = pos
   for _ = 1, count do
     local first, last = paragraph_after(buf, line)
-    if not first then return buf:len() end
+    if not first then return hi end
     -- move to the end of that paragraph
-    if last + 1 < buf:line_count() then
+    if last + 1 <= last_line then
       cur = buf:line_to_byte(last + 1)
     else
-      cur = buf:len()
+      cur = hi
     end
+    cur = math.max(lo, math.min(cur, hi))
     line = buf:byte_to_line(cur)
   end
   return cur
@@ -968,6 +1046,8 @@ end
 
 commands.define("mark_paragraph", function()
   local buf, v = buffer.current(), view.current()
+  local lo, hi = narrow_bounds(buf)
+  local first_line = narrow_line_bounds(buf)
   local pos = v:point()
   local n = commands.numeric_prefix(1)
   if n == 0 then error("Cannot mark zero paragraphs") end
@@ -983,45 +1063,45 @@ commands.define("mark_paragraph", function()
       for _ = 1, -n do
         local first = paragraph_after(buf, cur_line)
         if not first then break end
-        if first > 0 then
+        if first > first_line then
           cur_line = first - 1
         else
-          cur_line = 0
+          cur_line = first_line
           break
         end
       end
       local first = paragraph_after(buf, cur_line)
-      target = first and buf:line_to_byte(first) or 0
-      if target > old_mark then target = buf:line_to_byte(buf:byte_to_line(old_mark)) end
+      target = first and math.max(lo, buf:line_to_byte(first)) or lo
+      if target > old_mark then target = math.max(lo, buf:line_to_byte(buf:byte_to_line(old_mark))) end
     end
-    v:set_mark(target, true)
+    v:set_mark(math.max(lo, math.min(target, hi)), true)
   else
     local line = buf:byte_to_line(pos)
     local first, last = paragraph_after(buf, line)
     if not first then return end
     local point_pos, mark_pos
     if n > 0 then
-      point_pos = buf:line_to_byte(first)
+      point_pos = math.max(lo, buf:line_to_byte(first))
       mark_pos = paragraph_end_after(buf, point_pos, n)
     else
-      mark_pos = buf:line_to_byte(first)
+      mark_pos = math.max(lo, buf:line_to_byte(first))
       local cur_line = first
       for _ = 1, -n do
-        if cur_line > 0 then
+        if cur_line > first_line then
           local prev_first = paragraph_after(buf, cur_line - 1)
           if prev_first then
             cur_line = prev_first
-            mark_pos = buf:line_to_byte(prev_first)
+            mark_pos = math.max(lo, buf:line_to_byte(prev_first))
           else
             break
           end
         end
       end
-      point_pos = paragraph_end_after(buf, buf:line_to_byte(first), 1)
+      point_pos = paragraph_end_after(buf, math.max(lo, buf:line_to_byte(first)), 1)
     end
     push_old_mark(buf, v, v:raw_mark(), pos)
-    v:set_point(point_pos)
-    v:set_mark(mark_pos, true)
+    v:set_point(math.max(lo, math.min(point_pos, hi)))
+    v:set_mark(math.max(lo, math.min(mark_pos, hi)), true)
     echo.show("Mark set")
   end
 end, "Select the paragraph at or after point or extend the region")
@@ -1149,6 +1229,7 @@ commands.define("align_regexp", function()
     return
   end
   local buf, v = buffer.current(), view.current()
+  local lo, hi = narrow_bounds(buf)
   local first, last = touched_lines(buf, v)
   if not first then
     echo.show("No active region")
@@ -1159,12 +1240,14 @@ commands.define("align_regexp", function()
   for line = first, last do
     local start = buf:line_to_byte(line)
     local _, finish = buf:line_bounds(line)
-    local text = buf:read(start, finish - start)
-    local ms = text:find(pattern)
-    if ms then
-      local col = utf8_len(text:sub(1, ms - 1))
-      matches[#matches + 1] = { pos = start + ms - 1, col = col }
-      if col > max_col then max_col = col end
+    if start >= lo and finish <= hi then
+      local text = buf:read(start, finish - start)
+      local ms = text:find(pattern)
+      if ms then
+        local col = utf8_len(text:sub(1, ms - 1))
+        matches[#matches + 1] = { pos = start + ms - 1, col = col }
+        if col > max_col then max_col = col end
+      end
     end
   end
   for i = #matches, 1, -1 do
@@ -1217,7 +1300,7 @@ commands.define("count_words", function()
   if s then
     scope = "Region"
   else
-    s, e = 0, buf:len()
+    s, e = narrow_bounds(buf)
   end
   local chars, lines_count, words = 0, 0, 0
   local last_byte = nil
@@ -1296,7 +1379,8 @@ commands.define("compare_windows", function()
   local v1, v2 = win.view, other.view
   local b1, b2 = v1.buf, v2.buf
   local p1, p2 = v1:point(), v2:point()
-  local len1, len2 = b1:len(), b2:len()
+  local _, len1 = narrow_bounds(b1)
+  local _, len2 = narrow_bounds(b2)
   local off = 0
   while true do
     local rem1, rem2 = len1 - (p1 + off), len2 - (p2 + off)
@@ -1335,10 +1419,11 @@ local window_line_state = nil
 
 commands.define("move_to_window_line", function()
   local buf, v = buffer.current(), view.current()
-  local count = buf:line_count()
-  local top = math.max(0, math.min(v.scroll_line, count - 1))
+  local first_line, last_line = narrow_line_bounds(buf)
+  local lo, hi = narrow_bounds(buf)
+  local top = math.max(first_line, math.min(v.scroll_line, last_line))
   local visible = math.max(1, v:visible_lines())
-  local bottom = math.min(top + visible - 1, count - 1)
+  local bottom = math.min(top + visible - 1, last_line)
   local target
   if commands.prefix_arg ~= nil then
     window_line_state = nil
@@ -1367,10 +1452,10 @@ commands.define("move_to_window_line", function()
       target = bottom
     end
   end
-  target = math.max(0, math.min(target, count - 1))
+  target = math.max(first_line, math.min(target, last_line))
   local goal = v.goal_col or v:column(v:point())
   local sl, sx = v.scroll_line, v.scroll_x
-  v:set_point(v:pos_at_column(target, goal), { keep_goal = true })
+  v:set_point(math.max(lo, math.min(v:pos_at_column(target, goal), hi)), { keep_goal = true })
   v.goal_col = goal
   v.scroll_line, v.scroll_x = sl, sx
 end, "Move point to the center, top or bottom visible line, without scrolling")
@@ -1441,6 +1526,11 @@ commands.define("reverse_region", function()
     echo.error("There are no full lines in the region")
     return
   end
+  local lo, hi = narrow_bounds(buf)
+  if first_start < lo or last_end > hi then
+    echo.error("There are no full lines in the region")
+    return
+  end
   local first_line = buf:byte_to_line(first_start)
   local last_line = buf:byte_to_line(last_end)
   local lines = {}
@@ -1458,10 +1548,10 @@ end
 
 commands.define("delete_pair", function()
   local buf, v = buffer.current(), view.current()
+  local lo, hi = narrow_bounds(buf)
   local pos = v:point()
-  local len = buf:len()
   local map = pair_map(buf)
-  if pos > 0 and pos < len then
+  if pos > lo and pos < hi then
     local open = buf:read(pos - 1, 1)
     local close = map[open]
     if close and buf:read(pos, 1) == close then
@@ -1471,14 +1561,14 @@ commands.define("delete_pair", function()
     end
   end
   local st, en, closed = sexp.string_bounds(buf, pos)
-  if st and en and closed and en > st and pos >= st and pos < en then
+  if st and en and closed and en > st and pos >= st and pos < en and st >= lo and en <= hi then
     local newp = pos > st and pos - 1 or st
     edit.delete(buf, en - 1, en)
     edit.delete(buf, st, st + 1)
-    v:set_point(math.min(newp, buf:len()))
+    v:set_point(math.max(lo, math.min(newp, buf:len())))
     return
   end
-  if pos < len then
+  if pos < hi then
     local open = buf:read(pos, 1)
     local close = map[open]
     if close then
@@ -1487,7 +1577,7 @@ commands.define("delete_pair", function()
         echo.error(err)
         return
       end
-      if after and after > pos + 1 and buf:read(after - 1, 1) == close then
+      if after and after > pos + 1 and after <= hi and buf:read(after - 1, 1) == close then
         edit.delete(buf, after - 1, after)
         edit.delete(buf, pos, pos + 1)
         v:set_point(pos)
@@ -1496,7 +1586,7 @@ commands.define("delete_pair", function()
     end
   end
   local at, close_pos = sexp.enclosing_bracket(buf, pos)
-  if at and close_pos then
+  if at and close_pos and at >= lo and close_pos + 1 <= hi then
     local open = buf:read(at, 1)
     local close = map[open]
     if close and close_pos >= pos and buf:read(close_pos, 1) == close then

@@ -94,11 +94,30 @@ end
 
 local function clamp_view(v, lo, hi, first_line, last_line)
   local pt = v:point()
+  local active = v.mark_active
   if pt < lo or pt > hi then
-    v:set_point(clamp(pt, lo, hi))
+    pt = clamp(pt, lo, hi)
+    v:set_point(pt)
   end
+  local mk = v:raw_mark()
+  if mk < lo or mk > hi then
+    local cmk = clamp(mk, lo, hi)
+    if active and cmk ~= pt then
+      v:set_mark(cmk, active == true)
+    else
+      v._mark.pos = cmk
+      v:deactivate_mark()
+    end
+  elseif active and mk == pt then
+    v:deactivate_mark()
+  end
+  local vis = math.max(1, v:visible_lines())
   if v.scroll_line < first_line or v.scroll_line > last_line then
     v.scroll_line = first_line
+    v.scroll_row_byte = 0
+    v.scroll_y_px = 0
+  elseif v.scroll_line > first_line and (last_line - v.scroll_line + 1) < vis then
+    v.scroll_line = math.max(first_line, last_line - vis + 1)
     v.scroll_row_byte = 0
     v.scroll_y_px = 0
   end

@@ -79,6 +79,13 @@ local function copy_selection(killing)
   local s, e = v:selection()
   if not s then return nil end
   local buf = buffer.current()
+  local narrow = package.loaded.narrow
+  if narrow and narrow.active and narrow.active(buf) then
+    local lo, hi = narrow.bounds(buf)
+    s = math.max(s, lo)
+    e = math.min(e, hi)
+    if s >= e then return nil end
+  end
   if buf.rectangle_mark then
     local lines = rect.extract()
     local text = table.concat(lines, "\n")

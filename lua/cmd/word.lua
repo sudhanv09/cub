@@ -59,8 +59,14 @@ local function subword_boundary(prev_ch, cur_ch, next_ch)
   return next_ch ~= nil and is_lower(next_ch)
 end
 
+local function narrow_bounds(buf)
+  local n = package.loaded.narrow
+  if n and n.bounds then return n.bounds(buf) end
+  return 0, buf:len()
+end
+
 local function subword_end(buf, pos)
-  local len = buf:len()
+  local _, len = narrow_bounds(buf)
   local p = pos
   while p < len do
     local q = buf:next_char(p)
@@ -83,23 +89,26 @@ local function subword_end(buf, pos)
     cur_ch = next_ch
     cur_end = next_end
   end
-  return cur_end
+  return math.min(cur_end, len)
 end
 
 local function subword_start(buf, pos)
-  local len = buf:len()
+  local lo, len = narrow_bounds(buf)
   local p = pos
-  while p > 0 do
+  while p > lo do
     local q = buf:prev_char(p)
+    if q < lo then p = lo; break end
     if config.word_char(buf:read(q, p - q)) then break end
     p = q
   end
-  if p <= 0 then return 0 end
+  if p <= lo then return lo end
   local cur_start = buf:prev_char(p)
+  if cur_start < lo then return lo end
   local cur_end = p
   local cur_ch = buf:read(cur_start, cur_end - cur_start)
-  while cur_start > 0 do
+  while cur_start > lo do
     local left_start = buf:prev_char(cur_start)
+    if left_start < lo then break end
     local left_ch = buf:read(left_start, cur_start - left_start)
     if not config.word_char(left_ch) then break end
     local next_ch
@@ -112,24 +121,25 @@ local function subword_start(buf, pos)
     cur_end = cur_start
     cur_start = left_start
   end
-  return cur_start
+  return math.max(cur_start, lo)
 end
 
 -- End of the next word: skips non-word characters, then the word.
 local function word_end(buf, pos)
   if modes.is_minor_enabled(buf, "subword_mode") then return subword_end(buf, pos) end
-  local len = buf:len()
+  local _, len = narrow_bounds(buf)
   while pos < len and not word_at(buf, pos) do pos = buf:next_char(pos) end
   while pos < len and word_at(buf, pos) do pos = buf:next_char(pos) end
-  return pos
+  return math.min(pos, len)
 end
 
 -- Start of the previous word.
 local function word_start(buf, pos)
   if modes.is_minor_enabled(buf, "subword_mode") then return subword_start(buf, pos) end
-  while pos > 0 and not word_before(buf, pos) do pos = buf:prev_char(pos) end
-  while pos > 0 and word_before(buf, pos) do pos = buf:prev_char(pos) end
-  return pos
+  local lo = narrow_bounds(buf)
+  while pos > lo and not word_before(buf, pos) do pos = buf:prev_char(pos) end
+  while pos > lo and word_before(buf, pos) do pos = buf:prev_char(pos) end
+  return math.max(pos, lo)
 end
 
 -- Moves from pos by n words (positive forward, negative backward).
