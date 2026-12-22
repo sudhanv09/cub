@@ -290,7 +290,7 @@ end
 function M.delete(win)
   win = win or frame.selected
   local p = win.parent
-  if not p then error("Attempt to delete minibuffer or sole ordinary window", 2) end
+  if not p then error("Attempt to delete minibuffer or sole ordinary window", 0) end
   local hidden_buf = win.view.buf
   local sibling = p.a == win and p.b or p.a
   replace(p, sibling)
