@@ -11,6 +11,7 @@ local MODULES = {
   "cmd.dabbrev", -- dynamic abbreviation (M-/, C-M-/)
   "cmd.line",    -- line editing
   "cmd.search",  -- search, query-replace
+  "cmd.hi_lock", -- persistent highlights (M-s h)
   "cmd.nav",     -- go to line, brackets, paragraphs, mark ring, recenter
   "cmd.files",   -- save, save as, open, revert, autosave, quit
   "cmd.buffers", -- multi-buffer switching, killing, *Messages*, read-only
@@ -18,6 +19,7 @@ local MODULES = {
   "cmd.fonts",   -- set_font
   "cmd.help",    -- M-x, help-mode, describe-*, where-is, apropos, lossage, list-buffers
   "cmd.eval",    -- live Lua eval, result formatting, reload_init
+  "cmd.tutorial", -- C-h t tutorial and initial *scratch* text
   "cmd.dired",   -- Dired browse commands, dired-mode
   "cmd.pairs",
   "cmd.comment",

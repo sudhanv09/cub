@@ -50,6 +50,7 @@ const LuaModule[*] LUA_MODULES = {
   { "cmd.help", $embed("../lua/cmd/help.lua") },
   { "cmd.kill", $embed("../lua/cmd/kill.lua") },
   { "cmd.search", $embed("../lua/cmd/search.lua") },
+  { "cmd.hi_lock", $embed("../lua/cmd/hi_lock.lua") },
   { "cmd.files", $embed("../lua/cmd/files.lua") },
   { "cmd.word", $embed("../lua/cmd/word.lua") },
   { "cmd.dabbrev", $embed("../lua/cmd/dabbrev.lua") },
@@ -70,4 +71,5 @@ const LuaModule[*] LUA_MODULES = {
   { "cmd.file_ops", $embed("../lua/cmd/file_ops.lua") },
   { "cmd.wdired", $embed("../lua/cmd/wdired.lua") },
   { "cmd.eval", $embed("../lua/cmd/eval.lua") },
+  { "cmd.tutorial", $embed("../lua/cmd/tutorial.lua") },
 };

@@ -28,6 +28,11 @@
 --                     direction switch or a C-s / C-r repeat), restoring point, match, query
 --                     and direction.
 --       C-w           yank the next word from the buffer into the query
+--       C-y           yank the last kill (the clipboard text cub last set) into the query
+--       M-s C-e       yank the rest of the current line into the query
+--       M-%           exit and start query-replace with the current query (literal or pattern
+--                     mode kept) from the current match
+--       M-s o         exit and run occur on the current query
 --       M-e           edit the query in place (backspace then edits text instead of popping)
 --       M-c           toggle case folding for the current search
 --       enter         accepts: point stays, the mark is set (inactive) where the search began,
@@ -50,6 +55,9 @@
 --                       .  replace this match and stop          ,  replace and stay (the next
 --                          key moves on)                         ^  go back to the previous
 --                          occurrence
+--                       e  edit the replacement string (prompt "Edit replacement string",
+--                          prefilled) for this and following matches; RET replaces this
+--                          match with it and advances, C-g resumes with the old replacement
 --                     Matches are highlighted as in isearch. Case preservation (variable
 --                     query_replace_preserve_case) applies when the query has no uppercase
 --                     letters and case folding is on. The whole command is one undo step. At
@@ -63,6 +71,10 @@
 --                     prompt.read for a literal search string (no validation) or, with
 --                     pattern_mode, a Lua pattern that keeps "Invalid pattern" as an error state
 --                     in the prompt until the pattern parses or the prompt is cancelled.
+--   M.line_matches(text, query, pattern_mode, symbol?) -> matches, err
+--                     non-overlapping { start, finish } matches in one line; literal queries
+--                     use smart case, symbol requires word boundaries, pattern_mode uses Lua
+--                     patterns with UTF-8 safe boundaries.
 local commands = require "commands"
 local prompt = require "prompt"
 local view = require "view"
@@ -71,11 +83,14 @@ local echo = require "echo"
 local decor = require "decor"
 local vars = require "vars"
 local config = require "config"
+local core = require "core"
 
 local M = {}
 
 local NS = "search"
 local last_search -- last accepted isearch string
+local query_replace_impl
+local run_isearch_action
 
 local COUNT_LIMIT = 1000
 local COUNT_BYTE_LIMIT = 262144
@@ -287,6 +302,67 @@ local function line_matches_all(text, pattern)
     if err then return nil, err end
     if not m then break end
     list[#list + 1] = m
+    if not next_off or next_off <= cur then break end
+    cur = next_off
+  end
+  return list
+end
+
+local function ascii_lower(s)
+  return (s:gsub("[A-Z]", string.lower))
+end
+
+local function utf8_char_at(text, off)
+  return text:sub(off + 1, off + char_len_at(text, off))
+end
+
+local function utf8_char_before(text, off)
+  local p = off - 1
+  while p > 0 and is_cont(text, p) do p = p - 1 end
+  return text:sub(p + 1, off)
+end
+
+local function boundary_ok(text, start_off, finish_off)
+  local before = start_off > 0 and utf8_char_before(text, start_off) or nil
+  local after = finish_off < #text and utf8_char_at(text, finish_off) or nil
+  return (not before or not config.word_char(before))
+    and (not after or not config.word_char(after))
+end
+
+-- Non-overlapping matches of query in one line, as { start, finish } byte offsets (0-based,
+-- finish exclusive), with UTF-8 safe boundaries. Literal queries use smart case; symbol
+-- matching also requires non-word characters on both sides. Pattern mode uses Lua patterns.
+-- Returns list, err.
+function M.line_matches(text, query, pattern_mode, symbol)
+  local list = {}
+  if query == "" then return list end
+  if not pattern_mode then
+    local case_fold = not query:find("%u")
+    local hay = case_fold and ascii_lower(text) or text
+    local needle = case_fold and ascii_lower(query) or query
+    local n = #text
+    local cur = 0
+    while cur <= n do
+      local s, e = string.find(hay, needle, cur + 1, true)
+      if not s then break end
+      local start0 = s - 1
+      if not symbol or boundary_ok(text, start0, e) then
+        list[#list + 1] = { start = start0, finish = e }
+      end
+      if e <= cur then break end
+      cur = e
+    end
+    return list
+  end
+  local cur = 0
+  local n = #text
+  while cur <= n do
+    local m, next_off, err = scan_line_next(text, query, cur)
+    if err then return nil, err end
+    if not m then break end
+    if not symbol or boundary_ok(text, m.start, m.finish) then
+      list[#list + 1] = { start = m.start, finish = m.finish }
+    end
     if not next_off or next_off <= cur then break end
     cur = next_off
   end
@@ -623,6 +699,7 @@ local function isearch(backward_init, pattern_mode, initial_opts)
   local m, anchor, failing, wrapped, invalid = nil, nil, false, false, false
   local case_override = nil
   local editing = false
+  local pending_action = nil
   local states = {}
   local restoring, skip_push_once = false, false
   local kind_name = pattern_mode and "Pattern I-search" or "I-search"
@@ -906,6 +983,56 @@ local function isearch(backward_init, pattern_mode, initial_opts)
     state.text = new_query
   end
 
+  local function yank_line(state)
+    local base = v:point()
+    local line = buf:byte_to_line(math.min(base, buf:len()))
+    local ls, le = buf:line_bounds(line)
+    local new_query
+    if backward then
+      if base > ls then new_query = buf:read(ls, base - ls) .. query end
+    else
+      if base < le then new_query = query .. buf:read(base, le - base) end
+    end
+    if not new_query or new_query == query then return end
+    push_state()
+    skip_push_once = true
+    state.text = new_query
+  end
+
+  local function yank_kill(state)
+    local text = core.sys.clip_get()
+    if text == "" then return end
+    push_state()
+    skip_push_once = true
+    state.text = query .. text
+  end
+
+  local function start_query_replace(state)
+    if pattern_mode and query ~= "" and not M.valid_pattern(query) then
+      state.error = true
+      state.label = "Invalid pattern" .. (backward and " backward" or "")
+      return
+    end
+    pending_action = {
+      kind = "query_replace",
+      query = query,
+      pattern_mode = pattern_mode,
+      start_pos = m and m.start or v:point(),
+      case_fold = case_override,
+    }
+    state.accept()
+  end
+
+  local function start_occur(state)
+    if pattern_mode and query ~= "" and not M.valid_pattern(query) then
+      state.error = true
+      state.label = "Invalid pattern" .. (backward and " backward" or "")
+      return
+    end
+    pending_action = { kind = "occur", query = query, pattern_mode = pattern_mode }
+    state.accept()
+  end
+
   local function toggle_case(state)
     push_state()
     case_override = not effective_fold()
@@ -971,6 +1098,10 @@ local function isearch(backward_init, pattern_mode, initial_opts)
       ["backspace"] = delete_key("delete_backward"),
       ["delete"] = delete_key("delete_forward"),
       ["C-w"] = yank_word,
+      ["C-y"] = yank_kill,
+      ["M-s C-e"] = yank_line,
+      ["M-%"] = start_query_replace,
+      ["M-s o"] = start_occur,
       ["M-e"] = function(_state) editing = true end,
       ["M-c"] = toggle_case,
       ["enter"] = function(state)
@@ -994,6 +1125,7 @@ local function isearch(backward_init, pattern_mode, initial_opts)
   v:set_mark(origin)
   v:deactivate_mark()
   if result ~= "" then last_search = result end
+  if pending_action and run_isearch_action then run_isearch_action(pending_action) end
 end
 
 commands.define("isearch_forward", function() isearch(false, false) end, "incremental search forward")
@@ -1083,14 +1215,21 @@ local function expand_replacement(template, whole, caps)
   return table.concat(out)
 end
 
-local function query_replace_impl(pattern_mode)
+query_replace_impl = function(pattern_mode, opts)
   local v = view.current()
   local buf = v.buf
   local sel_s, sel_e = v:selection()
   local region = sel_s ~= nil
   local origin = v:point()
+  local preset_from = opts and opts.from
   local from, to
-  if pattern_mode then
+  if preset_from then
+    from = preset_from
+    local label = (pattern_mode and "Query replace pattern " or "Query replace ")
+      .. from .. " with"
+    to = prompt.read(label)
+    if to == nil then return end
+  elseif pattern_mode then
     from = M.read_query("Query replace pattern", true)
     if from == nil or from == "" then return end
     to = prompt.read("Query replace pattern " .. from .. " with")
@@ -1110,9 +1249,10 @@ local function query_replace_impl(pattern_mode)
     search_start = lo
   else
     lo = 0
-    search_start = origin
+    search_start = (opts and opts.start_pos) or origin
   end
-  local case_fold = not from:find("%u")
+  local case_fold = opts and opts.case_fold
+  if case_fold == nil then case_fold = not from:find("%u") end
   local preserve = (not pattern_mode) and vars.get("query_replace_preserve_case") and case_fold
   local function upper_bound() return hi_marker and hi_marker.pos or buf:len() end
 
@@ -1132,6 +1272,7 @@ local function query_replace_impl(pattern_mode)
   local last_end
   local cur
   local history = {}
+  local edit_requested = false
 
   local function highlight_cur()
     if not cur then return end
@@ -1241,6 +1382,11 @@ local function query_replace_impl(pattern_mode)
 
   local function on_key(key)
     return function(state)
+      if key == "e" then
+        edit_requested = true
+        state.cancel()
+        return
+      end
       if not cur then state.accept(); return end
       if cur.stayed then
         if key == "y" or key == "space" or key == "n" then
@@ -1297,8 +1443,11 @@ local function query_replace_impl(pattern_mode)
 
   local first, initial_err = find_fwd(search_start, upper_bound())
   local ok, err = pcall(function()
-    if not initial_err and first then
-      set_current(first)
+    if initial_err or not first then return end
+    set_current(first)
+    local done = false
+    while not done do
+      edit_requested = false
       prompt.read("Query replacing " .. from .. " with " .. to .. " (y/n/!/q)", {
         exclusive = true,
         keys = {
@@ -1313,8 +1462,39 @@ local function query_replace_impl(pattern_mode)
           ["^"] = on_key("^"),
           q = on_key("q"),
           enter = on_key("q"),
+          e = on_key("e"),
         },
       })
+      if not edit_requested then
+        done = true
+      else
+        local new_to = prompt.read("Edit replacement string", { initial = to })
+        if new_to == nil then
+          if cur then
+            v:set_point(cur.replaced and cur.new_finish or cur.finish)
+            highlight_cur()
+          end
+        else
+          to = new_to
+          if cur then
+            if not cur.replaced then do_replace_current() end
+            local entry = make_entry()
+            history[#history + 1] = entry
+            cur.stayed = false
+            local m, merr
+            if entry.next_pos then
+              m, merr = find_fwd(entry.next_pos, upper_bound())
+            end
+            if not merr and m then
+              set_current(m)
+            else
+              done = true
+            end
+          else
+            done = true
+          end
+        end
+      end
     end
   end)
   if hi_marker then edit.release(hi_marker) end
@@ -1323,6 +1503,22 @@ local function query_replace_impl(pattern_mode)
   v:set_point(last_end or origin)
   v:deactivate_mark()
   echo.show("Replaced " .. count .. " occurrences")
+end
+
+run_isearch_action = function(action)
+  if action.kind == "query_replace" then
+    if action.query ~= "" then
+      query_replace_impl(action.pattern_mode, {
+        from = action.query,
+        start_pos = action.start_pos,
+        case_fold = action.case_fold,
+      })
+    else
+      query_replace_impl(action.pattern_mode)
+    end
+  elseif action.kind == "occur" then
+    commands.run("occur", action.query, action.pattern_mode)
+  end
 end
 
 commands.define("query_replace", function() query_replace_impl(false) end,

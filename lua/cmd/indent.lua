@@ -1,6 +1,7 @@
 -- cmd.indent: indentation (D6).
 -- Settings: config.indent_width, config.indent_with_tabs, config.trim_trailing_whitespace,
--- config.ensure_final_newline (tab stops themselves are config.ui.tab_width, rendered by C3).
+-- config.ensure_final_newline, all buffer-local (see editorconfig). A tab counts as the
+-- buffer's tab_width, else config.ui.tab_width (which C3 renders).
 -- Settings are read when a command runs / a buffer is saved, never cached.
 --
 -- Rules
@@ -44,6 +45,7 @@ local edit = require "edit"
 local hooks = require "hooks"
 local modes = require "modes"
 local config = require "config"
+local vars = require "vars"
 local echo = require "echo"
 local basic = require "cmd.basic"
 local pairs_mod = require "cmd.pairs"
@@ -54,6 +56,10 @@ local M = {}
 local MAX_LINE = 4096        -- bytes of a line examined for openers and closers
 local MAX_WS = 1024          -- bytes of leading whitespace
 local MAX_SCAN = 256 * 1024  -- bytes searched upwards for an opener while typing
+
+local function tab_width()
+  return vars.get("tab_width") or config.ui.tab_width
+end
 
 local DEFAULT_OPEN, DEFAULT_CLOSE = { "[%(%[{]" }, { "[%)%]}]" }
 
@@ -363,7 +369,7 @@ local function shift(columns)
   local first, last = shift_range()
   if not first then return end
   local buf, v = buffer.current(), view.current()
-  local tab = config.ui.tab_width
+  local tab = tab_width()
   for line = last, first, -1 do
     local start, finish = buf:line_bounds(line)
     local ws = indent_of(buf, line)
@@ -383,7 +389,7 @@ local function shift(columns)
 end
 
 local function unit_columns()
-  if config.indent_with_tabs then return config.ui.tab_width end
+  if config.indent_with_tabs then return tab_width() end
   return math.max(1, config.indent_width)
 end
 
@@ -478,7 +484,7 @@ commands.define("dedent", function()
 end, "Remove one indent unit from the line or selected lines")
 
 hooks.add("before_save", function(buf)
-  if config.trim_trailing_whitespace then
+  if vars.get("trim_trailing_whitespace", buf) then
     for line = buf:line_count() - 1, 0, -1 do
       local ls, le = buf:line_bounds(line)
       local text = buf:read(ls, le - ls)
@@ -486,7 +492,7 @@ hooks.add("before_save", function(buf)
       if trimmed then edit.delete(buf, ls + #trimmed, le) end
     end
   end
-  if config.ensure_final_newline then
+  if vars.get("ensure_final_newline", buf) then
     local len = buf:len()
     if len > 0 and buf:read(len - 1, 1) ~= "\n" then edit.insert(buf, len, "\n") end
   end

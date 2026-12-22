@@ -323,7 +323,7 @@ do
   cleanup_help_buffers()
 end
 
--- 7. list_buffers & buffer-menu-mode: flags, sizes, modes, hidden skip, dirty confirm, enter visits, d/k kills, q quits.
+-- 7. list_buffers & buffer-menu-mode: flags, sizes, modes, hidden skip, dirty confirm, enter visits, d/x marks, k kills, q quits.
 do
   local a = buffer.new("menu-alpha")
   local b = buffer.new("menu-beta", { read_only = true })
@@ -350,11 +350,16 @@ do
 
   -- Verify buffer-menu-mode keymap bindings
   H.eq(keymap.lookup("enter"), "buffer_menu_visit", "enter visits")
-  H.eq(keymap.lookup("d"), "buffer_menu_kill", "d kills")
+  H.eq(keymap.lookup("d"), "buffer_menu_mark_delete", "d marks deletion")
   H.eq(keymap.lookup("k"), "buffer_menu_kill", "k kills")
+  H.eq(keymap.lookup("s"), "buffer_menu_mark_save", "s marks saving")
+  H.eq(keymap.lookup("u"), "buffer_menu_unmark", "u unmarks")
+  H.eq(keymap.lookup("x"), "buffer_menu_execute", "x executes marks")
+  H.eq(keymap.lookup("o"), "buffer_menu_other_window", "o shows in another window")
+  H.eq(keymap.lookup("g"), "buffer_menu_refresh", "g refreshes")
   H.eq(keymap.lookup("q"), "help_quit", "q quits")
 
-  -- Killing dirty non-special buffer prompts yes/no; n keeps it alive, y kills it.
+  -- Killing dirty non-special buffer via x prompts yes/no; n keeps it alive, y kills it.
   local dirty_line
   for line, buf in pairs(mb._menu_entries) do
     if buf == a then dirty_line = line break end
@@ -362,11 +367,13 @@ do
   H.ok(dirty_line ~= nil, "menu-alpha line indexed")
   view.current():set_point(mb:line_to_byte(dirty_line))
   H.keys("d")
+  H.keys("x")
   H.ok(H.minibuffer() and H.minibuffer():find("Kill modified buffer?", 1, true),
-    "d on dirty buffer prompts yes/no")
+    "x on marked dirty buffer prompts yes/no")
   H.type("n")
   H.eq(a.alive, true, "answering n keeps dirty buffer alive")
   H.keys("d")
+  H.keys("x")
   H.type("y")
   H.eq(a.alive, false, "answering y kills dirty buffer")
   H.ok(not mb:text():find("menu-alpha", 1, true), "killed dirty buffer removed from list")

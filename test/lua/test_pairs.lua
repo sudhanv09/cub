@@ -248,3 +248,20 @@ H.eq(shown(), "", "off")
 commands.run("show_paren_mode")
 H.keys("C-f C-b")
 H.eq(shown(), "0= 2=", "on again")
+
+-- show_paren_mode echoes an opener that is above the view.
+do
+  local echo = require "echo"
+  H.set_text("  if x then f(\n" .. ("y\n"):rep(200) .. ")", 0)
+  H.keys("M->")
+  H.eq(H.echo(), "Matches: if x then f(")
+  echo.show("other")
+  modes.update_mode_line() -- the highlight is computed again at the same position
+  H.keys("C-f")
+  H.eq(H.echo(), "other", "once per position")
+  H.set_text("(\n)", 0)
+  echo.show("other")
+  H.view().scroll_line = 0
+  H.keys("M->")
+  H.ok(not tostring(H.echo()):find("Matches"), "a visible opener is not echoed")
+end

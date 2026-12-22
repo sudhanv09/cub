@@ -4,7 +4,7 @@
 -- Routing: KEY/TEXT -> keymap.handle; MOUSE_DOWN/UP/MOVE, SCROLL and FOCUS -> mouse.handle
 -- (click/select/drag, wheel scrolling and focus-out drag cancellation, see mouse.lua);
 -- RESIZE -> window.layout() (new rects, every view invalidated); CLOSE -> command "quit"
--- (core.sys.quit when undefined); TIMER -> timer.fire(). After every event every visible
+-- (state.save_all then core.sys.quit when undefined); TIMER -> timer.fire(). After every event every visible
 -- view is synced (window.sync_all) and a redraw is requested. An error while routing is
 -- shown on the echo line. The pre_event hook runs before routing, post_event
 -- between routing and syncing.
@@ -14,6 +14,8 @@ local ffi = core.ffi
 require "faces" -- face ids (mode_line = 1, mode_line_inactive = 2) exist before the first frame
 local init = require "init"
 require "cmd.windows"
+local state = require "state"
+state.attach()
 
 local keymap = require "keymap"
 local commands = require "commands"
@@ -39,7 +41,12 @@ local function route(ev)
   elseif kind == EV.RESIZE then
     window.layout()
   elseif kind == EV.CLOSE then
-    if commands.get("quit") then commands.run("quit") else core.sys.quit() end
+    if commands.get("quit") then
+      commands.run("quit")
+    else
+      state.save_all()
+      core.sys.quit()
+    end
   elseif kind == EV.TIMER then
     timer.fire()
   end
