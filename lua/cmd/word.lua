@@ -1,7 +1,8 @@
 -- cmd.word: word motion, word kills and case changes (D5).
 -- A word is a run of characters for which config.word_char(ch) is true.
 --
--- Commands (motion extends the selection when Shift is held, like cmd.basic)
+-- Commands (motion extends the selection when Shift is held, like cmd.basic; numeric prefix
+-- arguments move or transform N words, negative args reverse direction)
 --   forward_word         C-right / C-S-right   to the end of the next word
 --   backward_word        C-left / C-S-left     to the start of the previous word
 --   kill_word            C-delete              kills to the end of the next word (kill ring)
@@ -47,45 +48,81 @@ local function word_start(buf, pos)
   return pos
 end
 
+-- Moves from pos by n words (positive forward, negative backward).
+local function word_move(buf, pos, n)
+  if n > 0 then
+    for _ = 1, n do pos = word_end(buf, pos) end
+  elseif n < 0 then
+    for _ = 1, -n do pos = word_start(buf, pos) end
+  end
+  return pos
+end
+
 local function move(pos)
   view.current():set_point(pos, { extend = keymap.shift_held() })
 end
 
 commands.define("forward_word", function()
   local buf = buffer.current()
-  move(word_end(buf, view.current():point()))
+  local pos = view.current():point()
+  move(word_move(buf, pos, commands.numeric_prefix()))
 end, "Move to the end of the next word")
 
 commands.define("backward_word", function()
   local buf = buffer.current()
-  move(word_start(buf, view.current():point()))
+  local pos = view.current():point()
+  move(word_move(buf, pos, -commands.numeric_prefix()))
 end, "Move to the start of the previous word")
 
 commands.define("kill_word", function()
   local buf, v = buffer.current(), view.current()
   local pos = v:point()
-  local finish = word_end(buf, pos)
-  kill.kill(edit.delete(buf, pos, finish))
-  v:set_point(pos)
+  local n = commands.numeric_prefix(1)
+  if n == 0 then return end
+  local target = word_move(buf, pos, n)
+  if target > pos then
+    kill.kill(edit.delete(buf, pos, target))
+    v:set_point(pos)
+  elseif target < pos then
+    kill.kill(edit.delete(buf, target, pos), true)
+    v:set_point(target)
+  end
 end, "Kill to the end of the next word")
 
 commands.define("backward_kill_word", function()
   local buf, v = buffer.current(), view.current()
   local pos = v:point()
-  local start = word_start(buf, pos)
-  kill.kill(edit.delete(buf, start, pos), true)
-  v:set_point(start)
+  local n = commands.numeric_prefix(1)
+  if n == 0 then return end
+  local target = word_move(buf, pos, -n)
+  if target < pos then
+    kill.kill(edit.delete(buf, target, pos), true)
+    v:set_point(target)
+  elseif target > pos then
+    kill.kill(edit.delete(buf, pos, target))
+    v:set_point(pos)
+  end
 end, "Kill to the start of the previous word")
 
 -- Rewrites the text from point to the end of the next word with fn(text); point moves past it.
 local function change_case(fn)
   local buf, v = buffer.current(), view.current()
   local pos = v:point()
-  local finish = word_end(buf, pos)
-  local old = buf:read(pos, finish - pos)
-  local new = fn(old)
-  if new ~= old then edit.replace(buf, pos, finish, new) end
-  v:set_point(finish)
+  local n = commands.numeric_prefix(1)
+  if n == 0 then return end
+  if n > 0 then
+    local finish = word_move(buf, pos, n)
+    local old = buf:read(pos, finish - pos)
+    local new = fn(old)
+    if new ~= old then edit.replace(buf, pos, finish, new) end
+    v:set_point(finish)
+  else
+    local start = word_move(buf, pos, n)
+    local old = buf:read(start, pos - start)
+    local new = fn(old)
+    if new ~= old then edit.replace(buf, start, pos, new) end
+    v:set_point(pos)
+  end
 end
 
 local function upper(s) return (s:gsub("[a-z]", string.upper)) end
