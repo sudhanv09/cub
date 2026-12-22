@@ -83,7 +83,7 @@ local function theme(kind, pal)
       match = { fg = "text", bg = "surface2" }, -- the other matches (lazy-highlight)
       isearch = { fg = "mantle", bg = "red", bold = true },
       show_paren_match = { fg = "pink", bold = true },
-      show_paren_mismatch = { fg = "yellow" },
+      show_paren_mismatch = { fg = "bg", bg = "red", bold = true },
       link = { fg = "lavender", underline = true },
       dired_directory = { fg = "blue" },
       dired_symlink = { fg = "pink" },

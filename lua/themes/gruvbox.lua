@@ -196,12 +196,12 @@ local function theme(kind, p)
     faces = {
       match = { fg = "bg", bg = "yellow" }, -- Search; isearch is IncSearch
       isearch = { fg = "bg", bg = "orange" },
-      show_paren_match = { fg = "blue", bg = "bg3", bold = true },
-      show_paren_mismatch = { fg = "bg3", bg = "red", bold = true },
+      show_paren_match = { bg = "bg3", bold = true },
+      show_paren_mismatch = { fg = "bg", bg = "red", bold = true },
       link = { fg = "neutral_blue", underline = true },
       dired_directory = { fg = "blue" },
       dired_symlink = { fg = "orange" },
-      dired_marked = { fg = "yellow", bg = "bg3" },
+      dired_marked = { fg = "yellow", bold = true },
       dired_flagged = { fg = "red", bold = true },
       minibuffer_prompt = { fg = "green", bold = true },
       mode_line_inactive = { fg = "fg4", bg = "bg1" },
