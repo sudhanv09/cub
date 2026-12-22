@@ -16,7 +16,7 @@
 -- Built-in faces (defined at load, in this order so mode_line = 1 and
 -- mode_line_inactive = 2 match the ids C3 draws mode lines with):
 --   mode_line, mode_line_inactive, default, minibuffer_prompt, match, isearch, link,
---   heading, error, warning, code, shadow
+--   heading, error, warning, code, shadow, completions_highlight
 local core = require "core"
 
 local FACE = core.ui.FACE
@@ -186,6 +186,8 @@ function M.apply_theme(colors)
     "Inline code and key names in documentation.")
   M.define("shadow", { fg = col("gutter_fg") },
     "Dimmed, less important text.")
+  M.define("completions_highlight", { bg = col("match_bg") },
+    "Highlighted candidate in *Completions*.")
 end
 
 M.apply_theme(core.ui.default_config.colors)

@@ -39,6 +39,34 @@ function M.styles.basic(field, text)
   return text:sub(1, #field) == field
 end
 
+local DELIMITER = "[_%-%./ ]"
+
+-- Partial-completion: the field is cut before each delimiter; the first piece must start the
+-- text, every later one (delimiter included) must occur after the previous piece. Returns
+-- where the last piece ends in the text, else nil. Taking the earliest occurrence of each
+-- piece is optimal, and plain finds keep every character of the field literal.
+local function partial_end(field, text)
+  local delim = field:find(DELIMITER)
+  local first = delim and delim - 1 or #field
+  if text:sub(1, first) ~= field:sub(1, first) then return nil end
+  local pos = first
+  while delim do
+    local next_delim = field:find(DELIMITER, delim + 1)
+    local _, e = text:find(field:sub(delim, next_delim and next_delim - 1), pos + 1, true)
+    if not e then return nil end
+    pos, delim = e, next_delim
+  end
+  return pos
+end
+
+function M.styles.partial(field, text)
+  return partial_end(field, text) ~= nil
+end
+
+function M.styles.substring(field, text)
+  return text:find(field, 1, true) ~= nil
+end
+
 local DEFAULT_STYLES = { "basic", "partial" }
 
 function M.full(result, cand)
@@ -66,7 +94,10 @@ function M.matches(src, input)
         items = kept
       end
       if #items > 0 then
-        table.sort(items, function(a, b) return M.full(result, a) < M.full(result, b) end)
+        table.sort(items, function(a, b)
+          if a.prefix == b.prefix then return a.text < b.text end
+          return M.full(result, a) < M.full(result, b)
+        end)
         result.items, result.style = items, name
         break
       end
@@ -108,8 +139,29 @@ function M.step(src, input)
   return prefix .. common, result
 end
 
+-- Where the match of `field` ends inside `text`, a field completed from it.
+local function match_end(style, field, text)
+  if style == "partial" then return partial_end(field, text) end
+  if style == "substring" then
+    local _, e = text:find(field, 1, true)
+    return e
+  end
+  return #field
+end
+
 function M.word_step(src, input)
-  return M.step(src, input)
+  local completed, result = M.step(src, input)
+  if #result.items == 0 then return input, result end
+  if completed == input then
+    local extended = input .. "_"
+    if #M.matches(src, extended).items > 0 then return extended, result end
+    return input, result
+  end
+  local prefix = result.items[1].prefix or result.prefix
+  local field = completed:sub(#prefix + 1)
+  local delim = field:find("[_%-%.]", match_end(result.style, result.field, field) + 1)
+  if delim then completed = prefix .. field:sub(1, delim) end
+  return completed, result
 end
 
 return M
