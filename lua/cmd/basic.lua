@@ -81,7 +81,27 @@ local function vertical(delta)
   local buf, v = buffer.current(), view.current()
   local pos = v:point()
   local goal = v.goal_col or v:column(pos)
-  local line = math.max(0, math.min(buf:byte_to_line(pos) + delta, buf:line_count() - 1))
+  local line = buf:byte_to_line(pos)
+  local max_line = buf:line_count() - 1
+  local fold = package.loaded.fold
+  if fold and fold.next_visible_line and delta ~= 0 then
+    local steps = math.abs(delta)
+    if delta > 0 then
+      for _ = 1, steps do
+        local nxt = fold.next_visible_line(v, line)
+        if nxt > max_line then break end
+        line = nxt
+      end
+    else
+      for _ = 1, steps do
+        local prev = fold.prev_visible_line(v, line)
+        if prev < 0 then break end
+        line = prev
+      end
+    end
+  else
+    line = math.max(0, math.min(line + delta, max_line))
+  end
   move(v:pos_at_column(line, goal), { keep_goal = true })
   v.goal_col = goal
 end

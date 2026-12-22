@@ -31,6 +31,7 @@ local MODULES = {
   "cmd.file_ops",
   "cmd.wdired",  -- editable Dired file names
   "cmd.wrap",    -- soft wrap visual-line-mode
+  "fold",        -- code folding with provider interface
 }
 
 for _, name in ipairs(MODULES) do
