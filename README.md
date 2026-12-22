@@ -4,7 +4,7 @@ A spiritual successor to Emacs built around **simplicity**, **performance**, and
 
 **cub** pairs a small, fast **C3 core** (text storage, files, window, multi-view rendering, faces/spans) with a hackable **LuaJIT layer** that owns everything with a name: buffers, windows, modes, keymaps, commands, the minibuffer, undo, the kill ring, hooks, variables, faces and configuration.
 
-> **Status:** `v0.4.3`: auto pairs, indentation, comments, bracket motion, `occur`, live Lua eval and which-key; classic minibuffer completion with `*Completions*`, `dabbrev` (`M-/`), native **Dired** and **wdired** (`C-x d`, `C-x C-j`, `C-x C-q` inline batch file renaming), true multi-buffer `find-file` (`C-x C-f`, `C-x 4 f/b/d`), live font zoom (`C-x C-+`/`C--`/`C-0`), basic mouse support (click-to-focus/place point, drag-to-select, shift-click, wheel scroll on hovered window), Wayland + X11 windowing, plus all `0.3` Emacs fundamentals (splits, nestable minibuffer, major/minor modes, faces & decorations, `M-x`, `C-h` introspection, isearch/query-replace, autosave/recovery).
+> **Status:** `v0.4.4`: keyboard macros, registers, bookmarks, rectangles, themes, safe saving and quitting, auto-revert, `.editorconfig`, remembered positions and history; auto pairs, indentation, comments, bracket motion, `occur`, live Lua eval and which-key; classic minibuffer completion with `*Completions*`, `dabbrev` (`M-/`), native **Dired** and **wdired** (`C-x d`, `C-x C-j`, `C-x C-q` inline batch file renaming), true multi-buffer `find-file` (`C-x C-f`, `C-x 4 f/b/d`), live font zoom (`C-x C-+`/`C--`/`C-0`), basic mouse support (click-to-focus/place point, drag-to-select, shift-click, wheel scroll on hovered window), Wayland + X11 windowing, plus all `0.3` Emacs fundamentals (splits, nestable minibuffer, major/minor modes, faces & decorations, `M-x`, `C-h` introspection, isearch/query-replace, autosave/recovery).
 
 See [DESIGN.md](DESIGN.md) for the architecture, the C3 ↔ Lua boundary and the roadmap.
 
@@ -65,6 +65,17 @@ The font comes from `cub.config.font_path`, else the first match of `fc-match mo
 | Query-replace | `M-%` (`y` replace, `n` skip, `!` all, `q`/`Esc`/`C-g` stop) |
 | Search with a Lua pattern / replace with a pattern | `C-M-s`, `C-M-r` / `C-M-%` |
 | List matching lines (`C-u`: Lua pattern) / search symbol at point | `M-s o` / `M-s .` |
+| Recent files / insert file / replace buffer by another file | `C-x C-r` / `C-x i` / `C-x C-v` |
+| Next / previous buffer; buffer or file list actions | `C-x Right` / `C-x Left`; `C-x C-b` then `s` `d` `x` `o` `g` |
+| Window left, right, up, down / swap / turn the layout | `C-x C-arrow` / `C-x 4 s` / `C-x 4 t` |
+| Resize window / fit to text / equal sizes | `C-x ^` `C-x }` `C-x {` / `C-x -` / `C-x +` |
+| Next command in another window / kill buffer and window | `C-x 4 4` / `C-x 4 0` |
+| Highlight symbol / text / remove | `M-s h .` / `M-s h r` / `M-s h u` |
+| Edit the lines of `*Occur*`: start / apply / discard | `e` / `C-c C-c` / `C-c C-k` |
+| Top, middle, bottom of the window | `M-r` |
+| Wrap in parentheses / insert character by code | `M-(` / `C-x 8 Enter` |
+| Join next kill to the last one | `C-M-w` |
+| Tutorial | `C-h t` |
 | Find file / other window / save / save as | `C-x C-f` / `C-x 4 f` / `C-x C-s` / `C-x C-w` |
 | Switch buffer / other window / kill / buffer list / read-only | `C-x b` / `C-x 4 b` / `C-x k` / `C-x C-b` / `C-x C-q` |
 | Dired / jump to current dir / Dired other window | `C-x d` / `C-x C-j` / `C-x 4 d` |
@@ -88,6 +99,8 @@ On by default; turn one off with `M-x electric_pair_mode`, or in `init.lua` with
 - `electric_indent_mode`: `Enter` indents after an opener or a block keyword, and closers return to their opener's level.
 - `show_paren_mode`: highlights the bracket matching the one at point.
 - which-key: pausing after a prefix such as `C-x` lists the keys that can follow (`which_key_delay`, `false` turns it off).
+
+More modes, off by default: `M-x subword_mode` (stop inside `camelCase`), `auto_fill_mode` (break long lines while typing), `view_mode` (read with `SPC` / `DEL`, leave with `q`). `M-x load_theme` switches between `dark`, `light` and `high-contrast`.
 
 ### Completion in prompts
 `M-x`, `C-h f/v/w`, `C-x b`, `C-x C-f`, `C-x C-w` and the Dired prompts complete with the same keys. A name can be typed by the starts of its parts: `e_c` finds `execute_extended_command`, `l/c/d.l` finds `lua/cmd/dired.lua`.

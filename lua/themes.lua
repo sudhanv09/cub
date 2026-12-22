@@ -107,6 +107,11 @@ M.define("light", {
     dired_marked = { fg = 0x8a5a00, inherit = "default" },
     dired_flagged = { fg = 0xb3261e, inherit = "default" },
     dired_header = { fg = 0x5a4a14, inherit = "heading" },
+    hi_lock_1 = { bg = 0xd3e8b0 },
+    hi_lock_2 = { bg = 0xb9dff0 },
+    hi_lock_3 = { bg = 0xf3c6e0 },
+    hi_lock_4 = { bg = 0xf6d9a6 },
+    rectangle = { bg = 0xc6d6f5 },
   },
 })
 
@@ -132,6 +137,11 @@ M.define("high-contrast", {
     dired_marked = { fg = 0xffff00, inherit = "default" },
     dired_flagged = { fg = 0xff6060, inherit = "default" },
     dired_header = { fg = 0xffff00, inherit = "heading" },
+    hi_lock_1 = { bg = 0x2f6000 },
+    hi_lock_2 = { bg = 0x005a80 },
+    hi_lock_3 = { bg = 0x80005a },
+    hi_lock_4 = { bg = 0x7a4a00 },
+    rectangle = { bg = 0x1f4fbf },
   },
 })
 
