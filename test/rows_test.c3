@@ -20,7 +20,8 @@ fn ulong RowRng.next(&self)
 
 fn void rows_set_state(long view, long buf, long point,
                        long scroll_line = 0, long scroll_row_byte = 0, int scroll_y_px = 0,
-                       int scroll_x = 0, int wrap = 0, int fill_column = 0, uint show_whitespace = 0)
+                       int scroll_x = 0, int wrap = 0, int fill_column = 0, uint show_whitespace = 0,
+                       int tab_width = 0)
 {
   CubViewState st = {
     .buf = buf,
@@ -34,6 +35,8 @@ fn void rows_set_state(long view, long buf, long point,
     .wrap = wrap,
     .fill_column = fill_column,
     .show_whitespace = show_whitespace,
+    .tab_width = tab_width,
+    .reserved = 0,
   };
   assert(cub_view_set(view, &st) == CUB_OK);
 }
@@ -264,7 +267,7 @@ fn void test_rows_word_wrap_and_long_word() @test
   assert(cub_view_visual_line_bounds(view, 6, &s, &e) == CUB_OK);
   assert(s == 6 && e == 15);
   assert(cub_view_visual_line_bounds(view, 16, &s, &e) == CUB_OK);
-  assert(s == 16 && e == 25); // before hard split at 26
+  assert(s == 16 && e == 26); // hard-split word returns full row_end so C-e/C-k cover the row
   assert(cub_view_visual_line_bounds(view, 28, &s, &e) == CUB_OK);
   assert(s == 26 && e == 32);
 
@@ -562,4 +565,320 @@ fn void test_rows_giant_line_bounded() @test
   assert(wrap0_ms < 50.0, "wrap draw at byte 0 should be fast");
   assert(wrap_mid_ms < 50.0, "wrap draw+scroll at byte 5M should be bounded");
   assert(scrollx_ms < 50.0, "unwrapped scroll_x=500000 should be fast");
+}
+
+// ---------------------------------------------------------------------------
+// Regression: scroll_y_px invalidates row cache and shifts drawn row y
+// ---------------------------------------------------------------------------
+fn void test_rows_scroll_y_px_invalidates_cache() @test
+{
+  String text = "line0\nline1\nline2\nline3\nline4\n";
+  long buf;
+  long view = rows_open_view(text, &buf, 200, 120, 0);
+  defer close_test_view(buf);
+
+  UiView* v = ui_view(view);
+  rows_set_state(view, buf, 0, 0, 0, 0);
+  CubVisibleRange vr;
+  assert(cub_view_visible_range(view, &vr) == CUB_OK);
+  int y0 = v.rows[0].y_top;
+
+  rows_set_state(view, buf, 0, 0, 0, 7);
+  assert(cub_view_visible_range(view, &vr) == CUB_OK);
+  assert(v.rows[0].y_top == y0 - 7, "scroll_y_px must invalidate row cache and shift y_top");
+  assert(v.row_key.scroll_y_px == 7);
+
+  rows_set_state(view, buf, 0, 0, 0, 0);
+  assert(cub_view_visible_range(view, &vr) == CUB_OK);
+  assert(v.rows[0].y_top == y0);
+}
+
+// ---------------------------------------------------------------------------
+// Regression: WrapCache drops checkpoints after edit and invalidates on line_end change (H2)
+// ---------------------------------------------------------------------------
+fn void test_rows_wrap_cache_edit_and_narrow_invalidation() @test
+{
+  // Build a wrapped line long enough (> WRAP_CHECKPOINT_STEP) to populate checkpoints.
+  char[] data = mem::new_array(char, 3000);
+  defer free(data);
+  for (sz i = 0; i < data.len; i++) data[i] = (i % 7 == 6) ? ' ' : 'a';
+
+  long buf;
+  long view = rows_open_view((String)data, &buf, 132, 200, CUB_VIEW_ACTIVE); // usable_w = 100
+  defer close_test_view(buf);
+
+  UiView* v = ui_view(view);
+  TextBuf* tb = api_buf(buf);
+  rows_set_state(view, buf, 2500, 0, 0, 0, 0, 1);
+  CubVisibleRange vr;
+  assert(cub_view_visible_range(view, &vr) == CUB_OK);
+  long s1, e1;
+  assert(cub_view_visual_line_bounds(view, 2500, &s1, &e1) == CUB_OK);
+  assert(v.wrap_cache.cp_len > 0, "checkpoints should be populated");
+  assert(v.wrap_cache.last_row_valid);
+
+  // Edit near the beginning of the cached wrapped line: checkpoints must be dropped and rows updated.
+  tb.insert(0, "ZZZZZ ");
+  rows_set_state(view, buf, 2506, 0, 0, 0, 0, 1);
+  long s2, e2;
+  assert(cub_view_visual_line_bounds(view, 2506, &s2, &e2) == CUB_OK);
+  assert(s2 != s1 || e2 != e1, "edit must update wrap breakpoints");
+  // Confirm freshly wrapped result matches a view with a cold cache.
+  v.wrap_cache.invalidate();
+  long s_cold, e_cold;
+  assert(cub_view_visual_line_bounds(view, 2506, &s_cold, &e_cold) == CUB_OK);
+  assert(s2 == s_cold && e2 == e_cold, "edited WrapCache must match cold wrap");
+
+  // H2: narrowing on an already-drawn wrapped view changes line_end without changing line_start.
+  String ntext = "public part | SECRET tail that is narrowed away\nnext\n";
+  tb.delete(0, tb.len());
+  tb.insert(0, ntext);
+  rows_set_state(view, buf, 0, 0, 0, 0, 0, 1);
+  ui_draw(null);
+  assert(cub_view_visible_range(view, &vr) == CUB_OK);
+  assert(vr.last_byte == (long)ntext.len);
+
+  assert(cub_view_set_narrow(view, 0, 11) == CUB_OK);
+  ui_draw(null);
+  assert(cub_view_visible_range(view, &vr) == CUB_OK);
+  assert(vr.first_byte == 0 && vr.last_byte == 11, "narrow must update visible_range immediately");
+  long ns, ne;
+  assert(cub_view_visual_line_bounds(view, 0, &ns, &ne) == CUB_OK);
+  assert(ns == 0 && ne <= 11, "visual_line_bounds must stay within narrowed line_end");
+
+  // Widen restores full line immediately.
+  assert(cub_view_set_narrow(view, 0, -1) == CUB_OK);
+  ui_draw(null);
+  assert(cub_view_visible_range(view, &vr) == CUB_OK);
+  assert(vr.last_byte == (long)ntext.len);
+
+  // Cursor drawn at narrowed mid-line end must NOT paint onto the hidden character at nb.end_byte.
+  assert(cub_view_set_narrow(view, 0, 11) == CUB_OK);
+  rows_set_state(view, buf, 11, 0, 0, 0, 0, 0);
+  set_rect(view, 0, 0, 600, 120, CUB_VIEW_ACTIVE);
+  ui_draw(null);
+  UiLayout layout = ui_view_layout(ui_state(), v, tb);
+  int cur_x = layout.text_x + cub_view_point_x(view);
+  assert(cur_x == layout.text_x + 110);
+  assert(pixel_at(cur_x, layout.text_y + 10) == 0xff0000, "cursor must be drawn at narrowed end byte 11");
+  assert(pixel_at(cur_x + 10, layout.text_y + 10) != 0xff0000, "cursor must not be drawn past narrowed end");
+}
+
+// ---------------------------------------------------------------------------
+// Regression: H3 FoldSet.set fast on 50k sorted and shuffled folds
+// ---------------------------------------------------------------------------
+fn void test_rows_foldset_sort_perf() @test
+{
+  const int N = 50_000;
+  CubFoldRange[] sorted = mem::new_array(CubFoldRange, N);
+  CubFoldRange[] shuf = mem::new_array(CubFoldRange, N);
+  defer free(sorted);
+  defer free(shuf);
+  for (int i = 0; i < N; i++)
+  {
+    sorted[i] = { (long)i * 4, (long)i * 4 + 2 };
+    shuf[i] = sorted[i];
+  }
+  RowRng rng = { 0x123456789ABCDEF };
+  for (int i = N - 1; i > 0; i--)
+  {
+    int j = (int)(rng.next() % (ulong)(i + 1));
+    CubFoldRange tmp = shuf[i];
+    shuf[i] = shuf[j];
+    shuf[j] = tmp;
+  }
+
+  FoldSet fs;
+  defer fs.free();
+
+  Clock c = clock::now();
+  assert(fs.set(sorted.ptr, N) == CUB_OK);
+  double sorted_ms = (double)(long)c.to_now() / 1e6;
+  assert(fs.folds.len == N);
+
+  c = clock::now();
+  assert(fs.set(shuf.ptr, N) == CUB_OK);
+  double shuf_ms = (double)(long)c.to_now() / 1e6;
+  assert(fs.folds.len == N);
+  assert(fs.folds[0].start_line == 0 && fs.folds[N - 1].start_line == (long)(N - 1) * 4);
+
+  assert(sorted_ms < 50.0, "50k sorted folds must not degrade to quadratic");
+  assert(shuf_ms < 100.0, "50k shuffled folds must sort in O(N log N)");
+}
+
+// ---------------------------------------------------------------------------
+// Regression: M1 canonical wrap breaks independent of query position
+// ---------------------------------------------------------------------------
+fn void test_rows_canonical_wrap_segments() @test
+{
+  char[] data = mem::new_array(char, 20_000);
+  defer free(data);
+  for (sz i = 0; i < data.len; i++) data[i] = 'a';
+
+  long buf;
+  long view = rows_open_view((String)data, &buf, 132, 200, 0); // 10 cols
+  defer close_test_view(buf);
+
+  long s0, e0;
+  rows_set_state(view, buf, 10_000, 0, 0, 0, 0, 1);
+  assert(cub_view_visual_line_bounds(view, 10_000, &s0, &e0) == CUB_OK);
+  for (long p = s0; p < e0; p++)
+  {
+    long sp, ep;
+    assert(cub_view_visual_line_bounds(view, p, &sp, &ep) == CUB_OK);
+    assert(sp == s0 && ep == e0, "row bounds must not depend on query offset");
+  }
+
+  // Scroll forward then backward must return to exact starting anchor.
+  rows_set_state(view, buf, 10_000, 0, 10_000, 0, 0, 1);
+  CubScrollAnchor a0, a1, a2;
+  assert(cub_view_scroll_by_rows(view, 0, &a0) == CUB_OK);
+  rows_set_state(view, buf, a0.row_byte, a0.line, a0.row_byte, 0, 0, 1);
+  assert(cub_view_scroll_by_rows(view, 1, &a1) == CUB_OK);
+  assert(a1.row_byte > a0.row_byte, "scroll +1 must advance");
+  rows_set_state(view, buf, a1.row_byte, a1.line, a1.row_byte, 0, 0, 1);
+  assert(cub_view_scroll_by_rows(view, -1, &a2) == CUB_OK);
+  assert(a2.row_byte == a0.row_byte, "scroll -1 must undo scroll +1 exactly");
+}
+
+// ---------------------------------------------------------------------------
+// Regression: M2 snap_utf8_start & scrolling on invalid UTF-8
+// ---------------------------------------------------------------------------
+fn void test_rows_invalid_utf8_scroll() @test
+{
+  char[] data = mem::new_array(char, 2000);
+  defer free(data);
+  for (sz i = 0; i < data.len; i++) data[i] = 0x80;
+
+  long buf;
+  long view = rows_open_view((String)data, &buf, 132, 200, 0);
+  defer close_test_view(buf);
+  TextBuf* tb = api_buf(buf);
+
+  assert(snap_utf8_start(tb, 72, 0) == 72, "lone 0x80 must not walk backward");
+  rows_set_state(view, buf, 0, 0, 0, 0, 0, 1);
+  CubScrollAnchor a;
+  assert(cub_view_scroll_by_rows(view, 1, &a) == CUB_OK);
+  assert(a.row_byte == 10, "scroll +1 on lone 0x80 must advance by 1 row (10 cols)");
+  rows_set_state(view, buf, a.row_byte, a.line, a.row_byte, 0, 0, 1);
+  CubVisibleRange vr;
+  assert(cub_view_visible_range(view, &vr) == CUB_OK);
+  assert(vr.first_byte == 10);
+
+  // Valid multi-byte sequence still snaps back to its lead byte.
+  tb.insert(0, "\xc3\xa9\x80");
+  assert(snap_utf8_start(tb, 0, 0) == 0);
+  assert(snap_utf8_start(tb, 1, 0) == 0);
+  assert(snap_utf8_start(tb, 2, 0) == 2);
+}
+
+// ---------------------------------------------------------------------------
+// Regression: M5 1-row / fitting view never stays half-hidden on scroll_by_px
+// ---------------------------------------------------------------------------
+fn void test_rows_scroll_by_px_clamps_fitting_view() @test
+{
+  long buf;
+  long view = rows_open_view("one line only", &buf, 200, 200, 0);
+  defer close_test_view(buf);
+
+  rows_set_state(view, buf, 0, 0, 0, 0);
+  CubScrollAnchor a;
+  assert(cub_view_scroll_by_px(view, 6, &a) == CUB_OK);
+  assert(a.line == 0 && a.row_byte == 0 && a.y_px == 0);
+  assert(cub_view_scroll_by_px(view, 15, &a) == CUB_OK);
+  assert(a.line == 0 && a.row_byte == 0 && a.y_px == 0);
+
+  // 1-row minibuffer-sized rect.
+  set_rect(view, 0, 0, 200, 28, 0);
+  rows_set_state(view, buf, 0, 0, 0, 0);
+  assert(cub_view_scroll_by_px(view, 5, &a) == CUB_OK);
+  assert(a.line == 0 && a.y_px == 0);
+}
+
+// ---------------------------------------------------------------------------
+// Regression: mode-line %p never says "All" when wrapped rows overflow viewport
+// ---------------------------------------------------------------------------
+fn void test_rows_mode_line_percent_wrapped() @test
+{
+  char[] data = mem::new_array(char, 400);
+  defer free(data);
+  for (sz i = 0; i < data.len; i++) data[i] = 'a';
+
+  long buf;
+  long view = rows_open_view((String)data, &buf, 132, 100, CUB_VIEW_ACTIVE | CUB_VIEW_SHOW_MODE_LINE);
+  defer close_test_view(buf);
+  UiState* u = ui_state();
+  UiView* v = ui_view(view);
+  TextBuf* tb = api_buf(buf);
+  NarrowBounds nb = compute_narrow_bounds(tb, v.narrowed, v.narrow_start, v.narrow_end);
+  CubViewRect rect = ui_view_rect(u, v);
+  UiConfig vcfg = view_cfg(u, v);
+  UiLayout layout = u.r.view_layout(&vcfg, &rect, nb.line_count, v.prompt);
+  char[64] out;
+
+  // At top: must say "Top", not "All".
+  rows_set_state(view, buf, 0, 0, 0, 0, 0, 1);
+  ensure_rows(u, v, tb, &rect, &layout, &nb);
+  assert(expand_mode_line(out[..], "%p", tb, 0, 4, 0, layout.visible_lines, &nb, &v.folds,
+                          v.rows[:v.rows_len], layout.text_y, layout.text_y1, true, 0, 0) == "Top");
+
+  // In the middle: must say "NN%".
+  rows_set_state(view, buf, 200, 0, 200, 0, 0, 1);
+  ensure_rows(u, v, tb, &rect, &layout, &nb);
+  assert(expand_mode_line(out[..], "%p", tb, 200, 4, 0, layout.visible_lines, &nb, &v.folds,
+                          v.rows[:v.rows_len], layout.text_y, layout.text_y1, true, 200, 0) == "50%");
+
+  // At bottom: must say "Bot".
+  rows_set_state(view, buf, 390, 0, 390, 0, 0, 1);
+  ensure_rows(u, v, tb, &rect, &layout, &nb);
+  assert(expand_mode_line(out[..], "%p", tb, 390, 4, 0, layout.visible_lines, &nb, &v.folds,
+                          v.rows[:v.rows_len], layout.text_y, layout.text_y1, true, 390, 0) == "Bot");
+}
+
+// ---------------------------------------------------------------------------
+// Per-view tab_width: two views on the same buffer measure, hit-test, and wrap independently
+// ---------------------------------------------------------------------------
+fn void test_rows_per_view_tab_width() @test
+{
+  String text = "\ta\tb\tc";
+  long buf;
+  long v1 = rows_open_view(text, &buf, 132, 200, CUB_VIEW_ACTIVE); // usable_w = 100 (10 cols)
+  defer close_test_view(buf);
+  long v2 = cub_view_new(buf);
+  assert(v2 > 0);
+  set_rect(v2, 0, 0, 132, 200, 0);
+  set_views({ v1, v2 });
+
+  // Validation: negative tab_width rejected.
+  CubViewState bad = { .buf = buf, .tab_width = -1 };
+  assert(cub_view_set(v1, &bad) == CUB_E_INVALID);
+
+  // v1 uses tab_width = 2; v2 uses tab_width = 8.
+  rows_set_state(v1, buf, 1, 0, 0, 0, 0, 1, 0, 0, 2);
+  rows_set_state(v2, buf, 1, 0, 0, 0, 0, 1, 0, 0, 8);
+  assert(cub_view_point_x(v1) == 20);
+  assert(cub_view_point_x(v2) == 80);
+
+  // pos_at reflects each view's tab width independently:
+  // at x = 30px, v1 (tab_width=2 -> tab [0,20), 'a' [20,30)) is past 'a' (byte 2),
+  // while v2 (tab_width=8 -> tab [0,80)) is in the left half of the tab (byte 0).
+  UiLayout l1 = ui_view_layout(ui_state(), ui_view(v1), api_buf(buf));
+  assert(cub_view_pos_at(v1, l1.text_x + 30, l1.text_y + 10) == 2);
+  assert(cub_view_pos_at(v2, l1.text_x + 30, l1.text_y + 10) == 0);
+
+  // Wrapping differs: at 10 cols usable, tab_width=2 fits whole "\ta\tb\tc" on 1 row,
+  // while tab_width=8 wraps onto multiple rows.
+  CubVisibleRange vr1, vr2;
+  assert(cub_view_visible_range(v1, &vr1) == CUB_OK);
+  assert(cub_view_visible_range(v2, &vr2) == CUB_OK);
+  assert(vr1.row_count == 1, "tab_width=2 fits on 1 row");
+  assert(vr2.row_count > 1, "tab_width=8 wraps across multiple rows");
+
+  // Mode-line %c uses view's effective tab_width.
+  char[32] out;
+  UiState* u = ui_state();
+  UiConfig c1 = view_cfg(u, ui_view(v1));
+  UiConfig c2 = view_cfg(u, ui_view(v2));
+  assert(expand_mode_line(out[..], "%c", api_buf(buf), 1, c1.tab_width, 0, 10) == "3");
+  assert(expand_mode_line(out[..], "%c", api_buf(buf), 1, c2.tab_width, 0, 10) == "9");
 }

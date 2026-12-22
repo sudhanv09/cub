@@ -244,6 +244,8 @@ struct CubViewState
   int wrap;             // 0 = off, 1 = word wrap (long words split at char boundary)
   int fill_column;      // 0 = off, >0 = vertical 1px ruler at this column
   uint show_whitespace; // bitmask: CUB_WS_TABS=1, CUB_WS_TRAILING=2, CUB_WS_SPACES=4
+  int tab_width;        // 0 = use global cfg.tab_width, >0 = per-view override
+  int reserved;
 }
 
 // Logical line fold range: lines start_line+1 .. end_line are hidden; start_line
