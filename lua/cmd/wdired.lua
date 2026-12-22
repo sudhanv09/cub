@@ -490,7 +490,7 @@ local function find_views(buf)
     local v = view_mod.current()
     if v and v.buf == buf then out[#out + 1] = v end
   end
-  local ok_w, wins = pcall(window.list)
+  local ok_w, wins = pcall(window.all)
   if ok_w and wins then
     for _, w in ipairs(wins) do
       local v = w.view

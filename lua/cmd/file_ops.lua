@@ -204,7 +204,7 @@ hooks.add("buffer_opened", restore_place)
 state.on_save(function()
   if not vars.get("save_place") then return end
   local seen = {}
-  for _, w in ipairs(window.list()) do
+  for _, w in ipairs(window.all()) do
     local v = w.view
     if v and v.buf and not v.buf.special and v.buf.path then
       if v.follow then v:ensure_visible() end
@@ -234,7 +234,7 @@ end)
 hooks.add("post_command", function(name)
   if not state.is_enabled() or not vars.get("save_place") then return end
   if name == "quit" then
-    for _, w in ipairs(window.list()) do
+    for _, w in ipairs(window.all()) do
       local v = w.view
       if v and v.buf and v.buf.path then record_place(v.buf, v) end
     end
