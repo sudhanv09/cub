@@ -23,6 +23,10 @@ local MODULES = {
   "cmd.text",
   "cmd.sexp",
   "cmd.occur",
+  "cmd.macro",
+  "cmd.register",
+  "cmd.rect",
+  "cmd.file_ops",
   "cmd.wdired",  -- editable Dired file names
 }
 
