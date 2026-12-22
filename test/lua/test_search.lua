@@ -9,6 +9,9 @@ local faces = require "faces"
 local commands = require "commands"
 local keymap = require "keymap"
 local vars = require "vars"
+local core = require "core"
+local buffer_mod = require "buffer"
+local window_mod = require "window"
 
 -- The searched buffer and its view (view.current() is the minibuffer while a prompt is open).
 local main_buf, main_view = H.buf(), H.view()
@@ -702,5 +705,177 @@ H.eq(H.text(), "abc")
 H.keys("C-M-% enter")
 H.ok(not prompt.active())
 H.eq(H.text(), "abc")
+
+---------------------------------------------------------------------------
+-- isearch handoff: M-%, M-s o, M-s C-e, C-y
+---------------------------------------------------------------------------
+
+-- M-% starts query-replace with the current query from the match
+H.set_text("one two one two", 0)
+H.keys("C-s")
+H.type("one")
+H.eq(label(), "I-search [1/2]")
+H.keys("M-%")
+H.ok(prompt.active())
+H.eq(label(), "Query replace one with")
+H.type("x")
+H.keys("enter")
+H.eq(label(), "Query replacing one with x (y/n/!/q)")
+H.eq(H.point(), 3)
+H.type("y")
+H.eq(H.text(), "x two one two")
+H.type("y")
+H.eq(H.text(), "x two x two")
+H.ok(not prompt.active())
+H.eq(echo.last, "Replaced 2 occurrences")
+H.eq(H.point(), 7)
+
+-- M-% starts from the current match, not the first match in the buffer
+H.set_text("one two one", 0)
+H.keys("C-s")
+H.type("one")
+H.keys("C-s")
+H.eq(H.point(), 11)
+H.keys("M-%")
+H.eq(label(), "Query replace one with")
+H.type("X")
+H.keys("enter")
+H.type("y")
+H.eq(H.text(), "one two X")
+
+-- pattern mode is kept and captures work in the replacement
+H.set_text("ab12 cd34", 0)
+H.keys("C-M-s")
+H.type("([a-z][a-z])(%d+)")
+H.eq(label(), "Pattern I-search [1/2]")
+H.keys("M-%")
+H.eq(label(), "Query replace pattern ([a-z][a-z])(%d+) with")
+H.type("%2-%1")
+H.keys("enter")
+H.eq(label(), "Query replacing ([a-z][a-z])(%d+) with %2-%1 (y/n/!/q)")
+H.type("!")
+H.ok(not prompt.active())
+H.eq(H.text(), "12-ab 34-cd")
+H.eq(echo.last, "Replaced 2 occurrences")
+
+-- M-s o runs occur on the current query (literal smart-case) after accepting the search
+H.set_text("alpha foo\nbeta foo\n", 0)
+H.keys("C-s")
+H.type("foo")
+H.eq(label(), "I-search [1/2]")
+H.keys("M-s o")
+H.ok(not prompt.active())
+H.eq(echo.last, "2 matches")
+local ob = buffer_mod.get("*Occur*")
+H.ok(buffer_mod.current() == ob, "*Occur* selected")
+H.eq(ob:text(), "1:alpha foo\n2:beta foo\n")
+H.eq(main_view:point(), 9, "accepted search point stays on the match")
+H.eq(#window_mod.list(), 2)
+H.keys("q")
+H.eq(#window_mod.list(), 1)
+
+-- M-s o from pattern search keeps pattern mode
+H.set_text("a.b\naxb\n", 0)
+H.keys("C-M-s")
+H.type("a.b")
+H.keys("M-s o")
+H.ok(not prompt.active())
+H.eq(buffer_mod.current(), ob)
+H.eq(ob:text(), "1:a.b\n2:axb\n")
+H.keys("q")
+H.eq(#window_mod.list(), 1)
+
+-- M-s C-e adds the rest of the line; DEL restores the previous query
+H.set_text("foo bar baz\nnext", 0)
+H.keys("C-s")
+H.type("foo")
+H.eq(H.point(), 3)
+H.keys("M-s C-e")
+H.eq(label(), "I-search [1/1]")
+H.eq(st.text, "foo bar baz")
+H.eq(H.point(), 11)
+H.keys("backspace")
+H.eq(st.text, "foo")
+H.eq(H.point(), 3)
+H.keys("C-g")
+H.set_text("foo bar\n", 0)
+H.keys("C-s")
+H.type("bar")
+H.eq(H.point(), 7)
+H.keys("M-s C-e")
+H.eq(st.text, "bar", "nothing left on the line changes nothing")
+H.keys("C-g")
+
+-- C-y yanks the last kill into the query
+H.set_text("KILLED", 0)
+H.keys("C-k")
+H.eq(H.text(), "")
+H.eq(core.sys.clip_get(), "KILLED")
+H.set_text("abcKILLED def", 0)
+H.keys("C-s")
+H.type("abc")
+H.eq(H.point(), 3)
+H.keys("C-y")
+H.eq(st.text, "abcKILLED")
+H.eq(H.point(), 9)
+H.keys("backspace")
+H.eq(st.text, "abc")
+H.keys("C-g")
+
+-- e edits the replacement for this and the following matches
+H.set_text("a a a", 0)
+qr("a", "x")
+H.type("e")
+H.eq(label(), "Edit replacement string")
+H.eq(H.minibuffer(), "Edit replacement string: x")
+H.keys("backspace")
+H.type("z")
+H.keys("enter")
+H.eq(H.text(), "z a a", "RET replaces this match with the edited replacement")
+H.ok(prompt.active())
+H.eq(label(), "Query replacing a with z (y/n/!/q)")
+H.eq(H.point(), 3)
+H.type("y")
+H.eq(H.text(), "z z a")
+H.type("q")
+H.ok(not prompt.active())
+H.eq(echo.last, "Replaced 2 occurrences")
+
+-- e with pattern mode edits the replacement template for current and following matches
+H.set_text("ab cd", 0)
+qr_re("(%a+)", "%1")
+H.type("e")
+H.eq(H.minibuffer(), "Edit replacement string: %1")
+H.keys("backspace backspace")
+H.type("<%1>")
+H.keys("enter")
+H.eq(H.text(), "<ab> cd")
+H.eq(label(), "Query replacing (%a+) with <%1> (y/n/!/q)")
+H.type("y")
+H.eq(H.text(), "<ab> <cd>")
+H.type("q")
+
+-- cancelling the replacement edit keeps the old replacement and the query loop
+H.set_text("b b", 0)
+qr("b", "Y")
+H.type("e")
+H.keys("escape")
+H.eq(label(), "Query replacing b with Y (y/n/!/q)")
+H.ok(prompt.active())
+H.type("y")
+H.eq(H.text(), "Y b")
+H.type("q")
+
+-- e on the last match replaces it and exits
+H.set_text("a", 0)
+qr("a", "x")
+H.type("e")
+H.keys("backspace")
+H.type("z")
+H.keys("enter")
+H.ok(not prompt.active())
+H.eq(H.text(), "z")
+H.eq(echo.last, "Replaced 1 occurrences")
+H.eq(H.point(), 1)
 
 prompt.read = real_read

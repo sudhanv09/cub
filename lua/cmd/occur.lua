@@ -10,7 +10,13 @@
 -- tracked with an edit marker in the source buffer, so entries keep jumping correctly after
 -- edits above them. occur-mode (read-only): RET visits the match in the source buffer in
 -- another window, n / p move to the next / previous entry (wrapping), g reruns the same
--- query in the same mode and q closes the window.
+-- query in the same mode, e edits the line text and q closes the window.
+--
+-- Editable *Occur*: e protects the `line:` prefixes and newlines with edit.protect and
+-- switches to occur-edit-mode (read_only off) where only the text part of each entry line
+-- can change; newlines are refused. C-c C-c applies changed lines to the source buffer as
+-- one undo step and returns to occur-mode (if any source line changed since the occur
+-- snapshot it applies nothing and echoes the line), C-c C-k discards the edits.
 --
 -- Commands (M-s o binds occur; flush/keep/count are M-x commands)
 --   occur           prompt "List lines matching" (C-u: "List lines matching pattern") and
@@ -19,6 +25,10 @@
 --   occur_next / occur_prev   n / p   move between entries
 --   occur_rerun     g     search the source buffer again with the same query and mode
 --   occur_quit      q     undo the *Occur* window (window.quit_window)
+--   occur_edit_text e     make the text parts editable (prefixes/newlines protected)
+--   occur_apply_edits C-c C-c   apply edited lines to the source, one undo step
+--   occur_abort_edits C-c C-k   discard edits and return to occur-mode
+--   occur_edit_newline RET / C-j / C-m   refuse adding a line while editing
 --   flush_lines     delete lines matching the query (C-u: pattern) from point to the end of
 --                   the buffer, or inside the active region; one undo step
 --   keep_lines      delete lines not matching the query in the same range; one undo step;
@@ -41,82 +51,8 @@ local M = {}
 
 local OCCUR_BUF_NAME = "*Occur*"
 
-local function is_cont(text, off)
-  if off < 0 or off >= #text then return false end
-  local b = text:byte(off + 1)
-  return b >= 0x80 and b <= 0xBF
-end
-
-local function char_len_at(text, off)
-  local b = text:byte(off + 1)
-  if not b then return 1 end
-  if b >= 0xF0 then return 4 elseif b >= 0xE0 then return 3 elseif b >= 0xC0 then return 2 end
-  return 1
-end
-
-local function snap_boundary(text, off)
-  local n = #text
-  while off < n and is_cont(text, off) do off = off + 1 end
-  return off
-end
-
-local function ascii_lower(s)
-  return (s:gsub("[A-Z]", string.lower))
-end
-
--- Non-overlapping matches of query in one line, as { start, finish } byte offsets
--- (0-based, finish exclusive). Literal queries use smart case; pattern_mode uses Lua
--- patterns with UTF-8 safe boundaries. Returns list, err.
-local function line_matches(text, query, pattern_mode)
-  local list = {}
-  if query == "" then return list end
-  if not pattern_mode then
-    local case_fold = not query:find("%u")
-    local hay = case_fold and ascii_lower(text) or text
-    local needle = case_fold and ascii_lower(query) or query
-    local n = #text
-    local cur = 0
-    while cur <= n do
-      local s, e = string.find(hay, needle, cur + 1, true)
-      if not s then break end
-      local start0 = s - 1
-      list[#list + 1] = { start = start0, finish = e }
-      if e <= cur then break end
-      cur = e
-    end
-    return list
-  end
-  local cur = 0
-  local n = #text
-  while cur <= n do
-    if is_cont(text, cur) then
-      cur = snap_boundary(text, cur)
-    else
-      local ok, s, e = pcall(string.find, text, query, cur + 1)
-      if not ok then return nil, s end
-      if not s then break end
-      local start0, finish0 = s - 1, e
-      if is_cont(text, start0) then
-        local nxt = snap_boundary(text, start0)
-        if nxt <= start0 then nxt = start0 + 1 end
-        cur = nxt
-      else
-        if finish0 > start0 and finish0 < n and is_cont(text, finish0) then
-          finish0 = snap_boundary(text, finish0)
-        end
-        list[#list + 1] = { start = start0, finish = finish0 }
-        if finish0 > start0 then
-          cur = finish0
-        elseif start0 >= n then
-          break
-        else
-          cur = start0 + char_len_at(text, start0)
-        end
-      end
-    end
-  end
-  return list
-end
+-- buf -> editable *Occur* session { orig_text, orig_spans, orig_point, line_count }.
+local edit_sessions = setmetatable({}, { __mode = "k" })
 
 local function release_entries(buf)
   local entries = buf._occur_entries
@@ -132,6 +68,14 @@ end
 -- Scans the source buffer line by line and fills occur_buf with entries, markers and spans.
 -- Returns the number of matching lines.
 local function fill_occur(occur_buf, source, query, pattern_mode)
+  if edit_sessions[occur_buf] then
+    edit_sessions[occur_buf] = nil
+    edit.unprotect_all(occur_buf)
+    occur_buf.read_only = true
+    if occur_buf.major_mode == "occur-edit-mode" then
+      modes.set_major(occur_buf, "occur-mode")
+    end
+  end
   release_entries(occur_buf)
   local parts, spans, entries = {}, {}, {}
   local pos = 0
@@ -141,7 +85,7 @@ local function fill_occur(occur_buf, source, query, pattern_mode)
     local ls = source:line_to_byte(line)
     local le = select(2, source:line_bounds(line))
     local text = source:read(ls, le - ls)
-    local matches, err = line_matches(text, query, pattern_mode)
+    local matches, err = search.line_matches(text, query, pattern_mode)
     if not matches then
       echo.error("Invalid pattern: " .. tostring(err))
       break
@@ -152,6 +96,8 @@ local function fill_occur(occur_buf, source, query, pattern_mode)
       local out_line = prefix .. text
       local entry = {
         prefix_len = #prefix,
+        source_line = line,
+        source_text = text,
         matches = {},
       }
       for i, mt in ipairs(matches) do
@@ -206,15 +152,21 @@ local function get_occur_buffer(source, query, pattern_mode)
   return occur_buf
 end
 
-commands.define("occur", function()
+commands.define("occur", function(query_arg, pattern_arg)
   local src = buffer.current()
   if src and src.major_mode == "occur-mode" and src._occur_source and src._occur_source.alive then
     src = src._occur_source
   end
   if not src or not src.alive then return end
-  local pattern_mode = commands.prefix_arg ~= nil
-  local label = pattern_mode and "List lines matching pattern" or "List lines matching"
-  local query = search.read_query(label, pattern_mode)
+  local pattern_mode, query
+  if query_arg ~= nil then
+    query = query_arg
+    pattern_mode = pattern_arg and true or false
+  else
+    pattern_mode = commands.prefix_arg ~= nil
+    local label = pattern_mode and "List lines matching pattern" or "List lines matching"
+    query = search.read_query(label, pattern_mode)
+  end
   if query == nil or query == "" then return end
   if not src.alive then return end
   local had_occur = buffer.get(OCCUR_BUF_NAME) ~= nil
@@ -237,7 +189,7 @@ commands.define("occur", function()
     end
   end
   echo.show(probe .. (probe == 1 and " match" or " matches"))
-end, "Show lines matching a Lua pattern in *Occur*")
+end, "Show lines matching a query (C-u: Lua pattern) in *Occur*")
 
 commands.define("occur_visit", function()
   local obuf, v = buffer.current(), view.current()
@@ -324,7 +276,7 @@ commands.define("occur_rerun", function()
   else
     echo.show(count .. (count == 1 and " match" or " matches"))
   end
-end, "Rerun *Occur* with the same pattern")
+end, "Rerun *Occur* with the same query and mode")
 
 commands.define("occur_quit", function()
   local buf = buffer.current()
@@ -335,17 +287,188 @@ commands.define("occur_quit", function()
   window.quit_window()
 end, "Close the *Occur* window")
 
+local function source_line_of_entry(source, entry)
+  local marker = entry.matches[1] and entry.matches[1].marker
+  if not marker or not source.alive then return nil end
+  local len = source:len()
+  if marker.pos < 0 or marker.pos > len then return nil end
+  local line_count = source:line_count()
+  if line_count == 0 then return nil end
+  local line = source:byte_to_line(math.min(marker.pos, len))
+  if line >= line_count then line = line_count - 1 end
+  return line
+end
+
+local function close_occur_edit(obuf, restore)
+  local session = edit_sessions[obuf]
+  if not session then return end
+  edit_sessions[obuf] = nil
+  edit.unprotect_all(obuf)
+  if restore then
+    edit.replace(obuf, 0, obuf:len(), session.orig_text, { undo = false })
+    decor.set(obuf, "occur", session.orig_spans)
+    local v = view.current()
+    if v and v.buf == obuf then
+      v:set_point(math.min(session.orig_point, obuf:len()))
+      v:ensure_visible()
+    end
+  end
+  undo.reset(obuf)
+  obuf.read_only = true
+  modes.set_major(obuf, "occur-mode")
+end
+
+commands.define("occur_edit_text", function()
+  local obuf, v = buffer.current(), view.current()
+  if not obuf or obuf.major_mode ~= "occur-mode" or not v or v.buf ~= obuf then return end
+  local entries = obuf._occur_entries
+  if not entries then return end
+  local orig_text = obuf:text()
+  local orig_spans = decor.spans(obuf, "occur")
+  local line_count = obuf:line_count()
+  local intervals = {}
+  for line = 0, line_count - 1 do
+    local entry = entries[line]
+    if entry then
+      local ls, le = obuf:line_bounds(line)
+      local s = ls + entry.prefix_len
+      if le > s then intervals[#intervals + 1] = { s = s, e = le } end
+    end
+  end
+  local pos = 0
+  for _, r in ipairs(intervals) do
+    if r.s > pos then edit.protect(obuf, pos, r.s) end
+    if r.s > pos then pos = r.s end
+    if r.e > pos then pos = r.e end
+  end
+  if pos < obuf:len() then edit.protect(obuf, pos, obuf:len()) end
+  edit_sessions[obuf] = {
+    orig_text = orig_text,
+    orig_spans = orig_spans,
+    orig_point = v:point(),
+    line_count = line_count,
+  }
+  obuf.read_only = false
+  modes.set_major(obuf, "occur-edit-mode")
+  local line = obuf:byte_to_line(math.min(v:point(), obuf:len()))
+  local entry = entries[line]
+  if entry then
+    local ls, le = obuf:line_bounds(line)
+    local s = math.min(ls + entry.prefix_len, le)
+    if v:point() < s or v:point() > le then v:set_point(s) end
+  else
+    for l = 0, line_count - 1 do
+      local en = entries[l]
+      if en then
+        local ls, le = obuf:line_bounds(l)
+        v:set_point(math.min(ls + en.prefix_len, le))
+        break
+      end
+    end
+  end
+  echo.show("Editing *Occur*: C-c C-c applies, C-c C-k discards")
+end, "Make the text parts of *Occur* lines editable")
+
+commands.define("occur_edit_newline", function()
+  echo.show("Newlines are not allowed in *Occur*")
+end, "Refuse a newline while editing *Occur* lines")
+
+commands.define("occur_apply_edits", function()
+  local obuf, v = buffer.current(), view.current()
+  local session = edit_sessions[obuf]
+  if not session or obuf.major_mode ~= "occur-edit-mode" then return end
+  local source = obuf._occur_source
+  if not source or not source.alive then
+    echo.error("Source buffer is gone")
+    return
+  end
+  if source.read_only then
+    echo.error("Source buffer is read-only")
+    return
+  end
+  if obuf:line_count() ~= session.line_count then
+    echo.error("Occur lines cannot be added or removed; apply aborted")
+    return
+  end
+  local entries = obuf._occur_entries
+  local changed = {}
+  for line = 0, session.line_count - 1 do
+    local entry = entries and entries[line]
+    if entry then
+      local ls, le = obuf:line_bounds(line)
+      local prefix = tostring(entry.source_line + 1) .. ":"
+      if le - ls < entry.prefix_len or obuf:read(ls, entry.prefix_len) ~= prefix then
+        echo.error("Occur line structure changed; apply aborted")
+        return
+      end
+      local new_text = obuf:read(ls + entry.prefix_len, le - ls - entry.prefix_len)
+      if new_text:find("\n", 1, true) then
+        echo.error("Newlines are not allowed in *Occur* lines; apply aborted")
+        return
+      end
+      local src_line = source_line_of_entry(source, entry)
+      if not src_line or source:line_text(src_line) ~= entry.source_text then
+        echo.error("Source line " .. tostring(entry.source_line + 1) .. " changed; apply aborted")
+        if v and v.buf == obuf then v:set_point(obuf:line_to_byte(line)) end
+        return
+      end
+      if new_text ~= entry.source_text then
+        changed[#changed + 1] = { entry = entry, src_line = src_line, text = new_text }
+      end
+    end
+  end
+  if #changed == 0 then
+    close_occur_edit(obuf, false)
+    echo.show("No changes")
+    return
+  end
+  local edits = {}
+  for _, c in ipairs(changed) do
+    local s, e = source:line_bounds(c.src_line)
+    edits[#edits + 1] = { s = s, e = e, text = c.text, entry = c.entry }
+  end
+  table.sort(edits, function(a, b) return a.s > b.s end)
+  for _, ed in ipairs(edits) do
+    edit.replace(source, ed.s, ed.e, ed.text)
+    ed.entry.source_text = ed.text
+  end
+  close_occur_edit(obuf, false)
+  echo.show("Applied " .. #changed .. " line" .. (#changed == 1 and "" or "s"))
+end, "Apply edited *Occur* lines to the source buffer as one undo step")
+
+commands.define("occur_abort_edits", function()
+  local obuf = buffer.current()
+  if not obuf or not edit_sessions[obuf] then return end
+  close_occur_edit(obuf, true)
+  echo.show("Discarded *Occur* edits")
+end, "Discard edits in *Occur* and return to occur-mode")
+
 local occur_map = keymap.new()
 keymap.bind(occur_map, "enter", "occur_visit")
 keymap.bind(occur_map, "n", "occur_next")
 keymap.bind(occur_map, "p", "occur_prev")
 keymap.bind(occur_map, "g", "occur_rerun")
 keymap.bind(occur_map, "q", "occur_quit")
+keymap.bind(occur_map, "e", "occur_edit_text")
 
 modes.define_major("occur-mode", {
   label = "Occur",
   keymap = occur_map,
-  doc = "Major mode for *Occur* results. RET visits the match in another window, n / p move between entries, g reruns the search, q closes the window.",
+  doc = "Major mode for *Occur* results. RET visits the match in another window, n / p move between entries, g reruns the search, e edits the line text, q closes the window.",
+})
+
+local occur_edit_map = keymap.new()
+keymap.bind(occur_edit_map, "C-c C-c", "occur_apply_edits")
+keymap.bind(occur_edit_map, "C-c C-k", "occur_abort_edits")
+keymap.bind(occur_edit_map, "enter", "occur_edit_newline")
+keymap.bind(occur_edit_map, "C-m", "occur_edit_newline")
+keymap.bind(occur_edit_map, "C-j", "occur_edit_newline")
+keymap.bind(occur_edit_map, "S-enter", "occur_edit_newline")
+
+modes.define_major("occur-edit-mode", {
+  label = "Occur Edit",
+  keymap = occur_edit_map,
+  doc = "Major mode for editing *Occur* line text. C-c C-c applies changes to the source buffer, C-c C-k discards them, and newlines are refused.",
 })
 
 ---------------------------------------------------------------------------
@@ -399,7 +522,7 @@ commands.define("flush_lines", function()
   local ranges = {}
   local err_seen
   each_target_line(buf, start_pos, end_pos, function(_line, ls, full_end, text)
-    local matches, err = line_matches(text, query, pattern_mode)
+    local matches, err = search.line_matches(text, query, pattern_mode)
     if not matches then err_seen = err; return false end
     if #matches > 0 then
       ranges[#ranges + 1] = { start = ls, finish = full_end }
@@ -426,7 +549,7 @@ commands.define("keep_lines", function()
   local kept = 0
   local err_seen
   each_target_line(buf, start_pos, end_pos, function(_line, ls, full_end, text)
-    local matches, err = line_matches(text, query, pattern_mode)
+    local matches, err = search.line_matches(text, query, pattern_mode)
     if not matches then err_seen = err; return false end
     if #matches > 0 then
       kept = kept + 1
@@ -456,7 +579,7 @@ commands.define("count_matches", function()
   local total = 0
   local err_seen
   each_target_line(buf, start_pos, end_pos, function(_line, _ls, _full_end, text)
-    local matches, err = line_matches(text, query, pattern_mode)
+    local matches, err = search.line_matches(text, query, pattern_mode)
     if not matches then err_seen = err; return false end
     total = total + #matches
   end)
