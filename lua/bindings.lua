@@ -32,6 +32,8 @@ local MODULES = {
   "cmd.themes",  -- load_theme
   "cmd.file_ops",
   "cmd.wdired",  -- editable Dired file names
+  "cmd.tabs",    -- tabs and the tab bar
+  "winner",      -- undo and redo of window layouts
 }
 
 for _, name in ipairs(MODULES) do

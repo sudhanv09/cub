@@ -33,6 +33,7 @@ local prompt = require "prompt"
 local echo = require "echo"
 local hooks = require "hooks"
 local window = require "window"
+local header_line = require "header_line"
 local sources = require "completion_sources"
 local faces = require "faces"
 local format_value = require("cmd.eval").format_value
@@ -863,15 +864,12 @@ local function render_buffer_list(menu_buf, keep_line)
   end
 
   local lines = {}
-  local header = string.format("%s  %-" .. name_w .. "s  %" .. size_w .. "s  %-" .. mode_w .. "s  %s",
-    "DMR", "Buffer", "Size", "Mode", "Path")
-  local sep = string.rep("-", #header)
-  lines[1] = header
-  lines[2] = sep
+  header_line.set(menu_buf, string.format(
+    "%s  %-" .. name_w .. "s  %" .. size_w .. "s  %-" .. mode_w .. "s  %s",
+    "DMR", "Buffer", "Size", "Mode", "Path"), nil, { hscroll = true })
   for i = 1, #rows do
     local r = rows[i]
-    local line_idx = i + 1 -- 0-based line number (lines 0 and 1 are header & separator)
-    entries[line_idx] = r.buf
+    entries[i - 1] = r.buf -- 0-based line number
     lines[#lines + 1] = string.format("%s  %-" .. name_w .. "s  %" .. size_w .. "s  %-" .. mode_w .. "s  %s",
       r.flags, r.name, r.size, r.mode, r.path)
   end
@@ -885,8 +883,7 @@ local function render_buffer_list(menu_buf, keep_line)
 
   local v = view.current()
   if v and v.buf == menu_buf then
-    local default_line = #rows > 0 and 2 or 0
-    local target_line = keep_line or default_line
+    local target_line = keep_line or 0
     target_line = math.max(0, math.min(target_line, math.max(0, #lines - 1)))
     v:set_point(menu_buf:line_to_byte(target_line))
   end

@@ -15,6 +15,7 @@ local prompt = require "prompt"
 local echo = require "echo"
 local hooks = require "hooks"
 local window = require "window"
+local header_line = require "header_line"
 local dired = require "dired"
 local fileops = require "fileops"
 local sources = require "completion_sources"
@@ -43,16 +44,31 @@ vars.define("dired_kill_on_open", {
 
 M.map = keymap.new()
 
+-- The header line names the directory, with the home directory written "~".
+local function dir_header(buf)
+  local dir = buf.dired and buf.dired.dir
+  if not dir then return "" end
+  if buf.dired.header_dir ~= dir then
+    local home, text = os.getenv("HOME"), dir
+    if home and home ~= "" and (dir == home or dir:sub(1, #home + 1) == home .. "/") then
+      text = "~" .. dir:sub(#home + 1)
+    end
+    buf.dired.header_dir, buf.dired.header = dir, text
+  end
+  return buf.dired.header
+end
+
 modes.define_major("dired-mode", {
   label = "Dired",
   keymap = M.map,
+  init = function(buf) header_line.set(buf, dir_header) end,
   doc = "Major mode for browsing and operating on directories. Press Enter/e/f to open, m/u to mark, d/x/D to delete, C/R/+/M/S/T for file operations, g to refresh, C-x C-q for wdired, or q to quit.",
 })
 
 local view_ro_buffers = setmetatable({}, { __mode = "k" })
 
 local function buffer_shown_in_window(buf, exclude_win)
-  local wins = window.list()
+  local wins = window.all()
   for i = 1, #wins do
     local w = wins[i]
     if w ~= exclude_win and not w.deleted and w.view and w.view.buf == buf then

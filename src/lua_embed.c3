@@ -36,6 +36,9 @@ const LuaModule[*] LUA_MODULES = {
   { "dired", $embed("../lua/dired.lua") },
   { "fileops", $embed("../lua/fileops.lua") },
   { "window", $embed("../lua/window.lua") },
+  { "header_line", $embed("../lua/header_line.lua") },
+  { "tabs", $embed("../lua/tabs.lua") },
+  { "winner", $embed("../lua/winner.lua") },
   { "mouse", $embed("../lua/mouse.lua") },
   { "minibuffer", $embed("../lua/minibuffer.lua") },
   { "completion", $embed("../lua/completion.lua") },
@@ -79,4 +82,5 @@ const LuaModule[*] LUA_MODULES = {
   { "cmd.wdired", $embed("../lua/cmd/wdired.lua") },
   { "cmd.eval", $embed("../lua/cmd/eval.lua") },
   { "cmd.tutorial", $embed("../lua/cmd/tutorial.lua") },
+  { "cmd.tabs", $embed("../lua/cmd/tabs.lua") },
 };

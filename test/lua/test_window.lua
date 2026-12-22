@@ -639,6 +639,47 @@ do
   if msg then buffer.kill(msg) end
 end
 
+-- Dividers: the line between columns, and the mode line above a lower window.
+do
+  window.delete_others(window.list()[1])
+  local left = window.current()
+  local right = window.split("right", left)
+  local lower = window.split("below", right)
+  window.layout()
+  local outer, inner = left.parent, right.parent
+  local x = right.rect.x
+  local split, dir = window.divider_at(x, 5)
+  H.ok(split == outer and dir == "right", "divider between columns")
+  H.ok(window.divider_at(x + 3, 5) == outer and window.divider_at(x - 3, 5) == outer, "a few px of slack")
+  H.eq(window.divider_at(x - 10, 5), nil, "text is no divider")
+  split, dir = window.divider_at(x + 20, lower.rect.y - 1)
+  H.ok(split == inner and dir == "below", "mode line above the lower window")
+  H.eq(window.divider_at(x + 20, lower.rect.y - m.mode_h - 1), nil, "above the mode line")
+  H.eq(window.divider_at(x + 20, lower.rect.y), nil, "below the boundary")
+  H.eq(window.divider_at(5, FH - 1), nil, "the bottom mode line has nothing under it")
+
+  H.ok(window.set_ratio(outer, 0.25), "moved")
+  window.layout()
+  H.eq(left.rect.w, math.floor(FW * 0.25), "left takes the share")
+  H.eq(right.rect.x, left.rect.w, "right follows")
+  check_tiles("set_ratio")
+  H.ok(not window.set_ratio(outer, 0.25), "no change")
+  H.ok(window.set_ratio(outer, 0), "clamped")
+  window.layout()
+  H.eq(left.rect.w, 10 * m.char_w, "to the minimum width")
+  H.ok(window.set_ratio(outer, 2), "clamped the other way")
+  window.layout()
+  H.eq(right.rect.w, 10 * m.char_w, "right keeps its minimum")
+  H.ok(window.set_ratio(inner, 0), "lower split")
+  window.layout()
+  H.eq(right.rect.h, 2 * m.line_h + m.mode_h, "minimum height")
+  H.eq(right.rect.h + lower.rect.h, FH, "lower takes the rest")
+  window.delete(lower)
+  H.ok(not window.set_ratio(inner, 0.5), "a split that left the tree")
+  window.delete_others(left)
+  H.eq(window.divider_at(x, 5), nil, "one window has no divider")
+end
+
 -- other_window_prefix survives the prompt of the next command.
 do
   window.delete_others(window.list()[1])

@@ -84,7 +84,7 @@ local function save_positions(buf)
   local views = { view.current() }
   local window = require "window"
   if window.current() then
-    for _, win in ipairs(window.list()) do
+    for _, win in ipairs(window.all()) do
       if win.view ~= views[1] then views[#views + 1] = win.view end
     end
   end
