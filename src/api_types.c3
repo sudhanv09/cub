@@ -330,7 +330,7 @@ fn long handle_slot(uint[] gens, long id)
 }
 
 // Buffer handle table, shared by text, file and ui code.
-const sz MAX_BUFFERS = 256;
+const sz MAX_BUFFERS = 4096;
 TextBuf*[MAX_BUFFERS] g_buffers;
 uint[MAX_BUFFERS] g_buffer_gens;
 

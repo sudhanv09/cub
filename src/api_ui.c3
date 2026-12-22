@@ -12,7 +12,7 @@ import std;
 // All UI state is global. Setters may run before ui_open (font, config, echo...);
 // ui_close resets everything, including the font, all views and all faces.
 
-const int MAX_VIEWS     = 64;
+const int MAX_VIEWS     = 256;
 const int DEFAULT_FB_W  = 900;
 const int DEFAULT_FB_H  = 600;
 const int HEADLESS_FB_W = 800;
