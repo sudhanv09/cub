@@ -27,6 +27,10 @@
 -- step): enter accept, escape / C-g cancel, tab opts.complete(text) -> new text,
 -- up / down / M-p / M-n history of the label (max 100, accepted non-empty input, no
 -- duplicates), then opts.keys (which may override these; printable keys fire on their TEXT).
+-- Histories are kept in memory per label and persisted in the "history" state table
+-- (lua/state.lua) when state is enabled; minibuffer_history turns that off. Exclusive
+-- prompts and labels whose content should not be kept ("Eval", dynamic query-replace
+-- prompts) are never written to disk.
 -- Exclusive: only escape / C-g (cancel) and opts.keys; anything else is ignored.
 -- on_change(text, state) runs after every change of the input (edits and state.text
 -- assignments), with state.error reset to false before each call. The echo line is cleared
@@ -58,13 +62,94 @@ local echo = require "echo"
 local faces = require "faces"
 local completion = require "completion"
 local completion_list = require "completion_list"
+local vars = require "vars"
+local state = require "state"
 
 local M = {}
 
 local sessions = {} -- innermost last
 local by_buf = {}   -- minibuffer buffer -> session
 local history = {}
+local history_linked = {} -- label -> true when history[label] is the state table's array
 local HISTORY_MAX = 100
+
+vars.define("minibuffer_history", {
+  default = true,
+  type = "boolean",
+  doc = "Keep minibuffer prompt histories per label between sessions.",
+})
+
+local NON_PERSISTENT_LABELS = { Eval = true }
+
+local function persistable_label(label)
+  if not vars.get("minibuffer_history") then return false end
+  if NON_PERSISTENT_LABELS[label] then return false end
+  if label:match("^Query replace .+ with$") or label:match("^Query replacing ") then
+    return false
+  end
+  return true
+end
+
+local function merge_history(local_t, disk_t)
+  local labels = {}
+  for label in pairs(local_t) do labels[label] = true end
+  for label in pairs(disk_t) do labels[label] = true end
+  for label in pairs(labels) do
+    local l = type(local_t[label]) == "table" and local_t[label] or nil
+    local d = type(disk_t[label]) == "table" and disk_t[label] or nil
+    local out, seen = {}, {}
+    local function append(v)
+      if type(v) == "string" and not seen[v] then
+        seen[v] = true
+        out[#out + 1] = v
+      end
+    end
+    if d then for i = 1, #d do append(d[i]) end end
+    if l then for i = 1, #l do append(l[i]) end end
+    while #out > HISTORY_MAX do table.remove(out, 1) end
+    if l then
+      for k in pairs(l) do l[k] = nil end
+      for i = 1, #out do l[i] = out[i] end
+      local_t[label] = l
+    else
+      local_t[label] = out
+    end
+  end
+  return local_t
+end
+
+state.set_merge("history", merge_history)
+
+-- The history array for label; linked to state when persistent is allowed and state is on.
+local function history_for(label, persist)
+  local h = history[label]
+  if h then return h end
+  if persist and state.is_enabled() and persistable_label(label) then
+    local data = state.get("history")
+    local stored = data[label]
+    if type(stored) == "table" then
+      h = {}
+      local seen = {}
+      for i = 1, #stored do
+        local v = stored[i]
+        if type(v) == "string" and not seen[v] then
+          seen[v] = true
+          h[#h + 1] = v
+        end
+      end
+      while #h > HISTORY_MAX do table.remove(h, 1) end
+      data[label] = h
+    else
+      h = {}
+      data[label] = h
+    end
+    history_linked[label] = true
+  else
+    h = {}
+  end
+  history[label] = h
+  return h
+end
 
 local function draw(s)
   local face = faces.id(s.error and "error" or "minibuffer_prompt")
@@ -137,18 +222,15 @@ local function set_text(s, text)
   changed(s)
 end
 
-local function remember(label, text)
+local function remember(label, text, persist)
   if text == "" then return end
-  local h = history[label]
-  if not h then
-    h = {}
-    history[label] = h
-  end
+  local h = history_for(label, persist)
   for i = #h, 1, -1 do
     if h[i] == text then table.remove(h, i) end
   end
   h[#h + 1] = text
   if #h > HISTORY_MAX then table.remove(h, 1) end
+  if history_linked[label] then state.touch("history") end
 end
 
 local finish
@@ -316,7 +398,7 @@ local function build_map(s, opts)
       local completed = opts.complete(state.text)
       if type(completed) == "string" then set_text(s, completed) end
     end)
-    local hist, hist_i, draft = history[s.history_label] or {}, nil, nil
+    local hist, hist_i, draft = history_for(s.history_label, s.persist_history), nil, nil
     local function older()
       if #hist == 0 or hist_i == 1 then return end
       if hist_i == nil then
@@ -369,10 +451,11 @@ function M.read(label, opts)
     error = false,
     prev_view = view.current(),
     prev_buf = buffer.current(),
+    persist_history = opts.keep_history ~= false and not opts.exclusive,
   }
   local state = {
     accept = function()
-      remember(s.history_label, s.buf:text())
+      remember(s.history_label, s.buf:text(), s.persist_history)
       finish(s, s.buf:text())
     end,
     cancel = function() finish(s, nil) end,
