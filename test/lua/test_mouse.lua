@@ -8,6 +8,7 @@ local buffer = require "buffer"
 local mouse = require "mouse"
 local commands = require "commands"
 local minibuffer = require "minibuffer"
+local vars = require "vars"
 
 local EV = core.EV
 local MOD = core.MOD
@@ -184,6 +185,7 @@ H.eq(w0.view:selection(), nil, "empty drag selection")
 up(x, y)
 
 -- wheel scrolls the hovered non-selected window, or the selected one outside windows
+vars.set("smooth_scroll", false)
 H.ok(window.current() == w0, "w0 selected before scrolling")
 w0.view.scroll_line, w1.view.scroll_line = 0, 0
 scroll(w1.rect.x + math.floor(w1.rect.w / 2), w1.rect.y + math.floor(w1.rect.h / 2), -1)
@@ -194,6 +196,7 @@ local m = core.ui.metrics()
 scroll(5, m.fb_h - 1, -1)
 H.eq(w0.view.scroll_line, 13, "wheel outside windows scrolls selected window")
 H.eq(w1.view.scroll_line, 3, "hovered window unchanged")
+vars.set("smooth_scroll", true)
 
 -- click in the minibuffer row positions point in the prompt text
 local sel_before = window.current()

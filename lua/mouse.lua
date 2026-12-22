@@ -25,6 +25,7 @@
 local core = require "core"
 local window = require "window"
 local view = require "view"
+local smooth_scroll = require "smooth_scroll"
 
 local M = {}
 
@@ -143,8 +144,8 @@ local function scroll(ev)
     v = win and win.view or view.current()
   end
   if not v then return end
-  local lines, cols = scroll_steps(ev.dy), scroll_steps(ev.dx)
-  if lines ~= 0 then v:scroll(lines) end
+  local cols = scroll_steps(ev.dx)
+  if ev.dy ~= 0 then smooth_scroll.wheel(v, ev.dy) end
   if cols ~= 0 then v:scroll_columns(cols) end
 end
 

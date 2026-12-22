@@ -1148,10 +1148,15 @@ fn int cub_view_ensure_visible(long view, long pos, int margin_rows, int conserv
 
   bool minimal = conservative >= 10000;
   int step_back = 0;
-  if (row_cursor_before(&target, &cur))
+  if (row_cursor_before(&target, &cur) || (rel >= 0 && rel < top_safe))
   {
-    // Target is above top of viewport.
-    if (!minimal && conservative > 0)
+    // Target is above top of viewport or inside top margin.
+    if (rel >= 0)
+    {
+      // Already visible inside top margin: minimal step puts it at margin.
+      minimal = true;
+    }
+    else if (!minimal && conservative > 0)
     {
       RowCursor up = cur;
       bool within = false;

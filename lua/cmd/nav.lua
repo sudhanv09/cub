@@ -13,6 +13,7 @@
 -- point (detected with pre/post_command hooks); unless the region is active it sets the mark
 -- where it left (basic.push_mark). A blank line is empty or whitespace-only.
 -- M.bind(map)
+local core = require "core"
 local keymap = require "keymap"
 local commands = require "commands"
 local prompt = require "prompt"
@@ -159,11 +160,26 @@ commands.define("jump_back", function()
   if not basic.go_back() then echo.show("Mark ring empty") end
 end, "Return to the position before the last jump")
 
+local recenter_state = 0
+local recenter_view = nil
+local recenter_point = nil
+
 commands.define("recenter", function()
-  local buf, v = buffer.current(), view.current()
-  local line = buf:byte_to_line(v:point())
-  v.scroll_line = math.max(0, line - math.floor(v:visible_lines() / 2))
+  local v = view.current()
+  local pos = v:point()
+  if commands.last == "recenter" and recenter_view == v and recenter_point == pos then
+    recenter_state = (recenter_state + 1) % 3
+  else
+    recenter_state = 0
+  end
+  recenter_view = v
+  recenter_point = pos
+  local smooth = package.loaded.smooth_scroll
+  if smooth and smooth.cancel then smooth.cancel(v) end
+  v:push()
+  local a = core.ui.recenter_anchor(v.id, pos, recenter_state)
+  v:set_anchor(a)
   v.follow = false
-end, "Scroll so point's line is in the middle of the view")
+end, "Scroll so point's row is centered, at top, or at bottom of the view")
 
 return M

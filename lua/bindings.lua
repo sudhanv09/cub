@@ -22,6 +22,7 @@ local MODULES = {
   "cmd.pairs",
   "cmd.comment",
   "cmd.text",
+  "cmd.scroll_modes", -- scroll policy, follow/scroll-all, ruler, whitespace
   "cmd.sexp",
   "cmd.occur",
   "cmd.macro",
