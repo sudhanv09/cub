@@ -77,7 +77,8 @@ The font comes from `cub.config.font_path`, else the first match of `fc-match mo
 | Evaluate Lua: expression / before point or region | `M-:` / `C-x C-e` |
 | Describe key / command / variable / bindings / mode | `C-h k` / `C-h f` / `C-h v` / `C-h b` / `C-h m` |
 | Where-is / apropos / lossage / `*Messages*` | `C-h w` / `C-h a` / `C-h l` / `C-h e` |
-| Quit (asks twice when non-special buffers have unsaved changes) | `C-x C-c` or window close |
+| Save modified buffers, asking about each | `C-x s` |
+| Quit (asks about each modified buffer) | `C-x C-c` or window close |
 | Focus window, place point, drag select, shift-click, wheel scroll | Mouse left click / drag / Shift+click / wheel |
 
 ### Typing aids
@@ -151,6 +152,12 @@ cub.hook("after_save", function(buf) cub.echo.show("wrote " .. buf.path) end)
 | `word_char(ch)` | letters, digits, `_`, non-ASCII | Buffer-local predicate for word commands |
 | `kill_ring_size` | `60` | Entries kept in the kill ring |
 | `autosave_idle_ms` / `autosave_keystrokes` | `2000` / `300` | Autosave after idle time or edit count (`0` = off) |
+| `autosave_dir` | `nil` | Directory for autosaves (`nil`: next to the file) |
+| `auto_revert_mode` / `auto_revert_interval_ms` | `true` / `5000` | Reload unmodified buffers whose files changed on disk |
+| `large_file_warning_bytes` | `52428800` | Ask before opening a larger file (`0` = never) |
+| `find_file_at_point` | `false` | Start `C-x C-f` with the file named at point (otherwise `M-n` inserts it) |
+| `editorconfig` / `dir_locals` | `true` / `true` | Apply `.editorconfig` / `.dir-locals.lua` files |
+| `tab_width` | `nil` | Buffer-local: columns indent commands count a tab as (`nil`: `ui.tab_width`) |
 | `ui.pad_x` / `ui.pad_y` | `16` / `12` | Text padding in pixels |
 | `ui.tab_width` | `2` | Columns per tab stop |
 | `ui.line_numbers`, `ui.cursor_style` | `"relative"`, `"bar"` | Gutter and cursor |
@@ -163,7 +170,13 @@ All variables are registered in `cub.vars` and inspectable with `C-h v` (includi
 - Saving writes a temp file, syncs it and renames it over the original: a crash never leaves a half-written file. Symlinks and file permissions are kept.
 - If the file changed on disk since it was opened or saved, saving asks before overwriting.
 - Files whose lines all end in `\r\n` are edited with `\n` and written back as CRLF (the mode line says `CRLF`); files with mixed endings stay byte-exact.
-- Unsaved changes are autosaved to `#name#` next to the file, readable only by you (`0600`). Opening a file with a newer autosave offers to recover it; declining keeps the autosave untouched until you save, revert or open again. Saving deletes it.
+- Unsaved changes are autosaved to `#name#` next to the file (in `autosave_dir` when set, or in `~/.local/state/cub/autosave/` when the file's directory is not writable), readable only by you (`0600`). Opening a file with a newer autosave offers to recover it; declining keeps the autosave untouched until you save, revert or open again. Saving deletes it.
+- `C-x s` and quitting ask about each modified file buffer: `y` save, `n` skip, `!` save all, `d` show the differences, `q` stop asking, `C-g` cancel. A failed save stops the quit.
+- Unmodified buffers follow their files on disk (undoably). Changing a clean buffer whose file has changed asks first: edit anyway, revert or cancel.
+- A file you cannot write opens read-only (`C-x C-q` overrides). A file with NUL bytes opens read-only, is never autosaved, and is saved byte for byte.
+- A symlink and its target share one buffer.
+- `M-x write_region` writes the region (or the buffer) to another file without changing what the buffer visits.
+- `.editorconfig` sets `indent_style`, `indent_size`, `tab_width`, `trim_trailing_whitespace`, `insert_final_newline` and `end_of_line` per file (the displayed tab width stays `ui.tab_width`). `.dir-locals.lua`, a table such as `{ indent_width = 4 }`, sets buffer-local variables for the files below it; it is read as data and never run.
 
 ## Limitations in `0.4`
 No Vertico/Orderless/Consult completion UI, async subprocesses, LSP, syntax highlighting, regular expressions (Lua patterns instead), or soft wrap yet.

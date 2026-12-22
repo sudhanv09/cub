@@ -257,6 +257,18 @@ local checks = {
     eq(n(C.cub_group_name(st.gid, small, 2)), len)
     eq(n(C.cub_group_name(2147483647, out, 64)), -4)
   end,
+  cub_file_writable = function()
+    local missing = tmp .. "/no-such-file"
+    eq(C.cub_file_writable(tmp, #tmp), 1)
+    eq(C.cub_file_writable(missing, #missing), 0)
+  end,
+  cub_file_realpath = function()
+    local out = ffi.new("char[4096]")
+    local name = tmp .. "/./no-such-file"
+    local len = tonumber(C.cub_file_realpath(name, #name, out, 4096))
+    assert(ffi.string(out, len):match("/abi_test_tmp/no%-such%-file$"))
+    eq(tonumber(C.cub_file_realpath(name, #name, out, 1)), len, "too small a buffer")
+  end,
   cub_file_remove = function()
     local p = tmp .. "/f.txt"
     eq(C.cub_file_remove(p, #p), 0)
@@ -404,6 +416,7 @@ local run_order = {
   "cub_ui_metrics", "cub_view_set_rect", "cub_view_set_mode_line", "cub_view_set_prompt",
   "cub_ui_set_views", "cub_ui_set_face", "cub_view_set_spans", "cub_view_free",
   "cub_buf_delete", "cub_buf_crlf", "cub_buf_set_crlf", "cub_file_write", "cub_file_load", "cub_file_stat", "cub_dir_list",
+  "cub_file_writable", "cub_file_realpath",
   "cub_file_remove", "cub_file_lstat", "cub_file_readlink", "cub_file_rename", "cub_file_copy",
   "cub_dir_create", "cub_dir_remove", "cub_file_chmod", "cub_file_symlink", "cub_file_touch",
   "cub_user_name", "cub_group_name",

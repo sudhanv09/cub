@@ -153,6 +153,9 @@ function M.apply(map)
   bind("C-x C-j", "dired_jump")
   bind("C-x 4 d", "dired_other_window")
 
+  -- Saving several files.
+  bind("C-x s", "save_some_buffers")
+
   -- Windows (commands defined in Phase 2 Track A).
   bind("C-x 2", "split_window_below")
   bind("C-x 3", "split_window_right")

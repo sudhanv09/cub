@@ -270,9 +270,3 @@ H.eq(keymap.lookup("C-a"), "line_start", "Emacs C-a is line_start")
 H.eq(keymap.lookup("C-f"), "forward_char", "Emacs C-f is forward_char")
 H.eq(keymap.lookup("f5"), "save", "user binding survives switch back to emacs")
 keymap.unbind(keymap.global, "f5")
-
--- The quit message names the key bound in this preset.
-H.buf():set_path("build/quit_message.txt")
-H.type("x")
-H.keys("C-x C-c")
-H.eq(H.echo(), "Unsaved changes! Press C-x C-c again to quit")

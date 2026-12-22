@@ -371,6 +371,7 @@ end
 function M.undo(buf)
   local st = states[buf]
   if not st or #st.done == 0 then return nil end
+  require("edit").check_guard(buf)
   local step = table.remove(st.done)
   st.bytes = st.bytes - step_bytes(step)
   st.chain = nil
@@ -392,6 +393,7 @@ end
 function M.redo(buf)
   local st = states[buf]
   if not st or #st.redo == 0 then return nil end
+  require("edit").check_guard(buf)
   local step = table.remove(st.redo)
   st.chain = nil
   apply(buf, step)
@@ -474,6 +476,7 @@ end
 function M.undo_in_region(buf, s, e)
   local st = states[buf]
   if not st then return nil end
+  require("edit").check_guard(buf)
   end_step(st)
   if s then
     if #st.redo > 0 then keep_undone(st) end
