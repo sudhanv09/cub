@@ -14,6 +14,7 @@ local MODULES = {
   "cmd.files",   -- save, save as, open, revert, autosave, quit
   "cmd.buffers", -- multi-buffer switching, killing, *Messages*, read-only
   "cmd.windows", -- splits, window focus, scroll-other-window
+  "cmd.fonts",   -- set_font
   "cmd.help",    -- M-x, help-mode, describe-*, where-is, apropos, lossage, list-buffers
   "cmd.dired",   -- Dired browse commands, dired-mode
   "cmd.pairs",

@@ -23,7 +23,12 @@ for f in test/lua/test_*.lua; do ./build/cub --batch "$f" || echo "FAIL $f"; don
 ./build/cub --batch script.lua [args...]      # headless: run a Lua script, exit 0 or 1
 ```
 
-The font comes from `cub.config.font_path`, else the first match of `fc-match monospace`.
+The font is `cub.config.font_family` (default `monospace`, resolved with `fc-match`), or the file
+`cub.config.font_path`; `M-x set_font` picks an installed family. Bold and italic faces use the
+family's real variants, and glyphs the font lacks come from fallback fonts. Faces take `bold`,
+`italic` and `family`, where extra families are defined with
+`require("fonts").define("serif", { family = "Noto Serif" })`. All text keeps the cell width of
+the main font. Control characters show as `^L`, `^?` in the `escape` face.
 
 ## Keybindings
 `C-` is Ctrl, `M-` is Alt (left Alt; AltGr types characters), `S-` is Shift. Emacs bindings are the default; set `cub.config.keys = "cua"` in `init.lua` to use the `0.2` CUA bindings instead. Arrow keys and Shift-selection work in both schemes.
@@ -120,7 +125,11 @@ cub.hook("after_save", function(buf) cub.echo.show("wrote " .. buf.path) end)
 | :--- | :--- | :--- |
 | `keys` | `"emacs"` | Keybinding preset (`"emacs"` or `"cua"`) |
 | `source_dir` | `nil` | Optional root directory to resolve built-in Lua source links in `*Help*` |
-| `font_path` / `font_px` | `fc-match monospace` / `20` | Font file and pixel size (float allowed) |
+| `font_family` / `font_px` | `"monospace"` / `20` | Font family and pixel size (float allowed) |
+| `font_path`, `font_bold`, `font_italic` | `nil` | Explicit regular / bold / italic font files |
+| `fallback_fonts` | `nil` (`fc-match` candidates) | Font files tried for missing glyphs |
+| `ui.line_spacing` | `0` | Extra pixels below every line |
+| `ui.gamma_correct` | `true` | Blend glyph edges in linear light |
 | `indent_width` / `indent_with_tabs` | `2` / `false` | Buffer-local indent unit for `Tab`, `S-Tab` and `Enter` |
 | `trim_trailing_whitespace` / `ensure_final_newline` | `false` / `false` | Buffer-local; applied on save |
 | `word_char(ch)` | letters, digits, `_`, non-ASCII | Buffer-local predicate for word commands |

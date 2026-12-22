@@ -74,7 +74,6 @@ import std;
 //   int     cub_clip_set(const char* text, int64_t len);
 //   int64_t cub_clip_get(char* out, int64_t cap);
 // Pixels [src/api_ui.c3]
-//   int     cub_ui_set_font(const char* path, int64_t path_len, float px);
 //   int     cub_ui_set_config(const CubUiConfig* cfg);
 //   int64_t cub_view_new(int64_t buf);
 //   int     cub_view_set(int64_t view, const CubViewState* state);
@@ -88,6 +87,19 @@ import std;
 //           %c point column (1-based, characters from the line start, a tab counts 1),
 //           %L total line count, %% a literal '%'; any other %x is literal
 //   void    cub_ui_redraw(void);
+// Fonts and families (0.4.3) [src/api_ui.c3, src/fonts.c3]
+//   int64_t cub_font_load(const char* path, int64_t len, int index);
+//           font id of face `index` (0 unless a collection) of the file, with one more
+//           reference when already loaded. CUB_E_FONT when it cannot be loaded.
+//   int     cub_font_free(int64_t font);
+//           drops one reference; the last one unloads it and removes it from families
+//   int     cub_family_set(int family, const CubFamily* fonts);
+//           family 1..31; CUB_FAMILY_DEFAULT is the one views draw with, and its regular
+//           font is the main font every layout measures with
+//   int     cub_family_set_fallbacks(int family, const char* paths, int64_t len);
+//           NUL-separated font files tried in order for glyphs the family lacks (files
+//           that cannot be loaded are skipped); paths == NULL: fc-match candidates
+//   int     cub_ui_set_font_size(float px);
 // Views, layout, faces and spans (0.3) [src/api_ui.c3, src/spans.c3]
 //   int     cub_view_free(int64_t view);
 //   int     cub_ui_metrics(CubUiMetrics* out);
@@ -191,7 +203,8 @@ struct CubViewState
   int scroll_x;   // pixels
 }
 
-// Colors are 0xRRGGBB. Font and size go through cub_ui_set_font.
+// Colors are 0xRRGGBB. Fonts go through cub_family_set, their size through
+// cub_ui_set_font_size.
 struct CubUiConfig
 {
   int pad_x;
@@ -201,6 +214,8 @@ struct CubUiConfig
   int highlight_current_line;
   int show_scrollbar;
   int tab_width;              // columns per tab stop
+  int line_spacing;           // extra pixels per line
+  int gamma_correct;          // blend glyphs in linear light
   uint bg;
   uint fg;
   uint cursor;
@@ -256,11 +271,28 @@ const uint CUB_FACE_UNDERLINE    = 1 << 3;
 const uint CUB_FACE_WAVY         = 1 << 4;
 const uint CUB_FACE_INVERSE      = 1 << 5;
 const uint CUB_FACE_EXTEND       = 1 << 6; // bg covering '\n' fills to the right text edge
+const uint CUB_FACE_BOLD         = 1 << 7;
+const uint CUB_FACE_ITALIC       = 1 << 8;
 
-// Face ids 1..255 (0 = no face). Ids 1 and 2 are read by C3 for the active and inactive
-// mode lines; when unset, the CubUiConfig mode-line colors are used.
+// The family views draw with.
+const int CUB_FAMILY_DEFAULT = 1;
+
+// The fonts of a family as ids from cub_font_load; bold, italic and bold_italic
+// are 0 when the family has none and its regular font is used instead.
+struct CubFamily
+{
+  long regular;
+  long bold;
+  long italic;
+  long bold_italic;
+}
+
+// Face ids 1..255 (0 = no face). C3 reads ids 1 and 2 for the active and inactive mode
+// lines (when unset, the CubUiConfig mode-line colors are used) and id 3 for the "^X"
+// of control characters.
 const int CUB_FACE_MODE_LINE          = 1;
 const int CUB_FACE_MODE_LINE_INACTIVE = 2;
+const int CUB_FACE_ESCAPE             = 3;
 
 struct CubFace
 {
@@ -268,6 +300,7 @@ struct CubFace
   uint bg;
   uint ul_color;
   uint flags;
+  int family_id; // 0 = the view's (default) family
 }
 
 // A decorated byte range [start, end) of the view's buffer. Higher priority wins per

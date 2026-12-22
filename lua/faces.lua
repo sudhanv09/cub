@@ -3,21 +3,24 @@
 -- API
 --   faces.define(name, spec, doc?) -> id
 --     spec: { fg = 0xRRGGBB, bg = 0xRRGGBB, ul_color = 0xRRGGBB, underline = true | "wavy",
---             inverse = bool, extend = bool, inherit = "other_face" }
+--             inverse = bool, extend = bool, bold = bool, italic = bool,
+--             family = "a fonts family", inherit = "other_face" }
 --     Every field is optional. inherit takes the parent's attributes and lets the spec
---     override them (false clears an inherited underline/inverse/extend); the parent must
---     already be defined. extend paints bg to the right edge on a span's last line.
+--     override them (false clears an inherited underline/inverse/extend/bold/italic); the
+--     parent must already be defined. extend paints bg to the right edge on a span's last
+--     line. family draws the text with that family's glyphs, on the default font's cells.
 --     Redefining a name keeps its id and re-pushes it and every face inheriting from it.
 --     Ids are allocated from 1 in definition order; at most 255 faces.
 --   faces.id(name) -> id | nil
 --   faces.get(name) -> { name, id, spec, doc, source_file, source_line } | nil
 --   faces.list() -> array of faces.get records, sorted by name
 --
--- Built-in faces (defined at load, in this order so mode_line = 1 and
--- mode_line_inactive = 2 match the ids C3 draws mode lines with):
---   mode_line, mode_line_inactive, default, minibuffer_prompt, match, isearch, link,
---   heading, error, warning, code, shadow, completions_highlight
+-- Built-in faces (defined at load, in this order so mode_line = 1,
+-- mode_line_inactive = 2 and escape = 3 match the ids C3 draws with):
+--   mode_line, mode_line_inactive, escape, default, minibuffer_prompt, match, isearch,
+--   link, heading, error, warning, code, shadow, completions_highlight
 local core = require "core"
+local fonts = require "fonts"
 
 local FACE = core.ui.FACE
 local MAX_ID = core.ui.MAX_FACES - 1
@@ -26,11 +29,12 @@ local M = {}
 
 local by_name = {} -- name -> record { name, id, spec, doc, source_file, source_line }
 local by_id = {}   -- id -> record
-local face_out = { fg = 0, bg = 0, ul_color = 0, flags = 0 }
+local face_out = { fg = 0, bg = 0, ul_color = 0, flags = 0, family_id = 0 }
 
 local SPEC_KEYS = {
   fg = "color", bg = "color", ul_color = "color", underline = "underline",
-  inverse = "boolean", extend = "boolean", inherit = "string",
+  inverse = "boolean", extend = "boolean", bold = "boolean", italic = "boolean",
+  family = "string", inherit = "string",
 }
 
 local function check_spec(name, spec)
@@ -48,6 +52,8 @@ local function check_spec(name, spec)
       if type(v) ~= "boolean" and v ~= "wavy" then bad = 'must be a boolean or "wavy"' end
     elseif type(v) ~= kind then
       bad = "must be a " .. kind
+    elseif k == "family" and not fonts.id(v) then
+      bad = "is not a defined font family"
     end
     if bad then
       error(string.format("faces.define %s: %s %s", name, tostring(k), bad), 3)
@@ -92,7 +98,11 @@ local function push(rec)
   end
   if attr(spec, "inverse") then flags = flags + FACE.INVERSE end
   if attr(spec, "extend") then flags = flags + FACE.EXTEND end
+  if attr(spec, "bold") then flags = flags + FACE.BOLD end
+  if attr(spec, "italic") then flags = flags + FACE.ITALIC end
+  local family = attr(spec, "family")
   face_out.fg, face_out.bg, face_out.ul_color, face_out.flags = fg or 0, bg or 0, ul or 0, flags
+  face_out.family_id = family and fonts.id(family) or 0
   core.ui.set_face(rec.id, face_out)
 end
 
@@ -162,6 +172,10 @@ function M.apply_theme(colors)
     "Mode line of the selected window.")
   M.define("mode_line_inactive", { fg = col("gutter_fg"), bg = col("current_line_bg") },
     "Mode line of the other windows.")
+  if by_name["escape"] == nil then
+    M.define("escape", { fg = 0x56b6c2 },
+      "Control characters, shown as ^X.")
+  end
   M.define("default", { fg = col("fg"), bg = col("bg") },
     "Plain text colors.")
   M.define("minibuffer_prompt", { fg = col("cursor") },
@@ -174,7 +188,7 @@ function M.apply_theme(colors)
     M.define("link", { fg = 0x78aae6, underline = true },
       "Followable references, e.g. in *Help*.")
   end
-  M.define("heading", { fg = col("gutter_active_fg"), underline = true },
+  M.define("heading", { fg = col("gutter_active_fg"), underline = true, bold = true },
     "Section headings, e.g. in *Help*.")
   M.define("error", { fg = col("echo_error_fg") },
     "Error messages.")

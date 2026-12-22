@@ -30,6 +30,9 @@ import std;
 //   underline highest span whose face has UNDERLINE or WAVY (WAVY when both); ul_color is its HAS_UL_COLOR
 //             color, else has_ul_color = false (render uses the final fg)
 //   inverse   true when any covering span's face has INVERSE
+//   family    highest span whose face has a family_id; 0 = the default family
+//   style     FONT_BOLD / FONT_ITALIC: highest span whose face sets each, so a face
+//             without them keeps what lies under it
 // Faces never set (or ids out of range) contribute nothing.
 
 const int MAX_FACES        = 256;
@@ -43,6 +46,7 @@ struct Face
   uint bg;
   uint ul_color;
   uint flags;
+  int family;
 }
 
 Face[MAX_FACES] g_faces;
@@ -62,6 +66,8 @@ struct Composed
   bool has_ul_color;
   bool inverse;
   UlStyle underline;
+  uint style; // FONT_BOLD | FONT_ITALIC
+  int family;
   int bg_priority;
   char[3] fg;
   char[3] bg;
@@ -106,8 +112,8 @@ fn Face* face_get(int id)
 
 fn int cub_ui_set_face(int id, CubFace* face) @export("cub_ui_set_face")
 {
-  if (id <= 0 || id >= MAX_FACES || face == null) return CUB_E_INVALID;
-  g_faces[id] = { .set = true, .fg = face.fg, .bg = face.bg, .ul_color = face.ul_color, .flags = face.flags };
+  if (id <= 0 || id >= MAX_FACES || face == null || face.family_id < 0 || face.family_id >= MAX_FAMILIES) return CUB_E_INVALID;
+  g_faces[id] = { .set = true, .fg = face.fg, .bg = face.bg, .ul_color = face.ul_color, .flags = face.flags, .family = face.family_id };
   ui_state().redraw = true;
   return CUB_OK;
 }
@@ -172,6 +178,37 @@ fn void rgb3(char[3]* out, uint c) @inline
   (*out)[2] = (char)c;
 }
 
+fn uint face_style(uint flags) @inline
+{
+  return ((flags & CUB_FACE_BOLD) != 0 ? FONT_BOLD : 0) | ((flags & CUB_FACE_ITALIC) != 0 ? FONT_ITALIC : 0);
+}
+
+// Lays a face C3 applies itself (the escape face) over the composed span face. A
+// highlight that sets both colors keeps them.
+fn void Composed.overlay(&self, Face* f)
+{
+  if (f == null) return;
+  if ((f.flags & CUB_FACE_HAS_FG) != 0 && !(self.has_fg && self.has_bg))
+  {
+    self.has_fg = true;
+    rgb3(&self.fg, f.fg);
+  }
+  if ((f.flags & CUB_FACE_HAS_BG) != 0 && !self.has_bg)
+  {
+    self.has_bg = true;
+    rgb3(&self.bg, f.bg);
+  }
+  if (self.underline == NONE && (f.flags & (CUB_FACE_UNDERLINE | CUB_FACE_WAVY)) != 0)
+  {
+    self.underline = (f.flags & CUB_FACE_WAVY) != 0 ? UlStyle.WAVY : UlStyle.LINE;
+    self.has_ul_color = (f.flags & CUB_FACE_HAS_UL_COLOR) != 0;
+    rgb3(&self.ul_color, f.ul_color);
+  }
+  if ((f.flags & CUB_FACE_INVERSE) != 0) self.inverse = true;
+  if (self.family == 0) self.family = f.family;
+  self.style |= face_style(f.flags);
+}
+
 // Activates every span with start <= pos and end > pos from `next` on, keeping `active`
 // sorted by (priority, order), then recomposes `cur` and next_boundary.
 fn void SpanCursor.advance(&self, long pos)
@@ -209,6 +246,10 @@ fn void SpanCursor.advance(&self, long pos)
     Face* f = face_get(s.face);
     if (!f) continue;
     if (f.flags & CUB_FACE_INVERSE) c.inverse = true;
+    // Bold and italic have no "off" value, so the highest span setting each wins
+    // and the others add nothing.
+    c.style |= face_style(f.flags);
+    if (c.family == 0) c.family = f.family;
     if (!c.has_fg && (f.flags & CUB_FACE_HAS_FG))
     {
       c.has_fg = true;

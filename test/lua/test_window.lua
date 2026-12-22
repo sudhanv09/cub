@@ -325,30 +325,28 @@ do
   local commands = require "commands"
   local echo = require "echo"
   local orig_headless = core.sys.headless
-  local orig_set_font = core.ui.set_font
+  local fonts = require "fonts"
+  local orig_apply = fonts.apply
   local orig_px = config.font_px
   local orig_base = config.base_font_px
-  local orig_path = config.font_path
 
-  config.font_path = "/fake/font.ttf"
   config.font_px = 16
   config.base_font_px = 14
   core.sys.headless = function() return false end
-  core.ui.set_font = function() return nil, "bad font" end
+  fonts.apply = function() return false, "bad font" end
 
   commands.run("text_scale_increase")
-  H.eq(config.font_px, 16, "zoom increase rolls back font_px on set_font failure")
+  H.eq(config.font_px, 16, "zoom increase rolls back font_px when the font fails to load")
   H.ok(echo.last:find("bad font", 1, true) ~= nil, "zoom failure echoes font error")
 
-  core.ui.set_font = function() return true end
+  fonts.apply = function() return true end
   commands.run("text_scale_increase")
   H.eq(config.font_px, 18, "zoom increase commits font_px on success")
   commands.run("text_scale_reset")
   H.eq(config.font_px, 14, "zoom reset uses configured base_font_px instead of default 20")
 
   core.sys.headless = orig_headless
-  core.ui.set_font = orig_set_font
+  fonts.apply = orig_apply
   config.font_px = orig_px
   config.base_font_px = orig_base
-  config.font_path = orig_path
 end

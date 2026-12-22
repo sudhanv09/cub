@@ -62,6 +62,16 @@ fn void close_test_view(long buf)
   ui_close();
 }
 
+// Makes the font file at `path` the default family's regular font.
+fn void set_main_font(String path, float px)
+{
+  long font = cub_font_load(path.ptr, path.len, 0);
+  assert(font > 0);
+  CubFamily fonts = { .regular = font };
+  assert(cub_family_set(CUB_FAMILY_DEFAULT, &fonts) == CUB_OK);
+  assert(cub_ui_set_font_size(px) == CUB_OK);
+}
+
 fn void set_view(long view, long buf, long point, long mark = 0, int mark_active = 0, long scroll_line = 0, int scroll_x = 0)
 {
   CubViewState st = { .buf = buf, .point = point, .mark = mark, .scroll_line = scroll_line, .mark_active = mark_active, .scroll_x = scroll_x };
@@ -390,12 +400,12 @@ fn void test_ui_set_font_failure_keeps_drawing() @test
   defer close_test_view(buf);
 
   String missing = "/nonexistent/dir/no-such-font.ttf";
-  assert(cub_ui_set_font(missing.ptr, missing.len, 18.0f) == CUB_E_FONT);
-  assert(g_ui.cfg.font_px == 20.0f);
-  assert(!g_ui.r.has_font);
+  assert(cub_font_load(missing.ptr, missing.len, 0) == CUB_E_FONT);
+  assert(font_main_id() == 0);
 
-  assert(cub_ui_set_font(missing.ptr, missing.len, 0.0f) == CUB_E_INVALID);
-  assert(cub_ui_set_font(null, 3, 18.0f) == CUB_E_INVALID);
+  assert(cub_ui_set_font_size(0.0f) == CUB_E_INVALID);
+  assert(cub_font_load(null, 3, 0) == CUB_E_INVALID);
+  assert(g_ui.cfg.font_px == 20.0f);
 
   set_view(view, buf, 0);
   ui_draw(null);
@@ -446,7 +456,7 @@ fn void set_views(long[] ids)
 
 fn void set_face(int id, uint flags, uint fg = 0, uint bg = 0, uint ul = 0)
 {
-  CubFace f = { fg, bg, ul, flags };
+  CubFace f = { .fg = fg, .bg = bg, .ul_color = ul, .flags = flags };
   assert(cub_ui_set_face(id, &f) == CUB_OK);
 }
 
@@ -926,7 +936,7 @@ fn void test_ui_tiny_font_clamps_metrics() @test
   f.build();
   write_font_file(good, f.data());
 
-  assert(cub_ui_set_font(good.ptr, good.len, 0.5f) == CUB_OK);
+  set_main_font(good, 0.5f);
   g_ui.r.headless = false;
 
   CubUiMetrics m;
@@ -1105,7 +1115,7 @@ fn void test_ui_point_x_cache() @test
   FontBuilder f;
   f.build();
   write_font_file(good, f.data());
-  assert(cub_ui_set_font(good.ptr, good.len, 20.0f) == CUB_OK);
+  set_main_font(good, 20.0f);
   g_ui.r.headless = false;
   check_point_x(view, buf, 5);
   assert(cub_view_point_x(view) == 60);

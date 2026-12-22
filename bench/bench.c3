@@ -367,12 +367,20 @@ fn void bench_fragmentation()
   );
 }
 
+fn void set_main_font(String path)
+{
+  int slot = cub::font_open(path, 0)!!;
+  cub::g_fonts[slot].loads++;
+  int[cub::FONT_STYLES] fonts = { slot, -1, -1, -1 };
+  cub::family_set_fonts(cub::CUB_FAMILY_DEFAULT, fonts);
+}
+
 // Offscreen renderer (no window, no surface) with a real font.
 fn Renderer make_renderer(String font, int w, int h)
 {
   Renderer r;
   r.alloc_fb(w, h)!!;
-  r.set_font(cub::load_font(font)!!);
+  set_main_font(font);
   return r;
 }
 

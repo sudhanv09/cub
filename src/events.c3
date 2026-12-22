@@ -227,6 +227,7 @@ fn bool EventNorm.normalize(&self, GfxWindow* win, GfxEvent* e, CubEvent* out)
 {
   bool ok = self.convert(e, win.get_mouse(), cub_sys_now_ms(), out);
   if (!ok) return false;
+  if (out.kind == CUB_EV_FOCUS) ui_set_focus(out.button == 1);
   switch (out.kind)
   {
     case CUB_EV_RESIZE:

@@ -1,29 +1,80 @@
 module cub;
 import std;
 
-// Glyphs are cached in 256-codepoint pages allocated on first use, so any codepoint
-// gets an O(1) slot without reserving space for all of Unicode up front.
-const sz GLYPH_PAGE_SIZE  = 256;
-const sz GLYPH_PAGE_COUNT = ((sz)MAX_CODEPOINT + 1) / GLYPH_PAGE_SIZE;
-
 // Fixed metrics used when no glyphs are drawn (headless mode).
 const int HEADLESS_CHAR_W = 10;
 const int HEADLESS_LINE_H = 20;
 
-struct CachedGlyph
+// Glyph blending in linear light: sRGB byte -> 12-bit linear intensity and back.
+const uint LINEAR_MAX = 4095;
+ushort[256] g_to_linear;
+char[LINEAR_MAX + 1] g_to_srgb;
+
+fn void init_gamma_tables() @init
 {
-  bool loaded;
-  int advance_px;
-  int x0;
-  int y0;
-  int w;
-  int h;
-  char[] bitmap;
+  for (uint i = 0; i < 256; i++)
+  {
+    double s = (double)i / 255.0;
+    double l = s <= 0.04045 ? s / 12.92 : math::pow((s + 0.055) / 1.055, 2.4);
+    g_to_linear[i] = (ushort)(l * (double)LINEAR_MAX + 0.5);
+  }
+  for (uint i = 0; i <= LINEAR_MAX; i++)
+  {
+    double l = (double)i / (double)LINEAR_MAX;
+    double s = l <= 0.0031308 ? l * 12.92 : 1.055 * math::pow(l, 1.0 / 2.4) - 0.055;
+    g_to_srgb[i] = (char)(s * 255.0 + 0.5);
+  }
 }
 
+// Glyph edges meet few different colors underneath, so blends are memoised per
+// foreground: almost every edge pixel is one table lookup. Pixels are BGRA words
+// with alpha 255, so a zeroed tag matches none.
+struct BlendMemo
+{
+  ulong key;       // foreground word and blend mode
+  uint[256] under; // by coverage: the pixel underneath the cached result
+  uint[256] over;
+}
+
+BlendMemo[8] g_blend_memo;
+
+fn BlendMemo* blend_memo(uint fg, bool raw)
+{
+  ulong key = (ulong)fg | (raw ? (ulong)1 << 32 : 0);
+  BlendMemo* memo = &g_blend_memo[(fg ^ (fg >> 7) ^ (fg >> 17)) & 7];
+  if (memo.key != key)
+  {
+    memo.key = key;
+    memo.under = {};
+  }
+  return memo;
+}
+
+// `fg` over `under` with coverage `alpha`, on linear light unless `raw`.
+fn uint blend_pixel(uint fg, uint under, uint alpha, bool raw)
+{
+  uint inv = 255 - alpha;
+  uint result = 0xFF000000;
+  for (uint shift = 0; shift < 24; shift += 8)
+  {
+    uint f = (fg >> shift) & 255;
+    uint u = (under >> shift) & 255;
+    uint c = raw ? (f * alpha + u * inv) / 255 : (uint)g_to_srgb[((uint)g_to_linear[f] * alpha + (uint)g_to_linear[u] * inv) / 255];
+    result |= c << shift;
+  }
+  return result;
+}
+
+// C0 controls other than tab, newline and '\r', and DEL, are shown as "^X".
+fn bool is_control(uint cp) @inline => (cp < 0x20 && cp != '\t' && cp != '\n' && cp != '\r') || cp == 0x7F;
+
+// The X of "^X": '@'..'_' for 0x00..0x1F, '?' for DEL.
+fn CInt control_letter(uint cp) @inline => (CInt)(cp ^ 0x40);
+
 // BGRA8 software renderer. Draws into an owned framebuffer; `surf` is the optional
-// window surface over it. Without a font (or in headless mode) text takes fixed
-// metrics and no glyphs are drawn, only backgrounds.
+// window surface over it. Metrics and the cells of the layout come from the main
+// font (the default family's regular one). Without it (or in headless mode) text
+// takes fixed metrics and no glyphs are drawn, only backgrounds.
 struct Renderer
 {
   int fb_w;
@@ -32,15 +83,18 @@ struct Renderer
   GfxSurface* surf;
 
   bool headless;
-  bool has_font;
-  Font font;
+  bool unfocused;   // the window lacks focus: the cursor is drawn hollow
+  bool raw_blend;   // blend glyphs on sRGB values (ui.gamma_correct off)
+  int line_spacing; // extra pixels below every line, part of line_h
 
-  float cached_px; // 0 = metrics and glyph cache invalid
+  float cached_px; // 0 = metrics invalid
+  long main_id;    // the main font the metrics come from; 0 = none
+  int main;        // its slot + 1; 0 = none
   float scale;
+  float em_px;     // em size of the main font, matched by other fonts
   int ascent_px;
   int line_h;
   int space_adv_px;
-  CachedGlyph*[GLYPH_PAGE_COUNT] glyph_pages;
 }
 
 // Replaces the framebuffer. With a window, also creates the blit surface over it.
@@ -78,18 +132,15 @@ fn void Renderer.free_fb(&self)
 
 fn void Renderer.free(&self)
 {
-  self.free_glyph_cache();
   self.free_fb();
-  if (self.has_font) self.font.free();
   *self = {};
 }
 
-fn void Renderer.set_font(&self, Font font)
+fn void Renderer.set_line_spacing(&self, int spacing)
 {
-  if (self.has_font) self.font.free();
-  self.font = font;
-  self.has_font = true;
-  self.free_glyph_cache();
+  // Invalid metrics (cached_px 0) recompute line_h anyway.
+  self.line_h += spacing - self.line_spacing;
+  self.line_spacing = spacing;
 }
 
 fn void Renderer.sync_size(&self, GfxWindow* win)
@@ -100,83 +151,103 @@ fn void Renderer.sync_size(&self, GfxWindow* win)
   if (catch self.alloc_fb(cur.x, cur.y, win)) return;
 }
 
-fn bool Renderer.use_font(&self) @inline => self.has_font && !self.headless;
+fn bool Renderer.use_font(&self) @inline => self.main != 0 && !self.headless;
 
-fn void Renderer.free_glyph_cache(&self)
+fn void Renderer.invalidate_metrics(&self)
 {
-  foreach (&page : self.glyph_pages)
-  {
-    if (*page == null) continue;
-    for (sz i = 0; i < GLYPH_PAGE_SIZE; i++)
-    {
-      if ((*page)[i].bitmap.len > 0) free((*page)[i].bitmap);
-    }
-    free(*page);
-    *page = null;
-  }
   self.cached_px = 0.0f;
 }
 
-// Recomputes metrics (and drops cached glyphs) when the pixel size changed.
+// Recomputes metrics when the pixel size or the main font changed.
 fn void Renderer.ensure_glyph_cache(&self, float pixel_size)
 {
-  if (self.cached_px == pixel_size) return;
+  long main = font_main_id();
+  if (self.cached_px == pixel_size && self.main_id == main) return;
 
-  self.free_glyph_cache();
   self.cached_px = pixel_size;
+  self.main_id = main;
+  self.main = main == 0 ? 0 : font_slot(main) + 1;
 
   if (self.headless)
   {
     self.scale = 0.0f;
-    self.line_h = HEADLESS_LINE_H;
+    self.line_h = HEADLESS_LINE_H + self.line_spacing;
     self.ascent_px = HEADLESS_LINE_H * 4 / 5;
     self.space_adv_px = HEADLESS_CHAR_W;
     return;
   }
-  if (!self.has_font)
+  if (self.main == 0)
   {
     self.scale = 0.0f;
-    self.line_h = pixel_size >= 1.0f ? (int)pixel_size : 1;
-    self.ascent_px = self.line_h * 4 / 5;
+    int h = pixel_size >= 1.0f ? (int)pixel_size : 1;
+    self.line_h = h + self.line_spacing;
+    self.ascent_px = h * 4 / 5;
     self.space_adv_px = pixel_size >= 2.0f ? (int)(pixel_size / 2.0f) : 1;
     return;
   }
 
-  self.scale = stbtt_scale_for_pixel_height(&self.font.info, pixel_size);
+  StbttFontInfo* info = &g_fonts[self.main - 1].font.info;
+  self.scale = stbtt_scale_for_pixel_height(info, pixel_size);
+  self.em_px = self.scale / stbtt_scale_for_mapping_em_to_pixels(info, 1.0f);
 
   CInt ascent, descent, line_gap;
-  stbtt_get_font_vmetrics(&self.font.info, &ascent, &descent, &line_gap);
+  stbtt_get_font_vmetrics(info, &ascent, &descent, &line_gap);
   self.ascent_px = (int)((float)ascent * self.scale);
-  self.line_h = (int)((float)(ascent - descent + line_gap) * self.scale);
+  int font_h = (int)((float)(ascent - descent + line_gap) * self.scale);
 
   CInt space_adv, space_lsb;
-  stbtt_get_codepoint_hmetrics(&self.font.info, ' ', &space_adv, &space_lsb);
+  stbtt_get_codepoint_hmetrics(info, ' ', &space_adv, &space_lsb);
   self.space_adv_px = (int)((float)space_adv * self.scale);
   if (self.ascent_px < 1) self.ascent_px = 1;
-  if (self.line_h < 1) self.line_h = 1;
+  if (font_h < 1) font_h = 1;
+  self.line_h = font_h + self.line_spacing;
   if (self.space_adv_px < 1) self.space_adv_px = 1;
 }
 
-fn CachedGlyph* Renderer.get_glyph(&self, CInt cp)
+fn CInt clamp_cp(CInt cp) @inline => cp < 0 || cp > (CInt)MAX_CODEPOINT ? (CInt)REPLACEMENT_CHAR : cp;
+
+// The cached glyph of cp from the font in `slot` at the current size. Its advance
+// is the cell layout gives cp (the main font's), so layout never depends on which
+// font draws it. Any other font is rasterised at the main font's em size,
+// narrowed into the cell when wider and centred when narrower, on the shared
+// baseline.
+fn CachedGlyph* Renderer.get_glyph(&self, int slot, CInt cp)
 {
-  if (cp < 0 || cp > (CInt)MAX_CODEPOINT) cp = (CInt)REPLACEMENT_CHAR;
-  CachedGlyph** page = &self.glyph_pages[(sz)cp / GLYPH_PAGE_SIZE];
-  if (*page == null) *page = mem::new_array(CachedGlyph, GLYPH_PAGE_SIZE).ptr;
-  CachedGlyph* g = &(*page)[(sz)cp % GLYPH_PAGE_SIZE];
+  CachedGlyph* g = g_fonts[slot].glyph(self.cached_px, cp);
   if (g.loaded) return g;
 
   CInt advance, lsb;
-  stbtt_get_codepoint_hmetrics(&self.font.info, cp, &advance, &lsb);
+  stbtt_get_codepoint_hmetrics(&g_fonts[self.main - 1].font.info, cp, &advance, &lsb);
+  g.loaded = true;
+  g.advance_px = (int)((float)advance * self.scale);
+
+  StbttFontInfo* info = &g_fonts[slot].font.info;
+  float scale_x = self.scale;
+  float scale_y = self.scale;
+  int shift = 0;
+  if (slot != self.main - 1)
+  {
+    scale_y = stbtt_scale_for_mapping_em_to_pixels(info, self.em_px);
+    scale_x = scale_y;
+    CInt own, own_lsb;
+    stbtt_get_codepoint_hmetrics(info, cp, &own, &own_lsb);
+    int width = (int)((float)own * scale_y);
+    if (width > g.advance_px + 1 && g.advance_px > 0)
+    {
+      scale_x = (float)g.advance_px / (float)own;
+    }
+    else if (width < g.advance_px - 1)
+    {
+      shift = (g.advance_px - width) / 2;
+    }
+  }
 
   CInt x0, y0, x1, y1;
-  stbtt_get_codepoint_bitmap_box(&self.font.info, cp, self.scale, self.scale, &x0, &y0, &x1, &y1);
+  stbtt_get_codepoint_bitmap_box(info, cp, scale_x, scale_y, &x0, &y0, &x1, &y1);
 
   int bw = x1 - x0;
   int bh = y1 - y0;
-
-  g.loaded = true;
-  g.advance_px = (int)((float)advance * self.scale);
-  g.x0 = x0;
+  g.x0 = x0 + shift;
   g.y0 = y0;
   g.w = bw;
   g.h = bh;
@@ -184,7 +255,7 @@ fn CachedGlyph* Renderer.get_glyph(&self, CInt cp)
   if (bw > 0 && bh > 0)
   {
     g.bitmap = mem::new_array(char, (sz)bw * bh);
-    stbtt_make_codepoint_bitmap(&self.font.info, g.bitmap.ptr, bw, bh, bw, self.scale, self.scale, cp);
+    stbtt_make_codepoint_bitmap(info, g.bitmap.ptr, bw, bh, bw, scale_x, scale_y, cp);
   }
   return g;
 }
@@ -192,13 +263,16 @@ fn CachedGlyph* Renderer.get_glyph(&self, CInt cp)
 // Horizontal advance of one codepoint (the fixed cell width without glyphs).
 fn int Renderer.advance(&self, CInt cp)
 {
-  return self.use_font() ? self.get_glyph(cp).advance_px : self.space_adv_px;
+  return self.use_font() ? self.get_glyph(self.main - 1, clamp_cp(cp)).advance_px : self.space_adv_px;
 }
+
+// Width of the two cells "^X" of a control character.
+fn int Renderer.control_width(&self, uint cp) => self.advance('^') + self.advance(control_letter(cp));
 
 fn int Renderer.kern(&self, CInt prev, CInt cp)
 {
   if (prev < 0 || !self.use_font()) return 0;
-  return (int)((float)stbtt_get_codepoint_kern_advance(&self.font.info, prev, cp) * self.scale);
+  return (int)((float)stbtt_get_codepoint_kern_advance(&g_fonts[self.main - 1].font.info, prev, cp) * self.scale);
 }
 
 // Layout of the 0.2 full-window view.
@@ -230,8 +304,9 @@ fn int Renderer.tab_stop(&self, UiConfig* cfg)
 }
 
 // Walks characters measuring their cells in pixels from the line origin. Tabs run to the
-// next stop measured from the line origin; '\r' and '\n' have no width; glyph advances
-// include kerning against the previous character. draw_view, point_x and pos_in_line all
+// next stop measured from the line origin; '\r' and '\n' have no width; other control
+// characters take the two cells of "^X"; glyph advances include kerning against the
+// previous character. draw_view, point_x and pos_in_line all
 // step with it, so drawing, cursor x and hit testing always agree.
 struct LineIter
 {
@@ -290,6 +365,13 @@ fn bool LineIter.next(&self)
   {
     self.cell_x = self.rx;
     self.rx = (self.rx / self.tab_stop + 1) * self.tab_stop;
+    self.prev = -1;
+    return true;
+  }
+  if (is_control(cp))
+  {
+    self.cell_x = self.rx;
+    self.rx += self.r.control_width(cp);
     self.prev = -1;
     return true;
   }
@@ -512,29 +594,42 @@ const Clip NO_CLIP = { int::min, int::min, int::max, int::max };
 
 fn Clip Renderer.bound(&self, Clip clip) @inline => clip.meet({ 0, 0, self.fb_w, self.fb_h });
 
-fn void Renderer.blit_glyph(&self, CInt cp, int cursor_x, int baseline, char[3] fg_rgb, Clip clip = NO_CLIP)
+// Needs a font (use_font). `family` 0 is the default family.
+fn void Renderer.blit_glyph(&self, CInt cp, int cursor_x, int baseline, char[3] fg_rgb, Clip clip = NO_CLIP, int family = 0, uint style = 0)
 {
-  CachedGlyph* g = self.get_glyph(cp);
+  cp = clamp_cp(cp);
+  CachedGlyph* g = self.get_glyph(font_source(family, style, cp), cp);
   if (g.w <= 0 || g.h <= 0) return;
 
   int gx0 = cursor_x + g.x0;
   int gy0 = baseline + g.y0;
   Clip c  = self.bound(clip).meet({ gx0, gy0, gx0 + g.w, gy0 + g.h });
 
+  uint fg         = 0xFF000000 | ((uint)fg_rgb[0] << 16) | ((uint)fg_rgb[1] << 8) | (uint)fg_rgb[2];
+  bool raw        = self.raw_blend;
+  BlendMemo* memo = blend_memo(fg, raw);
+  int width       = c.x1 - c.x0;
+
   for (int dy = c.y0; dy < c.y1; dy++)
   {
-    int row = (dy - gy0) * g.w - gx0;
-    for (int dx = c.x0; dx < c.x1; dx++)
+    char* cover = g.bitmap.ptr + ((dy - gy0) * g.w + c.x0 - gx0);
+    uint* out   = (uint*)self.pixels.ptr + ((sz)dy * self.fb_w + c.x0);
+    for (int dx = 0; dx < width; dx++)
     {
-      uint alpha = g.bitmap[(sz)(row + dx)];
+      uint alpha = cover[dx];
       if (alpha == 0) continue;
-
-      sz idx   = ((sz)dy * self.fb_w + dx) * 4;
-      uint inv = 255 - alpha;
-      self.pixels[idx + 0] = (char)((fg_rgb[2] * alpha + self.pixels[idx + 0] * inv) / 255);
-      self.pixels[idx + 1] = (char)((fg_rgb[1] * alpha + self.pixels[idx + 1] * inv) / 255);
-      self.pixels[idx + 2] = (char)((fg_rgb[0] * alpha + self.pixels[idx + 2] * inv) / 255);
-      self.pixels[idx + 3] = 255;
+      if (alpha == 255)
+      {
+        out[dx] = fg;
+        continue;
+      }
+      uint under = out[dx];
+      if (memo.under[alpha] != under)
+      {
+        memo.under[alpha] = under;
+        memo.over[alpha] = blend_pixel(fg, under, alpha, raw);
+      }
+      out[dx] = memo.over[alpha];
     }
   }
 }
@@ -567,6 +662,12 @@ fn int Renderer.measure_string(&self, String text, float pixel_size)
   while (i < text.len)
   {
     CInt cp = (CInt)utf8_next(text, &i);
+    if (is_control((uint)cp))
+    {
+      w += self.control_width((uint)cp);
+      prev_cp = -1;
+      continue;
+    }
     w += self.kern(prev_cp, cp) + self.advance(cp);
     prev_cp = cp;
   }
@@ -590,7 +691,9 @@ fn void Renderer.draw_rect(&self, int x, int y, int w, int h, char[3] rgb, Clip 
 }
 
 // Draws text on one line; does nothing without a font. Used for gutter, prompt, mode line, echo.
-fn void Renderer.draw_string(&self, String text, int x, int y, float pixel_size, char[3] fg_rgb, Clip clip = NO_CLIP)
+// Control characters are "^X" in the escape face's foreground.
+fn void Renderer.draw_string(&self, String text, int x, int y, float pixel_size, char[3] fg_rgb, Clip clip = NO_CLIP,
+  int family = 0, uint style = 0)
 {
   self.ensure_glyph_cache(pixel_size);
   if (!self.use_font()) return;
@@ -603,8 +706,20 @@ fn void Renderer.draw_string(&self, String text, int x, int y, float pixel_size,
   while (i < text.len)
   {
     CInt cp = (CInt)utf8_next(text, &i);
+    if (is_control((uint)cp))
+    {
+      Face* esc = face_get(CUB_FACE_ESCAPE);
+      char[3] fg = esc != null && (esc.flags & CUB_FACE_HAS_FG) != 0 ? rgb_of(esc.fg) : fg_rgb;
+      self.blit_glyph('^', cursor_x, baseline, fg, clip, family, style);
+      cursor_x += self.advance('^');
+      CInt letter = control_letter((uint)cp);
+      self.blit_glyph(letter, cursor_x, baseline, fg, clip, family, style);
+      cursor_x += self.advance(letter);
+      prev_cp = -1;
+      continue;
+    }
     cursor_x += self.kern(prev_cp, cp);
-    self.blit_glyph(cp, cursor_x, baseline, fg_rgb, clip);
+    self.blit_glyph(cp, cursor_x, baseline, fg_rgb, clip, family, style);
     cursor_x += self.advance(cp);
     prev_cp = cp;
   }
@@ -636,10 +751,19 @@ fn void Renderer.draw_text_rect(&self, int x, int y, int w, char[3] rgb, UiLayou
   self.draw_rect(x, y, w, self.line_h, rgb, layout.clip_text);
 }
 
+// A block or bar, or a hollow box for either style while the window lacks focus.
 fn void Renderer.draw_cursor(&self, int x, int y_top, int cell_w, UiConfig* cfg, UiLayout* layout)
 {
-  int w = cfg.cursor_style == BLOCK ? (cell_w > 2 ? cell_w : self.space_adv_px) : 2;
-  self.draw_text_rect(x, y_top, w, cfg.cursor, layout);
+  int cell = cell_w > 2 ? cell_w : self.space_adv_px;
+  if (self.unfocused)
+  {
+    self.draw_rect(x, y_top, cell, 1, cfg.cursor, layout.clip_text);
+    self.draw_rect(x, y_top + self.line_h - 1, cell, 1, cfg.cursor, layout.clip_text);
+    self.draw_text_rect(x, y_top, 1, cfg.cursor, layout);
+    self.draw_text_rect(x + cell - 1, y_top, 1, cfg.cursor, layout);
+    return;
+  }
+  self.draw_text_rect(x, y_top, cfg.cursor_style == BLOCK ? cell : 2, cfg.cursor, layout);
 }
 
 // Underline under one cell, kept inside the line. LINE is a 1 px row 2 px below the
@@ -687,6 +811,7 @@ fn sz clamp_sz(long v, sz lo, sz hi)
 //
 // Stacking per cell, bottom to top: current-line highlight, selection (priority
 // REGION_PRIORITY) or span bg (a span above the region wins), underline, cursor.
+// Control characters take the escape face over their spans.
 fn void Renderer.draw_view(&self, CubViewState* st, TextBuf* text, SpanSet* spans, UiConfig* cfg, UiLayout* layout)
 {
   self.ensure_glyph_cache(cfg.font_px);
@@ -734,6 +859,15 @@ fn void Renderer.draw_view(&self, CubViewState* st, TextBuf* text, SpanSet* span
     bool selected  = sel_active && start >= sel_start && start < sel_end;
 
     Composed* c  = has_spans ? sc.at((long)start) : null;
+    bool control = is_control(cp);
+    Composed escaped @noinit;
+    if (control)
+    {
+      escaped = {};
+      if (c != null) escaped = *c;
+      escaped.overlay(face_get(CUB_FACE_ESCAPE));
+      c = &escaped;
+    }
     bool span_bg = c != null && c.has_bg && (!selected || c.bg_priority > REGION_PRIORITY);
     int cell_x   = line_origin + it.cell_x;
 
@@ -791,18 +925,20 @@ fn void Renderer.draw_view(&self, CubViewState* st, TextBuf* text, SpanSet* span
       }
       else
       {
-        if (is_cursor && cfg.cursor_style == BLOCK)
+        // The cursor sits on the first cell of a "^X" pair, as in Emacs.
+        int first_w = control ? self.advance('^') : w;
+        bool solid = is_cursor && cfg.cursor_style == BLOCK && !self.unfocused;
+        if (solid) self.draw_cursor(cell_x, y_top, first_w, cfg, layout);
+        if (glyphs)
         {
-          self.draw_cursor(cell_x, y_top, w, cfg, layout);
-          fg = plain_bg;
-          cursor_drawn = true;
+          int family = c != null ? c.family : 0;
+          uint style = c != null ? c.style : 0;
+          int baseline = y_top + self.ascent_px;
+          self.blit_glyph(control ? '^' : (CInt)cp, cell_x, baseline, solid ? plain_bg : fg, layout.clip_text, family, style);
+          if (control) self.blit_glyph(control_letter(cp), cell_x + first_w, baseline, fg, layout.clip_text, family, style);
         }
-        if (glyphs) self.blit_glyph((CInt)cp, cell_x, y_top + self.ascent_px, fg, layout.clip_text);
-        if (is_cursor && cfg.cursor_style == BAR)
-        {
-          self.draw_cursor(cell_x, y_top, w, cfg, layout);
-          cursor_drawn = true;
-        }
+        if (is_cursor && !solid) self.draw_cursor(cell_x, y_top, first_w, cfg, layout);
+        if (is_cursor) cursor_drawn = true;
       }
     }
 
@@ -855,16 +991,20 @@ fn void Renderer.draw_prompt(&self, String prompt, int face_id, UiConfig* cfg, U
   self.ensure_glyph_cache(cfg.font_px);
 
   char[3] fg = cfg.fg;
+  int family = 0;
+  uint style = 0;
   Face* f    = face_get(face_id);
   if (f != null)
   {
+    family = f.family;
+    style = face_style(f.flags);
     if ((f.flags & CUB_FACE_HAS_FG) != 0) fg = rgb_of(f.fg);
     if ((f.flags & CUB_FACE_HAS_BG) != 0)
     {
       self.draw_rect(layout.prompt_x, layout.text_y, clamp_int((long)layout.text_x - (long)layout.prompt_x), self.line_h, rgb_of(f.bg), layout.clip_prompt);
     }
   }
-  self.draw_string(prompt, layout.prompt_x, layout.text_y, cfg.font_px, fg, layout.clip_prompt);
+  self.draw_string(prompt, layout.prompt_x, layout.text_y, cfg.font_px, fg, layout.clip_prompt, family, style);
 }
 
 const sz MODE_LINE_MAX = 512;
@@ -994,6 +1134,8 @@ fn void Renderer.draw_mode_line(&self, String left, String right, TextBuf* text,
 
   char[3] bg = cfg.mode_line_bg;
   char[3] fg = cfg.mode_line_fg;
+  int family = 0;
+  uint style = 0;
   if (!layout.active)
   {
     bg = { cfg.bg[0], cfg.bg[1], cfg.bg[2] };
@@ -1002,6 +1144,8 @@ fn void Renderer.draw_mode_line(&self, String left, String right, TextBuf* text,
   Face* f = face_get(layout.active ? CUB_FACE_MODE_LINE : CUB_FACE_MODE_LINE_INACTIVE);
   if (f != null)
   {
+    family = f.family;
+    style = face_style(f.flags);
     if ((f.flags & CUB_FACE_HAS_BG) != 0) bg = rgb_of(f.bg);
     if ((f.flags & CUB_FACE_HAS_FG) != 0) fg = rgb_of(f.fg);
   }
@@ -1017,8 +1161,8 @@ fn void Renderer.draw_mode_line(&self, String left, String right, TextBuf* text,
   int right_x = layout.x1 - cfg.pad_x - right_w;
   if (right_x < left_x) right_x = left_x;
 
-  self.draw_string(left, left_x, text_y, cfg.font_px, fg, clip.meet({ int::min, int::min, right_x - cfg.pad_x, int::max }));
-  self.draw_string(right, right_x, text_y, cfg.font_px, fg, clip);
+  self.draw_string(left, left_x, text_y, cfg.font_px, fg, clip.meet({ int::min, int::min, right_x - cfg.pad_x, int::max }), family, style);
+  self.draw_string(right, right_x, text_y, cfg.font_px, fg, clip, family, style);
 }
 
 // 1 px divider lines on the rect's left and top edges, over everything else in the view.

@@ -6,6 +6,7 @@ import std;
 //   fn void ui_open_headless()         fixed metrics, 800x600 offscreen framebuffer (batch/tests)
 //   fn void ui_close()                 free everything and reset to defaults
 //   fn bool ui_wants_redraw()          true after cub_ui_redraw, any setter, or ui_mark_resized
+//   fn void ui_set_focus(bool focused) without focus the cursor is drawn hollow
 //   fn void ui_draw(GfxWindow* win)    sync size, render, blit, clear the flag
 //   fn void ui_mark_resized()
 //
@@ -77,7 +78,7 @@ fn void? ui_open(GfxWindow* win)
   UiState* u = ui_state();
   GfxPoint size = win.get_size();
   u.r.headless = false;
-  u.r.free_glyph_cache();
+  u.r.invalidate_metrics();
   u.r.alloc_fb(size.x > 0 ? size.x : DEFAULT_FB_W, size.y > 0 ? size.y : DEFAULT_FB_H, win)!;
   u.layout_gen += 1;
   u.redraw = true;
@@ -87,7 +88,7 @@ fn void ui_open_headless()
 {
   UiState* u = ui_state();
   u.r.headless = true;
-  u.r.free_glyph_cache();
+  u.r.invalidate_metrics();
   u.r.alloc_fb(HEADLESS_FB_W, HEADLESS_FB_H)!!;
   u.layout_gen += 1;
   u.redraw = true;
@@ -101,6 +102,7 @@ fn void ui_close()
     g_ui.views[i].release();
   }
   faces_reset();
+  fonts_reset();
   if (g_ui.echo.len > 0) free(g_ui.echo);
   if (g_ui.mode_left.len > 0) free(g_ui.mode_left);
   if (g_ui.mode_right.len > 0) free(g_ui.mode_right);
@@ -109,6 +111,13 @@ fn void ui_close()
 }
 
 fn bool ui_wants_redraw() => ui_state().redraw;
+
+fn void ui_set_focus(bool focused)
+{
+  UiState* u = ui_state();
+  u.r.unfocused = !focused;
+  u.redraw = true;
+}
 
 fn void ui_mark_resized()
 {
@@ -214,15 +223,57 @@ fn void store_text(String* dst, char* text, long len)
 
 fn bool valid_text(char* text, long len) @inline => len >= 0 && (len == 0 || text != null);
 
-fn int cub_ui_set_font(char* path, long path_len, float px) @export("cub_ui_set_font")
+fn long cub_font_load(char* path, long len, int index) @export("cub_font_load")
 {
-  if (!valid_text(path, path_len) || !(px > 0.0f)) return CUB_E_INVALID;
+  if (!valid_text(path, len) || index < 0) return CUB_E_INVALID;
+  int? slot = font_open((String)path[:(sz)len], (ulong)index);
+  if (catch slot) return CUB_E_FONT;
+  g_fonts[slot].loads++;
+  return font_id(slot);
+}
 
-  Font? font = load_font((String)path[:(sz)path_len]);
-  if (catch font) return CUB_E_FONT;
-
+fn int cub_font_free(long font) @export("cub_font_free")
+{
+  int slot = font_slot(font);
+  if (slot < 0 || g_fonts[slot].loads == 0) return CUB_E_BAD_HANDLE;
+  g_fonts[slot].loads--;
+  font_unload_unused(slot);
   UiState* u = ui_state();
-  u.r.set_font(font);
+  u.layout_gen += 1; // the main font may be gone
+  u.redraw = true;
+  return CUB_OK;
+}
+
+fn int cub_family_set(int family, CubFamily* fonts) @export("cub_family_set")
+{
+  if (family <= 0 || family >= MAX_FAMILIES || fonts == null) return CUB_E_INVALID;
+  long[FONT_STYLES] ids = { fonts.regular, fonts.bold, fonts.italic, fonts.bold_italic };
+  int[FONT_STYLES] slots @noinit;
+  foreach (i, id : ids)
+  {
+    slots[i] = id == 0 ? -1 : font_slot(id);
+    if (slots[i] < 0 && id != 0) return CUB_E_BAD_HANDLE;
+  }
+  if (slots[0] < 0) return CUB_E_INVALID;
+  family_set_fonts(family, slots);
+  UiState* u = ui_state();
+  u.layout_gen += 1;
+  u.redraw = true;
+  return CUB_OK;
+}
+
+fn int cub_family_set_fallbacks(int family, char* paths, long len) @export("cub_family_set_fallbacks")
+{
+  if (family <= 0 || family >= MAX_FAMILIES || !valid_text(paths, len)) return CUB_E_INVALID;
+  family_set_fallbacks(family, paths != null, (String)paths[:(sz)len]);
+  ui_state().redraw = true;
+  return CUB_OK;
+}
+
+fn int cub_ui_set_font_size(float px) @export("cub_ui_set_font_size")
+{
+  if (!(px > 0.0f)) return CUB_E_INVALID;
+  UiState* u = ui_state();
   u.cfg.font_px = px;
   u.layout_gen += 1;
   u.redraw = true;
@@ -232,7 +283,7 @@ fn int cub_ui_set_font(char* path, long path_len, float px) @export("cub_ui_set_
 fn int cub_ui_set_config(CubUiConfig* c) @export("cub_ui_set_config")
 {
   if (c == null) return CUB_E_INVALID;
-  if (c.pad_x < 0 || c.pad_y < 0 || c.tab_width < 1) return CUB_E_INVALID;
+  if (c.pad_x < 0 || c.pad_y < 0 || c.tab_width < 1 || c.line_spacing < 0) return CUB_E_INVALID;
   if (c.line_numbers < 0 || c.line_numbers > 2 || c.cursor_style < 0 || c.cursor_style > 1) return CUB_E_INVALID;
 
   UiState* u = ui_state();
@@ -244,6 +295,8 @@ fn int cub_ui_set_config(CubUiConfig* c) @export("cub_ui_set_config")
   cfg.highlight_current_line = c.highlight_current_line != 0;
   cfg.show_scrollbar = c.show_scrollbar != 0;
   cfg.tab_width = c.tab_width;
+  u.r.set_line_spacing(c.line_spacing);
+  u.r.raw_blend = c.gamma_correct == 0;
   cfg.bg = { (char)(c.bg >> 16), (char)(c.bg >> 8), (char)c.bg, 255 };
   cfg.fg = rgb_of(c.fg);
   cfg.cursor = rgb_of(c.cursor);

@@ -1,11 +1,16 @@
 -- config: user-facing settings. Features add their own keys with defaults.
 --
 -- Fields
---   font_path      nil = first match of `fc-match monospace`
+--   font_family    "monospace"  family of the default ("mono") font family, see fonts.lua
+--   font_path      nil = the regular font of font_family; else this file
+--   font_bold      nil = the family's bold variant (fc-match); else this file
+--   font_italic    nil = the family's italic variant (fc-match); else this file
+--   fallback_fonts nil = fc-match candidates; else files tried for missing glyphs
 --   font_px        number
 --   keys           "emacs" | "cua" (default "emacs")
 --   ui             table in core.ui.default_config shape (pad, line_numbers, cursor_style,
---                  highlight_current_line, show_scrollbar, tab_width, colors = {...})
+--                  highlight_current_line, show_scrollbar, tab_width, line_spacing,
+--                  gamma_correct, colors = {...})
 --   Editing (read by the command modules):
 --   indent_width             2       columns per indent level
 --   indent_with_tabs         false   indent with '\t' instead of spaces
@@ -19,13 +24,14 @@
 --   completion_ignored_extensions  { ".o", ".a", ".so", ".elc", ".pyc", "~" }
 --                                   file name suffixes shown as low priority in completion
 -- API
---   config.apply() -> pushes font and ui settings to core; a font that fails to load keeps the
---                     previous font and shows the error on the echo line. Headless: the font
---                     is not touched, only ui is pushed. Each field is validated: an invalid one
---                     is reset to its default and all problems are reported in one echo error;
---                     the remaining fields still apply.
+--   config.apply() -> pushes font and ui settings to core; a main font that fails to load
+--                     keeps the previous font and size, and the error shows on the echo
+--                     line. Headless: fonts are not touched, only ui is pushed. Each field
+--                     is validated: an invalid one is reset to its default and all problems
+--                     are reported in one echo error; the remaining fields still apply.
 local core = require "core"
 local echo = require "echo"
+local fonts = require "fonts"
 local vars = require "vars"
 
 local d = core.ui.default_config
@@ -34,10 +40,47 @@ local function default_word_char(ch)
   return #ch > 1 or ch:find("^[%w_]$") ~= nil
 end
 
+vars.define("font_family", {
+  default = "monospace",
+  type = "string",
+  validate = function(v)
+    if v == "" then return nil, "must not be empty" end
+    return true
+  end,
+  doc = "Font family of the default font.",
+})
+
 vars.define("font_path", {
   default = nil,
   type = { nullable = "string" },
-  doc = "Font file path (nil uses first match of fc-match monospace).",
+  doc = "Regular font file (nil: the regular font of font_family).",
+})
+
+vars.define("font_bold", {
+  default = nil,
+  type = { nullable = "string" },
+  doc = "Bold font file (nil: the family's bold variant, found with fc-match).",
+})
+
+vars.define("font_italic", {
+  default = nil,
+  type = { nullable = "string" },
+  doc = "Italic font file (nil: the family's italic variant, found with fc-match).",
+})
+
+vars.define("fallback_fonts", {
+  default = nil,
+  type = { nullable = "table" },
+  validate = function(v)
+    if v == nil then return true end
+    local n = 0
+    for _ in pairs(v) do n = n + 1 end
+    for i = 1, n do
+      if type(v[i]) ~= "string" or v[i] == "" then return nil, "must be a list of font files" end
+    end
+    return true
+  end,
+  doc = "Font files tried in order for glyphs a font lacks (nil: fc-match candidates).",
 })
 
 vars.define("font_px", {
@@ -167,20 +210,24 @@ vars.define("ui.tab_width", {
   doc = "Display width of tab characters in columns.",
 })
 
+vars.define("ui.line_spacing", {
+  default = d.line_spacing,
+  type = { integer = { min = 0, max = 1000 } },
+  doc = "Extra pixels below every line.",
+})
+
+vars.define("ui.gamma_correct", {
+  default = d.gamma_correct,
+  type = "boolean",
+  doc = "Blend glyph edges in linear light.",
+})
+
 for k, v in pairs(d.colors) do
   vars.define("ui.colors." .. k, {
     default = v,
     type = "color",
     doc = "UI color for " .. k .. ".",
   })
-end
-
-local function default_font()
-  local p = io.popen("fc-match -f '%{file}' monospace 2>/dev/null")
-  if not p then return nil end
-  local path = p:read("*l")
-  p:close()
-  return path
 end
 
 -- Proxy tables over vars so cub.config.* and cub.config.ui.* stay compatible with 0.2.
@@ -255,17 +302,13 @@ function M.apply()
   if b and b.active ~= vars.get("keys") then b.apply(vars.get("keys")) end
   local font_ok, font_err = true, nil
   if not core.sys.headless() then
-    local path = vars.get("font_path") or default_font()
-    if not path or path == "" then
-      font_ok, font_err = false, "no monospace font found"
-      echo.error("font: " .. font_err)
+    local ok, problems = fonts.apply()
+    if ok then
+      core.ui.set_font_size(vars.get("font_px"))
     else
-      local ok, err = core.ui.set_font(path, vars.get("font_px"))
-      if not ok then
-        font_ok, font_err = false, tostring(err)
-        echo.error("font: " .. path .. ": " .. font_err)
-      end
+      font_ok, font_err = false, problems
     end
+    if problems then echo.error("font: " .. problems) end
   end
   core.ui.set_config(ui_proxy)
   local faces = package.loaded.faces
