@@ -374,18 +374,17 @@ local function move_aside(path, reason)
   return false
 end
 
+-- The table in the file, {} when there is none or it was corrupt (moved aside), or nil and an
+-- error when it exists but cannot be read: then it must not be overwritten.
 local function read_table(path)
-  local st = core.file.lstat(path)
+  local st = core.file.stat(path)
   if not st then return {} end
-  if st.type ~= "file" then
+  if st.is_dir then
     move_aside(path, "not a regular file")
     return {}
   end
   local f, err = io.open(path, "rb")
-  if not f then
-    echo.error("state: cannot read " .. path .. ": " .. tostring(err))
-    return {}
-  end
+  if not f then return nil, "cannot read " .. path .. ": " .. tostring(err) end
   local size = f:seek("end")
   if not size or size > MAX_FILE_BYTES then
     f:close()
@@ -553,7 +552,12 @@ function M.get(name)
     loaded[name] = t
     return t
   end
-  t = read_table(dir .. "/" .. name)
+  local err
+  t, err = read_table(dir .. "/" .. name)
+  if not t then
+    echo.error("state: " .. err)
+    t = {}
+  end
   loaded[name] = t
   return t
 end
@@ -567,7 +571,8 @@ end
 local function flush_name(name, path)
   local local_t = loaded[name]
   if type(local_t) ~= "table" then return nil, "state table " .. name .. " is not a table" end
-  local disk_t = read_table(path)
+  local disk_t, rerr = read_table(path)
+  if not disk_t then return nil, rerr end
   local merge = merges[name]
   local merged
   if merge then
