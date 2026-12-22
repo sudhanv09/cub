@@ -389,6 +389,30 @@ function M.command_done(buf, name)
   trim(st)
 end
 
+local function check_step_in_narrow(buf, step)
+  local narrow = package.loaded.narrow
+  if not (narrow and narrow.active and narrow.active(buf)) then return end
+  local lo, hi = narrow.bounds(buf)
+  for i = 1, #step do
+    local en = step[i]
+    local n = #en.text
+    if n > 0 then
+      if en.kind == "insert" then
+        if en.pos < lo or en.pos > hi then
+          error("Changes to be undone are outside visible portion of buffer", 0)
+        end
+        -- start marker has advance = false, finish marker has advance = true.
+        hi = hi + n
+      else
+        if en.pos < lo or en.pos + n > hi then
+          error("Changes to be undone are outside visible portion of buffer", 0)
+        end
+        hi = hi - n
+      end
+    end
+  end
+end
+
 local function apply(buf, step)
   local edit = require "edit"
   for i = 1, #step do
@@ -405,11 +429,14 @@ function M.undo(buf)
   local st = states[buf]
   if not st or #st.done == 0 then return nil end
   require("edit").check_guard(buf)
-  local step = table.remove(st.done)
+  local step = st.done[#st.done]
+  local inv = inverse(step)
+  check_step_in_narrow(buf, inv)
+  table.remove(st.done)
   st.bytes = st.bytes - step_bytes(step)
   st.chain = nil
   end_step(st)
-  apply(buf, inverse(step))
+  apply(buf, inv)
   st.redo[#st.redo + 1] = step
   local first = step[1]
   if first.kind == "insert" then return first.pos end
@@ -427,7 +454,9 @@ function M.redo(buf)
   local st = states[buf]
   if not st or #st.redo == 0 then return nil end
   require("edit").check_guard(buf)
-  local step = table.remove(st.redo)
+  local step = st.redo[#st.redo]
+  check_step_in_narrow(buf, step)
+  table.remove(st.redo)
   st.chain = nil
   apply(buf, step)
   push(st, step)
@@ -512,10 +541,24 @@ function M.undo_in_region(buf, s, e)
   require("edit").check_guard(buf)
   end_step(st)
   if s then
+    local narrow = package.loaded.narrow
+    if narrow and narrow.active and narrow.active(buf) then
+      local lo, hi = narrow.bounds(buf)
+      if s < lo then s = lo end
+      if e > hi then e = hi end
+      if s > e then s, e = e, e end
+    end
     if #st.redo > 0 then keep_undone(st) end
     st.chain = { i = #st.done, hunks = {}, s = s, e = e, count = 0 }
   end
   local chain = st.chain
+  local narrow = package.loaded.narrow
+  if narrow and narrow.active and narrow.active(buf) then
+    local lo, hi = narrow.bounds(buf)
+    if chain.s < lo then chain.s = lo end
+    if chain.e > hi then chain.e = hi end
+    if chain.s > chain.e then chain.s, chain.e = chain.e, chain.e end
+  end
   chain.gen = buf.gen
   while chain.i > 0 do
     local i = chain.i
@@ -541,12 +584,15 @@ end
 
 function M.redo_region(buf)
   local st = states[buf]
-  local step = table.remove(st.done)
+  local step = st.done[#st.done]
+  local inv = inverse(step)
+  check_step_in_narrow(buf, inv)
+  table.remove(st.done)
   st.bytes = st.bytes - step_bytes(step)
   local s, e = st.chain.s, st.chain.e
   st.chain = nil
   end_step(st)
-  apply(buf, inverse(step))
+  apply(buf, inv)
   for i = 1, #step do
     local n = #step[i].text
     e = e + (step[i].kind == "delete" and n or -n)

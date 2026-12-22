@@ -17,6 +17,9 @@
 --                                              boundary is allowed); opts.force and
 --                                              opts.undo == false (undo/redo replaying history)
 --                                              bypass protection
+--   opts.force / opts.allow_outside_narrow     bypass narrowing checks (used by save hooks,
+--                                              recovery, and forced special-buffer updates).
+--                                              opts.undo == false does NOT bypass narrowing.
 --   edit.unprotect(h) / edit.unprotect_all(buf)
 --   edit.set_guard(fn)                         fn(buf) runs before every change that records
 --                                              undo; it may prompt (commands are coroutines),
@@ -69,6 +72,25 @@ local function check_writable(buf, opts)
   end
 end
 
+-- Narrowing restricts ALL mutations (including undo/redo with opts.undo == false) unless
+-- bypassed explicitly with opts.force or opts.allow_outside_narrow.
+local function check_narrow(buf, opts, insert_pos, del_s, del_e)
+  if opts and (opts.force or opts.allow_outside_narrow) then return end
+  local narrow = package.loaded.narrow
+  if not (narrow and narrow.active and narrow.active(buf)) then return end
+  local lo, hi = narrow.bounds(buf)
+  if insert_pos then
+    if insert_pos < lo or insert_pos > hi then
+      error("Text is outside the narrowed part", 3)
+    end
+  else
+    if del_s > del_e then del_s, del_e = del_e, del_s end
+    if del_s < lo or del_e > hi then
+      error("Text is outside the narrowed part", 3)
+    end
+  end
+end
+
 -- Drop protected ranges that collapsed to empty after a delete (e.g. forced or undo/redo).
 local function drop_empty_protections(buf)
   local list = protect_sets[buf]
@@ -113,6 +135,7 @@ function M.insert(buf, pos, text, opts)
   local n = #text
   if n == 0 then return pos end
   check_writable(buf, opts)
+  check_narrow(buf, opts, pos)
   check_unprotected(buf, opts, pos)
   if guard and not (opts and opts.undo == false) then guard(buf) end
   hooks.run("before_change", buf, pos, pos)
@@ -132,6 +155,7 @@ end
 function M.delete(buf, s, e, opts)
   if s == e then return "" end
   check_writable(buf, opts)
+  check_narrow(buf, opts, nil, s, e)
   check_unprotected(buf, opts, nil, s, e)
   if guard and not (opts and opts.undo == false) then guard(buf) end
   hooks.run("before_change", buf, s, e)
@@ -156,6 +180,9 @@ function M.delete(buf, s, e, opts)
 end
 
 function M.replace(buf, s, e, text, opts)
+  if s ~= e or #text > 0 then
+    check_narrow(buf, opts, nil, s, e)
+  end
   M.delete(buf, s, e, opts)
   return M.insert(buf, s, text, opts)
 end

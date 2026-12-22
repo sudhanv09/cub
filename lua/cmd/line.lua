@@ -38,6 +38,12 @@ local function narrow_bounds(buf)
   return 0, buf:len()
 end
 
+local function narrow_line_bounds(buf)
+  local n = package.loaded.narrow
+  if n and n.line_bounds then return n.line_bounds(buf) end
+  return 0, buf:line_count() - 1
+end
+
 commands.define("kill_line", function()
   local buf, v = buffer.current(), view.current()
   local pos = v:point()
@@ -99,9 +105,12 @@ commands.define("duplicate_line", function()
     v:set_mark(forward and e or e + #text)
     return
   end
+  local lo, hi = narrow_bounds(buf)
   local start, finish = line_at(buf, pos)
+  start = math.max(lo, start)
+  finish = math.min(hi, finish)
   local text = buf:read(start, finish - start)
-  if finish == buf:len() then
+  if finish == hi then
     edit.insert(buf, finish, "\n" .. text)
   else
     edit.insert(buf, finish + 1, text .. "\n")
@@ -125,32 +134,39 @@ end
 -- Moves the lines [first, last] up (dir -1) or down (dir 1) past their neighbour.
 local function move_lines(dir)
   local buf, v = buffer.current(), view.current()
+  local lo, hi = narrow_bounds(buf)
+  local first_line, last_line = narrow_line_bounds(buf)
   local first, last = touched_lines(buf, v)
   local other = dir < 0 and first - 1 or last + 1
-  if other < 0 or other >= buf:line_count() then return end
+  if other < first_line or other > last_line then return end
   local point, mark = v:point(), v:mark()
   local ostart, ofinish = buf:line_bounds(other)
-  local otext = buf:read(ostart, ofinish - ostart)
   local bstart = buf:line_to_byte(first)
   if dir < 0 then
+    local insert_pos = last == buf:line_count() - 1 and buf:len() or buf:line_to_byte(last + 1)
+    if ostart < lo or insert_pos > hi then return end
+    local otext = buf:read(ostart, ofinish - ostart)
     -- the block ends after its last line; the neighbour goes there, then leaves its old place
     if last == buf:line_count() - 1 then
       edit.insert(buf, buf:len(), "\n" .. otext)
     else
-      edit.insert(buf, buf:line_to_byte(last + 1), otext .. "\n")
+      edit.insert(buf, insert_pos, otext .. "\n")
     end
     edit.delete(buf, ostart, bstart)
+    local delta = dir * (#otext + 1)
+    v:set_point(point + delta, { keep_goal = true })
+    if mark then v:set_mark(mark + delta) end
   else
-    if other == buf:line_count() - 1 then
-      edit.delete(buf, ostart - 1, ofinish)
-    else
-      edit.delete(buf, ostart, ofinish + 1)
-    end
+    local ds = other == buf:line_count() - 1 and ostart - 1 or ostart
+    local de = other == buf:line_count() - 1 and ofinish or ofinish + 1
+    if bstart < lo or ds < lo or de > hi then return end
+    local otext = buf:read(ostart, ofinish - ostart)
+    edit.delete(buf, ds, de)
     edit.insert(buf, bstart, otext .. "\n")
+    local delta = dir * (#otext + 1)
+    v:set_point(point + delta, { keep_goal = true })
+    if mark then v:set_mark(mark + delta) end
   end
-  local delta = dir * (#otext + 1)
-  v:set_point(point + delta, { keep_goal = true })
-  if mark then v:set_mark(mark + delta) end
 end
 
 commands.define("move_line_up", function() move_lines(-1) end, "Move the line or selected lines up")
@@ -158,13 +174,16 @@ commands.define("move_line_down", function() move_lines(1) end, "Move the line o
 
 -- Joins line `left` and its following line, returning the byte offset of the join.
 local function join_at(buf, left)
-  if left < 0 or left + 1 >= buf:line_count() then return nil end
+  local first_line, last_line = narrow_line_bounds(buf)
+  if left < first_line or left + 1 > last_line then return nil end
+  local lo, hi = narrow_bounds(buf)
   local lstart, lend = buf:line_bounds(left)
   local nstart, nfinish = buf:line_bounds(left + 1)
   local text = buf:read(lstart, lend - lstart)
   local finish = lstart + #(text:match("^(.-)[ \t]*$"))
   local rest = buf:read(nstart, nfinish - nstart)
   local indent = #(rest:match("^[ \t]*"))
+  if finish < lo or nstart + indent > hi then return nil end
   local sep = (finish > lstart and indent < #rest) and " " or ""
   edit.replace(buf, finish, nstart + indent, sep)
   return finish
@@ -172,6 +191,7 @@ end
 
 commands.define("join_line", function()
   local buf, v = buffer.current(), view.current()
+  local first_line = narrow_line_bounds(buf)
   local line = buf:byte_to_line(v:point())
   local n = commands.prefix_arg == nil and 1 or commands.numeric_prefix(1)
   if n == 0 then return end
@@ -184,7 +204,7 @@ commands.define("join_line", function()
     end
   else
     for _ = 1, -n do
-      if line <= 0 then break end
+      if line <= first_line then break end
       local f = join_at(buf, line - 1)
       if not f then break end
       line = line - 1
@@ -205,8 +225,9 @@ commands.define("open_line", function()
   local n = commands.numeric_prefix(1)
   if n < 0 then error("Repetition argument has to be non-negative") end
   if n == 0 then
+    local _, hi = narrow_bounds(buf)
     local _, finish = line_at(buf, pos)
-    v:set_point(finish)
+    v:set_point(math.min(finish, hi))
     return
   end
   edit.insert(buf, pos, string.rep("\n", n))
@@ -215,14 +236,18 @@ end, "Insert a newline at point, leaving point before it")
 
 commands.define("open_line_below", function()
   local buf, v = buffer.current(), view.current()
+  local _, hi = narrow_bounds(buf)
   local _, finish = line_at(buf, v:point())
+  finish = math.min(finish, hi)
   edit.insert(buf, finish, "\n")
   v:set_point(finish + 1)
 end, "Open an empty line below")
 
 commands.define("open_line_above", function()
   local buf, v = buffer.current(), view.current()
+  local lo = narrow_bounds(buf)
   local start = line_at(buf, v:point())
+  start = math.max(lo, start)
   edit.insert(buf, start, "\n")
   v:set_point(start)
 end, "Open an empty line above")

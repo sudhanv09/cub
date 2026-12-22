@@ -266,6 +266,13 @@ local function show_at(buf, pos)
     buffer.set_current(buf)
   end
   v:set_point(pos)
+  local n = package.loaded.narrow
+  if n and n.active and n.active(buf) then
+    local lo, hi = n.bounds(buf)
+    if pos < lo or pos > hi then
+      echo.show("Position is outside the narrowed part")
+    end
+  end
 end
 
 function M.go_back()
@@ -283,6 +290,13 @@ function M.go_back()
     end
     if pos ~= v:point() then
       v:set_point(pos)
+      local n = package.loaded.narrow
+      if n and n.active and n.active(buf) then
+        local lo, hi = n.bounds(buf)
+        if pos < lo or pos > hi then
+          echo.show("Position is outside the narrowed part")
+        end
+      end
       return true
     end
   end
@@ -334,6 +348,14 @@ define("set_mark", function()
       table.insert(ring, 1, edit.marker(buf, pt))
     else
       v:deactivate_mark()
+    end
+    local n = package.loaded.narrow
+    if n and n.active and n.active(buf) then
+      local lo, hi = n.bounds(buf)
+      if cur_mark < lo or cur_mark > hi then
+        echo.show("Position is outside the narrowed part")
+        return
+      end
     end
     echo.show("Mark popped")
     return

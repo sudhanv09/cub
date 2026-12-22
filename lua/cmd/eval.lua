@@ -141,8 +141,15 @@ commands.define("eval_region", function()
 end, "Evaluate the active region as Lua code")
 
 commands.define("eval_buffer", function()
-  run(buffer.current():text())
-end, "Evaluate the whole current buffer as Lua code")
+  local buf = buffer.current()
+  local narrow = package.loaded.narrow
+  if narrow and narrow.active and narrow.active(buf) then
+    local lo, hi = narrow.bounds(buf)
+    run(buf:read(lo, hi - lo))
+  else
+    run(buf:text())
+  end
+end, "Evaluate the whole current buffer (or narrowed region) as Lua code")
 
 commands.define("reload_init", function()
   local init = require "init"

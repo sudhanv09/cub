@@ -202,10 +202,24 @@ local function electric(buf)
   return modes.is_minor_enabled(buf, "electric_indent_mode") and pairs_mod.electric(buf)
 end
 
+local function narrow_bounds(buf)
+  local n = package.loaded.narrow
+  if n and n.bounds then return n.bounds(buf) end
+  return 0, buf:len()
+end
+
+local function narrow_line_bounds(buf)
+  local n = package.loaded.narrow
+  if n and n.line_bounds then return n.line_bounds(buf) end
+  return 0, buf:line_count() - 1
+end
+
 -- Replaces the indentation `ws` of the line starting at `start`. Point after the indentation
 -- follows its text; point inside it (not at the line start) goes to its new end.
 local function set_indent(buf, v, start, ws, new)
   if ws == new then return end
+  local lo, hi = narrow_bounds(buf)
+  if start < lo or start + #ws > hi then return end
   local point = v:point()
   edit.replace(buf, start, start + #ws, new)
   if point > start and point <= start + #ws then
@@ -250,11 +264,14 @@ local function electric_newline(buf, v)
       end
     end
     -- Whitespace around the break does not survive it.
+    local lo, hi = narrow_bounds(buf)
     local pos = v:point()
     local trail = #head:match("[ \t]*$")
     local lead = #text:match("^[ \t]*", col + 1)
-    edit.delete(buf, pos - trail, pos + lead)
-    v:set_point(pos - trail)
+    local ds = math.max(lo, pos - trail)
+    local de = math.min(hi, pos + lead)
+    if de > ds then edit.delete(buf, ds, de) end
+    v:set_point(ds)
   end
   local closes = starts_with_closer(after, rules)
   local indent, base = next_indent(buf, rules, line, ws, before, MAX_SCAN)
@@ -303,6 +320,9 @@ commands.define("indent_region", function()
     return
   end
   local first, last = touched_lines(buf, s, e)
+  local first_line, last_line = narrow_line_bounds(buf)
+  first = math.max(first, first_line)
+  last = math.min(last, last_line)
   local prev = first - 1
   while prev >= 0 and not line_code(buf, prev, rules):find("%S") do prev = prev - 1 end
   for line = first, last do
@@ -369,22 +389,28 @@ local function shift(columns)
   local first, last = shift_range()
   if not first then return end
   local buf, v = buffer.current(), view.current()
+  local lo, hi = narrow_bounds(buf)
+  local first_line, last_line = narrow_line_bounds(buf)
+  first = math.max(first, first_line)
+  last = math.min(last, last_line)
   local tab = tab_width()
   for line = last, first, -1 do
     local start, finish = buf:line_bounds(line)
     local ws = indent_of(buf, line)
-    local width = 0
-    for i = 1, #ws do
-      width = ws:byte(i) == 9 and width + tab - width % tab or width + 1
+    if start >= lo and start + #ws <= hi then
+      local width = 0
+      for i = 1, #ws do
+        width = ws:byte(i) == 9 and width + tab - width % tab or width + 1
+      end
+      width = math.max(0, width + columns)
+      local new = ""
+      if #ws < finish - start then
+        new = config.indent_with_tabs
+          and string.rep("\t", math.floor(width / tab)) .. string.rep(" ", width % tab)
+          or string.rep(" ", width)
+      end
+      set_indent(buf, v, start, ws, new)
     end
-    width = math.max(0, width + columns)
-    local new = ""
-    if #ws < finish - start then
-      new = config.indent_with_tabs
-        and string.rep("\t", math.floor(width / tab)) .. string.rep(" ", width % tab)
-        or string.rep(" ", width)
-    end
-    set_indent(buf, v, start, ws, new)
   end
 end
 
@@ -439,11 +465,12 @@ commands.define("indent", function()
     return
   end
   local point_at_end = v:point() == e
+  local lo, hi = narrow_bounds(buf)
   local first, last = touched_lines(buf, s, e)
   local ns, ne = s, e
   for line = last, first, -1 do
     local ls, le = buf:line_bounds(line)
-    if le > ls then
+    if le > ls and ls >= lo and ls <= hi then
       local unit = unit_at(buf, ls)
       edit.insert(buf, ls, unit)
       if ls <= s then ns = ns + #unit end
@@ -469,6 +496,7 @@ commands.define("dedent", function()
     first = buf:byte_to_line(v:point())
     last = first
   end
+  local lo, hi = narrow_bounds(buf)
   local width = math.max(1, config.indent_width)
   for line = last, first, -1 do
     local ls, le = buf:line_bounds(line)
@@ -479,7 +507,7 @@ commands.define("dedent", function()
     else
       n = math.min(#lead:match("^ *"), width)
     end
-    edit.delete(buf, ls, ls + n)
+    if n > 0 and ls >= lo and ls + n <= hi then edit.delete(buf, ls, ls + n) end
   end
 end, "Remove one indent unit from the line or selected lines")
 
@@ -489,12 +517,14 @@ hooks.add("before_save", function(buf)
       local ls, le = buf:line_bounds(line)
       local text = buf:read(ls, le - ls)
       local trimmed = text:match("^(.-)[ \t]+$")
-      if trimmed then edit.delete(buf, ls + #trimmed, le) end
+      if trimmed then edit.delete(buf, ls + #trimmed, le, { allow_outside_narrow = true }) end
     end
   end
   if vars.get("ensure_final_newline", buf) then
     local len = buf:len()
-    if len > 0 and buf:read(len - 1, 1) ~= "\n" then edit.insert(buf, len, "\n") end
+    if len > 0 and buf:read(len - 1, 1) ~= "\n" then
+      edit.insert(buf, len, "\n", { allow_outside_narrow = true })
+    end
   end
 end)
 

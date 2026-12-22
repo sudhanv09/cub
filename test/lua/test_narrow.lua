@@ -129,6 +129,7 @@ H.keys("M-> C-k")
 H.eq(H.text(), sample, "C-k at hi does nothing")
 
 -- Mid-line narrowing: Backspace/C-d/C-a/C-e/C-k/C-S-backspace
+H.keys("C-x n w")
 H.set_text("aaa(bbb)ccc", 0)
 narrow_range(4, 7) -- "bbb"
 H.keys("M-< C-a")
@@ -190,6 +191,7 @@ H.keys("C-x n w")
 ---------------------------------------------------------------------------
 -- 5. isearch (C-s / C-r, wrap, pattern) restricted to narrowed region
 ---------------------------------------------------------------------------
+narrow.widen(H.buf())
 H.set_text(sample, 0)
 narrow_range(nlo, nhi)
 local ev = window.current().view
@@ -268,6 +270,7 @@ local tmp = "build/narrow_test_tmp"
 os.execute("rm -rf " .. tmp .. " && mkdir -p " .. tmp)
 local path = tmp .. "/note.txt"
 local full_orig = "HEAD  \nmid foo  \nTAIL  "
+narrow.widen(H.buf())
 H.set_text(full_orig, 0)
 H.buf():set_path(path)
 narrow_range(7, 16) -- "mid foo  "
@@ -309,6 +312,7 @@ H.ok(not mode_right():find("Narrow", 1, true), "Narrow hidden after load")
 ---------------------------------------------------------------------------
 -- 8. Widen restores full buffer visibility and motion
 ---------------------------------------------------------------------------
+narrow.widen(H.buf())
 H.set_text(sample, 0)
 narrow_range(nlo, nhi)
 H.ok(mode_right():find("Narrow", 1, true), "Narrow shown")
@@ -365,3 +369,158 @@ H.keys("C-x n w")
 
 buffer.kill(other)
 os.execute("rm -rf " .. tmp)
+
+---------------------------------------------------------------------------
+-- 10. H1 central edit guard, undo/redo enforcement, save/revert, clamps
+---------------------------------------------------------------------------
+do
+  local undo = require "undo"
+  local commands = require "commands"
+  local modes = require "modes"
+  local fold = require "fold"
+  local vars = require "vars"
+  local b = H.buf()
+  local v = H.view()
+
+  -- edit.insert / delete / replace refuse outside narrow; replace does not partially delete.
+  H.set_text("HIDDEN1\nVISIBLE\nHIDDEN2\n", 0)
+  narrow_range(8, 15) -- "VISIBLE"
+  local ok = pcall(edit.insert, b, 2, "X")
+  H.eq(ok, false, "edit.insert before lo refused")
+  ok = pcall(edit.insert, b, 16, "X")
+  H.eq(ok, false, "edit.insert after hi refused")
+  ok = pcall(edit.delete, b, 6, 10)
+  H.eq(ok, false, "edit.delete straddling lo refused")
+  ok = pcall(edit.delete, b, 12, 18)
+  H.eq(ok, false, "edit.delete straddling hi refused")
+  ok = pcall(edit.replace, b, 12, 18, "ZZZ")
+  H.eq(ok, false, "edit.replace straddling hi refused")
+  H.eq(H.text(), "HIDDEN1\nVISIBLE\nHIDDEN2\n", "refused edits leave text intact")
+
+  -- opts.undo == false does NOT bypass narrowing; allow_outside_narrow DOES.
+  ok = pcall(edit.insert, b, 2, "X", { undo = false })
+  H.eq(ok, false, "opts.undo == false must not bypass narrowing")
+  edit.insert(b, 0, "!", { allow_outside_narrow = true })
+  H.eq(b:read(0, 1), "!", "allow_outside_narrow bypasses narrowing")
+  edit.delete(b, 0, 1, { allow_outside_narrow = true })
+  H.eq(H.text(), "HIDDEN1\nVISIBLE\nHIDDEN2\n", "restored with allow_outside_narrow")
+  narrow.widen(b)
+
+  -- Undo/redo of change outside narrow refused without mutating text/bounds/stack.
+  H.set_text("hidden line\nvisible line\n", 0)
+  H.keys("C-d C-d C-d") -- delete "hid"
+  narrow_range(b:len() - 13, b:len())
+  local before = b:text()
+  local blo, bhi = narrow.bounds(b)
+  H.keys("C-/")
+  H.eq(b:text(), before, "undo outside narrow leaves text untouched")
+  local alo, ahi = narrow.bounds(b)
+  H.eq(alo, blo, "undo outside narrow keeps lo")
+  H.eq(ahi, bhi, "undo outside narrow keeps hi")
+  H.ok(H.echo():find("outside", 1, true), "undo outside narrow explains refusal: " .. H.echo())
+  H.keys("C-?")
+  H.eq(b:text(), before, "redo outside narrow leaves text untouched")
+  narrow.widen(b)
+  H.keys("C-/")
+  H.eq(b:text(), "hidden line\nvisible line\n", "undo stack intact after widening")
+
+  -- misc.lua B2: narrow, delete all narrowed text, type, undo twice.
+  H.set_text("AAA\nBBB\nCCC\n", 0)
+  narrow_range(4, 8)
+  v:set_point(4)
+  H.keys("C-x h C-w")
+  H.type("zz")
+  H.keys("C-/")
+  H.keys("C-/")
+  H.eq(b:text(), "AAA\nBBB\nCCC\n", "B2: narrowed delete+type+undo restores text")
+  alo, ahi = narrow.bounds(b)
+  H.eq(alo, 4, "B2: lo preserved")
+  H.eq(ahi, 8, "B2: hi restored")
+  narrow.widen(b)
+
+  -- Second window: mark clamped on narrow and scroll_line adjusted (not stuck on 1 line).
+  local lines = {}
+  for i = 1, 40 do lines[i] = "line " .. i end
+  H.set_text(table.concat(lines, "\n") .. "\n", 0)
+  H.keys("C-x 2 C-x o")
+  local other_win = window.current()
+  local other_v = other_win.view
+  other_v:set_point(0)
+  other_v:set_mark(b:len(), true)
+  other_v.scroll_line = 20
+  H.keys("C-x o")
+  local s2, e2 = b:line_to_byte(15), b:line_to_byte(21)
+  narrow.narrow(b, s2, e2)
+  local osel_s, osel_e = other_v:selection()
+  H.ok(other_v:point() >= s2 and other_v:point() <= e2, "other window point clamped")
+  H.ok(not osel_s or (osel_s >= s2 and osel_e <= e2), "other window selection clamped")
+  H.eq(other_v.scroll_line, 15, "other window scroll adjusted to show full narrowed region")
+  narrow.widen(b)
+  H.keys("C-x 1")
+
+  -- eval_buffer only evaluates accessible portion while narrowed.
+  _G._NARROW_TEST_H, _G._NARROW_TEST_V = 0, 0
+  H.set_text("_G._NARROW_TEST_H = 1\n_G._NARROW_TEST_V = 1\n", 0)
+  modes.set_major(b, "lua-mode")
+  narrow_range(22, b:len())
+  commands.run("eval_buffer")
+  H.eq(_G._NARROW_TEST_H, 0, "eval_buffer did not evaluate hidden prefix")
+  H.eq(_G._NARROW_TEST_V, 1, "eval_buffer evaluated visible portion")
+  _G._NARROW_TEST_H, _G._NARROW_TEST_V = nil, nil
+  narrow.widen(b)
+
+  -- occur only searches within narrowed region.
+  H.set_text("needle hidden\nvisible needle\nneedle tail\n", 0)
+  narrow_range(14, 29)
+  v:set_point(14)
+  H.keys("M-s o")
+  H.type("needle")
+  H.keys("enter")
+  local ob = buffer.get("*Occur*")
+  H.ok(ob ~= nil, "*Occur* created")
+  H.ok(not ob:text():find("hidden", 1, true), "occur skipped hidden prefix")
+  H.ok(not ob:text():find("tail", 1, true), "occur skipped hidden suffix")
+  H.ok(ob:text():find("visible needle", 1, true), "occur found visible match")
+  H.keys("C-x 1")
+  window.set_buffer(window.current(), b)
+  buffer.set_current(b)
+  v = H.view()
+  narrow.widen(b)
+
+  -- Jumps to hidden position say so.
+  H.set_text("(\nvisible )\n", 0)
+  narrow_range(2, 12)
+  v:set_point(10)
+  commands.run("matching_bracket")
+  H.ok(v:point() >= 2 and v:point() <= 12, "matching_bracket clamped inside narrow")
+  H.ok(H.echo():find("outside", 1, true), "matching_bracket echoes outside narrow: " .. H.echo())
+  narrow.widen(b)
+
+  -- isearch C-g restores folds opened during search; enter leaves them open.
+  H.set_text("top {\n  needle_inside\n}\nbottom\n", 0)
+  v:set_point(0)
+  fold.close(v, 0, 2)
+  fold.sync(v)
+  H.eq(#fold.ranges(v), 1, "fold initially closed")
+  H.keys("M-> C-r")
+  H.type("needle_inside")
+  H.eq(#fold.ranges(v), 0, "isearch opened fold to show match")
+  H.keys("C-g")
+  H.eq(#fold.ranges(v), 1, "isearch C-g re-closed opened fold")
+  -- Accepting with enter leaves the fold open.
+  H.keys("M-> C-r")
+  H.type("needle_inside")
+  H.keys("enter")
+  H.eq(#fold.ranges(v), 0, "isearch enter leaves opened fold open")
+  fold.open_all(v)
+
+  -- rect.lua respects buffer-local tab_width.
+  H.set_text("\tabc\n\tdef\n", 0)
+  vars.set("tab_width", 4, b)
+  v:set_mark(1, true) -- col 4
+  v:set_point(6)      -- line 1 col 4
+  commands.run("kill_rectangle")
+  -- Extract with tab_width=4: mark at col 4, point at line 1 col 4 -> width 0.
+  H.eq(b:text(), "\tabc\n\tdef\n", "rect respects buffer-local tab_width")
+  vars.set("tab_width", nil, b)
+end

@@ -351,7 +351,7 @@ local function load_file(buf, path)
     return true
   end
   if err ~= "not_found" then return nil, err end
-  edit.replace(buf, 0, buf:len(), "", { undo = false })
+  edit.replace(buf, 0, buf:len(), "", { undo = false, allow_outside_narrow = true })
   undo.reset(buf)
   buf:visit_new(path)
   reset_view(buf)
@@ -393,7 +393,9 @@ commands.define("recover_autosave", function()
     text = text:gsub("\n", "\r\n")
   end
   -- The user said yes: a read-only verdict on the file does not stand in the way.
-  buffer.with_writable(buf, function() edit.replace(buf, 0, buf:len(), text) end)
+  buffer.with_writable(buf, function()
+    edit.replace(buf, 0, buf:len(), text, { allow_outside_narrow = true })
+  end)
   view.current():set_point(0)
   echo.show("Recovered " .. apath)
 end, "restore the text from the autosave file")
