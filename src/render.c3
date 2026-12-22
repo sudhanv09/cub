@@ -799,6 +799,374 @@ fn void Renderer.draw_line_chrome(&self, sz line_idx, sz cur_line, int y_top, Ui
   self.draw_gutter_number(line_idx, cur_line, y_top, cfg, layout);
 }
 
+// ============================================================================
+// Visual Row Model (0.4.6): folds, narrowing, bounded wrap, scroll_x skipping
+// ============================================================================
+
+const sz MAX_WRAP_LOOKBACK    = 8192;
+const sz WRAP_CHECKPOINT_STEP = 4096;
+
+// Single source of truth for viewport drawing, hit-testing, cursor/selection,
+// gutter, visual motion, and scrolling. `height` and `baseline` are per-row
+// (equal to line_h / ascent_px in 0.4.6, ready for per-face scale in 0.4.7).
+struct VisualRow
+{
+  sz line;
+  sz byte_start;
+  sz byte_end;      // exclusive of '\n' on last row; wrap split byte on non-last row
+  int y_top;        // window pixel y (may be < layout.text_y when scroll_y_px > 0)
+  int height;
+  int baseline;
+  bool is_first;
+  bool is_last;
+  bool is_folded;
+  bool has_newline;
+  sz fold_end_line;
+}
+
+struct NarrowBounds
+{
+  sz start_byte;
+  sz end_byte;
+  sz start_line;
+  sz end_line;
+  sz line_count;
+}
+
+fn NarrowBounds compute_narrow_bounds(TextBuf* text, bool narrowed, long narrow_start, long narrow_end)
+{
+  sz len = text.len();
+  if (!narrowed)
+  {
+    sz lines = text.line_count();
+    return {
+      .start_byte = 0,
+      .end_byte = len,
+      .start_line = 0,
+      .end_line = lines > 0 ? lines - 1 : 0,
+      .line_count = lines > 0 ? lines : 1,
+    };
+  }
+  sz s = clamp_sz(narrow_start, 0, len);
+  sz e = clamp_sz(narrow_end, s, len);
+  sz sl = text.byte_to_line(s);
+  sz el = text.byte_to_line(e);
+  return {
+    .start_byte = s,
+    .end_byte = e,
+    .start_line = sl,
+    .end_line = el,
+    .line_count = el - sl + 1,
+  };
+}
+
+fn sz vis_line_start(TextBuf* text, NarrowBounds* nb, sz line) @inline
+{
+  if (line == nb.start_line) return nb.start_byte;
+  return text.line_to_byte(line);
+}
+
+fn sz vis_line_end(TextBuf* text, NarrowBounds* nb, sz line) @inline
+{
+  if (line >= nb.end_line) return nb.end_byte;
+  sz next = text.line_to_byte(line + 1);
+  return next > 0 ? next - 1 : 0;
+}
+
+fn bool vis_line_has_nl(NarrowBounds* nb, sz line) @inline => line < nb.end_line;
+
+// Sorted, coalesced fold ranges [start_line, end_line] with prefix sums of hidden lines.
+struct FoldSet
+{
+  CubFoldRange[] folds;
+  sz[] prefix_hidden; // prefix_hidden[i] = total hidden lines in folds[0..i]
+}
+
+fn void FoldSet.free(&self)
+{
+  if (self.folds.len > 0) free(self.folds);
+  if (self.prefix_hidden.len > 0) free(self.prefix_hidden);
+  *self = {};
+}
+
+fn bool FoldSet.is_empty(&self) @inline => self.folds.len == 0;
+
+fn int FoldSet.set(&self, CubFoldRange* input, int count)
+{
+  if (count < 0 || (count > 0 && input == null)) return CUB_E_INVALID;
+  for (int i = 0; i < count; i++)
+  {
+    if (input[i].start_line < 0 || input[i].end_line <= input[i].start_line) return CUB_E_RANGE;
+  }
+  if (count == 0)
+  {
+    self.free();
+    return CUB_OK;
+  }
+
+  CubFoldRange[] tmp = mem::new_array(CubFoldRange, (sz)count);
+  mem::copy(tmp.ptr, input, (sz)count * CubFoldRange::size);
+  sort::quicksort(tmp, fn int(CubFoldRange a, CubFoldRange b)
+    => a.start_line != b.start_line ? (a.start_line < b.start_line ? -1 : 1)
+       : (a.end_line < b.end_line ? -1 : (a.end_line > b.end_line ? 1 : 0)));
+
+  // Coalesce overlapping/nested folds: next.start_line <= cur.end_line merges into cur.
+  sz m = 0;
+  for (sz i = 0; i < tmp.len; i++)
+  {
+    if (m > 0 && tmp[i].start_line <= tmp[m - 1].end_line)
+    {
+      if (tmp[i].end_line > tmp[m - 1].end_line) tmp[m - 1].end_line = tmp[i].end_line;
+    }
+    else
+    {
+      tmp[m++] = tmp[i];
+    }
+  }
+
+  CubFoldRange[] out = mem::new_array(CubFoldRange, m);
+  sz[] prefix = mem::new_array(sz, m);
+  sz acc = 0;
+  for (sz i = 0; i < m; i++)
+  {
+    out[i] = tmp[i];
+    acc += (sz)(out[i].end_line - out[i].start_line);
+    prefix[i] = acc;
+  }
+  free(tmp);
+
+  self.free();
+  self.folds = out;
+  self.prefix_hidden = prefix;
+  return CUB_OK;
+}
+
+// Index of the last fold with start_line <= line, or -1 if none.
+fn long FoldSet.find_le(&self, long line)
+{
+  if (self.folds.len == 0) return -1;
+  sz lo = 0;
+  sz hi = self.folds.len;
+  while (lo < hi)
+  {
+    sz mid = lo + (hi - lo) / 2;
+    if (self.folds[mid].start_line <= line)
+    {
+      lo = mid + 1;
+    }
+    else
+    {
+      hi = mid;
+    }
+  }
+  return (long)lo - 1;
+}
+
+// If `line` is a fold header within [min_line, max_line] with at least one hidden line
+// inside [min_line, max_line], returns the effective fold end_line (clamped to max_line).
+// Otherwise returns -1.
+fn long FoldSet.fold_end_for_line(&self, long line, long min_line, long max_line)
+{
+  if (self.folds.len == 0 || line < min_line || line >= max_line) return -1;
+  long idx = self.find_le(line);
+  if (idx < 0) return -1;
+  CubFoldRange f = self.folds[(sz)idx];
+  if (f.start_line != line) return -1;
+  long end = f.end_line < max_line ? f.end_line : max_line;
+  return end > line ? end : -1;
+}
+
+// If `line` is hidden inside a fold whose start_line >= min_line, returns that fold's
+// start_line. Otherwise returns `line`.
+fn long FoldSet.visible_header(&self, long line, long min_line)
+{
+  if (self.folds.len == 0 || line <= min_line) return line;
+  long idx = self.find_le(line);
+  if (idx < 0) return line;
+  CubFoldRange f = self.folds[(sz)idx];
+  if (f.start_line >= min_line && line > f.start_line && line <= f.end_line) return f.start_line;
+  return line;
+}
+
+// Next visible line after `line` within [min_line, max_line]; returns max_line + 1 if past end.
+fn long FoldSet.next_visible_line(&self, long line, long min_line, long max_line)
+{
+  if (line < min_line) return min_line;
+  if (line >= max_line) return max_line + 1;
+  if (self.folds.len == 0) return line + 1;
+  long idx = self.find_le(line);
+  if (idx >= 0)
+  {
+    CubFoldRange f = self.folds[(sz)idx];
+    if (f.start_line >= min_line && line >= f.start_line && line <= f.end_line)
+    {
+      return f.end_line + 1;
+    }
+  }
+  return line + 1;
+}
+
+// Previous visible line before `line` within [min_line, max_line]; returns -1 if before min_line.
+fn long FoldSet.prev_visible_line(&self, long line, long min_line, long max_line)
+{
+  if (line <= min_line) return -1;
+  long prev = line > max_line ? max_line : line - 1;
+  if (prev < min_line) return -1;
+  return self.visible_header(prev, min_line);
+}
+
+// Number of lines strictly hidden inside [lo, hi] (only folds with start_line >= min_line).
+fn sz FoldSet.hidden_count_in(&self, long lo, long hi, long min_line)
+{
+  if (self.folds.len == 0 || hi <= lo) return 0;
+  long first = self.find_le(min_line);
+  sz start_i = first >= 0 ? (sz)first : 0;
+  if (start_i < self.folds.len && self.folds[start_i].start_line < min_line) start_i += 1;
+  long last_idx = self.find_le(hi);
+  if (last_idx < (long)start_i) return 0;
+  sz end_i = (sz)last_idx;
+
+  // Fast path: interior folds count directly via prefix sums.
+  sz total = 0;
+  if (end_i > start_i)
+  {
+    sz inner_end = end_i - 1;
+    if (self.folds[start_i].start_line >= lo)
+    {
+      total += self.prefix_hidden[inner_end] - (start_i > 0 ? self.prefix_hidden[start_i - 1] : 0);
+    }
+    else
+    {
+      // Boundary fold at start_i may partially overlap lo.
+      CubFoldRange f0 = self.folds[start_i];
+      long hs = f0.start_line + 1 > lo ? f0.start_line + 1 : lo;
+      long he = f0.end_line < hi ? f0.end_line : hi;
+      if (he >= hs) total += (sz)(he - hs + 1);
+      if (inner_end > start_i)
+      {
+        total += self.prefix_hidden[inner_end] - self.prefix_hidden[start_i];
+      }
+    }
+    // Check last fold (may extend past hi).
+    CubFoldRange fl = self.folds[end_i];
+    long hs = fl.start_line + 1 > lo ? fl.start_line + 1 : lo;
+    long he = fl.end_line < hi ? fl.end_line : hi;
+    if (he >= hs) total += (sz)(he - hs + 1);
+  }
+  else
+  {
+    CubFoldRange f = self.folds[start_i];
+    long hs = f.start_line + 1 > lo ? f.start_line + 1 : lo;
+    long he = f.end_line < hi ? f.end_line : hi;
+    if (he >= hs) total += (sz)(he - hs + 1);
+  }
+  return total;
+}
+
+// Per-view wrap checkpoint cache for the active wrapped line so repeated queries,
+// cursor moves, and scrolling on a 10 MB wrapped line stay O(bounded).
+struct WrapCache
+{
+  TextBuf* text;
+  ulong edits;
+  ulong layout_gen;
+  int wrap_w;
+  sz line_start;
+  sz line_end;
+  sz[] row_starts;
+  sz cp_len;
+  sz last_row_start;
+  sz last_row_end;
+  bool last_row_valid;
+}
+
+fn void WrapCache.free_store(&self)
+{
+  if (self.row_starts.len > 0) free(self.row_starts);
+  *self = {};
+}
+
+fn void WrapCache.invalidate(&self)
+{
+  sz[] store = self.row_starts;
+  *self = {};
+  self.row_starts = store;
+}
+
+fn void WrapCache.sync(&self, TextBuf* text, ulong edits, ulong layout_gen, int wrap_w, sz line_start, sz line_end)
+{
+  if (self.text != text || self.layout_gen != layout_gen || self.wrap_w != wrap_w || self.line_start != line_start)
+  {
+    self.cp_len = 0;
+    self.last_row_valid = false;
+  }
+  else if (self.edits != edits)
+  {
+    self.last_row_valid = false;
+    if (self.edits < edits && edits - self.edits == 1)
+    {
+      // Conservatively drop checkpoints at or past the edit (and one prior in case
+      // a word-wrap break shifted on the edited row).
+      while (self.cp_len > 0 && self.row_starts[self.cp_len - 1] >= text.last_edit_pos)
+      {
+        self.cp_len -= 1;
+      }
+      if (self.cp_len > 0 && text.last_edit_pos - self.row_starts[self.cp_len - 1] < WRAP_CHECKPOINT_STEP)
+      {
+        self.cp_len -= 1;
+      }
+    }
+    else
+    {
+      self.cp_len = 0;
+    }
+  }
+  self.text = text;
+  self.edits = edits;
+  self.layout_gen = layout_gen;
+  self.wrap_w = wrap_w;
+  self.line_start = line_start;
+  self.line_end = line_end;
+}
+
+fn void WrapCache.push(&self, sz row_start)
+{
+  if (self.cp_len > 0 && row_start <= self.row_starts[self.cp_len - 1]) return;
+  if (self.cp_len >= self.row_starts.len)
+  {
+    sz new_cap = self.row_starts.len == 0 ? 16 : self.row_starts.len * 2;
+    sz[] grown = mem::new_array(sz, new_cap);
+    for (sz i = 0; i < self.cp_len; i++) grown[i] = self.row_starts[i];
+    if (self.row_starts.len > 0) free(self.row_starts);
+    self.row_starts = grown;
+  }
+  self.row_starts[self.cp_len++] = row_start;
+}
+
+// Largest checkpoint <= pos (or strictly < pos when strict == true); returns false if none.
+fn bool WrapCache.checkpoint_before(&self, sz pos, bool strict, sz* out)
+{
+  if (self.cp_len == 0) return false;
+  sz lo = 0;
+  sz hi = self.cp_len;
+  while (lo < hi)
+  {
+    sz mid = lo + (hi - lo) / 2;
+    bool ok = strict ? (self.row_starts[mid] < pos) : (self.row_starts[mid] <= pos);
+    if (ok)
+    {
+      lo = mid + 1;
+    }
+    else
+    {
+      hi = mid;
+    }
+  }
+  if (lo == 0) return false;
+  *out = self.row_starts[lo - 1];
+  return true;
+}
+
 fn sz clamp_sz(long v, sz lo, sz hi)
 {
   if (v < lo) return lo;
@@ -806,93 +1174,530 @@ fn sz clamp_sz(long v, sz lo, sz hi)
   return (sz)v;
 }
 
-// Draws the visible part of a view inside its layout: line backgrounds, gutter, spans,
-// selection, text, cursor (active views only) and scrollbar.
-//
-// Stacking per cell, bottom to top: current-line highlight, selection (priority
-// REGION_PRIORITY) or span bg (a span above the region wins), underline, cursor.
-// Control characters take the escape face over their spans.
-fn void Renderer.draw_view(&self, CubViewState* st, TextBuf* text, SpanSet* spans, UiConfig* cfg, UiLayout* layout)
+// Reads a single byte from TextBuf.
+fn char buf_byte_at(TextBuf* text, sz pos)
+{
+  ChunkIter it = text.iter_from(pos);
+  char[] ch = it.next();
+  return ch.len > 0 ? ch[0] : 0;
+}
+
+// Snaps `pos` backward to a UTF-8 lead byte >= lo.
+fn sz snap_utf8_start(TextBuf* text, sz pos, sz lo)
+{
+  if (pos <= lo) return lo;
+  sz steps = 0;
+  while (pos > lo && steps < 4)
+  {
+    if (!is_utf8_cont(buf_byte_at(text, pos))) return pos;
+    pos -= 1;
+    steps += 1;
+  }
+  return pos;
+}
+
+// Advances a bounded lookback origin slightly past whitespace if one lies nearby,
+// so word wrap stabilizes immediately on giant single-line jumps.
+fn sz snap_wrap_lookback(TextBuf* text, sz approx, sz line_start, sz max_pos)
+{
+  sz pos = snap_utf8_start(text, approx, line_start);
+  if (pos <= line_start || pos >= max_pos) return pos;
+  sz limit = pos + 256 < max_pos ? pos + 256 : max_pos;
+  ChunkIter it = text.iter_from(pos);
+  sz cur = pos;
+  while (cur < limit)
+  {
+    char[] ch = it.next();
+    if (ch.len == 0) break;
+    sz n = ch.len;
+    if (cur + n > limit) n = limit - cur;
+    for (sz i = 0; i < n; i++)
+    {
+      char b = ch[i];
+      if (b == ' ' || b == '\t')
+      {
+        sz after = cur + i + 1;
+        if (after < max_pos) return after;
+      }
+    }
+    cur += n;
+  }
+  return pos;
+}
+
+// Start byte of the last character strictly before `row_end`, clamped to >= row_start.
+fn sz prev_char_in_row(TextBuf* text, sz row_start, sz row_end)
+{
+  if (row_end <= row_start) return row_start;
+  sz prev = text.prev_char_boundary(row_end);
+  return prev < row_start ? row_start : prev;
+}
+
+fn int Renderer.wrap_width(&self, UiLayout* layout)
+{
+  int min_w = self.space_adv_px > 1 ? self.space_adv_px : 1;
+  return layout.usable_w > min_w ? layout.usable_w : min_w;
+}
+
+// Computes the end byte offset of one visual row starting at `row_start` (<= line_end).
+// Breaks after whitespace when a word overflows `wrap_w`; splits long words at character
+// boundaries; always advances at least 1 character when row_start < line_end.
+fn sz Renderer.wrap_row_end(&self, TextBuf* text, sz row_start, sz line_end, int wrap_w, UiConfig* cfg)
+{
+  if (row_start >= line_end) return line_end;
+  LineIter it;
+  it.init(self, text, row_start, cfg);
+  bool has_break = false;
+  sz last_break = row_start;
+  while (it.next())
+  {
+    if (it.start >= line_end) break;
+    if (it.cp == '\n') return it.start;
+    if (it.cp == '\r') continue;
+    sz char_end = it.start + it.n;
+    if (char_end > line_end) char_end = line_end;
+    bool is_ws = it.cp == ' ' || it.cp == '\t';
+    if (it.rx > wrap_w)
+    {
+      if (it.start == row_start) return char_end; // always advance >= 1 char
+      if (is_ws) return char_end;                 // break after overflowing whitespace
+      if (has_break && last_break > row_start) return last_break;
+      return it.start;                            // hard split inside a long word
+    }
+    if (is_ws)
+    {
+      has_break = true;
+      last_break = char_end;
+    }
+    if (char_end >= line_end) return line_end;
+  }
+  return line_end;
+}
+
+// Finds the visual row [out_start, out_end) containing `pos` inside [line_start, line_end].
+// Strictly bounded by MAX_WRAP_LOOKBACK bytes when uncached.
+fn void Renderer.find_wrap_row_containing(&self, TextBuf* text, sz line_start, sz line_end, sz pos,
+                                          int wrap_w, UiConfig* cfg, ulong layout_gen, WrapCache* cache,
+                                          sz* out_start, sz* out_end)
+{
+  pos = clamp_sz((long)pos, line_start, line_end);
+  if (line_start >= line_end)
+  {
+    *out_start = line_start;
+    *out_end = line_end;
+    return;
+  }
+
+  if (cache != null)
+  {
+    cache.sync(text, text.edits, layout_gen, wrap_w, line_start, line_end);
+    if (cache.last_row_valid
+      && pos >= cache.last_row_start
+      && (pos < cache.last_row_end || (cache.last_row_end == line_end && pos == line_end)))
+    {
+      *out_start = cache.last_row_start;
+      *out_end = cache.last_row_end;
+      return;
+    }
+  }
+
+  sz cur = line_start;
+  bool exact_origin = true;
+  sz cp;
+  if (cache != null && cache.checkpoint_before(pos, false, &cp) && pos - cp <= MAX_WRAP_LOOKBACK)
+  {
+    cur = cp;
+    exact_origin = true;
+  }
+  else if (pos - line_start <= MAX_WRAP_LOOKBACK)
+  {
+    cur = line_start;
+    exact_origin = true;
+  }
+  else
+  {
+    cur = snap_wrap_lookback(text, pos - MAX_WRAP_LOOKBACK, line_start, pos);
+    exact_origin = false;
+  }
+
+  sz next_cp = cur + WRAP_CHECKPOINT_STEP;
+  while (true)
+  {
+    sz row_end = self.wrap_row_end(text, cur, line_end, wrap_w, cfg);
+    if (exact_origin && cache != null && cur >= next_cp)
+    {
+      cache.push(cur);
+      while (next_cp <= cur) next_cp += WRAP_CHECKPOINT_STEP;
+    }
+    if (row_end > pos || row_end >= line_end)
+    {
+      *out_start = cur;
+      *out_end = row_end;
+      if (cache != null && exact_origin)
+      {
+        cache.last_row_start = cur;
+        cache.last_row_end = row_end;
+        cache.last_row_valid = true;
+      }
+      return;
+    }
+    cur = row_end;
+  }
+}
+
+// Finds the start byte of the visual row immediately preceding `cur_row_start` on the same line.
+// Strictly bounded by MAX_WRAP_LOOKBACK bytes.
+fn sz Renderer.wrap_prev_row_start(&self, TextBuf* text, sz line_start, sz line_end, sz cur_row_start,
+                                    int wrap_w, UiConfig* cfg, ulong layout_gen, WrapCache* cache)
+{
+  if (cur_row_start <= line_start) return line_start;
+  if (cache != null) cache.sync(text, text.edits, layout_gen, wrap_w, line_start, line_end);
+
+  sz cur = line_start;
+  bool exact_origin = true;
+  sz cp;
+  if (cache != null && cache.checkpoint_before(cur_row_start, true, &cp) && cur_row_start - cp <= MAX_WRAP_LOOKBACK)
+  {
+    cur = cp;
+    exact_origin = true;
+  }
+  else if (cur_row_start - line_start <= MAX_WRAP_LOOKBACK)
+  {
+    cur = line_start;
+    exact_origin = true;
+  }
+  else
+  {
+    cur = snap_wrap_lookback(text, cur_row_start - MAX_WRAP_LOOKBACK, line_start, cur_row_start);
+    exact_origin = false;
+  }
+
+  sz next_cp = cur + WRAP_CHECKPOINT_STEP;
+  sz prev = cur;
+  while (cur < cur_row_start)
+  {
+    sz row_end = self.wrap_row_end(text, cur, line_end, wrap_w, cfg);
+    if (exact_origin && cache != null && cur >= next_cp)
+    {
+      cache.push(cur);
+      while (next_cp <= cur) next_cp += WRAP_CHECKPOINT_STEP;
+    }
+    prev = cur;
+    if (row_end >= cur_row_start || row_end >= line_end) break;
+    cur = row_end;
+  }
+  return prev;
+}
+
+// Skips off-left text on an unwrapped line using PointXCache checkpoints (binary search by rx).
+// Returns the byte offset of the first character whose rx > target_x (or line_end).
+fn sz Renderer.skip_to_scroll_x(&self, TextBuf* text, sz line_start, sz line_end, int target_x,
+                                UiConfig* cfg, ulong layout_gen, PointXCache* cache,
+                                int* out_rx, CInt* out_prev)
+{
+  if (target_x <= 0 || line_start >= line_end)
+  {
+    *out_rx = 0;
+    *out_prev = -1;
+    return line_start;
+  }
+
+  bool use_cache = cache != null && (line_end - line_start > 512);
+  LineIter it;
+  sz resume_pos = line_start;
+
+  if (use_cache)
+  {
+    if (cache.cps_text != text || cache.cps_layout_gen != layout_gen || cache.cps_line_start != line_start)
+    {
+      cache.cp_len = 0;
+    }
+    else if (cache.cps_edits != text.edits)
+    {
+      if (cache.cps_edits < text.edits && text.edits - cache.cps_edits == 1)
+      {
+        while (cache.cp_len > 0 && cache.checkpoints[cache.cp_len - 1].pos > text.last_edit_pos)
+        {
+          cache.cp_len -= 1;
+        }
+      }
+      else
+      {
+        cache.cp_len = 0;
+      }
+    }
+    cache.cps_text = text;
+    cache.cps_edits = text.edits;
+    cache.cps_layout_gen = layout_gen;
+    cache.cps_line_start = line_start;
+
+    // Binary search checkpoints by rx <= target_x.
+    sz lo = 0;
+    sz hi = cache.cp_len;
+    while (lo < hi)
+    {
+      sz mid = lo + (hi - lo) / 2;
+      if (cache.checkpoints[mid].rx <= target_x)
+      {
+        lo = mid + 1;
+      }
+      else
+      {
+        hi = mid;
+      }
+    }
+    if (lo > 0)
+    {
+      PointXCheckpoint cp = cache.checkpoints[lo - 1];
+      it.init_at(self, text, cp.pos, cp.rx, cp.prev, cfg);
+      resume_pos = cp.pos;
+    }
+    else
+    {
+      it.init(self, text, line_start, cfg);
+      resume_pos = line_start;
+    }
+  }
+  else
+  {
+    it.init(self, text, line_start, cfg);
+  }
+
+  sz next_threshold = line_start + POINT_X_CHECKPOINT_STEP;
+  if (use_cache)
+  {
+    sz last_cp_pos = cache.cp_len > 0 ? cache.checkpoints[cache.cp_len - 1].pos : line_start;
+    while (next_threshold <= resume_pos || next_threshold <= last_cp_pos)
+    {
+      next_threshold += POINT_X_CHECKPOINT_STEP;
+    }
+  }
+
+  while (true)
+  {
+    int rx_before = it.rx;
+    CInt prev_before = it.prev;
+    if (!it.next()) break;
+    if (it.start >= line_end)
+    {
+      *out_rx = rx_before;
+      *out_prev = prev_before;
+      return line_end;
+    }
+    if (use_cache && it.start >= next_threshold)
+    {
+      cache.push(it.start, rx_before, prev_before);
+      while (next_threshold <= it.start) next_threshold += POINT_X_CHECKPOINT_STEP;
+    }
+    if (it.rx > target_x)
+    {
+      *out_rx = rx_before;
+      *out_prev = prev_before;
+      return it.start;
+    }
+  }
+  *out_rx = it.rx;
+  *out_prev = it.prev;
+  return line_end;
+}
+
+// Pixel x of `pos` measured from `row_start`.
+fn int Renderer.point_x_in_row(&self, TextBuf* text, sz row_start, sz pos, UiConfig* cfg)
+{
+  if (pos <= row_start) return 0;
+  LineIter it;
+  it.init(self, text, row_start, cfg);
+  while (it.next())
+  {
+    if (it.start >= pos) return it.cell_x;
+  }
+  return it.rx;
+}
+
+// Byte position nearest to x (pixels from row_start) within [row_start, row_end].
+// On a non-last wrapped row, clamps to prev_char_in_row so the position stays on that row.
+fn sz Renderer.pos_in_row(&self, TextBuf* text, sz row_start, sz row_end, bool is_last, long x, UiConfig* cfg,
+                          ulong layout_gen = 0, PointXCache* scroll_x_cache = null, bool skip_left = false)
+{
+  if (row_start >= row_end) return row_start;
+  if (x <= 0) return row_start;
+
+  LineIter it;
+  sz pos = row_start;
+  if (skip_left && scroll_x_cache != null && x > 512 && (row_end - row_start > 512))
+  {
+    int rx0;
+    CInt prev0;
+    sz start = self.skip_to_scroll_x(text, row_start, row_end, (int)x, cfg, layout_gen, scroll_x_cache, &rx0, &prev0);
+    pos = start;
+    it.init_at(self, text, start, rx0, prev0, cfg);
+  }
+  else
+  {
+    it.init(self, text, row_start, cfg);
+  }
+
+  while (it.next())
+  {
+    if (it.start >= row_end || it.cp == '\n') break;
+    if (it.cp == '\r') continue;
+    if ((x - (long)it.cell_x) * 2 < (long)(it.rx - it.cell_x)) return it.start;
+    pos = it.start + it.n;
+    if (pos >= row_end) break;
+  }
+  if (!is_last) return prev_char_in_row(text, row_start, row_end);
+  return row_end;
+}
+
+// Finds start of trailing whitespace (spaces/tabs) ending at `row_end`, scanning at most
+// `max_scan` bytes backward from `row_end`. Returns `row_end` if none.
+fn sz find_trailing_ws_start(TextBuf* text, sz row_start, sz row_end)
+{
+  if (row_end <= row_start) return row_end;
+  const sz MAX_SCAN = 1024;
+  sz scan_start = row_end - row_start > MAX_SCAN ? row_end - MAX_SCAN : row_start;
+  sz last_non_ws = scan_start;
+  bool saw_non_ws = false;
+  ChunkIter it = text.iter_from(scan_start);
+  sz cur = scan_start;
+  while (cur < row_end)
+  {
+    char[] ch = it.next();
+    if (ch.len == 0) break;
+    sz n = ch.len;
+    if (cur + n > row_end) n = row_end - cur;
+    for (sz i = 0; i < n; i++)
+    {
+      char b = ch[i];
+      if (b != ' ' && b != '\t')
+      {
+        last_non_ws = cur + i + 1;
+        saw_non_ws = true;
+      }
+    }
+    cur += n;
+  }
+  if (!saw_non_ws) return scan_start;
+  return last_non_ws;
+}
+
+// Draws the visible rows of a view inside its layout. Single source of truth:
+// iterates the cached VisualRow[] slice directly.
+fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* text, SpanSet* spans,
+                           NarrowBounds* nb, FoldSet* folds, UiConfig* cfg, UiLayout* layout,
+                           ulong layout_gen, PointXCache* scroll_x_cache)
 {
   self.ensure_glyph_cache(cfg.font_px);
 
-  sz total_lines = text.line_count();
   sz len         = text.len();
-  sz point       = clamp_sz(st.point, 0, len);
-  sz scroll_line = clamp_sz(st.scroll_line, 0, total_lines - 1);
-  int scroll_x   = st.scroll_x < 0 ? 0 : st.scroll_x;
+  sz point       = clamp_sz(st.point, nb.start_byte, nb.end_byte);
   sz cur_line    = text.byte_to_line(point);
+  bool wrapped   = st.wrap != 0;
+  int scroll_x   = wrapped ? 0 : (st.scroll_x < 0 ? 0 : st.scroll_x);
   bool cursor_on = layout.active && (layout.flags & CUB_VIEW_HIDE_CURSOR) == 0;
+  uint show_ws   = st.show_whitespace;
 
   bool sel_active = st.mark_active != 0 && st.mark != st.point;
   sz mark         = clamp_sz(st.mark, 0, len);
-  sz sel_start    = point < mark ? point : mark;
-  sz sel_end      = point < mark ? mark : point;
+  sz sel_start    = clamp_sz(st.point, 0, len);
+  sz sel_end      = mark;
+  if (sel_end < sel_start)
+  {
+    sz tmp = sel_start;
+    sel_start = sel_end;
+    sel_end = tmp;
+  }
 
   int line_origin  = layout.text_x - scroll_x;
   bool glyphs      = self.use_font();
   char[3] plain_bg = { cfg.bg[0], cfg.bg[1], cfg.bg[2] };
 
-  sz line_idx = scroll_line;
-  int y_top   = layout.text_y;
+  Face* ws_face     = (show_ws != 0 || st.fill_column > 0) ? face_get(CUB_FACE_WHITESPACE) : null;
+  char[3] ws_fg     = ws_face != null && (ws_face.flags & CUB_FACE_HAS_FG) != 0 ? rgb_of(ws_face.fg) : cfg.gutter_fg;
+  char[3] ruler_col = ws_face != null && (ws_face.flags & CUB_FACE_HAS_FG) != 0 ? rgb_of(ws_face.fg) : cfg.mode_line_border;
 
-  self.draw_line_chrome(line_idx, cur_line, y_top, cfg, layout);
-
-  sz byte_pos = text.line_to_byte(scroll_line);
+  // Fill-column 1px vertical ruler (behind text, clipped to clip_text).
+  if (st.fill_column > 0)
+  {
+    int char_w = self.advance('0');
+    if (char_w < 1) char_w = 1;
+    long rx = (long)line_origin + (long)st.fill_column * (long)char_w;
+    if (rx >= layout.clip_text.x0 && rx < layout.clip_text.x1)
+    {
+      self.draw_rect((int)rx, layout.y0, 1, clamp_int((long)layout.text_y1 - (long)layout.y0), ruler_col, layout.clip_text);
+    }
+  }
 
   bool has_spans = !spans.is_empty();
   SpanCursor sc @noinit;
-  if (has_spans) sc.init(spans, (long)byte_pos);
+  if (has_spans && rows.len > 0) sc.init(spans, (long)rows[0].byte_start);
 
   bool cursor_drawn = false;
-  LineIter it;
-  it.init(self, text, byte_pos, cfg);
-  while (it.next())
+
+  foreach (&row : rows)
   {
-    sz start = it.start;
-    uint cp  = it.cp;
-    byte_pos = start + it.n;
-    if (cp == '\r') continue;
+    int y_top = row.y_top;
+    int row_h = row.height;
+    int row_baseline = y_top + row.baseline;
 
-    // Cursor, selection and spans are tested at the character's first byte.
-    bool is_cursor = cursor_on && start == point;
-    bool selected  = sel_active && start >= sel_start && start < sel_end;
-
-    Composed* c  = has_spans ? sc.at((long)start) : null;
-    bool control = is_control(cp);
-    Composed escaped @noinit;
-    if (control)
+    // Current-line highlight covers every visual row of cur_line.
+    if (layout.highlight_line && row.line == cur_line)
     {
-      escaped = {};
-      if (c != null) escaped = *c;
-      escaped.overlay(face_get(CUB_FACE_ESCAPE));
-      c = &escaped;
+      int hx = layout.x0 + layout.gutter_w;
+      self.draw_rect(hx, y_top, clamp_int((long)layout.text_max_x - (long)hx), row_h, cfg.current_line_bg, layout.clip_line);
     }
-    bool span_bg = c != null && c.has_bg && (!selected || c.bg_priority > REGION_PRIORITY);
-    int cell_x   = line_origin + it.cell_x;
-
-    bool newline = cp == '\n';
-    if (newline)
+    // Gutter line number only on the first visual row of a logical line.
+    if (row.is_first)
     {
-      if (span_bg)
-      {
-        if (c.bg_extend) self.draw_rect(cell_x, y_top, clamp_int((long)layout.text_max_x - (long)cell_x), self.line_h, c.bg, layout.clip_text);
-      }
-      else if (selected)
-      {
-        self.draw_text_rect(cell_x, y_top, self.space_adv_px / 2, cfg.selection, layout);
-      }
-      if (is_cursor)
-      {
-        self.draw_cursor(cell_x, y_top, self.space_adv_px, cfg, layout);
-        cursor_drawn = true;
-      }
+      self.draw_gutter_number(row.line, cur_line, y_top, cfg, layout);
+    }
+
+    sz row_start = row.byte_start;
+    sz row_end   = row.byte_end;
+    bool trailing_ws = (show_ws & CUB_WS_TRAILING) != 0 && row.is_last;
+    sz trail_start = trailing_ws ? find_trailing_ws_start(text, row_start, row_end) : row_end;
+
+    LineIter it;
+    sz iter_start = row_start;
+    if (!wrapped && scroll_x > 0 && row_end > row_start)
+    {
+      int rx0;
+      CInt prev0;
+      iter_start = self.skip_to_scroll_x(text, row_start, row_end, scroll_x, cfg, layout_gen, scroll_x_cache, &rx0, &prev0);
+      it.init_at(self, text, iter_start, rx0, prev0, cfg);
     }
     else
     {
-      int w       = it.rx - it.cell_x;
-      bool has_bg = span_bg || selected;
-      char[3] bg  = plain_bg;
+      it.init(self, text, row_start, cfg);
+    }
+
+    if (has_spans && iter_start > row_start) sc.init(spans, (long)iter_start);
+
+    while (it.next())
+    {
+      sz start = it.start;
+      if (start >= row_end) break;
+      uint cp = it.cp;
+      if (cp == '\r' || cp == '\n') continue;
+
+      bool is_cursor = cursor_on && start == point;
+      bool selected  = sel_active && start >= sel_start && start < sel_end;
+
+      Composed* c  = has_spans ? sc.at((long)start) : null;
+      bool control = is_control(cp);
+      Composed escaped @noinit;
+      if (control)
+      {
+        escaped = {};
+        if (c != null) escaped = *c;
+        escaped.overlay(face_get(CUB_FACE_ESCAPE));
+        c = &escaped;
+      }
+      bool span_bg = c != null && c.has_bg && (!selected || c.bg_priority > REGION_PRIORITY);
+      int cell_x   = line_origin + it.cell_x;
+      int w        = it.rx - it.cell_x;
+      bool has_bg  = span_bg || selected;
+      char[3] bg   = plain_bg;
       if (span_bg)
       {
         bg = c.bg;
@@ -917,6 +1722,15 @@ fn void Renderer.draw_view(&self, CubViewState* st, TextBuf* text, SpanSet* span
 
       if (cp == '\t')
       {
+        if ((show_ws & CUB_WS_TABS) != 0 || (trailing_ws && start >= trail_start))
+        {
+          int mid_y = y_top + row_h / 2;
+          int bx = cell_x + 2;
+          int bw = w - 4;
+          if (bw < 2) { bx = cell_x; bw = w > 0 ? w : 1; }
+          self.draw_rect(bx, mid_y, bw, 1, ws_fg, layout.clip_text);
+          if (bw >= 3) self.draw_rect(bx + bw - 1, mid_y - 2, 1, 5, ws_fg, layout.clip_text);
+        }
         if (is_cursor)
         {
           self.draw_cursor(cell_x, y_top, self.space_adv_px, cfg, layout);
@@ -925,7 +1739,6 @@ fn void Renderer.draw_view(&self, CubViewState* st, TextBuf* text, SpanSet* span
       }
       else
       {
-        // The cursor sits on the first cell of a "^X" pair, as in Emacs.
         int first_w = control ? self.advance('^') : w;
         bool solid = is_cursor && cfg.cursor_style == BLOCK && !self.unfocused;
         if (solid) self.draw_cursor(cell_x, y_top, first_w, cfg, layout);
@@ -933,50 +1746,85 @@ fn void Renderer.draw_view(&self, CubViewState* st, TextBuf* text, SpanSet* span
         {
           int family = c != null ? c.family : 0;
           uint style = c != null ? c.style : 0;
-          int baseline = y_top + self.ascent_px;
-          self.blit_glyph(control ? '^' : (CInt)cp, cell_x, baseline, solid ? plain_bg : fg, layout.clip_text, family, style);
-          if (control) self.blit_glyph(control_letter(cp), cell_x + first_w, baseline, fg, layout.clip_text, family, style);
+          self.blit_glyph(control ? '^' : (CInt)cp, cell_x, row_baseline, solid ? plain_bg : fg, layout.clip_text, family, style);
+          if (control) self.blit_glyph(control_letter(cp), cell_x + first_w, row_baseline, fg, layout.clip_text, family, style);
+        }
+        if (cp == ' ' && ((show_ws & CUB_WS_SPACES) != 0 || (trailing_ws && start >= trail_start)))
+        {
+          int dx = cell_x + w / 2 - 1;
+          int dy = y_top + row_h / 2 - 1;
+          int ds = (trailing_ws && start >= trail_start) ? 3 : 2;
+          self.draw_rect(dx, dy, ds, ds, ws_fg, layout.clip_text);
         }
         if (is_cursor && !solid) self.draw_cursor(cell_x, y_top, first_w, cfg, layout);
         if (is_cursor) cursor_drawn = true;
       }
+
+      if (line_origin + it.rx >= layout.text_max_x) break;
     }
 
-    // A newline starts the next line; so does running past the right edge, in which
-    // case the rest of this line is skipped.
-    bool off_right = !newline && line_origin + it.rx >= layout.text_max_x;
-    if (!newline && !off_right) continue;
-
-    line_idx += 1;
-    if (off_right)
+    // End-of-line handling on the last visual row of a logical line.
+    if (row.is_last)
     {
-      if (line_idx >= total_lines) break;
-      byte_pos = text.line_to_byte(line_idx);
-      it.restart(text, byte_pos);
+      int eol_x = line_origin + it.rx;
+      if (row.has_newline)
+      {
+        bool selected = sel_active && row_end >= sel_start && row_end < sel_end;
+        Composed* c = has_spans ? sc.at((long)row_end) : null;
+        bool span_bg = c != null && c.has_bg && (!selected || c.bg_priority > REGION_PRIORITY);
+        if (span_bg)
+        {
+          if (c.bg_extend) self.draw_rect(eol_x, y_top, clamp_int((long)layout.text_max_x - (long)eol_x), row_h, c.bg, layout.clip_text);
+        }
+        else if (selected)
+        {
+          self.draw_text_rect(eol_x, y_top, self.space_adv_px / 2, cfg.selection, layout);
+        }
+      }
+      if (cursor_on && !cursor_drawn && point == row_end)
+      {
+        self.draw_cursor(eol_x, y_top, self.space_adv_px, cfg, layout);
+        cursor_drawn = true;
+      }
+      if (row.is_folded)
+      {
+        Face* ff = face_get(CUB_FACE_FOLD);
+        char[3] fold_fg = ff != null && (ff.flags & CUB_FACE_HAS_FG) != 0 ? rgb_of(ff.fg) : cfg.gutter_fg;
+        int fold_fam = ff != null ? ff.family : 0;
+        uint fold_style = ff != null ? face_style(ff.flags) : 0;
+        String marker = " ...";
+        int mw = self.measure_string(marker, cfg.font_px);
+        if (ff != null && (ff.flags & CUB_FACE_HAS_BG) != 0)
+        {
+          self.draw_rect(eol_x, y_top, mw, row_h, rgb_of(ff.bg), layout.clip_text);
+        }
+        self.draw_string(marker, eol_x, y_top, cfg.font_px, fold_fg, layout.clip_text, fold_fam, fold_style);
+      }
     }
-    else
-    {
-      it.new_line();
-    }
-    y_top += self.line_h;
-    if (y_top >= layout.text_y1) break;
-    self.draw_line_chrome(line_idx, cur_line, y_top, cfg, layout);
   }
 
-  if (cursor_on && !cursor_drawn && byte_pos == point && y_top < layout.text_y1)
+  // Empty viewport fallback cursor.
+  if (cursor_on && !cursor_drawn && rows.len == 0 && point == nb.start_byte)
   {
-    self.draw_cursor(line_origin + it.rx, y_top, self.space_adv_px, cfg, layout);
+    self.draw_cursor(layout.text_x, layout.text_y, self.space_adv_px, cfg, layout);
   }
 
-  // Thin right-edge scrollbar when content exceeds the viewport.
-  if (layout.scrollbar_w > 0 && total_lines > layout.visible_lines && layout.viewport_h > 0)
+  // O(1) scrollbar from logical unfolded lines within the narrowed range.
+  sz hidden = folds != null ? folds.hidden_count_in((long)nb.start_line, (long)nb.end_line, (long)nb.start_line) : 0;
+  sz vis_total = nb.line_count > hidden ? nb.line_count - hidden : 1;
+  if (layout.scrollbar_w > 0 && vis_total > layout.visible_lines && layout.viewport_h > 0)
   {
-    int thumb_h = (int)((sz)layout.viewport_h * layout.visible_lines / total_lines);
+    sz top_line = rows.len > 0 ? rows[0].line : nb.start_line;
+    sz hidden_above = folds != null ? folds.hidden_count_in((long)nb.start_line, (long)top_line, (long)nb.start_line) : 0;
+    sz rel_top = top_line >= nb.start_line ? (top_line - nb.start_line) : 0;
+    if (rel_top >= hidden_above) { rel_top -= hidden_above; } else { rel_top = 0; }
+
+    int thumb_h = (int)((sz)layout.viewport_h * layout.visible_lines / vis_total);
     if (thumb_h < 20) thumb_h = 20;
     if (thumb_h > layout.viewport_h) thumb_h = layout.viewport_h;
 
-    sz max_scroll = total_lines - layout.visible_lines;
-    sz clamped    = scroll_line > max_scroll ? max_scroll : scroll_line;
+    sz max_scroll = vis_total - layout.visible_lines;
+    sz clamped    = rel_top > max_scroll ? max_scroll : rel_top;
     int thumb_y   = layout.y0 + (max_scroll > 0 ? (int)((sz)(layout.viewport_h - thumb_h) * clamped / max_scroll) : 0);
 
     self.draw_rect(layout.scrollbar_x, thumb_y, layout.scrollbar_w, thumb_h, cfg.scrollbar_fg, layout.clip_scrollbar);
@@ -1061,11 +1909,23 @@ fn sz display_column(TextBuf* text, sz line_start, sz pos, sz tab_width)
 
 // %p: where a view showing `visible_lines` lines from line `scroll_line` sits in the text:
 // "All", "Top", "Bot", or the share of the bytes above the view ("1%".."99%", rounded up).
-fn bool append_mode_position(char[] out, sz* w, TextBuf* text, long scroll_line, sz visible_lines)
+fn bool append_mode_position(char[] out, sz* w, TextBuf* text, long scroll_line, sz visible_lines,
+                             NarrowBounds* nb = null, FoldSet* folds = null)
 {
-  sz total  = text != null ? text.line_count() : 1;
-  sz top    = scroll_line <= 0 ? 0 : (sz)scroll_line >= total ? total - 1 : (sz)scroll_line;
-  bool end  = top + visible_lines >= total;
+  sz start_line = nb != null ? nb.start_line : 0;
+  sz end_line   = nb != null ? nb.end_line : (text != null && text.line_count() > 0 ? text.line_count() - 1 : 0);
+  sz start_byte = nb != null ? nb.start_byte : 0;
+  sz end_byte   = nb != null ? nb.end_byte : (text != null ? text.len() : 0);
+  sz raw_total  = nb != null ? nb.line_count : (text != null ? text.line_count() : 1);
+  sz hidden     = (text != null && folds != null) ? folds.hidden_count_in((long)start_line, (long)end_line, (long)start_line) : 0;
+  sz total      = raw_total > hidden ? raw_total - hidden : 1;
+
+  sz clamped_line = scroll_line <= (long)start_line ? start_line : ((sz)scroll_line >= end_line ? end_line : (sz)scroll_line);
+  sz hidden_above = (text != null && folds != null) ? folds.hidden_count_in((long)start_line, (long)clamped_line, (long)start_line) : 0;
+  sz top          = clamped_line >= start_line ? clamped_line - start_line : 0;
+  if (top >= hidden_above) { top -= hidden_above; } else { top = 0; }
+
+  bool end = top + visible_lines >= total;
   if (top == 0 || end)
   {
     String word = top > 0 ? "Bot" : end ? "All" : "Top";
@@ -1074,8 +1934,19 @@ fn bool append_mode_position(char[] out, sz* w, TextBuf* text, long scroll_line,
     *w += word.len;
     return true;
   }
-  sz len     = text.len();
-  sz percent = (text.line_to_byte(top) * 100 + len - 1) / len;
+  sz range_len = end_byte > start_byte ? end_byte - start_byte : 0;
+  if (range_len == 0)
+  {
+    String word = "All";
+    if (word.len > out.len - *w) return false;
+    mem::copy(&out[*w], word.ptr, word.len);
+    *w += word.len;
+    return true;
+  }
+  sz top_byte = text.line_to_byte(clamped_line);
+  if (top_byte < start_byte) top_byte = start_byte;
+  sz above = top_byte - start_byte;
+  sz percent = (above * 100 + range_len - 1) / range_len;
   if (percent > 99) percent = 99;
   if (!append_mode_uint(out, w, percent) || *w >= out.len) return false;
   out[*w] = '%';
@@ -1089,7 +1960,8 @@ fn bool append_mode_position(char[] out, sz* w, TextBuf* text, long scroll_line,
 // Any other %x is literal. A template with no code is returned as is; otherwise the
 // result is truncated to fit `out` without splitting a UTF-8 sequence.
 fn String expand_mode_line(char[] out, String tmpl, TextBuf* text, long point, int tab_width,
-                           long scroll_line, sz visible_lines)
+                           long scroll_line, sz visible_lines,
+                           NarrowBounds* nb = null, FoldSet* folds = null)
 {
   bool has_code = false;
   for (sz i = 0; i + 1 < tmpl.len; i++)
@@ -1105,10 +1977,11 @@ fn String expand_mode_line(char[] out, String tmpl, TextBuf* text, long point, i
   if (!has_code) return tmpl;
 
   sz pos = 0;
-  if (text != null && point > 0)
+  if (text != null)
   {
-    sz len = text.len();
-    pos = (sz)point < len ? (sz)point : len;
+    sz lo = nb != null ? nb.start_byte : 0;
+    sz hi = nb != null ? nb.end_byte : text.len();
+    pos = clamp_sz(point, lo, hi);
   }
 
   sz line         = 1;
@@ -1140,14 +2013,25 @@ fn String expand_mode_line(char[] out, String tmpl, TextBuf* text, long point, i
           {
             LineCol lc    = text.byte_to_line_col(pos);
             sz line_start = pos - lc.col;
-            line = lc.line + 1;
+            if (nb != null && lc.line == nb.start_line && line_start < nb.start_byte)
+            {
+              line_start = nb.start_byte;
+            }
+            line = nb != null ? (lc.line - nb.start_line + 1) : (lc.line + 1);
             col = display_column(text, line_start, pos, tab_width > 0 ? (sz)tab_width : 1) + 1;
           }
           have_lc = true;
         }
         if (!have_total && n == 'L')
         {
-          if (text != null) total = text.line_count();
+          if (text != null)
+          {
+            sz start_line = nb != null ? nb.start_line : 0;
+            sz end_line   = nb != null ? nb.end_line : (text.line_count() > 0 ? text.line_count() - 1 : 0);
+            sz raw_total  = nb != null ? nb.line_count : text.line_count();
+            sz hidden     = folds != null ? folds.hidden_count_in((long)start_line, (long)end_line, (long)start_line) : 0;
+            total = raw_total > hidden ? raw_total - hidden : 1;
+          }
           have_total = true;
         }
         sz val = n == 'l' ? line : (n == 'c' ? col : total);
@@ -1157,7 +2041,7 @@ fn String expand_mode_line(char[] out, String tmpl, TextBuf* text, long point, i
       }
       if (n == 'p')
       {
-        if (!append_mode_position(out, &w, text, scroll_line, visible_lines)) break;
+        if (!append_mode_position(out, &w, text, scroll_line, visible_lines, nb, folds)) break;
         i += 1;
         continue;
       }
@@ -1182,15 +2066,15 @@ fn String expand_mode_line(char[] out, String tmpl, TextBuf* text, long point, i
 // colors (inactive: bg and gutter_fg). left/right are format templates expanded with
 // the view's text, point and scroll position.
 fn void Renderer.draw_mode_line(&self, String left, String right, TextBuf* text, long point, long scroll_line,
-                                UiConfig* cfg, UiLayout* layout)
+                                UiConfig* cfg, UiLayout* layout, NarrowBounds* nb = null, FoldSet* folds = null)
 {
   if (!layout.mode_line) return;
   self.ensure_glyph_cache(cfg.font_px);
 
   char[MODE_LINE_MAX] left_buf;
   char[MODE_LINE_MAX] right_buf;
-  left = expand_mode_line(left_buf[..], left, text, point, cfg.tab_width, scroll_line, layout.visible_lines);
-  right = expand_mode_line(right_buf[..], right, text, point, cfg.tab_width, scroll_line, layout.visible_lines);
+  left = expand_mode_line(left_buf[..], left, text, point, cfg.tab_width, scroll_line, layout.visible_lines, nb, folds);
+  right = expand_mode_line(right_buf[..], right, text, point, cfg.tab_width, scroll_line, layout.visible_lines, nb, folds);
 
   char[3] bg = cfg.mode_line_bg;
   char[3] fg = cfg.mode_line_fg;

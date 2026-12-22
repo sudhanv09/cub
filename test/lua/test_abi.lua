@@ -10,7 +10,10 @@ end
 local function n(x) return tonumber(x) end
 
 eq(ffi.sizeof("CubEvent"), 80, "CubEvent size")
-eq(ffi.sizeof("CubViewState"), 40, "CubViewState size")
+eq(ffi.sizeof("CubViewState"), 64, "CubViewState size")
+eq(ffi.sizeof("CubFoldRange"), 16, "CubFoldRange size")
+eq(ffi.sizeof("CubScrollAnchor"), 24, "CubScrollAnchor size")
+eq(ffi.sizeof("CubVisibleRange"), 40, "CubVisibleRange size")
 eq(ffi.sizeof("CubStat"), 32, "CubStat size")
 eq(ffi.sizeof("CubLstat"), 40, "CubLstat size")
 eq(ffi.sizeof("CubUiConfig"), 23 * 4, "CubUiConfig size")
@@ -386,6 +389,65 @@ local checks = {
     eq(C.cub_view_set_spans(view, nil, 0), 0)
     eq(C.cub_view_set_spans(99999, s, 2), -1)
   end,
+  cub_view_set_folds = function()
+    local f = ffi.new("CubFoldRange[1]", { { 0, 1 } })
+    eq(C.cub_view_set_folds(view, f, 1), 0)
+    eq(C.cub_view_set_folds(view, f, -1), -7)
+    eq(C.cub_view_set_folds(view, nil, 0), 0)
+    eq(C.cub_view_set_folds(99999, f, 1), -1)
+  end,
+  cub_view_set_narrow = function()
+    eq(C.cub_view_set_narrow(view, 0, n(C.cub_buf_len(b))), 0)
+    eq(C.cub_view_set_narrow(view, 0, -1), 0)
+    eq(C.cub_view_set_narrow(view, 1, -1), -2)
+    eq(C.cub_view_set_narrow(99999, 0, -1), -1)
+  end,
+  cub_view_scroll_by_px = function()
+    local a = ffi.new("CubScrollAnchor")
+    eq(C.cub_view_scroll_by_px(view, 10, a), 0)
+    assert(a.line >= 0 and a.y_px >= 0)
+    eq(C.cub_view_scroll_by_px(view, 0, nil), -7)
+    eq(C.cub_view_scroll_by_px(99999, 0, a), -1)
+  end,
+  cub_view_scroll_by_rows = function()
+    local a = ffi.new("CubScrollAnchor")
+    eq(C.cub_view_scroll_by_rows(view, 1, a), 0)
+    eq(a.y_px, 0)
+    eq(C.cub_view_scroll_by_rows(view, 0, nil), -7)
+    eq(C.cub_view_scroll_by_rows(99999, 0, a), -1)
+  end,
+  cub_view_ensure_visible = function()
+    local a = ffi.new("CubScrollAnchor")
+    eq(C.cub_view_ensure_visible(view, 0, 1, 0, a), 0)
+    eq(C.cub_view_ensure_visible(view, 0, 1, 0, nil), -7)
+    eq(C.cub_view_ensure_visible(99999, 0, 1, 0, a), -1)
+  end,
+  cub_view_recenter_anchor = function()
+    local a = ffi.new("CubScrollAnchor")
+    eq(C.cub_view_recenter_anchor(view, 0, 0, a), 0)
+    eq(C.cub_view_recenter_anchor(view, 0, 99, a), -7)
+    eq(C.cub_view_recenter_anchor(99999, 0, 0, a), -1)
+  end,
+  cub_view_visual_move = function()
+    local ox = ffi.new("int[1]")
+    local dst = n(C.cub_view_visual_move(view, 0, 1, -1, ox))
+    assert(dst >= 0)
+    eq(n(C.cub_view_visual_move(99999, 0, 1, -1, ox)), -1)
+  end,
+  cub_view_visual_line_bounds = function()
+    local s = ffi.new("int64_t[1]")
+    local e = ffi.new("int64_t[1]")
+    eq(C.cub_view_visual_line_bounds(view, 0, s, e), 0)
+    assert(n(s[0]) <= n(e[0]))
+    eq(C.cub_view_visual_line_bounds(99999, 0, s, e), -1)
+  end,
+  cub_view_visible_range = function()
+    local vr = ffi.new("CubVisibleRange")
+    eq(C.cub_view_visible_range(view, vr), 0)
+    assert(vr.row_count >= 1)
+    eq(C.cub_view_visible_range(view, nil), -7)
+    eq(C.cub_view_visible_range(99999, vr), -1)
+  end,
   cub_view_free = function()
     local v2 = n(C.cub_view_new(b))
     assert(v2 > 0 and v2 ~= view)
@@ -425,7 +487,11 @@ local run_order = {
   "cub_view_text_width", "cub_view_point_x", "cub_view_pos_at",
   "cub_ui_set_echo", "cub_ui_set_mode_line", "cub_ui_redraw",
   "cub_ui_metrics", "cub_view_set_rect", "cub_view_set_mode_line", "cub_view_set_prompt",
-  "cub_ui_set_views", "cub_ui_set_face", "cub_view_set_spans", "cub_view_free",
+  "cub_ui_set_views", "cub_ui_set_face", "cub_view_set_spans",
+  "cub_view_set_folds", "cub_view_set_narrow", "cub_view_scroll_by_px",
+  "cub_view_scroll_by_rows", "cub_view_ensure_visible", "cub_view_recenter_anchor",
+  "cub_view_visual_move", "cub_view_visual_line_bounds", "cub_view_visible_range",
+  "cub_view_free",
   "cub_buf_delete", "cub_buf_crlf", "cub_buf_set_crlf", "cub_file_write", "cub_file_load", "cub_file_stat", "cub_dir_list",
   "cub_file_remove", "cub_file_lstat", "cub_file_readlink", "cub_file_rename", "cub_file_copy",
   "cub_dir_create", "cub_dir_remove", "cub_file_chmod", "cub_file_symlink", "cub_file_touch",

@@ -1,0 +1,565 @@
+module cub;
+import std;
+
+// Visual Row Model (0.4.6) unit, pixel, giant-line, and property tests.
+
+struct RowRng
+{
+  ulong s;
+}
+
+fn ulong RowRng.next(&self)
+{
+  ulong x = self.s;
+  x ^= x << 13;
+  x ^= x >> 7;
+  x ^= x << 17;
+  self.s = x;
+  return x;
+}
+
+fn void rows_set_state(long view, long buf, long point,
+                       long scroll_line = 0, long scroll_row_byte = 0, int scroll_y_px = 0,
+                       int scroll_x = 0, int wrap = 0, int fill_column = 0, uint show_whitespace = 0)
+{
+  CubViewState st = {
+    .buf = buf,
+    .point = point,
+    .mark = 0,
+    .scroll_line = scroll_line,
+    .scroll_row_byte = scroll_row_byte,
+    .scroll_y_px = scroll_y_px,
+    .mark_active = 0,
+    .scroll_x = scroll_x,
+    .wrap = wrap,
+    .fill_column = fill_column,
+    .show_whitespace = show_whitespace,
+  };
+  assert(cub_view_set(view, &st) == CUB_OK);
+}
+
+fn long rows_open_view(String text, long* buf_out, int rect_w = 240, int rect_h = 200, uint flags = CUB_VIEW_ACTIVE)
+{
+  ui_close();
+  ui_open_headless();
+  CubUiConfig cfg = test_cub_config();
+  assert(cub_ui_set_config(&cfg) == CUB_OK);
+  long buf = api_buf_alloc();
+  assert(buf > 0);
+  if (text.len > 0) api_buf(buf).insert(0, text);
+  long view = cub_view_new(buf);
+  assert(view > 0);
+  set_rect(view, 0, 0, rect_w, rect_h, flags);
+  set_views({ view });
+  *buf_out = buf;
+  return view;
+}
+
+fn String rows_gen_random_buf(RowRng* rng, sz max_len)
+{
+  char[] out = mem::new_array(char, max_len);
+  sz n = 0;
+  sz target = (sz)(rng.next() % (ulong)(max_len + 1));
+  while (n < target)
+  {
+    ulong pick = rng.next() % 100;
+    if (pick < 10)
+    {
+      out[n++] = '\n';
+    }
+    else if (pick < 24)
+    {
+      out[n++] = ' ';
+    }
+    else if (pick < 30)
+    {
+      out[n++] = '\t';
+    }
+    else if (pick < 36)
+    {
+      // Control characters rendered as "^X"
+      uint[*] ctrls = { 0x00, 0x0c, 0x1b, 0x7f };
+      out[n++] = (char)ctrls[(sz)(rng.next() % ctrls.len)];
+    }
+    else if (pick < 48 && target - n >= 4)
+    {
+      // Multi-byte UTF-8: 2-, 3-, and 4-byte sequences.
+      uint[*] cps = { 0x00e9, 0x03b1, 0x2192, 0x4e2d, 0x1f600 };
+      char[4] enc;
+      sz elen = encode_utf8(cps[(sz)(rng.next() % cps.len)], &enc);
+      for (sz i = 0; i < elen; i++) out[n++] = enc[i];
+    }
+    else
+    {
+      out[n++] = (char)('a' + (rng.next() % 26));
+    }
+  }
+  return (String)out[:n];
+}
+
+// ---------------------------------------------------------------------------
+// Property test: pos_at and point_x agree in both directions across random
+// buffers, wrap modes/widths, folds, narrowing, tabs, UTF-8, control chars,
+// and sub-row scroll_y_px.
+// ---------------------------------------------------------------------------
+fn void test_rows_property_round_trip() @test
+{
+  RowRng rng = { 0xC0B046CAFE12345 };
+  int[*] widths = { 48, 80, 120, 200, 320 };
+  for (int trial = 0; trial < 250; trial++)
+  {
+    String text = rows_gen_random_buf(&rng, 260);
+    defer if (text.len > 0) free(text);
+
+    int w = widths[(sz)(rng.next() % widths.len)];
+    int h = 100 + (int)(rng.next() % 140);
+    int wrap = (int)(rng.next() % 2);
+    int scroll_y = (int)(rng.next() % 20);
+    int scroll_x = wrap != 0 ? 0 : (int)(rng.next() % 4) * 20;
+    uint flags = CUB_VIEW_ACTIVE | ((rng.next() % 2 == 0) ? CUB_VIEW_SHOW_GUTTER : 0);
+
+    long buf;
+    long view = rows_open_view(text, &buf, w, h, flags);
+    TextBuf* tb = api_buf(buf);
+    UiState* u = ui_state();
+    UiView* v = ui_view(view);
+    sz len = tb.len();
+    sz lines = tb.line_count();
+
+    // Randomly apply narrowing.
+    if (len > 0 && rng.next() % 3 == 0)
+    {
+      sz ns = (sz)(rng.next() % (ulong)(len + 1));
+      sz ne = ns + (sz)(rng.next() % (ulong)(len - ns + 1));
+      // Keep narrow boundaries on UTF-8 char starts to match editor invariants.
+      ns = snap_utf8_start(tb, ns, 0);
+      ne = snap_utf8_start(tb, ne, ns);
+      assert(cub_view_set_narrow(view, (long)ns, (long)ne) == CUB_OK);
+    }
+
+    // Randomly apply folds.
+    if (lines >= 3 && rng.next() % 3 == 0)
+    {
+      CubFoldRange[2] f;
+      int fc = 1 + (int)(rng.next() % 2);
+      for (int i = 0; i < fc; i++)
+      {
+        long fs = (long)(rng.next() % (ulong)(lines - 1));
+        long fe = fs + 1 + (long)(rng.next() % (ulong)(lines - 1 - (sz)fs));
+        f[i] = { fs, fe };
+      }
+      assert(cub_view_set_folds(view, &f[0], fc) == CUB_OK);
+    }
+
+    long sl = lines > 1 ? (long)(rng.next() % (ulong)(lines / 2 + 1)) : 0;
+    rows_set_state(view, buf, 0, sl, 0, scroll_y, scroll_x, wrap);
+
+    // Ensure rows are built.
+    CubVisibleRange vr;
+    assert(cub_view_visible_range(view, &vr) == CUB_OK);
+    CubViewRect rect = ui_view_rect(u, v);
+    NarrowBounds nb = compute_narrow_bounds(tb, v.narrowed, v.narrow_start, v.narrow_end);
+    UiLayout layout = u.r.view_layout(&u.cfg, &rect, nb.line_count, v.prompt);
+
+    for (sz ri = 0; ri < v.rows_len; ri++)
+    {
+      VisualRow* row = &v.rows[ri];
+      assert(row.height == u.r.line_h);
+      assert(row.baseline == u.r.ascent_px);
+      // Sample y inside the clipped visible portion of the row.
+      int y0 = row.y_top > layout.text_y ? row.y_top : layout.text_y;
+      int y1 = row.y_top + row.height < layout.text_y1 ? row.y_top + row.height : layout.text_y1;
+      if (y0 >= y1) continue;
+      int sample_y = y0 + (y1 - y0) / 2;
+
+      // Forward direction: for every character start on the row, point_x -> pos_at == pos.
+      CharIter ci = tb.chars_from(row.byte_start);
+      uint cp;
+      sz cs, cl;
+      while (ci.next(&cp, &cs, &cl))
+      {
+        if (cs >= row.byte_end) break;
+        if (cp == '\r' || cp == '\n') continue;
+        rows_set_state(view, buf, (long)cs, sl, 0, scroll_y, scroll_x, wrap);
+        int px = cub_view_point_x(view);
+        int screen_x = layout.text_x - scroll_x + px;
+        if (screen_x >= layout.text_x && screen_x < layout.text_max_x)
+        {
+          long got = cub_view_pos_at(view, screen_x, sample_y);
+          assert(got == (long)cs, "pos_at(point_x(pos)) must return pos");
+        }
+      }
+
+      // Check row end on last row of a logical line.
+      if (row.is_last)
+      {
+        rows_set_state(view, buf, (long)row.byte_end, sl, 0, scroll_y, scroll_x, wrap);
+        int px = cub_view_point_x(view);
+        int screen_x = layout.text_x - scroll_x + px;
+        if (screen_x >= layout.text_x && screen_x < layout.text_max_x)
+        {
+          long got = cub_view_pos_at(view, screen_x, sample_y);
+          assert(got == (long)row.byte_end, "EOL round-trip mismatch");
+        }
+      }
+
+      // Reverse direction: for sample screen x coordinates inside the text area,
+      // pos_at must land inside the row's valid bounds and within narrow bounds.
+      for (int sx = layout.text_x; sx < layout.text_max_x; sx += 15)
+      {
+        long p = cub_view_pos_at(view, sx, sample_y);
+        assert(p >= (long)nb.start_byte && p <= (long)nb.end_byte);
+        assert(p >= (long)row.byte_start);
+        assert(p <= (long)row.byte_end);
+        if (!row.is_last) assert(p < (long)row.byte_end || row.byte_start == row.byte_end);
+        rows_set_state(view, buf, p, sl, 0, scroll_y, scroll_x, wrap);
+        int px = cub_view_point_x(view);
+        assert(px >= 0);
+        // Clicking at exact landed x returns the exact same position (if visible and non-zero-width).
+        int lx = layout.text_x - scroll_x + px;
+        if (lx >= layout.text_x && lx < layout.text_max_x && p < (long)row.byte_end)
+        {
+          if (buf_byte_at(tb, (sz)p) != '\r')
+          {
+            long p2 = cub_view_pos_at(view, lx, sample_y);
+            assert(p2 == p, "pos_at must be idempotent at point_x");
+          }
+        }
+      }
+    }
+
+    close_test_view(buf);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Word wrap boundaries & long-word character splitting
+// ---------------------------------------------------------------------------
+fn void test_rows_word_wrap_and_long_word() @test
+{
+  // Headless: char_w = 10, pad_x = 16, usable_w = 100 (10 cols) when rect_w = 132.
+  String text = "hello world foo\nabcdefghijklmnop";
+  long buf;
+  long view = rows_open_view(text, &buf, 132, 200, 0);
+  defer close_test_view(buf);
+  assert(cub_view_text_width(view) == 100);
+
+  rows_set_state(view, buf, 0, 0, 0, 0, 0, 1);
+
+  CubVisibleRange vr;
+  assert(cub_view_visible_range(view, &vr) == CUB_OK);
+  // Line 0 ("hello world foo"): wraps after "hello " [0,6), then "world foo" [6,15)
+  // Line 1 ("abcdefghijklmnop"): hard-splits into "abcdefghij" [16,26), "klmnop" [26,32)
+  assert(vr.row_count == 4);
+  UiView* v = ui_view(view);
+  assert(v.rows[0].byte_start == 0 && v.rows[0].byte_end == 6 && v.rows[0].is_first && !v.rows[0].is_last);
+  assert(v.rows[1].byte_start == 6 && v.rows[1].byte_end == 15 && !v.rows[1].is_first && v.rows[1].is_last);
+  assert(v.rows[2].byte_start == 16 && v.rows[2].byte_end == 26 && v.rows[2].is_first && !v.rows[2].is_last);
+  assert(v.rows[3].byte_start == 26 && v.rows[3].byte_end == 32 && !v.rows[3].is_first && v.rows[3].is_last);
+
+  // visual_line_bounds stays on the same row for non-last wrapped row.
+  long s, e;
+  assert(cub_view_visual_line_bounds(view, 2, &s, &e) == CUB_OK);
+  assert(s == 0 && e == 5); // byte 5 is ' ', before wrap split at 6
+  assert(cub_view_visual_line_bounds(view, 6, &s, &e) == CUB_OK);
+  assert(s == 6 && e == 15);
+  assert(cub_view_visual_line_bounds(view, 16, &s, &e) == CUB_OK);
+  assert(s == 16 && e == 25); // before hard split at 26
+  assert(cub_view_visual_line_bounds(view, 28, &s, &e) == CUB_OK);
+  assert(s == 26 && e == 32);
+
+  // Tiny rect (usable_w = 0) still advances >= 1 char per row and never infinite-loops.
+  set_rect(view, 0, 0, 10, 200, 0);
+  rows_set_state(view, buf, 0, 0, 0, 0, 0, 1);
+  assert(cub_view_visible_range(view, &vr) == CUB_OK);
+  assert(vr.row_count > 1);
+  assert(v.rows[0].byte_start == 0 && v.rows[0].byte_end == 1);
+}
+
+// ---------------------------------------------------------------------------
+// Folds: sorting, merging nested/overlapping, skipping hidden lines, indicator
+// ---------------------------------------------------------------------------
+fn void test_rows_folds_merge_and_indicator() @test
+{
+  String text = "L0\nL1\nL2\nL3\nL4\nL5\nL6\n";
+  long buf;
+  long view = rows_open_view(text, &buf, 200, 200, CUB_VIEW_ACTIVE | CUB_VIEW_SHOW_GUTTER);
+  defer close_test_view(buf);
+
+  // Validation errors keep previous folds.
+  CubFoldRange[1] bad = { { 3, 3 } };
+  assert(cub_view_set_folds(view, &bad[0], 1) == CUB_E_RANGE);
+  assert(cub_view_set_folds(view, null, 1) == CUB_E_INVALID);
+  assert(cub_view_set_folds(99999, null, 0) == CUB_E_BAD_HANDLE);
+
+  // Unsorted, nested, and overlapping folds merge cleanly:
+  // [1, 3], [2, 4] -> [1, 4] (lines 2..4 hidden)
+  // [5, 6] stays separate
+  CubFoldRange[3] folds = { { 5, 6 }, { 2, 4 }, { 1, 3 } };
+  assert(cub_view_set_folds(view, &folds[0], 3) == CUB_OK);
+
+  UiView* v = ui_view(view);
+  assert(v.folds.folds.len == 2);
+  assert(v.folds.folds[0].start_line == 1 && v.folds.folds[0].end_line == 4);
+  assert(v.folds.folds[1].start_line == 5 && v.folds.folds[1].end_line == 6);
+
+  rows_set_state(view, buf, 0);
+  CubVisibleRange vr;
+  assert(cub_view_visible_range(view, &vr) == CUB_OK);
+  // Visible logical lines: 0, 1 (folded -> 4), 5 (folded -> 6), 7 (trailing empty)
+  assert(vr.row_count == 4);
+  assert(v.rows[0].line == 0 && !v.rows[0].is_folded);
+  assert(v.rows[1].line == 1 && v.rows[1].is_folded && v.rows[1].fold_end_line == 4);
+  assert(v.rows[2].line == 5 && v.rows[2].is_folded && v.rows[2].fold_end_line == 6);
+  assert(v.rows[3].line == 7 && !v.rows[3].is_folded);
+
+  // Fold indicator background drawn right after "L1" when CUB_FACE_FOLD has HAS_BG.
+  set_face(CUB_FACE_FOLD, CUB_FACE_HAS_FG | CUB_FACE_HAS_BG, 0x112233, 0x445566);
+  ui_draw(null);
+  UiLayout layout = ui_view_layout(ui_state(), v, api_buf(buf));
+  int fold_x = layout.text_x + 2 * 10 + 5; // after "L1", inside " ..."
+  int fold_y = v.rows[1].y_top + 10;
+  assert(pixel_at(fold_x, fold_y) == 0x445566);
+
+  // Clear folds restores all 8 lines.
+  assert(cub_view_set_folds(view, null, 0) == CUB_OK);
+  assert(cub_view_visible_range(view, &vr) == CUB_OK);
+  assert(vr.row_count == 8);
+}
+
+// ---------------------------------------------------------------------------
+// Narrowing: clipping first/last lines, mid-line bounds, mode-line %p/%L
+// ---------------------------------------------------------------------------
+fn void test_rows_narrowing_and_mode_line() @test
+{
+  String text = "aa\nbb\ncc\ndd\nee\n";
+  long buf;
+  long view = rows_open_view(text, &buf, 200, 100, CUB_VIEW_ACTIVE | CUB_VIEW_SHOW_MODE_LINE);
+  defer close_test_view(buf);
+
+  // Validation
+  assert(cub_view_set_narrow(view, 1, -1) == CUB_E_RANGE);
+  assert(cub_view_set_narrow(view, 5, 2) == CUB_E_RANGE);
+  assert(cub_view_set_narrow(view, 0, 999) == CUB_E_RANGE);
+
+  // Narrow to "b\ncc\nd" (bytes 4..10)
+  assert(cub_view_set_narrow(view, 4, 10) == CUB_OK);
+  rows_set_state(view, buf, 4);
+  CubVisibleRange vr;
+  assert(cub_view_visible_range(view, &vr) == CUB_OK);
+  assert(vr.first_line == 1 && vr.last_line == 3);
+  assert(vr.first_byte == 4 && vr.last_byte == 10);
+  assert(vr.row_count == 3);
+
+  // point_x on first narrowed line measures from byte 4 ("b"), not byte 3 ("bb").
+  rows_set_state(view, buf, 5);
+  assert(cub_view_point_x(view) == 10);
+
+  // pos_at clamps to [4, 10].
+  assert(cub_view_pos_at(view, 0, 0) == 4);
+  assert(cub_view_pos_at(view, 500, 500) == 10);
+
+  // Mode-line %L and %p respect narrowing.
+  UiView* v = ui_view(view);
+  TextBuf* tb = api_buf(buf);
+  NarrowBounds nb = compute_narrow_bounds(tb, v.narrowed, v.narrow_start, v.narrow_end);
+  char[64] out;
+  assert(expand_mode_line(out[..], "%l/%L %p", tb, 6, 4, 1, 2, &nb, &v.folds) == "2/3 Top");
+  assert(expand_mode_line(out[..], "%l/%L %p", tb, 6, 4, 2, 2, &nb, &v.folds) == "2/3 Bot");
+  assert(expand_mode_line(out[..], "%l/%L %p", tb, 6, 4, 1, 3, &nb, &v.folds) == "2/3 All");
+
+  // Clear narrowing: full buffer is visible again (limited only by viewport height).
+  assert(cub_view_set_narrow(view, 0, -1) == CUB_OK);
+  assert(cub_view_visible_range(view, &vr) == CUB_OK);
+  assert(vr.first_line == 0 && vr.first_byte == 0 && vr.last_line == 2 && vr.last_byte == 8);
+  set_rect(view, 0, 0, 200, 200, CUB_VIEW_ACTIVE | CUB_VIEW_SHOW_MODE_LINE);
+  assert(cub_view_visible_range(view, &vr) == CUB_OK);
+  assert(vr.first_byte == 0 && vr.last_byte == (long)tb.len() && vr.row_count == 6);
+}
+
+// ---------------------------------------------------------------------------
+// scroll_by_px, scroll_by_rows, ensure_visible, recenter_anchor
+// ---------------------------------------------------------------------------
+fn void test_rows_scroll_and_recenter() @test
+{
+  String text;
+  @pool()
+  {
+    DString d;
+    for (int i = 0; i < 40; i++) d.appendf("line %02d\n", i);
+    text = d.str_view().copy(mem);
+  };
+  defer free(text);
+
+  long buf;
+  // rect_h = 124, pad_y = 12 -> usable_h = 100 -> 5 visible rows (line_h = 20)
+  long view = rows_open_view(text, &buf, 200, 124, 0);
+  defer close_test_view(buf);
+  assert(cub_view_visible_lines(view) == 5);
+
+  rows_set_state(view, buf, 0, 2, 0, 5);
+  CubScrollAnchor a;
+
+  // scroll_by_px does NOT mutate v.state
+  assert(cub_view_scroll_by_px(view, 25, &a) == CUB_OK);
+  assert(a.line == 3 && a.row_byte == 0 && a.y_px == 10);
+  assert(ui_view(view).state.scroll_line == 2 && ui_view(view).state.scroll_y_px == 5);
+
+  // scroll_by_px negative crosses upward across rows and clamps at 0.
+  assert(cub_view_scroll_by_px(view, -30, &a) == CUB_OK);
+  assert(a.line == 0 && a.row_byte == 0 && a.y_px == 15);
+  assert(cub_view_scroll_by_px(view, -500, &a) == CUB_OK);
+  assert(a.line == 0 && a.row_byte == 0 && a.y_px == 0);
+
+  // scroll_by_rows snaps y_px = 0.
+  assert(cub_view_scroll_by_rows(view, 3, &a) == CUB_OK);
+  assert(a.line == 5 && a.row_byte == 0 && a.y_px == 0);
+  assert(cub_view_scroll_by_rows(view, -100, &a) == CUB_OK);
+  assert(a.line == 0 && a.row_byte == 0 && a.y_px == 0);
+  assert(cub_view_scroll_by_rows(view, 1000, &a) == CUB_OK);
+  assert(a.line == 40 && a.y_px == 0);
+
+  // recenter_anchor: 0=center, 1=top, 2=bottom
+  long pos20 = (long)api_buf(buf).line_to_byte(20);
+  assert(cub_view_recenter_anchor(view, pos20, 1, &a) == CUB_OK);
+  assert(a.line == 20 && a.y_px == 0);
+  assert(cub_view_recenter_anchor(view, pos20, 0, &a) == CUB_OK);
+  assert(a.line == 18 && a.y_px == 0); // 20 - 5/2
+  assert(cub_view_recenter_anchor(view, pos20, 2, &a) == CUB_OK);
+  assert(a.line == 16 && a.y_px == 0); // 20 - 4
+  assert(cub_view_recenter_anchor(view, pos20, 99, &a) == CUB_E_INVALID);
+
+  // ensure_visible: inside safe band keeps anchor unchanged.
+  rows_set_state(view, buf, 0, 10, 0, 0);
+  long pos12 = (long)api_buf(buf).line_to_byte(12);
+  assert(cub_view_ensure_visible(view, pos12, 1, 0, &a) == CUB_OK);
+  assert(a.line == 10 && a.y_px == 0);
+
+  // Conservative minimal step for nearby edge.
+  long pos15 = (long)api_buf(buf).line_to_byte(15);
+  assert(cub_view_ensure_visible(view, pos15, 1, 2, &a) == CUB_OK);
+  assert(a.line == 12 && a.y_px == 0); // 15 lands at row 3 = 5 - 1 - 1
+
+  // Always minimal when conservative >= 10000.
+  long pos30 = (long)api_buf(buf).line_to_byte(30);
+  assert(cub_view_ensure_visible(view, pos30, 1, 10000, &a) == CUB_OK);
+  assert(a.line == 27 && a.y_px == 0);
+
+  // Far jump with conservative == 0 recenters vertically.
+  assert(cub_view_ensure_visible(view, pos30, 1, 0, &a) == CUB_OK);
+  assert(a.line == 28 && a.y_px == 0); // 30 - 5/2
+}
+
+// ---------------------------------------------------------------------------
+// visual_move with goal_x preservation across short lines and wrapped rows
+// ---------------------------------------------------------------------------
+fn void test_rows_visual_move_and_goal_x() @test
+{
+  String text = "0123456789abcdefghij\nhi\n0123456789";
+  long buf;
+  long view = rows_open_view(text, &buf, 132, 200, 0); // 10 cols usable
+  defer close_test_view(buf);
+  rows_set_state(view, buf, 0, 0, 0, 0, 0, 1);
+
+  int out_x = -1;
+  // Start at byte 5 (col 5 on row 0: "0123456789")
+  long p = cub_view_visual_move(view, 5, 1, -1, &out_x);
+  assert(out_x == 50);
+  assert(p == 15); // col 5 on row 1: "abcdefghij"
+
+  // Move down to short line "hi" -> clamps to EOL (byte 23), preserves out_x = 50.
+  p = cub_view_visual_move(view, p, 1, out_x, &out_x);
+  assert(out_x == 50);
+  assert(p == 23);
+
+  // Move down again to "0123456789" -> restores col 5 (byte 29).
+  p = cub_view_visual_move(view, p, 1, out_x, &out_x);
+  assert(out_x == 50);
+  assert(p == 29);
+
+  // Move back up by 2 rows -> lands back at byte 15.
+  p = cub_view_visual_move(view, p, -2, out_x, &out_x);
+  assert(p == 15);
+}
+
+// ---------------------------------------------------------------------------
+// Fill-column ruler and whitespace indicator pixels
+// ---------------------------------------------------------------------------
+fn void test_rows_fill_column_and_whitespace_pixels() @test
+{
+  String text = "\ta b  ";
+  long buf;
+  long view = rows_open_view(text, &buf, 300, 120, 0);
+  defer close_test_view(buf);
+
+  set_face(CUB_FACE_WHITESPACE, CUB_FACE_HAS_FG, 0xaa33cc);
+  rows_set_state(view, buf, 0, 0, 0, 0, 0, 0, 8, CUB_WS_TABS | CUB_WS_TRAILING | CUB_WS_SPACES);
+  ui_draw(null);
+
+  UiLayout layout = ui_view_layout(ui_state(), ui_view(view), api_buf(buf));
+  // Fill-column ruler at col 8 (x = text_x + 80).
+  int ruler_x = layout.text_x + 8 * 10;
+  assert(pixel_at(ruler_x, layout.text_y + 30) == 0xaa33cc);
+  assert(pixel_at(ruler_x + 1, layout.text_y + 30) != 0xaa33cc);
+
+  // Tab indicator (bytes 0..1, tab_width 2 -> 20px wide: cell [text_x, text_x + 20)).
+  assert(pixel_at(layout.text_x + 10, layout.text_y + 10) == 0xaa33cc);
+
+  // Space indicator between 'a' and 'b' (col 3 -> x = text_x + 30..40).
+  assert(pixel_at(layout.text_x + 34, layout.text_y + 9) == 0xaa33cc);
+
+  // Trailing space indicator after 'b' (col 5 -> x = text_x + 50..60).
+  assert(pixel_at(layout.text_x + 54, layout.text_y + 9) == 0xaa33cc);
+
+  // Off when disabled.
+  rows_set_state(view, buf, 0, 0, 0, 0, 0, 0, 0, 0);
+  ui_draw(null);
+  assert(pixel_at(ruler_x, layout.text_y + 30) != 0xaa33cc);
+  assert(pixel_at(layout.text_x + 10, layout.text_y + 10) != 0xaa33cc);
+}
+
+// ---------------------------------------------------------------------------
+// Giant 10 MB single line: bounded wrap + unwrapped scroll_x skipping
+// ---------------------------------------------------------------------------
+fn void test_rows_giant_line_bounded() @test
+{
+  const sz BIG = 10 << 20;
+  char[] data = mem::new_array(char, BIG);
+  defer free(data);
+  for (sz i = 0; i < BIG; i++)
+  {
+    data[i] = (i % 13 == 12) ? ' ' : (char)('a' + (i % 26));
+  }
+
+  long buf;
+  long view = rows_open_view((String)data, &buf, 800, 600, CUB_VIEW_ACTIVE);
+  defer close_test_view(buf);
+
+  // Wrapped at byte 0 and byte 5,000,000
+  rows_set_state(view, buf, 0, 0, 0, 0, 0, 1);
+  Clock c = clock::now();
+  ui_draw(null);
+  double wrap0_ms = (double)(long)c.to_now() / 1e6;
+
+  rows_set_state(view, buf, 5_000_000, 0, 5_000_000, 0, 0, 1);
+  c = clock::now();
+  ui_draw(null);
+  int px_mid = cub_view_point_x(view);
+  CubScrollAnchor a;
+  assert(cub_view_scroll_by_rows(view, -2, &a) == CUB_OK);
+  assert(a.row_byte < 5_000_000 && a.row_byte >= 5_000_000 - 1024);
+  double wrap_mid_ms = (double)(long)c.to_now() / 1e6;
+  assert(px_mid >= 0);
+
+  // Unwrapped scrolled deep to scroll_x = 500000 (warm cache frame).
+  rows_set_state(view, buf, 50_000, 0, 0, 0, 500_000, 0);
+  ui_draw(null); // prime scroll_x_cache
+  c = clock::now();
+  ui_draw(null);
+  double scrollx_ms = (double)(long)c.to_now() / 1e6;
+
+  // Generous sanity bounds proving O(bounded) work (never scans 10 MB!).
+  assert(wrap0_ms < 50.0, "wrap draw at byte 0 should be fast");
+  assert(wrap_mid_ms < 50.0, "wrap draw+scroll at byte 5M should be bounded");
+  assert(scrollx_ms < 50.0, "unwrapped scroll_x=500000 should be fast");
+}

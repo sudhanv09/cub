@@ -16,8 +16,8 @@
 --   faces.list() -> array of faces.get records, sorted by name
 --
 -- Built-in faces (defined at load, in this order so mode_line = 1,
--- mode_line_inactive = 2 and escape = 3 match the ids C3 draws with):
---   mode_line, mode_line_inactive, escape, default, minibuffer_prompt, match, isearch,
+-- mode_line_inactive = 2, escape = 3, fold = 4 and whitespace = 5 match the ids C3 draws with):
+--   mode_line, mode_line_inactive, escape, fold, whitespace, default, minibuffer_prompt, match, isearch,
 --   link, heading, error, warning, code, shadow, completions_highlight
 local core = require "core"
 local fonts = require "fonts"
@@ -176,6 +176,10 @@ function M.apply_theme(colors)
     M.define("escape", { fg = 0x56b6c2 },
       "Control characters, shown as ^X.")
   end
+  M.define("fold", { fg = col("gutter_fg") },
+    "Fold ellipsis indicators.")
+  M.define("whitespace", { fg = col("gutter_fg") },
+    "Whitespace indicators and fill-column ruler.")
   M.define("default", { fg = col("fg"), bg = col("bg") },
     "Plain text colors.")
   M.define("minibuffer_prompt", { fg = col("cursor") },
