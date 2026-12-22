@@ -4,7 +4,7 @@ A spiritual successor to Emacs built around **simplicity**, **performance**, and
 
 **cub** pairs a small, fast **C3 core** (text storage, files, window, multi-view rendering, faces/spans) with a hackable **LuaJIT layer** that owns everything with a name: buffers, windows, modes, keymaps, commands, the minibuffer, undo, the kill ring, hooks, variables, faces and configuration.
 
-> **Status:** `v0.4.4`: keyboard macros, registers, bookmarks, rectangles, themes, safe saving and quitting, auto-revert, `.editorconfig`, remembered positions and history; auto pairs, indentation, comments, bracket motion, `occur`, live Lua eval and which-key; classic minibuffer completion with `*Completions*`, `dabbrev` (`M-/`), native **Dired** and **wdired** (`C-x d`, `C-x C-j`, `C-x C-q` inline batch file renaming), true multi-buffer `find-file` (`C-x C-f`, `C-x 4 f/b/d`), live font zoom (`C-x C-+`/`C--`/`C-0`), basic mouse support (click-to-focus/place point, drag-to-select, shift-click, wheel scroll on hovered window), Wayland + X11 windowing, plus all `0.3` Emacs fundamentals (splits, nestable minibuffer, major/minor modes, faces & decorations, `M-x`, `C-h` introspection, isearch/query-replace, autosave/recovery).
+> **Status:** `v0.4.5`: themes (Gruber Darker, Doom One, Catppuccin, Gruvbox and your own), font families with bold, italic and fallback fonts, tabs, window layout undo, header lines, full mouse support; keyboard macros, registers, bookmarks, rectangles, themes, safe saving and quitting, auto-revert, `.editorconfig`, remembered positions and history; auto pairs, indentation, comments, bracket motion, `occur`, live Lua eval and which-key; classic minibuffer completion with `*Completions*`, `dabbrev` (`M-/`), native **Dired** and **wdired** (`C-x d`, `C-x C-j`, `C-x C-q` inline batch file renaming), true multi-buffer `find-file` (`C-x C-f`, `C-x 4 f/b/d`), live font zoom (`C-x C-+`/`C--`/`C-0`), basic mouse support (click-to-focus/place point, drag-to-select, shift-click, wheel scroll on hovered window), Wayland + X11 windowing, plus all `0.3` Emacs fundamentals (splits, nestable minibuffer, major/minor modes, faces & decorations, `M-x`, `C-h` introspection, isearch/query-replace, autosave/recovery).
 
 See [DESIGN.md](DESIGN.md) for the architecture, the C3 ↔ Lua boundary and the roadmap.
 
@@ -74,6 +74,9 @@ the main font. Control characters show as `^L`, `^?` in the `escape` face.
 | Next / previous buffer; buffer or file list actions | `C-x Right` / `C-x Left`; `C-x C-b` then `s` `d` `x` `o` `g` |
 | Window left, right, up, down / swap / turn the layout | `C-x C-arrow` / `C-x 4 s` / `C-x 4 t` |
 | Resize window / fit to text / equal sizes | `C-x ^` `C-x }` `C-x {` / `C-x -` / `C-x +` |
+| Tab: new / close / close others / rename | `C-x t 2` / `C-x t 0` / `C-x t 1` / `C-x t r` |
+| Next / previous tab; buffer or file in a new tab | `C-x t o` / `C-x t O`; `C-x t b` / `C-x t f` |
+| Undo / redo a change of the window layout | `C-c Left` / `C-c Right` |
 | Next command in another window / kill buffer and window | `C-x 4 4` / `C-x 4 0` |
 | Highlight symbol / text / remove | `M-s h .` / `M-s h r` / `M-s h u` |
 | Edit the lines of `*Occur*`: start / apply / discard | `e` / `C-c C-c` / `C-c C-k` |

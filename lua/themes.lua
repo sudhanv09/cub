@@ -75,13 +75,15 @@ local function mix(a, b, t)
 end
 
 local TEXT_CONTRAST = 3.0
+local DIM_CONTRAST = 2.4 -- dimmed text that is still read, as opposed to line numbers
 
 -- `color` as text on `bg`: moved toward `toward`, then black or white, until it reads.
-local function readable(color, bg, toward)
+local function readable(color, bg, toward, least)
+  least = least or TEXT_CONTRAST
   for _, target in ipairs { toward, luminance(bg) > 0.18 and 0 or 0xffffff } do
     for step = 0, 10 do
       local c = mix(color, target, step / 10)
-      if contrast(c, bg) >= TEXT_CONTRAST then return c end
+      if contrast(c, bg) >= least then return c end
     end
   end
   return color
@@ -155,6 +157,7 @@ end
 local function derive_faces(c, p)
   local function text(color) return readable(color, c.bg, c.fg) end
   local function on_default(color) return { fg = color, inherit = "default" } end
+  local dim = readable(c.gutter_fg, c.bg, c.fg, DIM_CONTRAST)
   local function tinted(color) return { bg = tint(color, c.bg, c.fg) } end
   local red, blue, cyan, green = text(p.red), text(p.blue), text(p.cyan), text(p.green)
   local yellow, orange, magenta = text(p.yellow), text(p.orange), text(p.magenta)
@@ -171,7 +174,7 @@ local function derive_faces(c, p)
     error = { fg = c.echo_error_fg },
     warning = { fg = yellow },
     code = { bg = c.current_line_bg },
-    shadow = { fg = c.gutter_fg },
+    shadow = { fg = dim },
     completions_highlight = { bg = c.match_bg },
     rectangle = { bg = c.selection },
     header_line = { inherit = "mode_line", extend = true },
@@ -188,7 +191,7 @@ local function derive_faces(c, p)
     dired_symlink = on_default(cyan),
     dired_broken_symlink = on_default(red),
     dired_executable = on_default(green),
-    dired_hidden = on_default(c.gutter_fg),
+    dired_hidden = on_default(dim),
     dired_marked = on_default(c.cursor),
     dired_flagged = on_default(red),
     dired_header = { fg = c.gutter_active_fg, inherit = "heading" },
