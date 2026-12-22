@@ -21,7 +21,7 @@
 -- Global `cub` table for user config:
 --   cub.config, cub.bind(keys, cmd), cub.command(name, fn, doc), cub.hook(name, fn),
 --   cub.buffer, cub.view, cub.edit, cub.echo, cub.vars, cub.modes,
---   cub.faces, cub.decor, cub.window, cub.keymap, cub.prompt, cub.timer, cub.commands
+--   cub.faces, cub.themes, cub.decor, cub.window, cub.keymap, cub.prompt, cub.timer, cub.commands
 -- Returns a module table:
 --   init.view         the view created at startup
 --   init.open(path)   loads path into the current buffer (same rules as step 3)
@@ -171,6 +171,7 @@ cub = {
   edit = require "edit",
   echo = echo,
   faces = require "faces",
+  themes = require "themes",
   decor = require "decor",
   window = require "window",
   keymap = keymap,
