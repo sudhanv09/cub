@@ -29,6 +29,7 @@ local MODULES = {
   "cmd.macro",
   "cmd.register",
   "cmd.rect",
+  "cmd.themes",  -- load_theme
   "cmd.file_ops",
   "cmd.wdired",  -- editable Dired file names
 }

@@ -206,6 +206,41 @@ function M.apply(map)
   -- Live Lua eval.
   bind("M-:", "eval_expression")
   bind("C-x C-e", "eval_last_sexp")
+
+  -- Keyboard macros.
+  bind("f3", "start_macro_or_insert_counter")
+  bind("f4", "end_or_call_macro")
+  bind("C-x (", "start_kbd_macro")
+  bind("C-x )", "end_kbd_macro")
+  bind("C-x e", "call_last_kbd_macro")
+  bind("C-x C-k n", "name_last_kbd_macro")
+  bind("C-x C-k r", "apply_macro_to_region_lines")
+
+  -- Registers & bookmarks.
+  bind("C-x r space", "point_to_register")
+  bind("C-x r j", "jump_to_register")
+  bind("C-x r s", "copy_to_register")
+  bind("C-x r i", "insert_register")
+  bind("C-x r w", "window_configuration_to_register")
+  bind("C-x r n", "number_to_register")
+  bind("C-x r +", "increment_register")
+  bind("C-x r m", "bookmark_set")
+  bind("C-x r b", "bookmark_jump")
+  bind("C-x r l", "list_bookmarks")
+
+  -- Rectangles.
+  bind("C-x space", "rectangle_mark_mode")
+  bind("C-x r k", "kill_rectangle")
+  bind("C-x r d", "delete_rectangle")
+  bind("C-x r y", "yank_rectangle")
+  bind("C-x r t", "string_rectangle")
+  bind("C-x r o", "open_rectangle")
+  bind("C-x r c", "clear_rectangle")
+  bind("C-x r M-w", "copy_rectangle_as_kill")
+  bind("C-x r S-n", "rectangle_number_lines")
+
+  -- Kill ring.
+  bind("C-M-w", "append_next_kill")
 end
 
 return M

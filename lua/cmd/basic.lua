@@ -45,8 +45,16 @@ local hooks = require "hooks"
 
 local M = {}
 
+-- A region in rectangle mark mode is deleted as a rectangle.
+local function delete_rectangle()
+  if not (buffer.current().rectangle_mark and view.current():selection()) then return false end
+  require("cmd.rect").delete() -- loads after this module
+  return true
+end
+
 -- Replaces the selection (if any) by text and puts point after it.
 local function insert_text(text)
+  delete_rectangle()
   local buf, v = buffer.current(), view.current()
   local s, e = v:selection()
   local pos
@@ -62,6 +70,7 @@ M.insert_text = insert_text
 
 -- Deletes the selection; returns true when there was one.
 local function delete_selection()
+  if delete_rectangle() then return true end
   local buf, v = buffer.current(), view.current()
   local s, e = v:selection()
   if not s then return false end
@@ -95,6 +104,7 @@ define("self_insert", function(text)
   if n < 1 then return end
   -- A prefixed insert is an undo step of its own, not part of the run of typed text.
   if commands.prefix_arg ~= nil then undo.boundary(buffer.current()) end
+  delete_rectangle() -- before pairs, which would wrap the linear region
   -- Required here: both modules load after this one.
   if not require("cmd.pairs").insert(text, n) then
     insert_text(n == 1 and text or text:rep(n))

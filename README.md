@@ -4,7 +4,7 @@ A spiritual successor to Emacs built around **simplicity**, **performance**, and
 
 **cub** pairs a small, fast **C3 core** (text storage, files, window, multi-view rendering, faces/spans) with a hackable **LuaJIT layer** that owns everything with a name: buffers, windows, modes, keymaps, commands, the minibuffer, undo, the kill ring, hooks, variables, faces and configuration.
 
-> **Status:** `v0.4.3`: auto pairs, indentation, comments, bracket motion, `occur`, live Lua eval and which-key; classic minibuffer completion with `*Completions*`, `dabbrev` (`M-/`), native **Dired** and **wdired** (`C-x d`, `C-x C-j`, `C-x C-q` inline batch file renaming), true multi-buffer `find-file` (`C-x C-f`, `C-x 4 f/b/d`), live font zoom (`C-x C-+`/`C--`/`C-0`), basic mouse support (click-to-focus/place point, drag-to-select, shift-click, wheel scroll on hovered window), Wayland + X11 windowing, plus all `0.3` Emacs fundamentals (splits, nestable minibuffer, major/minor modes, faces & decorations, `M-x`, `C-h` introspection, isearch/query-replace, autosave/recovery).
+> **Status:** `v0.4.4`: keyboard macros, registers, bookmarks, rectangles, themes, safe saving and quitting, auto-revert, `.editorconfig`, remembered positions and history; auto pairs, indentation, comments, bracket motion, `occur`, live Lua eval and which-key; classic minibuffer completion with `*Completions*`, `dabbrev` (`M-/`), native **Dired** and **wdired** (`C-x d`, `C-x C-j`, `C-x C-q` inline batch file renaming), true multi-buffer `find-file` (`C-x C-f`, `C-x 4 f/b/d`), live font zoom (`C-x C-+`/`C--`/`C-0`), basic mouse support (click-to-focus/place point, drag-to-select, shift-click, wheel scroll on hovered window), Wayland + X11 windowing, plus all `0.3` Emacs fundamentals (splits, nestable minibuffer, major/minor modes, faces & decorations, `M-x`, `C-h` introspection, isearch/query-replace, autosave/recovery).
 
 See [DESIGN.md](DESIGN.md) for the architecture, the C3 ↔ Lua boundary and the roadmap.
 
@@ -70,6 +70,17 @@ the main font. Control characters show as `^L`, `^?` in the `escape` face.
 | Query-replace | `M-%` (`y` replace, `n` skip, `!` all, `q`/`Esc`/`C-g` stop) |
 | Search with a Lua pattern / replace with a pattern | `C-M-s`, `C-M-r` / `C-M-%` |
 | List matching lines (`C-u`: Lua pattern) / search symbol at point | `M-s o` / `M-s .` |
+| Recent files / insert file / replace buffer by another file | `C-x C-r` / `C-x i` / `C-x C-v` |
+| Next / previous buffer; buffer or file list actions | `C-x Right` / `C-x Left`; `C-x C-b` then `s` `d` `x` `o` `g` |
+| Window left, right, up, down / swap / turn the layout | `C-x C-arrow` / `C-x 4 s` / `C-x 4 t` |
+| Resize window / fit to text / equal sizes | `C-x ^` `C-x }` `C-x {` / `C-x -` / `C-x +` |
+| Next command in another window / kill buffer and window | `C-x 4 4` / `C-x 4 0` |
+| Highlight symbol / text / remove | `M-s h .` / `M-s h r` / `M-s h u` |
+| Edit the lines of `*Occur*`: start / apply / discard | `e` / `C-c C-c` / `C-c C-k` |
+| Top, middle, bottom of the window | `M-r` |
+| Wrap in parentheses / insert character by code | `M-(` / `C-x 8 Enter` |
+| Join next kill to the last one | `C-M-w` |
+| Tutorial | `C-h t` |
 | Find file / other window / save / save as | `C-x C-f` / `C-x 4 f` / `C-x C-s` / `C-x C-w` |
 | Switch buffer / other window / kill / buffer list / read-only | `C-x b` / `C-x 4 b` / `C-x k` / `C-x C-b` / `C-x C-q` |
 | Dired / jump to current dir / Dired other window | `C-x d` / `C-x C-j` / `C-x 4 d` |
@@ -94,6 +105,8 @@ On by default; turn one off with `M-x electric_pair_mode`, or in `init.lua` with
 - `show_paren_mode`: highlights the bracket matching the one at point.
 - which-key: pausing after a prefix such as `C-x` lists the keys that can follow (`which_key_delay`, `false` turns it off).
 
+More modes, off by default: `M-x subword_mode` (stop inside `camelCase`), `auto_fill_mode` (break long lines while typing), `view_mode` (read with `SPC` / `DEL`, leave with `q`). `M-x load_theme` switches between `dark`, `light` and `high-contrast`.
+
 ### Completion in prompts
 `M-x`, `C-h f/v/w`, `C-x b`, `C-x C-f`, `C-x C-w` and the Dired prompts complete with the same keys. A name can be typed by the starts of its parts: `e_c` finds `execute_extended_command`, `l/c/d.l` finds `lua/cmd/dired.lua`.
 
@@ -116,6 +129,23 @@ Opening a directory via `C-x d`, `C-x C-j`, `C-x 4 d`, `C-x C-f`, or `./build/cu
 - **wdired (`C-x C-q`):** edit filenames (and symlink targets) directly in the buffer while metadata stays read-only via protected ranges; `C-c C-c` / `C-x C-s` / `C-x C-q` validates conflicts, previews the plan in `*Dired Plan*`, applies cycle-safe renames, and updates open buffer paths; `C-c C-k` aborts.
 
 Prompts run in a real editable minibuffer (motion, kill/yank, undo, `Up`/`Down` or `M-p`/`M-n` per-prompt history, `Tab` completion) and can nest. In `*Help*`, `Tab`/`S-Tab` cycle links, `Enter` follows them (including jumping to Lua source files), and `q` closes the help window. Mode-line strings accept C3-expanded format tokens: `%l` (1-based line), `%c` (column, tabs expanded), `%L` (line count), `%p` (`Top`, `Bot`, `All` or `NN%`), `%%` (literal `%`). Modules add their own parts with `cub.modes.define_segment(name, side, order, fn)`.
+
+### Macros, registers, rectangles and themes
+
+| Action | Emacs Key |
+| :--- | :--- |
+| Record a macro / finish / run it | `F3` / `F4` (or `C-x (` / `C-x )` / `C-x e`, then `e`) |
+| Insert the macro counter while recording | `F3` |
+| Name the last macro / run it on each line of the region | `C-x C-k n` / `C-x C-k r` |
+| Point, window layout to a register; jump | `C-x r SPC` / `C-x r w`; `C-x r j` |
+| Text / number to a register; insert; add | `C-x r s` / `C-x r n`; `C-x r i`; `C-x r +` |
+| Set / jump to / list bookmarks | `C-x r m` / `C-x r b` / `C-x r l` |
+| Rectangle mark mode | `C-x SPC`, then `C-w`, `M-w`, `C-y`, `C-t` |
+| Kill / delete / yank / copy a rectangle | `C-x r k` / `d` / `y` / `M-w` |
+| Fill / open / clear / number a rectangle | `C-x r t` / `o` / `c` / `N` |
+| Append the next kill / yank with point before | `C-M-w` / `C-u C-y` |
+
+`C-u N` before running a macro repeats it, `C-u 0` until an error or a failing search. After `C-x o`, `C-x u`, `C-x Right` / `Left` or `C-x C-=` the last key alone repeats the command (`repeat_mode`). `M-x load_theme` switches between `dark`, `light`, `high-contrast` and themes made with `cub.themes.define(name, { colors = {...}, faces = {...} })`.
 
 ## Configuration
 cub loads `~/.config/cub/init.lua` after its defaults. An error in it, or a setting with a bad value, is shown on the echo line (and logged to `*Messages*`) while the defaults stay in effect. User bindings (`cub.bind`) live above the keymap preset, so switching `cub.config.keys` never wipes your custom keys.
@@ -160,6 +190,10 @@ cub.hook("after_save", function(buf) cub.echo.show("wrote " .. buf.path) end)
 | `trim_trailing_whitespace` / `ensure_final_newline` | `false` / `false` | Buffer-local; applied on save |
 | `word_char(ch)` | letters, digits, `_`, non-ASCII | Buffer-local predicate for word commands |
 | `kill_ring_size` | `60` | Entries kept in the kill ring |
+| `theme` | `"dark"` | Color theme (`"dark"`, `"light"`, `"high-contrast"` or your own) |
+| `repeat_mode` | `true` | Repeat keys after multi-key commands |
+| `bookmark_file` | `nil` | Bookmarks file; `nil` = `$XDG_STATE_HOME/cub/bookmarks` or `~/.local/state/cub/bookmarks` |
+| `kbd_macro_max_repeat` | `100000` | Cap on `C-u 0` macro repetitions |
 | `autosave_idle_ms` / `autosave_keystrokes` | `2000` / `300` | Autosave after idle time or edit count (`0` = off) |
 | `autosave_dir` | `nil` | Directory for autosaves (`nil`: next to the file) |
 | `auto_revert_mode` / `auto_revert_interval_ms` | `true` / `5000` | Reload unmodified buffers whose files changed on disk |

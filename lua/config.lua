@@ -310,9 +310,7 @@ function M.apply()
     end
     if problems then echo.error("font: " .. problems) end
   end
-  core.ui.set_config(ui_proxy)
-  local faces = package.loaded.faces
-  if faces and faces.apply_theme then faces.apply_theme(colors_proxy) end
+  require("themes").apply(ui_proxy) -- pushes the ui settings and builds the faces
   local win = package.loaded.window
   if win and win.layout and win.current and win.current() then
     win.layout()
