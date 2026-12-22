@@ -50,6 +50,9 @@ import std;
 //   int     cub_buf_crlf(int64_t buf);                   1 when the buffer is CRLF, else 0
 //   int     cub_buf_set_crlf(int64_t buf, int crlf);
 //   int     cub_file_stat(const char* path, int64_t path_len, CubStat* out);
+//   int     cub_file_writable(const char* path, int64_t len);            1 | 0
+//   int64_t cub_file_realpath(const char* path, int64_t len, char* out, int64_t cap);
+//           canonical name; a missing last component is kept under its resolved directory
 //   int     cub_file_remove(const char* path, int64_t path_len);
 //   int64_t cub_dir_list(const char* path, int64_t path_len, char* out, int64_t cap);
 //           NUL-separated entries sorted by name, dirs suffixed '/', no trailing separator
@@ -77,6 +80,10 @@ import std;
 //   int     cub_sys_headless(void);
 //   int     cub_clip_set(const char* text, int64_t len);
 //   int64_t cub_clip_get(char* out, int64_t cap);
+//   int     cub_primary_set(const char* text, int64_t len);
+//   int64_t cub_primary_get(char* out, int64_t cap);
+//           the primary selection (Wayland, X11), with the clipboard's in-memory fallback
+//   int     cub_sys_set_pointer(int shape);              a CUB_POINTER_* value
 // Pixels [src/api_ui.c3]
 //   int     cub_ui_set_config(const CubUiConfig* cfg);
 //   int64_t cub_view_new(int64_t buf);
@@ -115,6 +122,9 @@ import std;
 //   int     cub_ui_set_views(const int64_t* ids, int count);
 //   int     cub_ui_set_face(int id, const CubFace* face);
 //   int     cub_view_set_spans(int64_t view, const CubSpan* spans, int count);
+//   int     cub_view_scrollbar(int64_t view, int* out);
+//           1 when the view draws a scrollbar, else 0; out[0..5] = x, width, track y,
+//           track height, thumb y, thumb height in window pixels
 // Visual row model, wrap, folds, narrowing (0.4.6) [src/api_ui.c3, src/render.c3]
 //   int     cub_view_set_folds(int64_t view, const CubFoldRange* folds, int count);
 //   int     cub_view_set_narrow(int64_t view, int64_t start, int64_t end);
@@ -132,7 +142,8 @@ import std;
 // Multi-view layout (0.3): cub_ui_set_views fixes the ordered list of views ui_draw paints,
 // each inside its CubViewRect (window pixels; the rect includes the view's mode line when
 // CUB_VIEW_SHOW_MODE_LINE is set). The echo line is painted at the bottom of the window
-// unless a listed view's rect overlaps it. Until cub_ui_set_views is first called, the first
+// unless a listed view's rect overlaps it; then echo text is painted after that view's input
+// (a message during a prompt). Until cub_ui_set_views is first called, the first
 // live view is drawn full-window above the echo line with the global cub_ui_set_mode_line
 // text and flags taken from CubUiConfig (0.2 behaviour).
 // ============================================================================
@@ -170,7 +181,7 @@ const int CUB_EV_KEY        = 1; // key press or repeat; `key` holds the name
 const int CUB_EV_TEXT       = 2; // committed UTF-8 text; never sent while Ctrl or Alt is held
 const int CUB_EV_MOUSE_DOWN = 3;
 const int CUB_EV_MOUSE_UP   = 4;
-const int CUB_EV_MOUSE_MOVE = 5; // only while a button is held
+const int CUB_EV_MOUSE_MOVE = 5; // while a button is held; button 0: hover, once per wake
 const int CUB_EV_SCROLL     = 6; // dx/dy as reported by gfx
 const int CUB_EV_RESIZE     = 7;
 const int CUB_EV_FOCUS      = 8; // button = 1 focus in, 0 focus out
@@ -182,6 +193,13 @@ const uint CUB_MOD_SHIFT = 1;
 const uint CUB_MOD_CTRL  = 2;
 const uint CUB_MOD_ALT   = 4;
 const uint CUB_MOD_SUPER = 8;
+
+// Pointer shapes (cub_sys_set_pointer).
+const int CUB_POINTER_ARROW    = 0;
+const int CUB_POINTER_TEXT     = 1;
+const int CUB_POINTER_HAND     = 2;
+const int CUB_POINTER_RESIZE_H = 3; // left-right
+const int CUB_POINTER_RESIZE_V = 4; // up-down
 
 // Key names (lowercase, not NUL-terminated, length in key_len):
 //   "a".."z" (also with Shift), "0".."9", "space", "enter", "tab", "backspace",
@@ -411,7 +429,7 @@ fn long handle_slot(uint[] gens, long id)
 }
 
 // Buffer handle table, shared by text, file and ui code.
-const sz MAX_BUFFERS = 256;
+const sz MAX_BUFFERS = 4096;
 TextBuf*[MAX_BUFFERS] g_buffers;
 uint[MAX_BUFFERS] g_buffer_gens;
 

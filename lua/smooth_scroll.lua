@@ -146,9 +146,16 @@ vars.define("smooth_scroll_lines", {
   doc = "Lines scrolled per wheel notch.",
 })
 
-function M.wheel(v, dy)
-  if not v or not dy or dy == 0 then return end
-  local lines = vars.get("smooth_scroll_lines") or 3
+local function is_chrome_view(v)
+  if not v or not v.buf then return true end
+  local name = v.buf.name
+  return type(name) == "string" and name:sub(1, 1) == " "
+end
+
+function M.wheel(v, dy, per_step)
+  if not v or not dy or dy == 0 or is_chrome_view(v) then return end
+  local smooth_lines = vars.get("smooth_scroll_lines")
+  local lines = (smooth_lines and smooth_lines ~= 3) and smooth_lines or per_step or smooth_lines or 3
   if not vars.get("smooth_scroll") then
     M.cancel(v)
     local steps = scroll_steps(dy, lines)

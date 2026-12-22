@@ -2,16 +2,23 @@
 --
 -- The ring holds up to config.kill_ring_size entries, newest first. Every push also sets the
 -- system clipboard. Consecutive kills (the previous command is in M.kill_commands) grow the
--- newest entry instead of adding one.
+-- newest entry instead of adding one. An entry killed as a rectangle is yanked as one until a
+-- later kill is appended to it.
 --
 -- Commands
 --   copy      C-c   copies the selection to the ring (echo "Copied N bytes")
 --   cut       C-x   copies, then deletes the selection (echo "Cut N bytes")
 --   paste     C-v   yanks: inserts the newest ring entry, replacing an active selection; when the
 --                   system clipboard text is not what cub last put there, that text is yanked
---                   (and pushed to the ring) instead
+--                   (and pushed to the ring) instead. Point ends after the text and the mark
+--                   before it; with C-u the other way round
 --   yank_pop  M-y   right after paste/yank_pop: replaces the yanked text by the next older ring
 --                   entry (cycling); otherwise echoes "Previous command was not a yank"
+--   copy_region M-w / kill_region C-w
+--                   copy_region that keeps the ring's rules: kill_region appends to a preceding
+--                   kill (prepends when point is before the mark)
+--   append_next_kill C-M-w  the next command, if it kills or copies, appends to the newest entry
+-- In rectangle mark mode (cmd.rect) these act on the rectangle.
 -- API
 --   M.kill(text, prepend)   pushes text (appends to / prepends to the newest entry when the
 --                           previous command was a kill); empty text is ignored
@@ -26,6 +33,8 @@ local echo = require "echo"
 local basic = require "cmd.basic"
 local edit = require "edit"
 local config = require "config"
+local hooks = require "hooks"
+local rect = require "cmd.rect"
 
 local M = {}
 
@@ -34,36 +43,50 @@ M.kill_commands = {
   kill_region = true,
 }
 
-local ring = {}         -- newest first
+local ring = {}         -- { text = s, rect = lines|nil }, newest first
 local clip_text = nil   -- what cub last put on the system clipboard
-local yank = nil        -- { buf, start, finish, index } of the last yank, while it can be popped
+local appending = false -- the next kill appends to the newest entry
+-- The last yank while it can be popped: [start, finish) of `buf` took the place of `before`
+-- with point at `at`; `point` is where the yank left point.
+local yank = nil
 
 local function set_clip(text)
   clip_text = text
   core.sys.clip_set(text)
 end
 
-local function push(text)
-  table.insert(ring, 1, text)
+local function push(text, lines)
+  table.insert(ring, 1, { text = text, rect = lines })
   for i = #ring, config.kill_ring_size + 1, -1 do ring[i] = nil end
   set_clip(text)
 end
 
 function M.kill(text, prepend)
   if text == "" then return end
-  if M.kill_commands[commands.last] and ring[1] then
-    ring[1] = prepend and (text .. ring[1]) or (ring[1] .. text)
-    set_clip(ring[1])
+  if (appending or M.kill_commands[commands.last]) and ring[1] then
+    local newest = ring[1].text
+    ring[1] = { text = prepend and (text .. newest) or (newest .. text) }
+    set_clip(ring[1].text)
   else
     push(text)
   end
 end
 
 -- Copies the selection to the ring; returns its byte count or nil without a selection.
-local function copy_selection()
-  local s, e = view.current():selection()
+-- `killing` text joins a preceding kill.
+local function copy_selection(killing)
+  local v = view.current()
+  local s, e = v:selection()
   if not s then return nil end
-  push(buffer.current():read(s, e - s))
+  local buf = buffer.current()
+  if buf.rectangle_mark then
+    local lines = rect.extract()
+    local text = table.concat(lines, "\n")
+    push(text, lines)
+    return #text
+  end
+  local text = buf:read(s, e - s)
+  if killing or appending then M.kill(text, v:point() == s) else push(text) end
   return e - s
 end
 
@@ -79,33 +102,63 @@ commands.define("cut", function()
   echo.show(string.format("Cut %d bytes", n))
 end, "Cut the selection to the kill ring and clipboard")
 
+-- Inserts a ring entry at point and returns its yank record; point ends after the text and
+-- record.mark is where it starts.
+local function insert_entry(entry)
+  local buf, v = buffer.current(), view.current()
+  local record
+  if entry.rect then
+    record = rect.insert(entry.rect)
+  else
+    local start = v:selection() or v:point()
+    basic.insert_text(entry.text)
+    record = { start = start, finish = v:point(), before = "", at = start, mark = start }
+  end
+  record.buf = buf
+  return record
+end
+
+-- Leaves the mark at one end of the yanked text and point at the other (first end: flipped).
+local function place(record, flipped, set_mark)
+  local v = view.current()
+  local first, after = record.mark, v:point()
+  set_mark(flipped and after or first)
+  if flipped then v:set_point(first) end
+  record.point, record.flipped = v:point(), flipped
+end
+
 commands.define("paste", function()
   local clip = core.sys.clip_get()
-  local text
-  if clip ~= "" and clip ~= clip_text then
-    push(clip)
-    text = clip
-  else
-    text = ring[1]
-  end
-  if not text then return end
-  local v = view.current()
-  local start = v:selection() or v:point()
-  basic.insert_text(text)
-  yank = { buf = buffer.current(), start = start, finish = v:point(), index = 1 }
-end, "Yank the newest kill ring entry or the changed clipboard text")
+  if clip ~= "" and clip ~= clip_text then push(clip) end
+  local entry = ring[1]
+  if not entry then return end
+  if rect.active() then rect.delete(true) end
+  local record = insert_entry(entry)
+  record.index = 1
+  place(record, type(commands.prefix_arg) == "table", function(pos)
+    local buf, v = buffer.current(), view.current()
+    basic.push_mark(pos, buf._mark_ever_set and v:raw_mark() or nil)
+  end)
+  yank = record
+end, "Yank the newest kill ring entry; with C-u leave point before it")
 
 commands.define("yank_pop", function()
   local v = view.current()
   if (commands.last ~= "paste" and commands.last ~= "yank_pop") or not yank
-      or yank.buf ~= buffer.current() or v:point() ~= yank.finish then
+      or yank.buf ~= buffer.current() or v:point() ~= yank.point then
     echo.show("Previous command was not a yank")
     return
   end
-  yank.index = yank.index % #ring + 1
-  local text = ring[yank.index]
-  v:set_point(edit.replace(yank.buf, yank.start, yank.finish, text))
-  yank.finish = v:point()
+  local index = yank.index % #ring + 1
+  edit.replace(yank.buf, yank.start, yank.finish, yank.before)
+  v:set_point(yank.at)
+  local record = insert_entry(ring[index])
+  record.index = index
+  place(record, yank.flipped, function(pos)
+    v:set_mark(pos)
+    v:deactivate_mark()
+  end)
+  yank = record
 end, "Replace the yanked text by the next older kill ring entry")
 
 commands.define("copy_region", function()
@@ -115,7 +168,7 @@ commands.define("copy_region", function()
 end, "Copy the active region to the kill ring and deactivate the mark")
 
 commands.define("kill_region", function()
-  local n = copy_selection()
+  local n = copy_selection(true)
   if not n then
     echo.show("No active region")
     return
@@ -123,5 +176,20 @@ commands.define("kill_region", function()
   basic.delete_selection()
   echo.show(string.format("Cut %d bytes", n))
 end, "Kill the active region to the kill ring and deactivate the mark")
+
+commands.define("append_next_kill", function()
+  appending = true
+  echo.show("If the next command is a kill, it appends")
+end, "Make the next kill or copy append to the newest kill ring entry")
+
+-- Commands that come between C-M-w and the kill.
+local KEEPS_APPENDING = {
+  append_next_kill = true, universal_argument = true, digit_argument = true,
+  negative_argument = true, execute_extended_command = true,
+}
+
+hooks.add("post_command", function(name)
+  if not KEEPS_APPENDING[name] and not commands.busy() then appending = false end
+end)
 
 return M

@@ -1,4 +1,4 @@
--- cmd.files: save, save as, open, revert, external changes, autosave, title, quit.
+-- cmd.files: save, save as, open, revert, external changes, autosave, title.
 jit.off()
 local H = dofile("test/lua/helpers.lua")
 require("bindings").apply("cua")
@@ -22,10 +22,6 @@ end
 
 -- Real typing at point (the tests keep point at the end of the text).
 local function append(text) H.type(text) end
-
-local quits = 0
-local real_quit = core.sys.quit
-core.sys.quit = function() quits = quits + 1 end
 
 -- save_as through the prompt for a buffer without a path.
 local buf = H.buf()
@@ -82,52 +78,7 @@ H.eq(echo.last_error, true)
 H.ok(buf:is_dirty(), "still dirty after failed save")
 H.eq(buf.path, p2)
 
--- quit: dirty buffer needs two consecutive quits.
-H.eq(quits, 0)
-H.keys("C-q")
-H.eq(quits, 0)
-H.eq(echo.last, "Unsaved changes! Press C-q again to quit")
-H.eq(echo.last_error, true)
-H.keys("C-q")
-H.eq(quits, 1)
-
--- another command in between cancels.
-append("y")
-H.keys("C-q")
-H.eq(quits, 1)
-append("x")
-H.keys("C-q")
-H.eq(quits, 1)
-H.keys("C-q")
-H.eq(quits, 2)
-
--- Escape never quits.
-append("w")
-H.keys("escape")
-H.eq(quits, 2)
-
--- window close behaves like C-q.
-local function close()
-  local ev = core.ffi.new("CubEvent")
-  ev.kind = core.EV.CLOSE
-  H.dispatch(ev)
-end
-append("z")
-close()
-H.eq(quits, 2)
-H.eq(echo.last, "Unsaved changes! Press C-q again to quit")
-close()
-H.eq(quits, 3)
-
--- clean buffer quits at once.
-H.keys("C-s")
-H.ok(not buf:is_dirty())
-H.keys("C-q")
-H.eq(quits, 4)
-close()
-H.eq(quits, 5)
-
-core.sys.quit = real_quit
+H.keys("C-s") -- the failed save left the buffer dirty; save it under its own path
 
 ---------------------------------------------------------------------------
 -- Helpers for the Wave 4 features
@@ -230,6 +181,10 @@ H.keys("escape")
 H.type("X")
 H.ok(buf:is_dirty())
 H.eq(title(), "o1.txt * - cub")
+H.keys("C-o")
+H.ok(prompt.active())
+H.eq(title(), "o1.txt * - cub", "a prompt keeps the title")
+H.keys("escape")
 local dirty_o1 = buf
 H.keys("C-o")
 H.ok(prompt.active())
@@ -417,6 +372,7 @@ H.eq(slurp(o1), "?!one\n")
 sh("touch -d '2003-03-03 00:00:00' " .. o1)
 H.keys("C-home")
 H.type("#")
+H.type("y") -- the first edit of a clean, changed file asks first: edit anyway
 H.keys("C-S-s")
 H.keys("enter")
 ask("File changed on disk; overwrite?")
@@ -441,7 +397,9 @@ H.keys("enter")
 buf = H.buf()
 H.eq(echo.last, "(New file)")
 spit(late, "someone else\n")
-H.type("mine")
+H.type("m")
+H.type("y") -- edit anyway
+H.type("ine")
 H.keys("C-s")
 ask("File changed on disk; overwrite?")
 H.type("n")

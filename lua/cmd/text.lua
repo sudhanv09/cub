@@ -1,7 +1,13 @@
--- cmd.text: whitespace, transpose, zap, case, region, cursor and window commands.
+-- cmd.text: whitespace, transpose, zap, case, region, pair, cursor and window commands.
 --
 -- Settings
 --   fill_column  (default 80)  column at which fill_paragraph wraps, counted in characters
+--
+-- Modes
+--   auto_fill_mode  (buffer-local minor mode, off by default; command toggles it)
+--                   typing a space or RET past fill_column breaks the line at the last space
+--                   before fill_column, repeating the line's comment marker or indentation as
+--                   fill_paragraph does (one undo step with the typed character)
 --
 -- Commands
 --   back_to_indentation      M-m       move to the first non-whitespace character of the line
@@ -38,6 +44,15 @@
 --   what_cursor_position     C-x =     report character, code point, UTF-8 bytes, offset, line, column
 --   count_words              M-=       count lines, words and characters of the region or buffer
 --   compare_windows          unbound   move point in this and the next window to the first difference
+--   move_to_window_line      M-r       move point to the center, top, bottom of the visible lines
+--                                      on repeated presses without scrolling; a prefix picks
+--                                      the line (0 = top, negative from bottom)
+--   insert_char              C-x 8 enter  insert a character by hex code point (prefix repeats)
+--   reverse_region           unbound   reverse the order of the full lines in the region
+--   delete_pair              unbound   delete the pair around or right after point
+--   insert_parentheses       M-(       wrap the region or the next N sexps in parentheses, else
+--                                      insert an empty pair
+--   auto_fill_mode           unbound   toggle automatic line filling while typing space or RET
 -- M.bind(map)
 local commands = require "commands"
 local keymap = require "keymap"
@@ -52,6 +67,9 @@ local prompt = require "prompt"
 local window = require "window"
 local hooks = require "hooks"
 local basic = require "cmd.basic"
+local modes = require "modes"
+local word_mod = require "cmd.word"
+local sexp = require "cmd.sexp"
 
 local M = {}
 
@@ -394,41 +412,12 @@ local function transpose_subr(buf, v, n, mover)
   end
 end
 
-local function word_char(ch)
-  return ch == "_" or config.word_char(ch)
-end
-
 local function forward_word_pos(buf, pos)
-  local len = buf:len()
-  while pos < len do
-    local nxt = buf:next_char(pos)
-    local ch = buf:read(pos, nxt - pos)
-    if word_char(ch) then break end
-    pos = nxt
-  end
-  while pos < len do
-    local nxt = buf:next_char(pos)
-    local ch = buf:read(pos, nxt - pos)
-    if not word_char(ch) then break end
-    pos = nxt
-  end
-  return pos
+  return word_mod.word_end(buf, pos)
 end
 
 local function backward_word_pos(buf, pos)
-  while pos > 0 do
-    local prv = buf:prev_char(pos)
-    local ch = buf:read(prv, pos - prv)
-    if word_char(ch) then break end
-    pos = prv
-  end
-  while pos > 0 do
-    local prv = buf:prev_char(pos)
-    local ch = buf:read(prv, pos - prv)
-    if not word_char(ch) then break end
-    pos = prv
-  end
-  return pos
+  return word_mod.word_start(buf, pos)
 end
 
 local function word_mover(buf, pos, delta)
@@ -739,15 +728,10 @@ end, "Delete duplicate whole lines touched by the region")
 -- Fill paragraph
 ---------------------------------------------------------------------------
 
-local function fill_paragraph_lines(buf, v, first, last)
-  local lines = {}
-  for line = first, last do
-    local s, e = buf:line_bounds(line)
-    lines[#lines + 1] = buf:read(s, e - s)
-  end
-  local first_line = lines[1]
-  local indent = first_line:match("^[ \t]*")
-  local after_indent = first_line:sub(#indent + 1)
+-- The leading indentation and comment/quote marker prefix of a line (--, //, #, >).
+local function line_prefix(text)
+  local indent = text:match("^[ \t]*")
+  local after_indent = text:sub(#indent + 1)
   local marker, marker_ws
   for _, m in ipairs { "--", "//", "#", ">" } do
     if after_indent:sub(1, #m) == m then
@@ -757,12 +741,22 @@ local function fill_paragraph_lines(buf, v, first, last)
       break
     end
   end
-  local prefix_parts = { indent }
+  local parts = { indent }
   if marker then
-    prefix_parts[#prefix_parts + 1] = marker
-    if marker_ws ~= "" then prefix_parts[#prefix_parts + 1] = marker_ws end
+    parts[#parts + 1] = marker
+    if marker_ws ~= "" then parts[#parts + 1] = marker_ws end
   end
-  local prefix = table.concat(prefix_parts)
+  return table.concat(parts), marker
+end
+
+local function fill_paragraph_lines(buf, v, first, last)
+  local lines = {}
+  for line = first, last do
+    local s, e = buf:line_bounds(line)
+    lines[#lines + 1] = buf:read(s, e - s)
+  end
+  local first_line = lines[1]
+  local prefix, marker = line_prefix(first_line)
   local words = {}
   for _, text in ipairs(lines) do
     local body = text:gsub("^[ \t]*", "")
@@ -829,6 +823,66 @@ commands.define("fill_paragraph", function()
   while last + 1 < buf:line_count() and not is_blank_line(buf, last + 1) do last = last + 1 end
   fill_paragraph_lines(buf, v, first, last)
 end, "Wrap the paragraph at or after point to fill_column characters")
+
+---------------------------------------------------------------------------
+-- auto_fill_mode
+---------------------------------------------------------------------------
+
+local auto_filling = false
+
+local function auto_fill_line(buf, v, line, col, old_point)
+  if buf.read_only then return end
+  local fill_column = math.max(1, vars.get("fill_column", buf) or 80)
+  if col <= fill_column then return end
+  if line < 0 or line >= buf:line_count() then return end
+  local ls, le = buf:line_bounds(line)
+  local line_len = le - ls
+  if line_len <= fill_column then return end
+  local limit = math.min(line_len, fill_column * 4 + 8)
+  local text = buf:read(ls, limit)
+  local prefix = line_prefix(text)
+  local prefix_chars = utf8_len(prefix)
+  local byte, ci = 1, 0
+  local break_byte
+  while byte <= #text and ci <= fill_column do
+    local b = text:byte(byte)
+    local clen = b < 128 and 1 or b < 224 and 2 or b < 240 and 3 or 4
+    local ch = text:sub(byte, byte + clen - 1)
+    if ch == " " and ci > prefix_chars then break_byte = byte end
+    byte = byte + clen
+    ci = ci + 1
+  end
+  if not break_byte then return end
+  local abs = ls + break_byte - 1
+  local saved = old_point or v:point()
+  auto_filling = true
+  local ok, err = pcall(function()
+    edit.replace(buf, abs, abs + 1, "\n" .. prefix)
+  end)
+  auto_filling = false
+  if not ok then error(err, 0) end
+  v:set_point(math.min(saved + #prefix, buf:len()))
+end
+
+local function auto_fill_after_space(buf, v)
+  local col = v:column(v:point())
+  auto_fill_line(buf, v, buf:byte_to_line(v:point()), col, v:point())
+end
+
+local function auto_fill_after_ret(info)
+  local buf = info.buf
+  if buf ~= buffer.current() then return end
+  auto_fill_line(buf, view.current(), info.line, info.col, view.current():point())
+end
+
+commands.define("auto_fill_mode", function()
+  local on = modes.toggle_minor(buffer.current(), "auto_fill_mode")
+  echo.show("auto_fill_mode" .. (on and " enabled" or " disabled"))
+end, "Toggle automatic line filling while typing space or RET")
+
+modes.define_minor("auto_fill_mode", {
+  doc = "Break lines past fill_column while typing a space or RET.",
+})
 
 ---------------------------------------------------------------------------
 -- Mark word / mark paragraph
@@ -990,6 +1044,7 @@ keymap.bind(repeat_map, "z", "repeat")
 local repeat_active = false
 local last_repeat_cmd, last_repeat_prefix
 local last_self_insert, self_insert_text
+local newline_before = nil
 
 local function pop_repeat_map()
   if repeat_active then
@@ -1006,9 +1061,19 @@ local function push_repeat_map()
 end
 
 hooks.add("pre_command", function(name)
+  newline_before = nil
   if repeat_active and name ~= "repeat" then pop_repeat_map() end
   if name == "self_insert" then
     self_insert_text = nil
+  elseif name == "newline_and_indent" or name == "newline" then
+    local buf, v = buffer.current(), view.current()
+    local pos = v:point()
+    newline_before = {
+      buf = buf,
+      line = buf:byte_to_line(pos),
+      col = v:column(pos),
+      prefix_arg = commands.prefix_arg,
+    }
   end
   if name ~= "repeat" and name ~= "universal_argument" then
     last_repeat_cmd = name
@@ -1024,15 +1089,31 @@ hooks.add("pre_command", function(name)
 end)
 
 hooks.add("after_change", function(buf, start, finish, old_len)
+  if auto_filling then return end
   if commands.this == "self_insert" and old_len == 0 and finish > start then
     self_insert_text = buf:read(start, finish - start)
   end
 end)
 
 hooks.add("post_command", function(name)
-  if name == "self_insert" and self_insert_text then
-    last_self_insert = self_insert_text
-    self_insert_text = nil
+  if name == "self_insert" then
+    if self_insert_text then
+      local typed = self_insert_text
+      last_self_insert = typed
+      self_insert_text = nil
+      if typed == " " and commands.prefix_arg == nil then
+        local buf = buffer.current()
+        if modes.is_minor_enabled(buf, "auto_fill_mode") then
+          auto_fill_after_space(buf, view.current())
+        end
+      end
+    end
+  elseif (name == "newline_and_indent" or name == "newline") and newline_before then
+    local info = newline_before
+    newline_before = nil
+    if info.prefix_arg == nil and modes.is_minor_enabled(info.buf, "auto_fill_mode") then
+      auto_fill_after_ret(info)
+    end
   end
 end)
 
@@ -1245,5 +1326,242 @@ commands.define("compare_windows", function()
   v1:set_point(math.min(len1, p1 + off))
   v2:set_point(math.min(len2, p2 + off))
 end, "Move point in this and the next window to the first difference")
+
+---------------------------------------------------------------------------
+-- Window line, insert_char, reverse_region, pairs
+---------------------------------------------------------------------------
+
+local window_line_state = nil
+
+commands.define("move_to_window_line", function()
+  local buf, v = buffer.current(), view.current()
+  local count = buf:line_count()
+  local top = math.max(0, math.min(v.scroll_line, count - 1))
+  local visible = math.max(1, v:visible_lines())
+  local bottom = math.min(top + visible - 1, count - 1)
+  local target
+  if commands.prefix_arg ~= nil then
+    window_line_state = nil
+    local arg = commands.numeric_prefix(0)
+    if arg >= 0 then
+      target = math.min(top + arg, bottom)
+    else
+      target = math.max(top, bottom + arg + 1)
+    end
+  else
+    local action
+    if window_line_state and commands.last == "move_to_window_line"
+        and window_line_state.view == v and window_line_state.buf == buf
+        and window_line_state.gen == buf.gen and window_line_state.top == top then
+      action = window_line_state.next
+      window_line_state.next = (action + 1) % 3
+    else
+      action = 0
+      window_line_state = { view = v, buf = buf, next = 1, top = top, gen = buf.gen }
+    end
+    if action == 0 then
+      target = math.min(top + math.floor(visible / 2), bottom)
+    elseif action == 1 then
+      target = top
+    else
+      target = bottom
+    end
+  end
+  target = math.max(0, math.min(target, count - 1))
+  local goal = v.goal_col or v:column(v:point())
+  local sl, sx = v.scroll_line, v.scroll_x
+  v:set_point(v:pos_at_column(target, goal), { keep_goal = true })
+  v.goal_col = goal
+  v.scroll_line, v.scroll_x = sl, sx
+end, "Move point to the center, top or bottom visible line, without scrolling")
+
+local function utf8_encode(cp)
+  if cp < 0x80 then
+    return string.char(cp)
+  elseif cp < 0x800 then
+    return string.char(0xC0 + math.floor(cp / 64), 0x80 + cp % 64)
+  elseif cp < 0x10000 then
+    return string.char(0xE0 + math.floor(cp / 4096), 0x80 + math.floor(cp / 64) % 64,
+      0x80 + cp % 64)
+  end
+  return string.char(0xF0 + math.floor(cp / 262144), 0x80 + math.floor(cp / 4096) % 64,
+    0x80 + math.floor(cp / 64) % 64, 0x80 + cp % 64)
+end
+
+commands.define("insert_char", function()
+  local text = prompt.read("Character code (hex)")
+  if text == nil then return end
+  local hex = text:match("^%s*([%x]+)%s*$") or text:match("^%s*[Uu]%+([%x]+)%s*$")
+    or text:match("^%s*0[xX]([%x]+)%s*$")
+  if not hex then
+    echo.error("Invalid character code: " .. text)
+    return
+  end
+  local cp = tonumber(hex, 16)
+  if not cp or cp > 0x10FFFF or (cp >= 0xD800 and cp <= 0xDFFF) then
+    echo.error("Invalid character code: " .. hex)
+    return
+  end
+  local n = commands.numeric_prefix(1)
+  if n <= 0 then return end
+  basic.insert_text(string.rep(utf8_encode(cp), n))
+end, "Insert a character by its hexadecimal code point")
+
+commands.define("reverse_region", function()
+  local buf, v = buffer.current(), view.current()
+  local s, e = v:selection()
+  if not s then
+    echo.show("No active region")
+    return
+  end
+  local line_s = buf:byte_to_line(s)
+  local ls = buf:line_to_byte(line_s)
+  local first_start
+  if s == ls then
+    first_start = s
+  else
+    local next_line = line_s + 1
+    first_start = next_line < buf:line_count() and buf:line_to_byte(next_line) or buf:len()
+  end
+  local line_e = buf:byte_to_line(e)
+  local le_start, le_end = buf:line_bounds(line_e)
+  local last_end
+  if e == le_end and e ~= le_start then
+    last_end = e
+  else
+    local prev = line_e - 1
+    if prev < 0 then
+      echo.error("There are no full lines in the region")
+      return
+    end
+    local _, pe = buf:line_bounds(prev)
+    last_end = pe
+  end
+  if last_end <= first_start then
+    echo.error("There are no full lines in the region")
+    return
+  end
+  local first_line = buf:byte_to_line(first_start)
+  local last_line = buf:byte_to_line(last_end)
+  local lines = {}
+  for line = first_line, last_line do lines[#lines + 1] = buf:line_text(line) end
+  local reversed = {}
+  for i = #lines, 1, -1 do reversed[#reversed + 1] = lines[i] end
+  replace_preserving(buf, v, first_start, last_end,
+    table.concat(reversed, "\n"))
+end, "Reverse the order of the full lines in the region")
+
+local function pair_map(buf)
+  local spec = modes.get_major(buf.major_mode)
+  return spec and spec.pairs or vars.get("electric_pairs", buf)
+end
+
+commands.define("delete_pair", function()
+  local buf, v = buffer.current(), view.current()
+  local pos = v:point()
+  local len = buf:len()
+  local map = pair_map(buf)
+  if pos > 0 and pos < len then
+    local open = buf:read(pos - 1, 1)
+    local close = map[open]
+    if close and buf:read(pos, 1) == close then
+      edit.delete(buf, pos - 1, pos + 1)
+      v:set_point(pos - 1)
+      return
+    end
+  end
+  local st, en, closed = sexp.string_bounds(buf, pos)
+  if st and en and closed and en > st and pos >= st and pos < en then
+    local newp = pos > st and pos - 1 or st
+    edit.delete(buf, en - 1, en)
+    edit.delete(buf, st, st + 1)
+    v:set_point(math.min(newp, buf:len()))
+    return
+  end
+  if pos < len then
+    local open = buf:read(pos, 1)
+    local close = map[open]
+    if close then
+      local after, err = sexp.move(buf, pos, 1)
+      if err then
+        echo.error(err)
+        return
+      end
+      if after and after > pos + 1 and buf:read(after - 1, 1) == close then
+        edit.delete(buf, after - 1, after)
+        edit.delete(buf, pos, pos + 1)
+        v:set_point(pos)
+        return
+      end
+    end
+  end
+  local at, close_pos = sexp.enclosing_bracket(buf, pos)
+  if at and close_pos then
+    local open = buf:read(at, 1)
+    local close = map[open]
+    if close and close_pos >= pos and buf:read(close_pos, 1) == close then
+      edit.delete(buf, close_pos, close_pos + 1)
+      edit.delete(buf, at, at + 1)
+      v:set_point(pos - 1)
+      return
+    end
+  end
+  echo.show("No pair at point")
+end, "Delete the pair around or right after point")
+
+commands.define("insert_parentheses", function()
+  local buf, v = buffer.current(), view.current()
+  local s, e = v:selection()
+  if s then
+    local mode = v.mark_active
+    edit.insert(buf, e, ")")
+    edit.insert(buf, s, "(")
+    v:set_point(s + 1)
+    if mode then v.mark_active = mode end
+    return
+  end
+  local n = commands.prefix_arg == nil and 1 or commands.numeric_prefix(1)
+  local pos = v:point()
+  if n == 0 then
+    edit.insert(buf, pos, "()")
+    v:set_point(pos + 1)
+    return
+  end
+  if n > 0 then
+    local start = pos
+    while start < buf:len() do
+      local ch = buf:read(start, 1)
+      if ch ~= " " and ch ~= "\t" then break end
+      start = start + 1
+    end
+    local target, err = sexp.move(buf, start, n)
+    if err then
+      echo.error(err)
+      return
+    end
+    if target and target > start and buf:read(start, target - start):find("%S") then
+      edit.insert(buf, target, ")")
+      edit.insert(buf, start, "(")
+      v:set_point(start + 1)
+      return
+    end
+    edit.insert(buf, pos, "()")
+    v:set_point(pos + 1)
+    return
+  end
+  local target, err = sexp.move(buf, pos, n)
+  if err then
+    echo.error(err)
+    return
+  end
+  if target and target < pos and buf:read(target, pos - target):find("%S") then
+    edit.insert(buf, pos, ")")
+    edit.insert(buf, target, "(")
+    v:set_point(target + 1)
+    return
+  end
+  edit.insert(buf, pos, "()")
+  v:set_point(pos + 1)
+end, "Wrap the region or the next N sexps in parentheses")
 
 return M

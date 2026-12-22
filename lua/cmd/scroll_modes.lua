@@ -25,7 +25,7 @@ local M = {}
 
 local function invalidate_all_windows()
   if not window.current() then return end
-  local wins = window.list()
+  local wins = (window.all or window.list)()
   for i = 1, #wins do wins[i].view:invalidate() end
 end
 
@@ -251,6 +251,7 @@ end, "Toggle whitespace indicators in the current buffer")
 hooks.add("view_before_sync", function(v)
   local buf = v.buf
   if not buf then return end
+  if type(buf.name) == "string" and buf.name:sub(1, 1) == " " then return end
   v.fill_column = modes.is_minor_enabled(buf, "display-fill-column-indicator-mode")
     and (vars.get("fill_column", buf) or 80) or 0
   v.show_whitespace = modes.is_minor_enabled(buf, "whitespace-mode")

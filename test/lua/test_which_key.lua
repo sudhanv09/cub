@@ -126,7 +126,7 @@ do
   keymap.bind(keymap.global, "C-x 9", "zz_which_map_cmd")
   local overlay = keymap.new()
   overlay.name = "zz-overlay"
-  keymap.bind(overlay, "C-x 8 q", "zz_which_map_cmd")
+  keymap.bind(overlay, "C-x 7 q", "zz_which_map_cmd")
   keymap.push(overlay)
   local mmap = keymap.new()
   keymap.bind(mmap, "C-x m", "zz_which_map_cmd")
@@ -137,7 +137,7 @@ do
   H.keys("C-x")
   show_now()
   local txt = which_buf():text()
-  H.ok(txt:find("8 q", 1, true) and txt:find("zz_which_map_cmd", 1, true),
+  H.ok(txt:find("7 q", 1, true) and txt:find("zz_which_map_cmd", 1, true),
     "overlay map binding listed")
   H.ok(txt:find("m ", 1, true), "major mode map binding listed")
   H.ok(txt:find("9 ", 1, true), "global map binding listed")

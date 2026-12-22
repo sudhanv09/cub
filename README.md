@@ -4,7 +4,7 @@ A spiritual successor to Emacs built around **simplicity**, **performance**, and
 
 **cub** pairs a small, fast **C3 core** (text storage, files, window, multi-view rendering, faces/spans) with a hackable **LuaJIT layer** that owns everything with a name: buffers, windows, modes, keymaps, commands, the minibuffer, undo, the kill ring, hooks, variables, faces and configuration.
 
-> **Status:** `v0.4.3`: auto pairs, indentation, comments, bracket motion, `occur`, live Lua eval and which-key; classic minibuffer completion with `*Completions*`, `dabbrev` (`M-/`), native **Dired** and **wdired** (`C-x d`, `C-x C-j`, `C-x C-q` inline batch file renaming), true multi-buffer `find-file` (`C-x C-f`, `C-x 4 f/b/d`), live font zoom (`C-x C-+`/`C--`/`C-0`), basic mouse support (click-to-focus/place point, drag-to-select, shift-click, wheel scroll on hovered window), Wayland + X11 windowing, plus all `0.3` Emacs fundamentals (splits, nestable minibuffer, major/minor modes, faces & decorations, `M-x`, `C-h` introspection, isearch/query-replace, autosave/recovery).
+> **Status:** `v0.4.5`: themes (Gruber Darker, Doom One, Catppuccin, Gruvbox and your own), font families with bold, italic and fallback fonts, tabs, window layout undo, header lines, full mouse support; keyboard macros, registers, bookmarks, rectangles, themes, safe saving and quitting, auto-revert, `.editorconfig`, remembered positions and history; auto pairs, indentation, comments, bracket motion, `occur`, live Lua eval and which-key; classic minibuffer completion with `*Completions*`, `dabbrev` (`M-/`), native **Dired** and **wdired** (`C-x d`, `C-x C-j`, `C-x C-q` inline batch file renaming), true multi-buffer `find-file` (`C-x C-f`, `C-x 4 f/b/d`), live font zoom (`C-x C-+`/`C--`/`C-0`), basic mouse support (click-to-focus/place point, drag-to-select, shift-click, wheel scroll on hovered window), Wayland + X11 windowing, plus all `0.3` Emacs fundamentals (splits, nestable minibuffer, major/minor modes, faces & decorations, `M-x`, `C-h` introspection, isearch/query-replace, autosave/recovery).
 
 See [DESIGN.md](DESIGN.md) for the architecture, the C3 ↔ Lua boundary and the roadmap.
 
@@ -21,7 +21,7 @@ for f in test/lua/test_*.lua; do ./build/cub --batch "$f" || echo "FAIL $f"; don
 ```sh
 ./build/cub [files-or-dirs...]                # every argument opens; directories open in Dired
 ./build/cub +12 a.lua b.lua:30:5              # positions: +LINE[:COL] before a file, or FILE:LINE[:COL]
-./build/cub --batch script.lua [args...]      # headless: run a Lua script, exit 0 or 1
+./build/cub --batch script.lua [args...]      # headless: run a Lua script, exit 0 or 1 (no init.lua; see cub.load_init)
 ```
 
 The font is `cub.config.font_family` (default `monospace`, resolved with `fc-match`), or the file
@@ -70,6 +70,20 @@ the main font. Control characters show as `^L`, `^?` in the `escape` face.
 | Query-replace | `M-%` (`y` replace, `n` skip, `!` all, `q`/`Esc`/`C-g` stop) |
 | Search with a Lua pattern / replace with a pattern | `C-M-s`, `C-M-r` / `C-M-%` |
 | List matching lines (`C-u`: Lua pattern) / search symbol at point | `M-s o` / `M-s .` |
+| Recent files / insert file / replace buffer by another file | `C-x C-r` / `C-x i` / `C-x C-v` |
+| Next / previous buffer; buffer or file list actions | `C-x Right` / `C-x Left`; `C-x C-b` then `s` `d` `x` `o` `g` |
+| Window left, right, up, down / swap / turn the layout | `C-x C-arrow` / `C-x 4 s` / `C-x 4 t` |
+| Resize window / fit to text / equal sizes | `C-x ^` `C-x }` `C-x {` / `C-x -` / `C-x +` |
+| Tab: new / close / close others / rename | `C-x t 2` / `C-x t 0` / `C-x t 1` / `C-x t r` |
+| Next / previous tab; buffer or file in a new tab | `C-x t o` / `C-x t O`; `C-x t b` / `C-x t f` |
+| Undo / redo a change of the window layout | `C-c Left` / `C-c Right` |
+| Next command in another window / kill buffer and window | `C-x 4 4` / `C-x 4 0` |
+| Highlight symbol / text / remove | `M-s h .` / `M-s h r` / `M-s h u` |
+| Edit the lines of `*Occur*`: start / apply / discard | `e` / `C-c C-c` / `C-c C-k` |
+| Top, middle, bottom of the window | `M-r` |
+| Wrap in parentheses / insert character by code | `M-(` / `C-x 8 Enter` |
+| Join next kill to the last one | `C-M-w` |
+| Tutorial | `C-h t` |
 | Find file / other window / save / save as | `C-x C-f` / `C-x 4 f` / `C-x C-s` / `C-x C-w` |
 | Switch buffer / other window / kill / buffer list / read-only | `C-x b` / `C-x 4 b` / `C-x k` / `C-x C-b` / `C-x C-q` |
 | Dired / jump to current dir / Dired other window | `C-x d` / `C-x C-j` / `C-x 4 d` |
@@ -82,8 +96,14 @@ the main font. Control characters show as `^L`, `^?` in the `escape` face.
 | Evaluate Lua: expression / before point or region | `M-:` / `C-x C-e` |
 | Describe key / command / variable / bindings / mode | `C-h k` / `C-h f` / `C-h v` / `C-h b` / `C-h m` |
 | Where-is / apropos / lossage / `*Messages*` | `C-h w` / `C-h a` / `C-h l` / `C-h e` |
-| Quit (asks twice when non-special buffers have unsaved changes) | `C-x C-c` or window close |
+| Save modified buffers, asking about each | `C-x s` |
+| Quit (asks about each modified buffer) | `C-x C-c` or window close |
 | Focus window, place point, drag select, shift-click, wheel scroll | Mouse left click / drag / Shift+click / wheel |
+| Select word / line (drag extends by it) | Double / triple click |
+| Paste the primary selection | Middle click |
+| Resize a split, scroll by the scrollbar, switch tabs | Drag the divider / drag or click the scrollbar / click the tab |
+| Follow a `*Help*` link, pick a completion | Click it |
+| Scroll sideways | Shift+wheel |
 
 ### Typing aids
 On by default; turn one off with `M-x electric_pair_mode`, or in `init.lua` with `cub.modes.disable_minor(nil, "electric_pair_mode")`.
@@ -92,6 +112,8 @@ On by default; turn one off with `M-x electric_pair_mode`, or in `init.lua` with
 - `electric_indent_mode`: `Enter` indents after an opener or a block keyword, and closers return to their opener's level.
 - `show_paren_mode`: highlights the bracket matching the one at point.
 - which-key: pausing after a prefix such as `C-x` lists the keys that can follow (`which_key_delay`, `false` turns it off).
+
+More modes, off by default: `M-x subword_mode` (stop inside `camelCase`), `auto_fill_mode` (break long lines while typing), `view_mode` (read with `SPC` / `DEL`, leave with `q`). `M-x load_theme` switches [color themes](#themes).
 
 ### Completion in prompts
 `M-x`, `C-h f/v/w`, `C-x b`, `C-x C-f`, `C-x C-w` and the Dired prompts complete with the same keys. A name can be typed by the starts of its parts: `e_c` finds `execute_extended_command`, `l/c/d.l` finds `lua/cmd/dired.lua`.
@@ -115,6 +137,128 @@ Opening a directory via `C-x d`, `C-x C-j`, `C-x 4 d`, `C-x C-f`, or `./build/cu
 - **wdired (`C-x C-q`):** edit filenames (and symlink targets) directly in the buffer while metadata stays read-only via protected ranges; `C-c C-c` / `C-x C-s` / `C-x C-q` validates conflicts, previews the plan in `*Dired Plan*`, applies cycle-safe renames, and updates open buffer paths; `C-c C-k` aborts.
 
 Prompts run in a real editable minibuffer (motion, kill/yank, undo, `Up`/`Down` or `M-p`/`M-n` per-prompt history, `Tab` completion) and can nest. In `*Help*`, `Tab`/`S-Tab` cycle links, `Enter` follows them (including jumping to Lua source files), and `q` closes the help window. Mode-line strings accept C3-expanded format tokens: `%l` (1-based line), `%c` (column, tabs expanded), `%L` (line count), `%p` (`Top`, `Bot`, `All` or `NN%`), `%%` (literal `%`). Modules add their own parts with `cub.modes.define_segment(name, side, order, fn)`.
+
+### Macros, registers and rectangles
+
+| Action | Emacs Key |
+| :--- | :--- |
+| Record a macro / finish / run it | `F3` / `F4` (or `C-x (` / `C-x )` / `C-x e`, then `e`) |
+| Insert the macro counter while recording | `F3` |
+| Name the last macro / run it on each line of the region | `C-x C-k n` / `C-x C-k r` |
+| Point, window layout to a register; jump | `C-x r SPC` / `C-x r w`; `C-x r j` |
+| Text / number to a register; insert; add | `C-x r s` / `C-x r n`; `C-x r i`; `C-x r +` |
+| Set / jump to / list bookmarks | `C-x r m` / `C-x r b` / `C-x r l` |
+| Rectangle mark mode | `C-x SPC`, then `C-w`, `M-w`, `C-y`, `C-t` |
+| Kill / delete / yank / copy a rectangle | `C-x r k` / `d` / `y` / `M-w` |
+| Fill / open / clear / number a rectangle | `C-x r t` / `o` / `c` / `N` |
+| Append the next kill / yank with point before | `C-M-w` / `C-u C-y` |
+
+`C-u N` before running a macro repeats it, `C-u 0` until an error or a failing search. After `C-x o`, `C-x u`, `C-x Right` / `Left` or `C-x C-=` the last key alone repeats the command (`repeat_mode`).
+
+## Themes
+`M-x load_theme` previews each theme as you move through the list (`M-Down` / `M-Up` / `Tab`) or type its name; `C-g` goes back. Built in: `dark` (default), `light`, `high-contrast`, `gruber-darker`, `doom-one`, `doom-one-light`, `catppuccin-latte` / `-frappe` / `-macchiato` / `-mocha`, `gruvbox-dark` / `-light` (each also `-hard` and `-soft`). The choice lasts for the session; to keep it, put `cub.config.theme = "gruvbox-dark"` in `init.lua`.
+
+### Writing a theme
+A theme file goes in `~/.config/cub/themes/`, with any name ending in `.lua`, and returns a table of themes by name. This is a complete one, `~/.config/cub/themes/midnight.lua`:
+
+```lua
+return {
+  ["midnight"] = {
+    kind = "dark",                  -- "dark" or "light"
+    palette = {                     -- colors are 0xRRGGBB
+      bg = 0x101218, fg = 0xd8dee9,
+      accent = 0xffcc66,
+      red = 0xf07178, orange = 0xff9955, yellow = 0xe6c07b, green = 0xaad94c,
+      cyan = 0x95e6cb, blue = 0x59c2ff, magenta = 0xd2a6ff,
+    },
+    syntax = {                      -- optional; `function` is a Lua word, so write ["function"]
+      comment = { fg = "fg_dim", italic = true },
+      ["function"] = "blue",
+    },
+  },
+}
+```
+
+**Trying it:** start cub, run `M-x load_theme` and pick `midnight`. Then open the file in cub (`C-x C-f`): every time you save it, the theme is applied again. Mistakes are shown on the echo line and listed in `*Messages*` (`C-h e`) with the file, theme and key; the rest of the theme still works. A Lua syntax error (a missing comma, say) names only the file and line, and that file's themes keep what they were before. To start with it, put `cub.config.theme = "midnight"` in `init.lua`.
+
+**Palette.** Everything on screen is derived from these. Only give what you care about; the rest is worked out from the others.
+
+| Name | Used for |
+| :--- | :--- |
+| `bg`, `fg` | the text area |
+| `bg_dim` | mode line, echo line and other bars |
+| `bg_line` | current line, code blocks |
+| `bg_selection` | region and rectangle |
+| `bg_match` | search matches, completion highlight |
+| `fg_dim` | line numbers, hidden files, inactive mode line |
+| `fg_bar` | mode line and echo text |
+| `border` | mode line border, dividers, scrollbar |
+| `accent` | cursor, prompt, active line number |
+| `red`, `orange`, `yellow`, `green`, `cyan`, `blue`, `magenta` | errors, warnings, links, Dired, highlights, syntax |
+
+A palette value is `0xRRGGBB` or the name of another palette entry (`bg_dim = "bg"`, in any order). A palette may hold more colors under names of your own (`teal = 0x008080`) for use below.
+
+**Changing single things.** Three optional tables override what was derived. In each, a color is a palette name (`"blue"`) or `0xRRGGBB`. A value in `syntax` or `faces` is a color (the text color) or a table with any of `fg`, `bg`, `bold`, `italic`, `underline` (`true`, `false` or `"wavy"`), `ul_color`, `inverse`, `extend`, `inherit` (another face) and `family`; only what you name changes.
+
+```lua
+    syntax = { comment = { fg = "fg_dim", italic = true }, keyword = "magenta" },
+    faces  = { isearch = { fg = "bg", bg = "yellow", bold = true }, dired_directory = "cyan" },
+    colors = { cursor = "green", mode_line_border = 0x333333 },
+```
+
+- `syntax` names: `comment`, `doc_comment`, `keyword`, `string`, `escape`, `number`, `constant`, `function`, `builtin`, `type`, `variable`, `parameter`, `property`, `operator`, `punctuation`, `module`, `attribute`, `tag`, `label`. Each is the face `syntax_<name>`; code is not colored by them until syntax highlighting arrives.
+- `faces` names (`M-x list_faces` shows them all): `default`, `mode_line`, `mode_line_inactive`, `minibuffer_prompt`, `match`, `isearch`, `link`, `heading`, `error`, `warning`, `code`, `shadow`, `completions_highlight`, `rectangle`, `escape`, `show_paren_match`, `show_paren_mismatch`, `hi_lock_1` to `hi_lock_4`, `header_line`, `tab_bar`, `tab_bar_tab`, `dired_header`, `dired_directory`, `dired_symlink`, `dired_broken_symlink`, `dired_executable`, `dired_hidden`, `dired_marked`, `dired_flagged`, `dired_details`, `wdired_edited`.
+- `colors` names: `bg`, `fg`, `cursor`, `selection`, `current_line_bg`, `gutter_fg`, `gutter_active_fg`, `mode_line_bg`, `mode_line_fg`, `mode_line_border`, `echo_bg`, `echo_fg`, `echo_error_fg`, `scrollbar_fg`, `match_bg`.
+
+A color you state is used exactly as written. Text colors that cub derives for you read at a contrast of at least 3:1 against their background (except faces meant to be dim), also when you give a face only a background. `M-x check_theme` lists the faces of the current theme that read below 3:1, dim ones marked, in a `*Theme Check*` window (`q` closes it); when there are none it only says so.
+
+**Adjusting or starting from another theme.** `base` names a theme whose entries you keep unless you give your own. This is the way to change one theme and leave the others alone:
+
+```lua
+return {
+  ["gruvbox-black"] = { base = "gruvbox-dark", palette = { bg = 0x000000 } },
+}
+```
+
+A theme with neither `base` nor `palette` starts from `dark`.
+
+A `kind` other than the base's (a light variant of a dark theme) keeps the base's hues, but not its backgrounds, text shades (`bg`, `fg`, `bg_*`, `fg_*`, `border`) or `colors`: give your own `bg` and `fg`, and the rest is derived from them.
+
+```lua
+  ["midnight-day"] = { base = "midnight", kind = "light", palette = { bg = 0xf5f5f0, fg = 0x202430 } },
+```
+
+**From `init.lua`.** The same tables work without a file:
+
+```lua
+cub.themes.define("gruvbox-black", { base = "gruvbox-dark", palette = { bg = 0x000000 } })
+cub.config.theme = "gruvbox-black"
+
+local t = cub.themes.get("gruvbox-dark")   -- { kind, palette, colors, syntax, faces }
+-- t.palette.bg_dim is a palette name's color; t.colors.mode_line_bg is a ui color (see `colors` above)
+cub.hook("theme_changed", function(name) cub.echo.show("theme " .. name) end)
+```
+
+`cub.themes.list()` and `cub.themes.current()` name the themes; `cub.themes.reload()` rereads your files. `get` also works inside a theme file, for a theme of another file.
+
+**Over every theme.** `cub.faces.define(name, spec)` and `cub.config.ui.colors.*` win over any theme, so use them for what should stay the same everywhere (inside a `theme_changed` hook too: it stays after the next switch; use `base` for one theme). `cub.faces.reset(name)` and `cub.vars.reset("ui.colors.cursor")` hand a value back to the theme.
+
+**Checking from a script.** `--batch` skips your files; `cub.load_init()` runs `init.lua` and reads your themes, so a script can test them (`./build/cub --batch check.lua`):
+
+```lua
+local problems = cub.load_init()           -- { { file, line, theme, key, message }, ... }
+for _, p in ipairs(problems) do print(p.file, p.line, p.theme, p.key, p.message) end
+cub.config.theme = "midnight"
+print(cub.themes.current(), cub.echo.last) -- the last message on the echo line
+for _, low in ipairs(cub.themes.check()) do -- or check("name"), without switching
+  print(low.face, low.ratio, low.dim and "dim" or "")
+end
+local look = cub.faces.resolve("match")    -- { fg, bg, bold, italic, underline } as drawn
+print(string.format("0x%06x on 0x%06x", look.fg, look.bg))
+cub.commands.run("check_theme")            -- any M-x command
+```
+
+`cub.themes.reload()` returns the same list of problems after you change a file.
 
 ## Configuration
 cub loads `~/.config/cub/init.lua` after its defaults. An error in it, or a setting with a bad value, is shown on the echo line (and logged to `*Messages*`) while the defaults stay in effect. User bindings (`cub.bind`) live above the keymap preset, so switching `cub.config.keys` never wipes your custom keys.
@@ -159,20 +303,37 @@ cub.hook("after_save", function(buf) cub.echo.show("wrote " .. buf.path) end)
 | `trim_trailing_whitespace` / `ensure_final_newline` | `false` / `false` | Buffer-local; applied on save |
 | `word_char(ch)` | letters, digits, `_`, non-ASCII | Buffer-local predicate for word commands |
 | `kill_ring_size` | `60` | Entries kept in the kill ring |
+| `theme` | `"dark"` | Color theme, see [Themes](#themes) |
+| `theme_dir` | `nil` | Directory of your theme files (`nil`: `~/.config/cub/themes`) |
+| `repeat_mode` | `true` | Repeat keys after multi-key commands |
+| `bookmark_file` | `nil` | Bookmarks file; `nil` = `$XDG_STATE_HOME/cub/bookmarks` or `~/.local/state/cub/bookmarks` |
+| `kbd_macro_max_repeat` | `100000` | Cap on `C-u 0` macro repetitions |
 | `autosave_idle_ms` / `autosave_keystrokes` | `2000` / `300` | Autosave after idle time or edit count (`0` = off) |
+| `autosave_dir` | `nil` | Directory for autosaves (`nil`: next to the file) |
+| `auto_revert_mode` / `auto_revert_interval_ms` | `true` / `5000` | Reload unmodified buffers whose files changed on disk |
+| `large_file_warning_bytes` | `52428800` | Ask before opening a larger file (`0` = never) |
+| `find_file_at_point` | `false` | Start `C-x C-f` with the file named at point (otherwise `M-n` inserts it) |
+| `editorconfig` / `dir_locals` | `true` / `true` | Apply `.editorconfig` / `.dir-locals.lua` files |
+| `tab_width` | `nil` | Buffer-local: columns indent commands count a tab as (`nil`: `ui.tab_width`) |
 | `ui.pad_x` / `ui.pad_y` | `16` / `12` | Text padding in pixels |
 | `ui.tab_width` | `2` | Columns per tab stop |
 | `ui.line_numbers`, `ui.cursor_style` | `"relative"`, `"bar"` | Gutter and cursor |
 | `ui.highlight_current_line`, `ui.show_scrollbar` | `true`, `true` | |
-| `ui.colors.*` | see `lua/core.lua` | `0xRRGGBB` colors (also drives built-in faces) |
+| `ui.colors.*` | from the theme | `0xRRGGBB` colors; setting one overrides every theme |
 
-All variables are registered in `cub.vars` and inspectable with `C-h v` (including Dired vars `dired_columns`, `dired_hide_details`, `dired_sort`, `dired_dirs_first`, `dired_show_hidden`, `dired_size_format`, `dired_time_format`, `dired_confirm_renames`, `dired_recursive_delete`, `dired_kill_on_open`). Hooks: `before_change`, `after_change`, `pre_command`, `post_command`, `before_save`, `after_save`, `buffer_opened`, `buffer_killed`, `dired_after_readin`, `dired_before_apply`, `dired_after_apply`, `<major-mode>_hook`. The full Lua API is documented at the top of each file in [`lua/`](lua).
+All variables are registered in `cub.vars` and inspectable with `C-h v` (including Dired vars `dired_columns`, `dired_hide_details`, `dired_sort`, `dired_dirs_first`, `dired_show_hidden`, `dired_size_format`, `dired_time_format`, `dired_confirm_renames`, `dired_recursive_delete`, `dired_kill_on_open`). Hooks: `before_change`, `after_change`, `pre_command`, `post_command`, `before_save`, `after_save`, `buffer_opened`, `buffer_killed`, `theme_changed`, `dired_after_readin`, `dired_before_apply`, `dired_after_apply`, `<major-mode>_hook`. The full Lua API is documented at the top of each file in [`lua/`](lua).
 
 ## Files and autosave
 - Saving writes a temp file, syncs it and renames it over the original: a crash never leaves a half-written file. Symlinks and file permissions are kept.
 - If the file changed on disk since it was opened or saved, saving asks before overwriting.
 - Files whose lines all end in `\r\n` are edited with `\n` and written back as CRLF (the mode line says `CRLF`); files with mixed endings stay byte-exact.
-- Unsaved changes are autosaved to `#name#` next to the file, readable only by you (`0600`). Opening a file with a newer autosave offers to recover it; declining keeps the autosave untouched until you save, revert or open again. Saving deletes it.
+- Unsaved changes are autosaved to `#name#` next to the file (in `autosave_dir` when set, or in `~/.local/state/cub/autosave/` when the file's directory is not writable), readable only by you (`0600`). Opening a file with a newer autosave offers to recover it; declining keeps the autosave untouched until you save, revert or open again. Saving deletes it.
+- `C-x s` and quitting ask about each modified file buffer: `y` save, `n` skip, `!` save all, `d` show the differences, `q` stop asking, `C-g` cancel. A failed save stops the quit.
+- Unmodified buffers follow their files on disk (undoably). Changing a clean buffer whose file has changed asks first: edit anyway, revert or cancel.
+- A file you cannot write opens read-only (`C-x C-q` overrides). A file with NUL bytes opens read-only, is never autosaved, and is saved byte for byte.
+- A symlink and its target share one buffer.
+- `M-x write_region` writes the region (or the buffer) to another file without changing what the buffer visits.
+- `.editorconfig` sets `indent_style`, `indent_size`, `tab_width`, `trim_trailing_whitespace`, `insert_final_newline` and `end_of_line` per file (the displayed tab width stays `ui.tab_width`). `.dir-locals.lua`, a table such as `{ indent_width = 4 }`, sets buffer-local variables for the files below it; it is read as data and never run.
 
 ## Limitations in `0.4`
 No Vertico/Orderless/Consult completion UI, async subprocesses, LSP, syntax highlighting, regular expressions (Lua patterns instead), or soft wrap yet.

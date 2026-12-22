@@ -608,4 +608,23 @@ commands.define("mark_sexp", function()
   end
 end, "Set the mark at the end of the next sexp or extend the region")
 
+-- API for other command modules.
+function M.move(buf, pos, delta)
+  return move_sexps(buf, pos, delta)
+end
+
+function M.string_bounds(buf, pos)
+  local iv = string_at(buf, pos)
+  if not iv then return nil end
+  return iv[1], iv[2], iv[3]
+end
+
+function M.enclosing_bracket(buf, pos)
+  local at, err = find_enclosing_opener(buf, pos)
+  if not at then return nil, err end
+  local after, err2 = match_forward(buf, at)
+  if not after then return nil, err2 end
+  return at, after - 1
+end
+
 return M

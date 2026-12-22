@@ -409,9 +409,22 @@ local function ensure_state(v, buf)
   return st
 end
 
+local function is_chrome_buf(buf)
+  return not buf or (type(buf.name) == "string" and buf.name:sub(1, 1) == " ")
+end
+
 function M.sync(v)
   if not v or not v.buf then return end
   local buf = v.buf
+  if is_chrome_buf(buf) then
+    local prev = last_pushed[v]
+    if prev and prev.has_folds then
+      core.ui.set_folds(v.id, nil)
+      v:invalidate()
+      prev.buf_id, prev.gen, prev.has_folds = buf.id, 0, false
+    end
+    return
+  end
   local st = get_state(v, buf)
   local folds = st and st.folds or nil
   local gen = st and st.gen or 0
@@ -554,7 +567,7 @@ function M.reveal(v, pos)
 end
 
 function M.close(v, start_line, end_line)
-  if not v or not v.buf then return false end
+  if not v or not v.buf or is_chrome_buf(v.buf) then return false end
   local n = v.buf:line_count()
   if not start_line or not end_line or start_line < 0 or end_line <= start_line or end_line >= n then
     return false
@@ -747,6 +760,7 @@ end, "Open code fold at point")
 commands.define("fold_close_all", function()
   local v = view.current()
   local buf = v.buf
+  if is_chrome_buf(buf) then return end
   local ranges = active_all_ranges(buf)
   if #ranges == 0 then
     echo.show("Nothing to fold")

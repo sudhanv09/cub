@@ -7,6 +7,7 @@
 --   list.owner() -> session | nil
 --   list.move(delta) -> cand | nil   moves the highlight (wraps), returns the candidate
 --   list.current() -> cand | nil     the highlighted candidate
+--   list.at(buf, pos) -> cand, result | nil   the candidate on pos's line of the shown list
 --   list.page(dir)             scrolls the list by a page (1 down, -1 up), wrapping
 -- Buffer text: a header line, a blank line, then one candidate per line.
 --
@@ -146,6 +147,12 @@ end
 function M.current()
   if visible() and shown.index then return shown.result.items[shown.index] end
   return nil
+end
+
+function M.at(buf, pos)
+  if not visible() or buf ~= shown.buf then return nil end
+  local cand = shown.result.items[buf:byte_to_line(pos) - FIRST_LINE + 1]
+  if cand then return cand, shown.result end
 end
 
 function M.page(dir)

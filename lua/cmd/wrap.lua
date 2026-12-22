@@ -24,9 +24,13 @@ local kill = require "cmd.kill"
 local MODE_NAME = "visual-line-mode"
 local M = {}
 
+local function is_chrome_buf(buf)
+  return not buf or (type(buf.name) == "string" and buf.name:sub(1, 1) == " ")
+end
+
 local function sync_view_wrap(v)
   if not v or not v.buf then return end
-  local want = modes.is_minor_enabled(v.buf, MODE_NAME)
+  local want = not is_chrome_buf(v.buf) and modes.is_minor_enabled(v.buf, MODE_NAME)
   if v.wrap ~= want then
     v.wrap = want
     if want then
@@ -41,8 +45,9 @@ end
 local function invalidate_buf_views(buf)
   local seen = {}
   local win_mod = package.loaded.window
-  if win_mod and win_mod.current and win_mod.current() and win_mod.list then
-    for _, w in ipairs(win_mod.list()) do
+  local list_fn = win_mod and (win_mod.all or win_mod.list)
+  if win_mod and win_mod.current and win_mod.current() and list_fn then
+    for _, w in ipairs(list_fn()) do
       local v = w.view
       if v and v.buf == buf and not seen[v] then
         seen[v] = true
@@ -66,7 +71,7 @@ local function is_markdown(buf)
 end
 
 local function should_auto_wrap(buf)
-  if not buf then return false end
+  if is_chrome_buf(buf) then return false end
   if buf.major_mode == "help-mode" then return true end
   if buf.major_mode == "messages-mode" or buf.name == "*Messages*" then return true end
   return is_markdown(buf)

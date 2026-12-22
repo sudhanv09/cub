@@ -499,3 +499,47 @@ int cub_fs_group_name(int gid, char* out, long cap, long* len)
   free(buf);
   return 0;
 }
+
+// 1 when the effective user may write `path` (for a directory: create entries in it),
+// 0 otherwise, including a missing path and a read-only filesystem.
+int cub_fs_writable(const char* path)
+{
+  struct stat st;
+  if (stat(path, &st) != 0) return 0;
+  int mode = S_ISDIR(st.st_mode) ? W_OK | X_OK : W_OK;
+  return faccessat(AT_FDCWD, path, mode, AT_EACCESS) == 0 ? 1 : 0;
+}
+
+// Canonical name of `path`: symlinks, "." and ".." resolved; when only the last component
+// is missing, the resolved directory plus that name. Sets *len to the full length and
+// copies into out only when it fits in cap.
+int cub_fs_realpath(const char* path, char* out, long cap, long* len)
+{
+  const char* name = "";
+  char* real = realpath(path, NULL);
+  if (!real)
+  {
+    if (errno != ENOENT) return cub_fs_error_code(errno);
+    const char* slash = strrchr(path, '/');
+    name = slash ? slash + 1 : path;
+    if (!*name || !strcmp(name, ".") || !strcmp(name, "..")) return CUB_FS_NOT_FOUND;
+    char* dir = !slash ? strdup(".") : strndup(path, slash == path ? 1 : (size_t)(slash - path));
+    if (!dir) return CUB_FS_IO;
+    real = realpath(dir, NULL);
+    int e = errno;
+    free(dir);
+    if (!real) return cub_fs_error_code(e);
+  }
+  size_t n = strlen(real);
+  size_t name_len = strlen(name);
+  size_t sep = name_len > 0 && real[n - 1] != '/' ? 1 : 0;
+  *len = (long)(n + sep + name_len);
+  if (*len <= cap && out)
+  {
+    memcpy(out, real, n);
+    if (sep) out[n] = '/';
+    memcpy(out + n + sep, name, name_len);
+  }
+  free(real);
+  return CUB_FS_OK;
+}

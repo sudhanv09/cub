@@ -517,7 +517,7 @@ local function views_showing(buf)
   local seen = {}
   local window = package.loaded["window"]
   if window then
-    local ok_list, wins = pcall(window.list)
+    local ok_list, wins = pcall(window.all)
     if ok_list and wins then
       for _, w in ipairs(wins) do
         local v = w.view or w

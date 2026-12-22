@@ -10,7 +10,8 @@
 --   2. require "bindings" (default keymap; registers dired-mode)
 --   3. every argument is opened in its own buffer (the startup buffer takes the first file);
 --      a missing file starts an empty buffer with that path and echoes "(New file)"; other
---      errors are echoed and leave no buffer
+--      errors are echoed and leave no buffer. Large files wait for step 6, where they are
+--      asked about
 --   4. ~/.config/cub/init.lua, loaded with pcall, skipped when headless; errors are echoed
 --   5. config.apply() under pcall, once, so the user's settings (e.g. font_path) are used and
 --      the `fc-match` lookup only runs when no font is configured; invalid settings fall back to
@@ -21,7 +22,8 @@
 -- Global `cub` table for user config:
 --   cub.config, cub.bind(keys, cmd), cub.command(name, fn, doc), cub.hook(name, fn),
 --   cub.buffer, cub.view, cub.edit, cub.echo, cub.vars, cub.modes,
---   cub.faces, cub.decor, cub.window, cub.keymap, cub.prompt, cub.timer, cub.commands
+--   cub.faces, cub.themes, cub.decor, cub.window, cub.keymap, cub.prompt, cub.timer, cub.commands
+--   cub.load_init()   loads the user's init file and themes in --batch
 -- Returns a module table:
 --   init.view         the view created at startup
 --   init.open(path)   loads path into the current buffer (same rules as step 3)
@@ -37,6 +39,15 @@ local core = require "core"
 local modes = require "modes"
 
 local M = {}
+
+-- What theme authors use; the rest of the module serves cub.
+local function theme_api()
+  local themes = require "themes"
+  return {
+    define = themes.define, list = themes.list, get = themes.get,
+    current = themes.current, reload = themes.reload, check = themes.check,
+  }
+end
 
 function M.open(path)
   local buf = buffer.current()
@@ -76,7 +87,7 @@ function M.open(path)
   local ok, err = buf:load(path)
   if ok then return true end
   if err == "not_found" then
-    buf:set_path(path)
+    buf:visit_new(path)
     echo.show("(New file)")
     return true
   end
@@ -114,13 +125,16 @@ local function show(buf)
   buffer.set_current(buf)
 end
 
--- Opens `files`, one buffer each, and returns those opened as { buf, line, col }.
+-- Opens `files`, one buffer each, and returns those opened as { buf, line, col }, and the
+-- files large enough to be asked about once a prompt can be shown.
 local function open_files(files)
   local startup = buffer.current()
-  local opened, by_buf = {}, {}
+  local opened, by_buf, large = {}, {}, {}
   for _, file in ipairs(files) do
     local buf = buffer.find_by_path(file.path)
-    if not buf then
+    if not buf and buffer.large_file(file.path) then
+      large[#large + 1] = file
+    elseif not buf then
       local st = core.file.stat(file.path)
       local target
       if not (st and st.is_dir) then
@@ -143,7 +157,7 @@ local function open_files(files)
       if file.line then entry.line, entry.col = file.line, file.col end
     end
   end
-  return opened
+  return opened, large
 end
 
 local function goto_position(line, col)
@@ -157,7 +171,7 @@ M.view = view.new(buffer.new())
 
 require "bindings"
 
-local opened = cub_args and open_files(parse_args(cub_args)) or {}
+local opened, large = open_files(parse_args(cub_args or {}))
 
 cub = {
   config = config,
@@ -171,6 +185,7 @@ cub = {
   edit = require "edit",
   echo = echo,
   faces = require "faces",
+  themes = theme_api(),
   decor = require "decor",
   window = require "window",
   keymap = keymap,
@@ -179,12 +194,32 @@ cub = {
   commands = commands,
 }
 
+-- Runs the user init file at `path` if there is one; returns the error message when it fails.
 function M.load_user(path)
   local f = io.open(path, "r")
   if not f then return end
   f:close()
   local ok, err = pcall(dofile, path)
-  if not ok then echo.error("init.lua: " .. tostring(err)) end
+  if not ok then
+    echo.error("init.lua: " .. tostring(err))
+    return tostring(err)
+  end
+end
+
+-- For --batch scripts, which skip the user's files: runs ~/.config/cub/init.lua, applies the
+-- configuration and reads the theme files. Returns the problems, as cub.themes.reload() does.
+function cub.load_init()
+  local home = os.getenv("HOME")
+  if not home then return { { message = "HOME is not set" } } end
+  local themes = require "themes"
+  themes.use_user_files()
+  local path = home .. "/.config/cub/init.lua"
+  local err = M.load_user(path)
+  local ok, apply_err = pcall(config.apply)
+  if not ok then echo.error("config: " .. tostring(apply_err)) end
+  local problems = themes.reload()
+  if err then table.insert(problems, 1, { file = path, message = err }) end
+  return problems
 end
 
 if not core.sys.headless() then
@@ -195,6 +230,7 @@ end
 local ok, err = pcall(config.apply)
 if not ok then echo.error("config: " .. tostring(err)) end
 config.base_font_px = config.font_px
+require("cmd.tutorial").init_scratch(buffer.current())
 
 -- Walking backwards leaves the first file current and the buffer list in command-line order.
 if #opened == 0 then
@@ -204,13 +240,21 @@ else
     show(opened[i].buf)
     hooks.run("buffer_opened", opened[i].buf)
   end
-  -- One command, so a recovery prompt suspends the remaining files with it.
+end
+if #opened > 0 or #large > 0 then
+  -- One command, so a prompt (autosave recovery, large file) suspends the remaining files
+  -- with it.
   commands.run(function()
     for i = #opened, 1, -1 do
       local file = opened[i]
       show(file.buf)
       if file.buf.path then commands.run("recover_autosave") end
       if file.line then goto_position(file.line, file.col) end
+    end
+    local files_cmd = require "cmd.files"
+    for i = #large, 1, -1 do
+      local file = large[i]
+      if files_cmd.visit(file.path) and file.line then goto_position(file.line, file.col) end
     end
   end)
 end

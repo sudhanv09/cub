@@ -190,8 +190,11 @@ do
   edit.insert(b, 1, "c"); undo.boundary(b)
   H.eq(undo.redo(b), nil, "new edit clears redo")
   H.eq(b:text(), "ac", "text")
+  -- a, b, the reversal of b, then c: all of it is still there.
+  undo.undo(b); H.eq(b:text(), "a")
+  undo.undo(b); H.eq(b:text(), "ab", "the reversal is undone")
   undo.undo(b); undo.undo(b)
-  H.eq(b:text(), "", "history continues from the new branch")
+  H.eq(b:text(), "", "back to the start")
 end
 
 -- Undo/redo run hooks and update markers.
@@ -444,4 +447,154 @@ do
   undo.undo(b)
   H.ok(not undo.is_dirty(b), "back at the saved step")
   vars.reset("undo_limit")
+end
+
+-- Editing after an undo keeps the undone steps reachable.
+do
+  local b = fresh()
+  edit.insert(b, 0, "a"); undo.boundary(b)
+  edit.insert(b, 1, "b"); undo.mark_saved(b)
+  edit.insert(b, 2, "c"); undo.boundary(b)
+  undo.undo(b); undo.undo(b)
+  edit.insert(b, 1, "x"); undo.boundary(b)
+  H.ok(undo.is_dirty(b), "new text")
+  local seen = {}
+  while undo.undo(b) do
+    seen[#seen + 1] = b:text() .. (undo.is_dirty(b) and "" or "=")
+  end
+  -- x; the two reversed undos; then the three original steps.
+  H.eq(table.concat(seen, " "), "a ab= abc ab= a ", "the whole history, saved state clean each time")
+end
+
+-- Undo in region, against blocks between "|" whose histories are independent.
+do
+  math.randomseed(7)
+  local LETTERS = { "a", "b", "é", "\n", "cd" }
+  for round = 1, 150 do
+    local blocks, history = {}, {}
+    for i = 1, 4 do blocks[i], history[i] = "xy", {} end
+    local b = fresh(table.concat(blocks, "|"))
+    local function start(i)
+      local n = 0
+      for k = 1, i - 1 do n = n + #blocks[k] + 1 end
+      return n
+    end
+    local function random_edit()
+      local i = math.random(#blocks)
+      local at, old = start(i), blocks[i]
+      local cuts = { 0 }
+      for p in old:gmatch("()[%z\1-\127\194-\244]") do
+        if p > 1 then cuts[#cuts + 1] = p - 1 end
+      end
+      cuts[#cuts + 1] = #old
+      local x = cuts[math.random(#cuts)]
+      local y = cuts[math.random(#cuts)]
+      if x > y then x, y = y, x end
+      local text = math.random(3) == 1 and "" or LETTERS[math.random(#LETTERS)]
+      if x == y and text == "" then text = "z" end
+      history[i][#history[i] + 1] = old
+      edit.replace(b, at + x, at + y, text)
+      undo.boundary(b)
+      blocks[i] = old:sub(1, x) .. text .. old:sub(y + 1)
+    end
+    for _ = 1, math.random(1, 25) do random_edit() end
+    local i = math.random(#blocks)
+    local before = b:text()
+    local s, e = undo.undo_in_region(b, start(i), start(i) + #blocks[i])
+    local reverted = 0
+    while s do
+      blocks[i] = table.remove(history[i])
+      reverted = reverted + 1
+      H.eq(b:text(), table.concat(blocks, "|"), "round " .. round .. " press " .. reverted)
+      H.eq(s, start(i), "region start")
+      H.eq(e, start(i) + #blocks[i], "region end")
+      s, e = undo.undo_in_region(b)
+    end
+    H.eq(#history[i], 0, "round " .. round .. ": every step of the block was reverted")
+    for _ = 1, reverted do undo.undo(b) end
+    H.eq(b:text(), before, "round " .. round .. ": the reversals can be undone")
+    buffer.kill(b)
+  end
+
+  -- Arbitrary regions: what changes is exactly one earlier step, inside the region.
+  for round = 1, 300 do
+    local b = fresh("0123456789")
+    local serial, steps = 0, {}
+    for _ = 1, math.random(1, 12) do
+      local x = math.random(0, b:len())
+      local y = math.min(b:len(), x + math.random(0, 3))
+      local text = ""
+      for _ = 1, math.random(x == y and 1 or 0, 3) do
+        serial = serial + 1
+        text = text .. string.char(64 + serial) -- every byte occurs once
+      end
+      local removed = b:read(x, y - x)
+      edit.replace(b, x, y, text)
+      undo.boundary(b)
+      steps[#steps + 1] = { removed = removed, inserted = text }
+    end
+    local rs = math.random(0, b:len())
+    local re = math.random(rs, b:len())
+    local before = b:text()
+    local s, e = undo.undo_in_region(b, rs, re)
+    while s do
+      local after = b:text()
+      H.eq(after:sub(1, rs), before:sub(1, rs), "round " .. round .. ": head unchanged")
+      H.eq(after:sub(e + 1), before:sub(re + 1), "round " .. round .. ": tail unchanged")
+      local found = false
+      for k, step in ipairs(steps) do
+        local at = step.inserted ~= "" and before:find(step.inserted, 1, true) or nil
+        local matches = false
+        if step.inserted == "" then
+          local p = after:find(step.removed, 1, true)
+          matches = p and after:sub(1, p - 1) .. after:sub(p + #step.removed) == before
+        elseif at then
+          local p = at - 1
+          matches = before:sub(1, p) .. step.removed .. before:sub(p + #step.inserted + 1) == after
+        end
+        if matches then
+          table.remove(steps, k)
+          found = true
+          break
+        end
+      end
+      H.ok(found, "round " .. round .. ": " .. before .. " -> " .. after .. " is no step's reversal")
+      before, rs, re = after, s, e
+      s, e = undo.undo_in_region(b)
+    end
+    buffer.kill(b)
+  end
+end
+
+-- The commands: region undo repeats, redo takes it back, C-x C-x with C-u only activates.
+do
+  H.set_text("one two", 0)
+  local edit_at = function(pos, ch) H.view():set_point(pos); H.type(ch) end
+  edit_at(0, "1")
+  H.keys("C-f")
+  edit_at(8, "2")
+  H.view():set_point(0)
+  H.keys("C-f")
+  edit_at(2, "3")
+  H.view():set_point(0)
+  H.keys("C-space C-f C-f C-f C-f")
+  H.keys("C-/")
+  H.eq(H.text(), "1one two2", "newest step in the region")
+  H.eq(H.echo(), "Undo in region")
+  H.keys("C-/")
+  H.eq(H.text(), "one two2", "then the one before it, not the later one outside")
+  H.keys("C-/")
+  H.eq(H.echo(), "No further undo information in region")
+  H.keys("C-?")
+  H.eq(H.text(), "1one two2", "redo directly after")
+  H.keys("C-g C-/")
+  H.eq(H.text(), "1o3ne two2", "the remaining region undo is an ordinary step")
+
+  H.set_text("abcdef", 1)
+  H.keys("C-space C-f C-f C-g")
+  H.keys("C-u C-x C-x")
+  H.eq(H.point(), 3, "point stays")
+  local s, e = H.selection()
+  H.eq(s, 1)
+  H.eq(e, 3, "region active")
 end

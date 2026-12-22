@@ -162,6 +162,8 @@ int     cub_file_load(int64_t buf, const char* path, int64_t path_len);
 int     cub_file_write(int64_t buf, const char* path, int64_t path_len, int mode);
 int     cub_file_stat(const char* path, int64_t path_len, CubStat* out);
 int     cub_file_remove(const char* path, int64_t path_len);
+int     cub_file_writable(const char* path, int64_t len);
+int64_t cub_file_realpath(const char* path, int64_t len, char* out, int64_t cap);
 int64_t cub_dir_list(const char* path, int64_t path_len, char* out, int64_t cap);
 int     cub_file_lstat(const char* path, int64_t len, CubLstat* out);
 int64_t cub_file_readlink(const char* path, int64_t len, char* out, int64_t cap);
@@ -182,6 +184,9 @@ int     cub_sys_set_title(const char* text, int64_t len);
 int     cub_sys_headless(void);
 int     cub_clip_set(const char* text, int64_t len);
 int64_t cub_clip_get(char* out, int64_t cap);
+int     cub_primary_set(const char* text, int64_t len);
+int64_t cub_primary_get(char* out, int64_t cap);
+int     cub_sys_set_pointer(int shape);
 
 int64_t cub_font_load(const char* path, int64_t len, int index);
 int     cub_font_free(int64_t font);
@@ -207,6 +212,7 @@ int     cub_view_set_prompt(int64_t view, const char* text, int64_t len, int fac
 int     cub_ui_set_views(const int64_t* ids, int count);
 int     cub_ui_set_face(int id, const CubFace* face);
 int     cub_view_set_spans(int64_t view, const CubSpan* spans, int count);
+int     cub_view_scrollbar(int64_t view, int* out);
 
 int     cub_view_set_folds(int64_t view, const CubFoldRange* folds, int count);
 int     cub_view_set_narrow(int64_t view, int64_t start, int64_t end);
@@ -237,6 +243,7 @@ M.EV = {
   SCROLL = 6, RESIZE = 7, FOCUS = 8, CLOSE = 9, TIMER = 10,
 }
 M.MOD = { SHIFT = 1, CTRL = 2, ALT = 4, SUPER = 8 }
+M.POINTER = { ARROW = 0, TEXT = 1, HAND = 2, RESIZE_H = 3, RESIZE_V = 4 }
 
 local ERR = {
   [-1] = "bad_handle", [-2] = "range", [-3] = "io", [-4] = "not_found",
@@ -354,6 +361,13 @@ function file.load(b, path) return status(C.cub_file_load(b, path, #path)) end
 -- mode (optional): file mode to set; nil keeps the existing mode (0644 for a new file).
 function file.write(b, path, mode) return status(C.cub_file_write(b, path, #path, mode or -1)) end
 function file.remove(path) return status(C.cub_file_remove(path, #path)) end
+function file.writable(path) return C.cub_file_writable(path, #path) == 1 end
+-- Canonical name (symlinks resolved; the last component may be missing), or nil, err.
+function file.realpath(path)
+  local s, rc = copy_out(function(out, cap) return C.cub_file_realpath(path, #path, out, cap) end)
+  if not s then return nil, err_name(rc) end
+  return s
+end
 
 local stat_out = ffi.new("CubStat")
 -- nil when the path does not exist. mtime_ns stays int64 cdata (compare with ==).
@@ -447,6 +461,12 @@ function sys.clip_set(s) C.cub_clip_set(s, #s) end
 function sys.clip_get()
   return copy_out(function(out, cap) return C.cub_clip_get(out, cap) end) or ""
 end
+function sys.primary_set(s) C.cub_primary_set(s, #s) end
+function sys.primary_get()
+  return copy_out(function(out, cap) return C.cub_primary_get(out, cap) end) or ""
+end
+-- shape: a value of M.POINTER.
+function sys.set_pointer(shape) C.cub_sys_set_pointer(shape) end
 
 ---------------------------------------------------------------------------
 -- Pixels
@@ -555,6 +575,15 @@ function ui.visible_lines(view) return check(C.cub_view_visible_lines(view), "ui
 function ui.text_width(view) return check(C.cub_view_text_width(view), "ui.text_width") end
 function ui.point_x(view) return check(C.cub_view_point_x(view), "ui.point_x") end
 function ui.pos_at(view, x, y) return check(C.cub_view_pos_at(view, x, y), "ui.pos_at") end
+
+local scrollbar_out = ffi.new("int[6]")
+-- -> x, width, track y, track height, thumb y, thumb height, or nil when the view draws
+-- no scrollbar.
+function ui.scrollbar(view)
+  local o = scrollbar_out
+  if check(C.cub_view_scrollbar(view, o), "ui.scrollbar") == 0 then return nil end
+  return o[0], o[1], o[2], o[3], o[4], o[5]
+end
 
 function ui.echo(text, is_error)
   text = text or ""

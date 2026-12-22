@@ -3,6 +3,9 @@
 -- API
 --   undo.record(buf, kind, pos, text)   kind "insert" | "delete"; called by edit only
 --   undo.boundary(buf)                  ends the current undo step
+--   undo.mark(buf) -> mark              ends the current step and names the newest one
+--   undo.amalgamate(buf, mark)          merges the steps made since mark into one (keyboard
+--                                       macros: one step per repetition)
 --   undo.command_done(buf, name)        called by the command loop after every command:
 --                                        consecutive "self_insert" commands are merged into one
 --                                        step (at most 20 characters, split when switching between
@@ -14,6 +17,8 @@
 --                                        Anything else ends the step. Then the oldest steps are
 --                                        dropped while the history
 --                                        holds more than undo_limit bytes (never the newest)
+-- Nothing is lost by editing after an undo: the next recorded edit appends the undone steps
+-- and their reversals to the history (as in Emacs), so further undos pass back through them.
 --   undo.undo(buf) -> pos|nil           reverts one step; returns where point should go:
 --                                        for a reverted insert the insert position, for a reverted
 --                                        delete the position after the re-inserted text (both taken
@@ -21,12 +26,23 @@
 --                                        forward deletes). nil when nothing to undo
 --   undo.redo(buf) -> pos|nil           re-applies the last undone step; returns the end of its last
 --                                        entry (insert -> pos + #text, delete -> pos). nil when
---                                        nothing to redo. Any newly recorded edit clears redo
+--                                        nothing to redo. A newly recorded edit ends redo
+--   undo.undo_in_region(buf, s?, e?) -> s, e | nil
+--                                       with s, e: starts a chain over [s, e]; without: goes on
+--                                        with the live one. Reverts the newest step not yet seen
+--                                        by the chain whose changes, carried through the later
+--                                        ones left in place, lie inside the region; steps whose
+--                                        changes overlap or cannot be ordered against a later one
+--                                        are skipped. The reversal is a new step, so it can be
+--                                        undone. Returns the region's new bounds; nil when no
+--                                        step is left
+--   undo.region_chain(buf) -> count|nil   reversals made by the chain, while the text has not
+--                                        changed since its last one
+--   undo.redo_region(buf) -> s, e       takes back the chain's newest reversal and ends the chain
 --   undo.mark_saved(buf)  undo.is_dirty(buf) -> bool  undo.reset(buf)
---                                       mark_saved ends the current step and remembers the history
---                                       position; is_dirty is true whenever the position differs
---                                       (undoing back to the saved state is clean again; a new edit
---                                       after undoing below the saved point makes it unreachable).
+--                                       mark_saved ends the current step and remembers the state of
+--                                       the text; is_dirty is true whenever the state differs
+--                                       (undoing back to the saved state is clean again).
 --                                       reset forgets all history and marks the buffer clean.
 -- Undo and redo apply their inverse edits through `edit` with { undo = false}, so markers and
 -- change hooks keep working.
@@ -46,18 +62,21 @@ vars.define("undo_limit", {
     .. "the newest.",
 })
 
--- A step is a list of entries { kind, pos, text }. State per buffer:
+-- A step is a list of entries { kind, pos, text }, and `state`, a number naming the text after
+-- it: equal numbers mean equal texts. State per buffer:
 --   done, redo   stacks of steps
 --   bytes        size of `done`: text plus RECORD_BYTES per entry
 --   open         true while the top of `done` still accepts new entries
---   saved        the step on top of `done` when last saved; EMPTY for the state below the
---                oldest step, LOST when the saved state was dropped from the history
+--   base, saved  the state below the oldest step; the state when last saved
 --   run          { step, command, chars, class } of the commands being merged, or nil
 --   cmd_mark     entries the open step held before the current command's first edit (nil: no edit yet)
 --   cmd_merged   bytes the current command appended to the entry before cmd_mark
-local EMPTY = {}
-local LOST = {}
+--   cmd_state    the open step's state before the current command (when cmd_mark > 0)
+--   chain        undo in region, or nil: { i, hunks, s, e, gen, count }: i the next step to
+--                look at, hunks the changes left in place above it (see compose)
+local last_state = 0
 local EMPTY_TOUCHED = {}
+local EMPTY = {} -- mark of a history without steps
 local states = setmetatable({}, { __mode = "k" })
 local touched = {}
 local touched_next = {}
@@ -79,14 +98,49 @@ hooks.add("buffer_killed", function(buf)
 end)
 
 local function fresh()
-  return { done = {}, redo = {}, bytes = 0, open = false, saved = EMPTY, run = nil, cmd_mark = nil,
-    cmd_merged = 0 }
+  return { done = {}, redo = {}, bytes = 0, open = false, base = 0, saved = 0, run = nil,
+    cmd_mark = nil, cmd_merged = 0 }
+end
+
+local function new_state()
+  last_state = last_state + 1
+  return last_state
+end
+
+local function current_state(st)
+  local top = st.done[#st.done]
+  return top and top.state or st.base
 end
 
 local function step_bytes(step)
   local n = 0
   for i = 1, #step do n = n + #step[i].text + RECORD_BYTES end
   return n
+end
+
+local function push(st, step)
+  st.done[#st.done + 1] = step
+  st.bytes = st.bytes + step_bytes(step)
+end
+
+-- The step that reverts `step`.
+local function inverse(step, state)
+  local out = { state = state }
+  for i = #step, 1, -1 do
+    local en = step[i]
+    out[#out + 1] = { kind = en.kind == "insert" and "delete" or "insert", pos = en.pos, text = en.text }
+  end
+  return out
+end
+
+-- Turns the undone steps into history: the steps as they were, then their reversals.
+local function keep_undone(st)
+  local redo = st.redo
+  local n = #redo
+  local below = current_state(st)
+  for i = n, 1, -1 do push(st, redo[i]) end
+  for i = 1, n do push(st, inverse(redo[i], i < n and redo[i + 1].state or below)) end
+  st.redo = {}
 end
 
 -- Drops the oldest steps beyond undo_limit. The state below the remaining steps is the one
@@ -100,15 +154,12 @@ local function trim(st)
     drop = drop + 1
     local step = done[drop]
     st.bytes = st.bytes - step_bytes(step)
-    if st.saved == step then
-      st.saved = EMPTY
-    elseif st.saved == EMPTY then
-      st.saved = LOST
-    end
+    st.base = step.state
   until st.bytes <= limit or drop == #done - 1
   local n = #done
   for i = drop + 1, n do done[i - drop] = done[i] end
   for i = n - drop + 1, n do done[i] = nil end
+  if st.chain then st.chain.i = math.max(0, st.chain.i - drop) end
 end
 
 local function state(buf)
@@ -133,17 +184,20 @@ function M.record(buf, kind, pos, text)
     touched_set[buf] = true
     touched[#touched + 1] = buf
   end
-  if #st.redo > 0 then st.redo = {} end
+  if #st.redo > 0 then keep_undone(st) end
+  st.chain = nil
   local top = st.done[#st.done]
   local last
   if st.open and top then
     if st.cmd_mark == nil then
       st.cmd_mark = #top
       st.cmd_merged = 0
+      st.cmd_state = top.state
     end
     last = top[#top]
+    top.state = new_state()
   else
-    top = {}
+    top = { state = new_state() }
     st.done[#st.done + 1] = top
     st.open = true
     st.cmd_mark = 0
@@ -178,6 +232,35 @@ end
 function M.boundary(buf)
   local st = states[buf]
   if st then end_step(st) end
+end
+
+function M.mark(buf)
+  local st = states[buf]
+  if not st then return EMPTY end
+  end_step(st)
+  return st.done[#st.done] or EMPTY
+end
+
+function M.amalgamate(buf, mark)
+  local st = states[buf]
+  if not st then return end
+  end_step(st)
+  local done = st.done
+  local base = 0
+  if mark ~= EMPTY then
+    base = #done
+    while base > 0 and done[base] ~= mark do base = base - 1 end
+    if base == 0 then return end -- undone or dropped from the history meanwhile
+  end
+  local step = done[base + 1]
+  if not step or not done[base + 2] then return end
+  step.state = done[#done].state
+  st.chain = nil
+  for i = base + 2, #done do
+    local part = done[i]
+    done[i] = nil
+    for j = 1, #part do step[#step + 1] = part[j] end
+  end
 end
 
 local function class_of(text)
@@ -236,7 +319,8 @@ end
 
 -- Moves the entries the current command added to the open step into a step of their own.
 local function split_command(st, top)
-  local fresh_step = {}
+  local fresh_step = { state = top.state }
+  top.state = st.cmd_state
   local mark = st.cmd_mark
   local merged = st.cmd_merged
   if merged > 0 then
@@ -305,21 +389,27 @@ function M.command_done(buf, name)
   trim(st)
 end
 
+local function apply(buf, step)
+  local edit = require "edit"
+  for i = 1, #step do
+    local en = step[i]
+    if en.kind == "insert" then
+      edit.insert(buf, en.pos, en.text, { undo = false })
+    else
+      edit.delete(buf, en.pos, en.pos + #en.text, { undo = false })
+    end
+  end
+end
+
 function M.undo(buf)
   local st = states[buf]
   if not st or #st.done == 0 then return nil end
-  local edit = require "edit"
+  require("edit").check_guard(buf)
   local step = table.remove(st.done)
   st.bytes = st.bytes - step_bytes(step)
+  st.chain = nil
   end_step(st)
-  for i = #step, 1, -1 do
-    local en = step[i]
-    if en.kind == "insert" then
-      edit.delete(buf, en.pos, en.pos + #en.text, { undo = false })
-    else
-      edit.insert(buf, en.pos, en.text, { undo = false })
-    end
-  end
+  apply(buf, inverse(step))
   st.redo[#st.redo + 1] = step
   local first = step[1]
   if first.kind == "insert" then return first.pos end
@@ -336,34 +426,144 @@ end
 function M.redo(buf)
   local st = states[buf]
   if not st or #st.redo == 0 then return nil end
-  local edit = require "edit"
+  require("edit").check_guard(buf)
   local step = table.remove(st.redo)
-  for i = 1, #step do
-    local en = step[i]
-    if en.kind == "insert" then
-      edit.insert(buf, en.pos, en.text, { undo = false })
-    else
-      edit.delete(buf, en.pos, en.pos + #en.text, { undo = false })
-    end
-  end
-  st.done[#st.done + 1] = step
-  st.bytes = st.bytes + step_bytes(step)
+  st.chain = nil
+  apply(buf, step)
+  push(st, step)
   end_step(st)
   local last = step[#step]
   if last.kind == "insert" then return last.pos + #last.text end
   return last.pos
 end
 
+-- Undo in region. S is the text after the step being looked at, B the buffer. `hunks` lists,
+-- in order, where they differ: S[s, s + sl) is `bl` bytes in B (offsets in S).
+
+-- Where the change `en` of S is in B, or nil when the hunks overlap it, or when text was added
+-- exactly where deleted text would go back.
+local function locate(hunks, en)
+  local p, n = en.pos, en.kind == "insert" and #en.text or 0
+  local shift = 0
+  for i = 1, #hunks do
+    local h = hunks[i]
+    if n > 0 then
+      if h.s < p + n and h.s + h.sl > p then return nil end
+    elseif (h.s < p and p < h.s + h.sl) or (h.sl == 0 and h.s == p) then
+      return nil
+    end
+    if h.s + h.sl <= p then shift = shift + h.bl - h.sl end
+  end
+  return p + shift
+end
+
+-- Leaves `en` in place: S goes back to before it while B stays.
+local function compose(hunks, en)
+  local a = en.pos
+  local x = en.kind == "insert" and #en.text or 0 -- bytes of S after `en` ...
+  local y = #en.text - x -- ... that were this many before it
+  local first = 1
+  while hunks[first] and hunks[first].s + hunks[first].sl < a do first = first + 1 end
+  local lo, hi, extra = a, a + x, 0
+  local h = hunks[first]
+  while h and h.s <= a + x do
+    lo, hi = math.min(lo, h.s), math.max(hi, h.s + h.sl)
+    extra = extra + h.bl - h.sl
+    table.remove(hunks, first)
+    h = hunks[first]
+  end
+  for i = first, #hunks do hunks[i].s = hunks[i].s + y - x end
+  local sl, bl = hi - lo - x + y, hi - lo + extra
+  if sl > 0 or bl > 0 then table.insert(hunks, first, { s = lo, sl = sl, bl = bl }) end
+end
+
+-- The edits reverting `step` inside the chain's region, with the hunks and region that result,
+-- or nil when it cannot be done.
+local function reversal(chain, step)
+  local hunks = {}
+  for i, h in ipairs(chain.hunks) do hunks[i] = { s = h.s, sl = h.sl, bl = h.bl } end
+  local edits, s, e = { state = 0 }, chain.s, chain.e
+  for i = #step, 1, -1 do
+    local en = step[i]
+    local q = locate(hunks, en)
+    local n = #en.text
+    local inserted = en.kind == "insert"
+    if not q or q < s or q + (inserted and n or 0) > e then return nil end
+    edits[#edits + 1] = { kind = inserted and "delete" or "insert", pos = q, text = en.text }
+    local from, delta = en.pos, n
+    if inserted then from, delta = en.pos + n, -n end
+    for _, h in ipairs(hunks) do
+      if h.s >= from then h.s = h.s + delta end
+    end
+    e = e + delta
+  end
+  return edits, hunks, e
+end
+
+function M.region_chain(buf)
+  local st = states[buf]
+  local chain = st and st.chain
+  if chain and chain.gen == buf.gen then return chain.count end
+end
+
+function M.undo_in_region(buf, s, e)
+  local st = states[buf]
+  if not st then return nil end
+  require("edit").check_guard(buf)
+  end_step(st)
+  if s then
+    if #st.redo > 0 then keep_undone(st) end
+    st.chain = { i = #st.done, hunks = {}, s = s, e = e, count = 0 }
+  end
+  local chain = st.chain
+  chain.gen = buf.gen
+  while chain.i > 0 do
+    local i = chain.i
+    local step = st.done[i]
+    chain.i = i - 1
+    local edits, hunks, finish = reversal(chain, step)
+    if edits then
+      -- With nothing left in place above it, the text is the one from before the step.
+      if #hunks > 0 then
+        edits.state = new_state()
+      else
+        edits.state = i > 1 and st.done[i - 1].state or st.base
+      end
+      apply(buf, edits)
+      push(st, edits)
+      chain.hunks, chain.e, chain.gen, chain.count = hunks, finish, buf.gen, chain.count + 1
+      return chain.s, finish
+    end
+    for k = #step, 1, -1 do compose(chain.hunks, step[k]) end
+  end
+  return nil
+end
+
+function M.redo_region(buf)
+  local st = states[buf]
+  local step = table.remove(st.done)
+  st.bytes = st.bytes - step_bytes(step)
+  local s, e = st.chain.s, st.chain.e
+  st.chain = nil
+  end_step(st)
+  apply(buf, inverse(step))
+  for i = 1, #step do
+    local n = #step[i].text
+    e = e + (step[i].kind == "delete" and n or -n)
+  end
+  return s, e
+end
+
 function M.mark_saved(buf)
   local st = state(buf)
   end_step(st)
-  st.saved = st.done[#st.done] or EMPTY
+  st.saved = current_state(st)
 end
 
 function M.is_dirty(buf)
   local st = states[buf]
   if not st then return false end
-  return (st.done[#st.done] or EMPTY) ~= st.saved
+  return current_state(st) ~= st.saved
 end
 
 function M.reset(buf)

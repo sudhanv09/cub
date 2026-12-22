@@ -13,7 +13,7 @@ import std;
 // All UI state is global. Setters may run before ui_open (font, config, echo...);
 // ui_close resets everything, including the font, all views and all faces.
 
-const int MAX_VIEWS     = 64;
+const int MAX_VIEWS     = 256;
 const int DEFAULT_FB_W  = 900;
 const int DEFAULT_FB_H  = 600;
 const int HEADLESS_FB_W = 800;
@@ -493,6 +493,29 @@ fn void ui_draw_view(UiState* u, UiView* v, CubViewRect* rect, String mode_left,
   }
 }
 
+// Echo text while a view (the minibuffer) covers the echo row: after the end of the
+// view's first visible line, pulled left over the input when it would not fit.
+fn void ui_draw_echo_after(UiState* u, UiView* v)
+{
+  TextBuf* text = api_buf(v.state.buf);
+  if (text == null) return;
+  UiLayout layout = u.r.view_layout(&u.cfg, &v.rect, text.line_count(), v.prompt);
+
+  sz line = clamp_sz(v.state.scroll_line, 0, text.line_count() - 1);
+  sz end = line + 1 < text.line_count() ? text.line_to_byte(line + 1) - 1 : text.len();
+  int gap = u.r.advance('0'); // room for the cursor
+  int w = u.r.measure_string(u.echo, u.cfg.font_px);
+  long x = (long)layout.text_x - (long)v.state.scroll_x + (long)u.r.point_x(text, end, &u.cfg) + (long)gap;
+  long right = (long)layout.x1 - (long)u.cfg.pad_x - (long)w;
+  if (x > right) x = right;
+  if (x < layout.x0) x = layout.x0;
+
+  char[3] bg = { u.cfg.bg[0], u.cfg.bg[1], u.cfg.bg[2] };
+  u.r.draw_rect((int)x, layout.text_y, w, u.r.line_h, bg, layout.clip_view);
+  u.r.draw_string(u.echo, (int)x, layout.text_y, u.cfg.font_px,
+    u.echo_error ? u.cfg.echo_error_fg : u.cfg.echo_fg, layout.clip_view);
+}
+
 fn void ui_draw(GfxWindow* win)
 {
   UiState* u = ui_state();
@@ -502,6 +525,7 @@ fn void ui_draw(GfxWindow* win)
   u.r.clear(u.cfg.bg);
   bool echo_visible = true;
 
+  UiView* over_echo = null;
   if (u.views_set)
   {
     for (int i = 0; i < u.order_len; i++)
@@ -511,7 +535,11 @@ fn void ui_draw(GfxWindow* win)
       ui_draw_view(u, v, rc, v.mode_left, v.mode_right);
       bool covers_echo = rc.w > 0 && rc.h > 0 && rc.y < u.r.fb_h && (long)rc.y + (long)rc.h > window.echo_y
         && rc.x < u.r.fb_w && (long)rc.x + (long)rc.w > 0;
-      if (covers_echo) echo_visible = false;
+      if (covers_echo)
+      {
+        echo_visible = false;
+        over_echo = v;
+      }
     }
   }
   else
@@ -535,6 +563,7 @@ fn void ui_draw(GfxWindow* win)
     }
   }
   if (echo_visible) u.r.draw_echo_line(u.echo, u.echo_error, &u.cfg, &window);
+  if (over_echo != null && u.echo.len > 0) ui_draw_echo_after(u, over_echo);
 
   if (win != null && u.r.surf != null) win.blit_surface(u.r.surf);
   u.redraw = false;
@@ -950,6 +979,45 @@ fn int cub_ui_set_views(long* ids, int count) @export("cub_ui_set_views")
   u.views_set = true;
   u.redraw = true;
   return CUB_OK;
+}
+
+// The scrollbar of a view as draw_view places it. 1 and out = { x, width, track y,
+// track height, thumb y, thumb height } when the view draws one, else 0.
+fn int cub_view_scrollbar(long view, int* out) @export("cub_view_scrollbar")
+{
+  if (out == null) return CUB_E_INVALID;
+  TextBuf* text;
+  UiView* v = ui_view_text(view, &text);
+  if (v == null) return CUB_E_BAD_HANDLE;
+
+  UiState* u = ui_state();
+  CubViewRect rect = ui_view_rect(u, v);
+  NarrowBounds nb = compute_narrow_bounds(text, v.narrowed, v.narrow_start, v.narrow_end);
+  UiLayout layout = u.r.view_layout(&u.cfg, &rect, nb.line_count, v.prompt);
+  ensure_rows(u, v, text, &rect, &layout, &nb);
+
+  sz hidden = v.folds.hidden_count_in((long)nb.start_line, (long)nb.end_line, (long)nb.start_line);
+  sz vis_total = nb.line_count > hidden ? nb.line_count - hidden : 1;
+  if (layout.scrollbar_w <= 0 || vis_total <= layout.visible_lines || layout.viewport_h <= 0) return 0;
+
+  sz top_line = v.rows_len > 0 ? v.rows[0].line : nb.start_line;
+  sz hidden_above = v.folds.hidden_count_in((long)nb.start_line, (long)top_line, (long)nb.start_line);
+  sz rel_top = top_line >= nb.start_line ? (top_line - nb.start_line) : 0;
+  if (rel_top >= hidden_above) { rel_top -= hidden_above; } else { rel_top = 0; }
+
+  int thumb_h = (int)((sz)layout.viewport_h * layout.visible_lines / vis_total);
+  if (thumb_h < 20) thumb_h = 20;
+  if (thumb_h > layout.viewport_h) thumb_h = layout.viewport_h;
+  sz max_scroll = vis_total - layout.visible_lines;
+  sz scrolled = rel_top > max_scroll ? max_scroll : rel_top;
+
+  out[0] = layout.scrollbar_x;
+  out[1] = layout.scrollbar_w;
+  out[2] = layout.y0;
+  out[3] = layout.viewport_h;
+  out[4] = layout.y0 + (max_scroll > 0 ? (int)((sz)(layout.viewport_h - thumb_h) * scrolled / max_scroll) : 0);
+  out[5] = thumb_h;
+  return 1;
 }
 
 fn int cub_view_set_spans(long view, CubSpan* spans, int count) @export("cub_view_set_spans")

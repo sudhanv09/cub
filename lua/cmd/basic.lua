@@ -15,6 +15,8 @@
 --   page_down          pagedown / S-pagedown            page_up  pageup / S-pageup
 --   buffer_start       C-home / C-S-home buffer_end     C-end / C-S-end
 --   select_all         C-a
+--   undo / redo        with a selection, undo stays inside it (undo.undo_in_region), unless the
+--                      selection is what the last editing command left standing
 --   keyboard_quit      C-g / escape      clears the selection and the echo line
 --   set_mark                             sets the mark; with C-u jumps to it and cycles the
 --                                        buffer's mark ring
@@ -43,8 +45,16 @@ local hooks = require "hooks"
 
 local M = {}
 
+-- A region in rectangle mark mode is deleted as a rectangle.
+local function delete_rectangle()
+  if not (buffer.current().rectangle_mark and view.current():selection()) then return false end
+  require("cmd.rect").delete() -- loads after this module
+  return true
+end
+
 -- Replaces the selection (if any) by text and puts point after it.
 local function insert_text(text)
+  delete_rectangle()
   local buf, v = buffer.current(), view.current()
   local s, e = v:selection()
   local pos
@@ -60,6 +70,7 @@ M.insert_text = insert_text
 
 -- Deletes the selection; returns true when there was one.
 local function delete_selection()
+  if delete_rectangle() then return true end
   local buf, v = buffer.current(), view.current()
   local s, e = v:selection()
   if not s then return false end
@@ -126,6 +137,7 @@ define("self_insert", function(text)
   if n < 1 then return end
   -- A prefixed insert is an undo step of its own, not part of the run of typed text.
   if commands.prefix_arg ~= nil then undo.boundary(buffer.current()) end
+  delete_rectangle() -- before pairs, which would wrap the linear region
   -- Required here: both modules load after this one.
   if not require("cmd.pairs").insert(text, n) then
     insert_text(n == 1 and text or text:rep(n))
@@ -341,9 +353,13 @@ define("exchange_point_and_mark", function()
   local v = view.current()
   local old_point = v:point()
   local old_mark = v:raw_mark()
+  if commands.prefix_arg ~= nil then
+    v:set_mark(old_mark, true)
+    return
+  end
   v:set_mark(old_point, true)
   v:set_point(old_mark, { extend = true })
-end, "Exchange point and mark")
+end, "Exchange point and mark; with C-u, activate the mark without moving")
 
 define("select_all", function()
   local v = view.current()
@@ -365,7 +381,7 @@ define("keyboard_quit", function()
   echo.show("Quit")
 end, "Cancel the current prefix, selection, minibuffer, or command")
 
-local function history(name, fn, done, empty)
+local function history(name, fn, done, empty, doc)
   define(name, function()
     local buf, v = buffer.current(), view.current()
     local pos = fn(buf)
@@ -376,9 +392,85 @@ local function history(name, fn, done, empty)
     else
       echo.show(empty)
     end
-  end, name == "undo" and "Undo the last edit step" or "Redo the last undone step")
+  end, doc)
 end
-history("undo", undo.undo, "Undo", "Nothing to undo")
-history("redo", undo.redo, "Redo", "Nothing to redo")
+
+-- The selection an editing command left standing (indent and duplicate keep theirs). Emacs
+-- deactivates the mark on an edit, so undoing right then is not undo in region.
+local leftover = {}
+local gen_before
+
+hooks.add("pre_command", function()
+  local buf = buffer.current()
+  gen_before = buf.gen
+end)
+
+hooks.add("post_command", function(name)
+  local buf = buffer.current()
+  if name ~= "undo" and name ~= "redo" and buf.gen ~= gen_before then
+    leftover.buf, leftover.gen = buf, buf.gen
+    leftover.s, leftover.e = view.current():selection()
+  end
+end)
+
+-- Shows the region [s, e] again, point at the end it was on.
+local function reselect(v, s, e, point_first)
+  if point_first then s, e = e, s end
+  v:set_mark(s, true)
+  v:set_point(e, { extend = true })
+end
+
+-- Consecutive undos keep to the region the first one saw.
+local function linear_or_region_undo(buf)
+  local v = view.current()
+  local s, e = v:selection()
+  local chained = commands.last == "undo" and undo.region_chain(buf)
+  if s and leftover.buf == buf and leftover.gen == buf.gen and leftover.s == s and leftover.e == e then
+    s = nil
+  end
+  if not chained and not s then return undo.undo(buf) end
+  local point_first = v:point() < v:raw_mark()
+  if chained then s, e = undo.undo_in_region(buf) else s, e = undo.undo_in_region(buf, s, e) end
+  if s then
+    reselect(v, s, e, point_first)
+    echo.show("Undo in region")
+  else
+    echo.show("No further undo information in region")
+  end
+  return false
+end
+
+define("undo", function()
+  local buf, v = buffer.current(), view.current()
+  local pos = linear_or_region_undo(buf)
+  if pos == false then return end
+  v:deactivate_mark()
+  if pos then
+    v:set_point(pos)
+    echo.show("Undo")
+  else
+    echo.show("Nothing to undo")
+  end
+end, "Undo the last edit step; with an active region, the last one inside it")
+
+define("redo", function()
+  local buf, v = buffer.current(), view.current()
+  local count = (commands.last == "undo" or commands.last == "redo") and undo.region_chain(buf)
+  if count and count > 0 then
+    local point_first = v:point() < v:raw_mark()
+    local s, e = undo.redo_region(buf)
+    reselect(v, s, e, point_first)
+    echo.show("Redo")
+    return
+  end
+  local pos = undo.redo(buf)
+  v:deactivate_mark()
+  if pos then
+    v:set_point(pos)
+    echo.show("Redo")
+  else
+    echo.show("Nothing to redo")
+  end
+end, "Redo the last undone step")
 
 return M

@@ -17,7 +17,9 @@
 --
 -- Major modes
 --   help-mode          read-only *Help* buffer: q quit, enter follow link, tab/S-tab cycle links
---   buffer-menu-mode   read-only *Buffer List*: enter visit, d/k kill and refresh, q quit
+--   buffer-menu-mode   read-only *Buffer List*: enter visit, d mark delete, s mark save,
+--                      u unmark, x execute marked saves then kills (confirming modified buffers),
+--                      o visit in another window, g refresh, k kill immediately, q quit
 local core = require "core"
 local commands = require "commands"
 local vars = require "vars"
@@ -31,6 +33,7 @@ local prompt = require "prompt"
 local echo = require "echo"
 local hooks = require "hooks"
 local window = require "window"
+local header_line = require "header_line"
 local sources = require "completion_sources"
 local faces = require "faces"
 local format_value = require("cmd.eval").format_value
@@ -594,6 +597,7 @@ commands.define("describe_face", function(name)
   b:add("Inverse:         " .. (spec.inverse and "yes" or "no") .. "\n")
   b:add("Extend:          " .. (spec.extend and "yes" or "no") .. "\n")
   b:add("Inherit:         " .. (spec.inherit or "(none)") .. "\n")
+  if info.theme then b:add("Set by theme:    " .. info.theme .. "\n") end
   b:add_source_line(info.source_file, info.source_line)
   b:add("\n")
   b:add((info.doc and info.doc ~= "" and info.doc or "No documentation.") .. "\n")
@@ -826,6 +830,12 @@ end, "Display recent keystrokes and commands in *Help*")
 -- list_buffers (*Buffer List* / buffer-menu-mode)
 ---------------------------------------------------------------------------
 
+local function menu_marks(menu_buf)
+  if not menu_buf._menu_mark_delete then menu_buf._menu_mark_delete = {} end
+  if not menu_buf._menu_mark_save then menu_buf._menu_mark_save = {} end
+  return menu_buf._menu_mark_delete, menu_buf._menu_mark_save
+end
+
 local function render_buffer_list(menu_buf, keep_line)
   local list = buffer.list()
   local rows = {}
@@ -833,11 +843,15 @@ local function render_buffer_list(menu_buf, keep_line)
   local name_w = 6
   local size_w = 4
   local mode_w = 4
+  local marks_del, marks_save = menu_marks(menu_buf)
+  for b in pairs(marks_del) do if not b.alive then marks_del[b] = nil end end
+  for b in pairs(marks_save) do if not b.alive then marks_save[b] = nil end end
 
   for i = 1, #list do
     local buf = list[i]
     if buf.alive and buf ~= menu_buf and (buf.name == nil or buf.name:sub(1, 1) ~= " ") then
-      local flags = (buf:is_dirty() and "*" or " ") .. (buf.read_only and "%" or " ")
+      local mark = marks_del[buf] and "D" or (marks_save[buf] and "S" or " ")
+      local flags = mark .. (buf:is_dirty() and "*" or " ") .. (buf.read_only and "%" or " ")
       local name = buf.name or ""
       local size = tostring(buf:len())
       local major_spec = buf.major_mode and modes.get_major(buf.major_mode)
@@ -851,15 +865,12 @@ local function render_buffer_list(menu_buf, keep_line)
   end
 
   local lines = {}
-  local header = string.format("%s  %-" .. name_w .. "s  %" .. size_w .. "s  %-" .. mode_w .. "s  %s",
-    "MR", "Buffer", "Size", "Mode", "Path")
-  local sep = string.rep("-", #header)
-  lines[1] = header
-  lines[2] = sep
+  header_line.set(menu_buf, string.format(
+    "%s  %-" .. name_w .. "s  %" .. size_w .. "s  %-" .. mode_w .. "s  %s",
+    "DMR", "Buffer", "Size", "Mode", "Path"), nil, { hscroll = true })
   for i = 1, #rows do
     local r = rows[i]
-    local line_idx = i + 1 -- 0-based line number (lines 0 and 1 are header & separator)
-    entries[line_idx] = r.buf
+    entries[i - 1] = r.buf -- 0-based line number
     lines[#lines + 1] = string.format("%s  %-" .. name_w .. "s  %" .. size_w .. "s  %-" .. mode_w .. "s  %s",
       r.flags, r.name, r.size, r.mode, r.path)
   end
@@ -873,21 +884,26 @@ local function render_buffer_list(menu_buf, keep_line)
 
   local v = view.current()
   if v and v.buf == menu_buf then
-    local default_line = #rows > 0 and 2 or 0
-    local target_line = keep_line or default_line
+    local target_line = keep_line or 0
     target_line = math.max(0, math.min(target_line, math.max(0, #lines - 1)))
     v:set_point(menu_buf:line_to_byte(target_line))
   end
 end
 
+local function menu_line_target(menu_buf, v)
+  if not menu_buf or not v or not menu_buf._menu_entries then return nil, nil end
+  local line = menu_buf:byte_to_line(v:point())
+  local target = menu_buf._menu_entries[line]
+  if not target or not target.alive then return nil, line end
+  return target, line
+end
+
 commands.define("buffer_menu_visit", function()
   local menu_buf = buffer.current()
   local v = view.current()
-  if not menu_buf or not v or not menu_buf._menu_entries then return end
-  local line = menu_buf:byte_to_line(v:point())
-  local target = menu_buf._menu_entries[line]
-  if not target or not target.alive then
-    echo.show("No buffer on this line")
+  local target = menu_line_target(menu_buf, v)
+  if not target then
+    if menu_buf then echo.show("No buffer on this line") end
     return
   end
   v:set_buffer(target)
@@ -897,11 +913,9 @@ end, "Visit the buffer on the current line in *Buffer List*")
 commands.define("buffer_menu_kill", function()
   local menu_buf = buffer.current()
   local v = view.current()
-  if not menu_buf or not v or not menu_buf._menu_entries then return end
-  local line = menu_buf:byte_to_line(v:point())
-  local target = menu_buf._menu_entries[line]
-  if not target or not target.alive then
-    echo.show("No buffer on this line")
+  local target, line = menu_line_target(menu_buf, v)
+  if not target then
+    if menu_buf then echo.show("No buffer on this line") end
     return
   end
   if target:is_dirty() and not target.special then
@@ -914,16 +928,132 @@ commands.define("buffer_menu_kill", function()
   end
 end, "Kill the buffer on the current line in *Buffer List* and refresh")
 
+commands.define("buffer_menu_mark_delete", function()
+  local menu_buf = buffer.current()
+  local v = view.current()
+  local target, line = menu_line_target(menu_buf, v)
+  if not target then
+    if menu_buf then echo.show("No buffer on this line") end
+    return
+  end
+  local del, save = menu_marks(menu_buf)
+  save[target] = nil
+  del[target] = true
+  render_buffer_list(menu_buf, line)
+end, "Mark the buffer on the current line for deletion and refresh")
+
+commands.define("buffer_menu_mark_save", function()
+  local menu_buf = buffer.current()
+  local v = view.current()
+  local target, line = menu_line_target(menu_buf, v)
+  if not target then
+    if menu_buf then echo.show("No buffer on this line") end
+    return
+  end
+  if not target.path then
+    echo.show("Buffer is not visiting a file")
+    return
+  end
+  local del, save = menu_marks(menu_buf)
+  del[target] = nil
+  save[target] = true
+  render_buffer_list(menu_buf, line)
+end, "Mark the buffer on the current line for saving and refresh")
+
+commands.define("buffer_menu_unmark", function()
+  local menu_buf = buffer.current()
+  local v = view.current()
+  local target, line = menu_line_target(menu_buf, v)
+  if not target then
+    if menu_buf then echo.show("No buffer on this line") end
+    return
+  end
+  local del, save = menu_marks(menu_buf)
+  del[target] = nil
+  save[target] = nil
+  render_buffer_list(menu_buf, line)
+end, "Remove the mark from the buffer on the current line and refresh")
+
+commands.define("buffer_menu_refresh", function()
+  local menu_buf = buffer.current()
+  local v = view.current()
+  if not menu_buf or not v or not menu_buf._menu_entries then return end
+  render_buffer_list(menu_buf, menu_buf:byte_to_line(v:point()))
+end, "Refresh the *Buffer List* contents")
+
+commands.define("buffer_menu_other_window", function()
+  local menu_buf = buffer.current()
+  local v = view.current()
+  local target = menu_line_target(menu_buf, v)
+  if not target then
+    if menu_buf then echo.show("No buffer on this line") end
+    return
+  end
+  window.display_buffer(target, { select = true, other = true })
+end, "Show the buffer on the current line in another window")
+
+commands.define("buffer_menu_execute", function()
+  local menu_buf = buffer.current()
+  local v = view.current()
+  if not menu_buf or not v or not menu_buf._menu_entries then return end
+  local line = menu_buf:byte_to_line(v:point())
+  local del, save = menu_marks(menu_buf)
+  local saves, kills = {}, {}
+  for b in pairs(save) do
+    if b.alive then saves[#saves + 1] = b end
+    save[b] = nil
+  end
+  for b in pairs(del) do
+    if b.alive then kills[#kills + 1] = b end
+    del[b] = nil
+  end
+  table.sort(saves, function(a, b) return a.name < b.name end)
+  table.sort(kills, function(a, b) return a.name < b.name end)
+  for i = 1, #saves do
+    local b = saves[i]
+    if b.alive then
+      if not b.path then
+        echo.show("Buffer is not visiting a file: " .. b.name)
+      else
+        local prev = buffer.current()
+        buffer.set_current(b)
+        if commands.get("save") then commands.run("save") end
+        if prev and prev.alive then buffer.set_current(prev) end
+      end
+    end
+  end
+  for i = 1, #kills do
+    local b = kills[i]
+    if b.alive then
+      local ok = true
+      if b:is_dirty() and not b.special then
+        if not prompt.yes_no("Kill modified buffer?") then ok = false end
+      end
+      if ok then buffer.kill(b) end
+    end
+  end
+  if menu_buf.alive then
+    local cur = view.current()
+    local keep = (cur and cur.buf == menu_buf) and menu_buf:byte_to_line(cur:point()) or line
+    render_buffer_list(menu_buf, keep)
+  end
+end, "Save buffers marked S and kill buffers marked D, confirming modified buffers")
+
 local menu_map = keymap.new()
 keymap.bind(menu_map, "enter", "buffer_menu_visit")
-keymap.bind(menu_map, "d", "buffer_menu_kill")
+keymap.bind(menu_map, "d", "buffer_menu_mark_delete")
+keymap.bind(menu_map, "s", "buffer_menu_mark_save")
+keymap.bind(menu_map, "u", "buffer_menu_unmark")
+keymap.bind(menu_map, "x", "buffer_menu_execute")
+keymap.bind(menu_map, "o", "buffer_menu_other_window")
+keymap.bind(menu_map, "g", "buffer_menu_refresh")
 keymap.bind(menu_map, "k", "buffer_menu_kill")
 keymap.bind(menu_map, "q", "help_quit")
 
 modes.define_major("buffer-menu-mode", {
   label = "Buffer Menu",
   keymap = menu_map,
-  doc = "Major mode for managing open buffers. Press Enter to visit, d or k to kill, or q to quit.",
+  doc = "Major mode for managing open buffers. Enter visits; d marks deletion, s marks save, u unmarks, x executes, o shows in another window, g refreshes, k kills, q quits.",
 })
 
 commands.define("list_buffers", function()

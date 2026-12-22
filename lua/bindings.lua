@@ -11,6 +11,7 @@ local MODULES = {
   "cmd.dabbrev", -- dynamic abbreviation (M-/, C-M-/)
   "cmd.line",    -- line editing
   "cmd.search",  -- search, query-replace
+  "cmd.hi_lock", -- persistent highlights (M-s h)
   "cmd.nav",     -- go to line, brackets, paragraphs, mark ring, recenter
   "cmd.files",   -- save, save as, open, revert, autosave, quit
   "cmd.buffers", -- multi-buffer switching, killing, *Messages*, read-only
@@ -18,6 +19,7 @@ local MODULES = {
   "cmd.fonts",   -- set_font
   "cmd.help",    -- M-x, help-mode, describe-*, where-is, apropos, lossage, list-buffers
   "cmd.eval",    -- live Lua eval, result formatting, reload_init
+  "cmd.tutorial", -- C-h t tutorial and initial *scratch* text
   "cmd.dired",   -- Dired browse commands, dired-mode
   "cmd.pairs",
   "cmd.comment",
@@ -28,11 +30,14 @@ local MODULES = {
   "cmd.macro",
   "cmd.register",
   "cmd.rect",
+  "cmd.themes",  -- load_theme
   "cmd.file_ops",
   "cmd.wdired",  -- editable Dired file names
   "cmd.wrap",    -- soft wrap visual-line-mode
   "fold",        -- code folding with provider interface
   "narrow",      -- narrowing (C-x n n / C-x n w)
+  "cmd.tabs",    -- tabs and the tab bar
+  "winner",      -- undo and redo of window layouts
 }
 
 for _, name in ipairs(MODULES) do

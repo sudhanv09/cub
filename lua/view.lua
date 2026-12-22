@@ -38,6 +38,8 @@
 --   v.follow                        true while the view scrolls to keep point visible
 --                                    (set_point resumes it, scroll() stops it)
 --   v.mode_left, v.mode_right       the mode line templates of the last sync()
+--   view.paint_rectangle(v)         set by cmd.rect: in a buffer with rectangle_mark the
+--                                    renderer draws no region; sync calls this instead
 --   v:invalidate()                  forces the next sync to redo everything (including
 --                                    pushing the mode line) and drops the cached visible
 --                                    line count (window resize, config change); otherwise
@@ -273,7 +275,7 @@ function View:push()
     buf = self.buf.id,
     point = self._point.pos,
     mark = self._mark.pos,
-    mark_active = self.mark_active,
+    mark_active = self.mark_active and not self.buf.rectangle_mark,
     scroll_line = self.scroll_line,
     scroll_row_byte = self.scroll_row_byte,
     scroll_y_px = self.scroll_y_px,
@@ -338,6 +340,7 @@ function View:sync()
   local buf = self.buf
   local dirty = buf:is_dirty()
   if same_as_last(self, dirty) then
+    if buf.rectangle_mark or self.rectangle_painted then M.paint_rectangle(self) end
     decor.slice_and_push(self)
     return
   end
@@ -348,6 +351,7 @@ function View:sync()
   local pos = self._point.pos
   local pushed = self.follow and self:ensure_visible()
   if not pushed then self:push() end
+  if buf.rectangle_mark or self.rectangle_painted then M.paint_rectangle(self) end
   decor.slice_and_push(self)
   if self._pushed_left ~= left or self._pushed_right ~= right then
     self._pushed_left, self._pushed_right = left, right
