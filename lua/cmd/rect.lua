@@ -1,4 +1,430 @@
 -- cmd.rect: rectangle editing.
+--
+-- A rectangle is the lines from mark to point between the display columns of the two (tabs
+-- expanded to ui.tab_width). A tab that crosses an edge becomes spaces when the rectangle is
+-- changed; a line that ends left of the rectangle is padded only when text is put there.
+--
+--   kill_rectangle             C-x r k     deletes it and saves it for yank_rectangle
+--   delete_rectangle           C-x r d
+--   copy_rectangle_as_kill     C-x r M-w   saves it for yank_rectangle
+--   yank_rectangle             C-x r y     inserts the saved rectangle with its upper left at
+--                                          point
+--   string_rectangle           C-x r t     replaces each line's part by a string
+--   open_rectangle             C-x r o     shifts the text right by blank space
+--   clear_rectangle            C-x r c     replaces it by spaces
+--   rectangle_number_lines     C-x r N     numbers its lines; with a prefix asks for the first
+--                                          number and the format
+--   rectangle_mark_mode        C-x SPC     the region is a rectangle: it is highlighted as one,
+--                                          vertical motion keeps the column over short lines,
+--                                          C-w / M-w kill and copy it to the kill ring, C-y
+--                                          (or typing) replaces it, DEL deletes it, C-t is
+--                                          string_rectangle and C-o open_rectangle. Ends when
+--                                          the mark is deactivated.
+--
+-- API (buffer.current() and view.current())
+--   rect.active() -> bool      rectangle mark mode with a region
+--   rect.extract() -> lines    the rectangle between mark and point, each padded to its width
+--   rect.delete(to_top?)       deletes it, leaves point in its left column (on point's line,
+--                              or the first one), deactivates the mark
+--   rect.insert(lines) -> { start, finish, before, at, mark }
+--                              inserts at point; point ends lower right, `mark` is upper left.
+--                              [start, finish) replaced by `before` with point `at` takes it back
+local buffer = require "buffer"
+local commands = require "commands"
+local decor = require "decor"
+local echo = require "echo"
+local edit = require "edit"
+local faces = require "faces"
+local hooks = require "hooks"
+local keymap = require "keymap"
+local modes = require "modes"
+local prompt = require "prompt"
+local undo = require "undo"
+local vars = require "vars"
+local view = require "view"
+local window = require "window"
+local basic = require "cmd.basic"
+
 local M = {}
+
+local MODE = "rectangle_mark_mode"
+
+---------------------------------------------------------------------------
+-- Columns
+---------------------------------------------------------------------------
+
+-- The last character boundary of the line [start, finish) at a column <= col, and its column.
+local function locate(buf, start, finish, col, tw)
+  -- col columns span at most col characters of at most 4 bytes.
+  local text = buf:read(start, math.min(finish - start, 4 * col + 4))
+  local i, at = 1, 0
+  while i <= #text do
+    local width = text:byte(i) == 9 and tw - at % tw or 1
+    if at + width > col then break end
+    at = at + width
+    i = text:find("[^\128-\191]", i + 1) or #text + 1
+  end
+  return start + i - 1, at
+end
+
+-- [s, e) of the line holds columns left..right, a crossing tab included; also returns the
+-- columns of s and e and the end of the line.
+local function extent(buf, line, left, right, tw)
+  local start, finish = buf:line_bounds(line)
+  local s, a = locate(buf, start, finish, left, tw)
+  if a < left and s == finish then return s, s, a, a, finish end
+  local e, b = locate(buf, start, finish, right, tw)
+  if b < right and e < finish then -- only a tab is wider than the column left
+    e, b = e + 1, b + tw - b % tw
+  end
+  return s, e, a, b, finish
+end
+
+-- `text`, which starts at column `col`, with its tabs written out as spaces.
+local function untabify(text, col, tw)
+  if not text:find("\t", 1, true) then return text end
+  local out, from = {}, 1
+  while true do
+    local tab = text:find("\t", from, true)
+    local part = text:sub(from, (tab or 0) - 1)
+    out[#out + 1] = part
+    if not tab then return table.concat(out) end
+    local _, n = part:gsub("[^\128-\191]", "")
+    col = col + n
+    local width = tw - col % tw
+    out[#out + 1] = string.rep(" ", width)
+    col, from = col + width, tab + 1
+  end
+end
+
+-- One line's part of a rectangle. Replacing [s, e) by head .. new .. tail puts new in its
+-- columns (head and tail are what is left of a tab crossing an edge). `inner` is the text in
+-- it, `cols` columns wide. A line ending left of it has `short`, the padding it needs.
+local function slice(buf, line, left, right, tw)
+  local s, e, a, b, finish = extent(buf, line, left, right, tw)
+  if a < left and s == finish then
+    return { s = s, e = s, head = "", inner = "", tail = "", cols = 0, short = left - a, eol = true }
+  end
+  local text = untabify(buf:read(s, e - s), a, tw)
+  local before, after = left - a, math.max(0, b - right)
+  return {
+    s = s, e = e, eol = e == finish,
+    head = text:sub(1, before),
+    inner = text:sub(before + 1, #text - after),
+    tail = text:sub(#text - after + 1),
+    cols = math.max(0, math.min(b, right) - left),
+  }
+end
+
+-- The rectangle between mark and point; nil (with an error) when no mark was ever set.
+local function bounds()
+  local buf, v = buffer.current(), view.current()
+  if not v.mark_active and not buf._mark_ever_set then
+    echo.error("The mark is not set now")
+    return nil
+  end
+  local mark, point = v:raw_mark(), v:point()
+  local a = v:column(mark)
+  -- In rectangle mark mode the column of vertical motion counts, past short lines.
+  local b = buf.rectangle_mark and v.goal_col or v:column(point)
+  local first, last = buf:byte_to_line(mark), buf:byte_to_line(point)
+  local point_line = last
+  if first > last then first, last = last, first end
+  return {
+    buf = buf, view = v, first = first, last = last, point_line = point_line,
+    left = math.min(a, b), right = math.max(a, b), tw = vars.get("ui.tab_width"),
+  }
+end
+
+local function goto_column(r, line, col)
+  local start, finish = r.buf:line_bounds(line)
+  local pos = locate(r.buf, start, finish, col, r.tw)
+  r.view:set_point(pos)
+end
+
+-- Replaces each line's part by fn(slice, index, line), nil leaving the line alone.
+local function rewrite(r, left, right, fn)
+  for line = r.first, r.last do
+    local part = slice(r.buf, line, left, right, r.tw)
+    local new = fn(part, line - r.first + 1)
+    if new then edit.replace(r.buf, part.s, part.e, new) end
+  end
+end
+
+---------------------------------------------------------------------------
+-- Operations
+---------------------------------------------------------------------------
+
+local function extract(r)
+  local lines = {}
+  for line = r.first, r.last do
+    local part = slice(r.buf, line, r.left, r.right, r.tw)
+    lines[#lines + 1] = part.inner .. string.rep(" ", r.right - r.left - part.cols)
+  end
+  return lines
+end
+
+local function remove(r, line)
+  if r.right > r.left then
+    rewrite(r, r.left, r.right, function(p)
+      if not p.short then return p.head .. p.tail end
+    end)
+  end
+  goto_column(r, line or r.point_line, r.left)
+  r.view:deactivate_mark()
+end
+
+-- Puts text(index) in columns left..right of every line; point ends after the last one.
+local function put(r, left, right, text)
+  local finish
+  rewrite(r, left, right, function(p, i)
+    local new = text(i)
+    finish = p.s + (p.short or #p.head) + #new
+    if p.short then return string.rep(" ", p.short) .. new end
+    return p.head .. new .. p.tail
+  end)
+  r.view:set_point(finish)
+  r.view:deactivate_mark()
+end
+
+function M.active()
+  return buffer.current().rectangle_mark == true and view.current():selection() ~= nil
+end
+
+function M.extract()
+  local r = bounds()
+  return r and extract(r)
+end
+
+function M.delete(to_top)
+  local r = bounds()
+  if not r then return end
+  undo.boundary(r.buf) -- never merged into a run of deletions or typing
+  remove(r, to_top and r.first)
+end
+
+function M.insert(lines)
+  local buf, v = buffer.current(), view.current()
+  local tw = vars.get("ui.tab_width")
+  local at = v:point()
+  local col, line = v:column(at), buf:byte_to_line(at)
+  local start = buf:line_to_byte(line)
+  local _, old_finish = buf:line_bounds(math.min(line + #lines, buf:line_count()) - 1)
+  local before = buf:read(start, old_finish - start)
+  local mark, point
+  for i = 1, #lines do
+    local l = line + i - 1
+    if l >= buf:line_count() then edit.insert(buf, buf:len(), "\n") end
+    local p = slice(buf, l, col, col, tw)
+    local new = p.short and string.rep(" ", p.short) .. lines[i] or p.head .. lines[i] .. p.tail
+    edit.replace(buf, p.s, p.e, new)
+    local first = p.s + (p.short or #p.head)
+    if i == 1 then mark = first end
+    point = first + #lines[i]
+  end
+  local _, finish = buf:line_bounds(line + #lines - 1)
+  v:set_point(point)
+  return { start = start, finish = finish, before = before, at = at, mark = mark }
+end
+
+---------------------------------------------------------------------------
+-- Commands
+---------------------------------------------------------------------------
+
+local killed = nil -- lines of the last rectangle killed or copied
+
+local function define(name, fn, doc)
+  commands.define(name, function()
+    local r = bounds()
+    if r then fn(r) end
+  end, doc)
+end
+
+define("kill_rectangle", function(r)
+  killed = extract(r)
+  remove(r)
+end, "Delete the rectangle and save it for yank_rectangle")
+
+define("delete_rectangle", function(r) remove(r) end, "Delete the text in the rectangle")
+
+define("copy_rectangle_as_kill", function(r)
+  killed = extract(r)
+  r.view:deactivate_mark()
+end, "Save the rectangle for yank_rectangle")
+
+commands.define("yank_rectangle", function()
+  if not killed then
+    echo.error("No rectangle has been killed")
+    return
+  end
+  if M.active() then M.delete(true) end
+  local inserted = M.insert(killed)
+  local buf, v = buffer.current(), view.current()
+  basic.push_mark(inserted.mark, buf._mark_ever_set and v:raw_mark() or nil)
+end, "Insert the last killed rectangle with its upper left corner at point")
+
+define("open_rectangle", function(r)
+  local width = r.right - r.left
+  if width > 0 then
+    rewrite(r, r.left, r.left, function(p)
+      -- A line that ends in or before the rectangle's left column stays as it is.
+      if p.short or (p.eol and p.s == p.e) then return nil end
+      return p.head .. string.rep(" ", width) .. p.tail
+    end)
+  end
+  goto_column(r, r.first, r.left)
+  r.view:deactivate_mark()
+end, "Shift the text of the rectangle right by blank space")
+
+define("clear_rectangle", function(r)
+  local blank = string.rep(" ", r.right - r.left)
+  if blank ~= "" then
+    rewrite(r, r.left, r.right, function(p)
+      if p.short then return nil end
+      if p.eol and p.tail == "" then return p.head end -- no trailing blanks
+      return p.head .. blank .. p.tail
+    end)
+  end
+  goto_column(r, r.point_line, r.left)
+  r.view:deactivate_mark()
+end, "Replace the text of the rectangle by spaces")
+
+local last_string = ""
+
+define("string_rectangle", function()
+  local label = "String rectangle"
+  if last_string ~= "" then label = label .. " (default " .. last_string .. ")" end
+  local text = prompt.read(label)
+  if not text then return end
+  if text == "" then text = last_string end
+  last_string = text
+  local r = bounds()
+  put(r, r.left, r.right, function() return text end)
+end, "Replace each line of the rectangle by a string")
+
+define("rectangle_number_lines", function(r)
+  local start, format = 1, nil
+  local count = r.last - r.first + 1
+  if commands.prefix_arg ~= nil then
+    local answer = prompt.read("Number to count from", { initial = "1" })
+    if not answer then return end
+    start = tonumber(answer)
+    if not start or start % 1 ~= 0 then
+      echo.error("Not an integer: " .. answer)
+      return
+    end
+    format = prompt.read("Format string", { initial = "%" .. #tostring(count + start) .. "d " })
+    if not format then return end
+    r = bounds()
+  end
+  format = format or "%" .. #tostring(count + start) .. "d "
+  local ok, err = pcall(string.format, format, start)
+  if not ok then
+    echo.error("Bad format string: " .. err)
+    return
+  end
+  local v = r.view
+  put(r, r.left, r.left, function(i) return string.format(format, start + i - 1) end)
+  goto_column(r, r.point_line, r.left)
+  v:deactivate_mark()
+end, "Insert a line number at the left edge of each line of the rectangle")
+
+commands.define("rectangle_mark_mode", function()
+  local buf, v = buffer.current(), view.current()
+  if buf.rectangle_mark then
+    modes.disable_minor(buf, MODE)
+    return
+  end
+  if v.mark_active then
+    v:set_mark(v:raw_mark(), true)
+  else
+    basic.push_mark(v:point(), buf._mark_ever_set and v:raw_mark() or nil)
+    v:set_mark(v:point(), true)
+  end
+  modes.enable_minor(buf, MODE)
+  echo.show("Mark set (rectangle mode)")
+end, "Toggle the region being a rectangle")
+
+---------------------------------------------------------------------------
+-- Rectangle mark mode
+---------------------------------------------------------------------------
+
+local function invalidate(buf)
+  for _, w in ipairs(window.list()) do
+    if w.view.buf == buf then w.view:invalidate() end
+  end
+end
+
+local map = keymap.new()
+keymap.bind(map, "C-t", "string_rectangle")
+keymap.bind(map, "C-o", "open_rectangle")
+
+modes.define_minor(MODE, {
+  lighter = "Rect",
+  keymap = map,
+  doc = "The region is the rectangle between mark and point.",
+  on_enable = function(buf)
+    buf.rectangle_mark = true
+    invalidate(buf)
+  end,
+  on_disable = function(buf)
+    buf.rectangle_mark = nil
+    invalidate(buf)
+  end,
+})
+
+hooks.add("post_event", function()
+  local buf = buffer.current()
+  if buf.rectangle_mark and not view.current().mark_active then modes.disable_minor(buf, MODE) end
+end)
+
+local NS = "rectangle"
+local painted = setmetatable({}, { __mode = "k" }) -- view -> what its highlight shows
+local color -- the selection color of the "rectangle" face
+
+local function define_face()
+  local selection = vars.get("ui.colors.selection")
+  if selection == color then return end
+  color = selection
+  faces.define("rectangle", { bg = selection }, "The region in rectangle mark mode.")
+end
+define_face()
+
+-- Called by view:sync: highlights the visible lines of the rectangle.
+function view.paint_rectangle(v)
+  local buf = v.buf
+  local seen = painted[v]
+  if not (buf.rectangle_mark and v.mark_active) then
+    decor.clear(v, NS)
+    painted[v], v.rectangle_painted = nil, nil
+    return
+  end
+  define_face()
+  local tw = vars.get("ui.tab_width")
+  local point, mark = v:point(), v:raw_mark()
+  local scroll, visible = v.scroll_line, v:visible_lines()
+  if seen and seen.buf == buf and seen.gen == buf.gen and seen.point == point
+      and seen.mark == mark and seen.goal == v.goal_col and seen.scroll == scroll
+      and seen.visible == visible and seen.tw == tw then
+    return
+  end
+  painted[v] = {
+    buf = buf, gen = buf.gen, point = point, mark = mark, goal = v.goal_col, scroll = scroll,
+    visible = visible, tw = tw,
+  }
+  v.rectangle_painted = true
+  local a, b = v:column(mark), v.goal_col or v:column(point)
+  local left, right = math.min(a, b), math.max(a, b)
+  local first, last = buf:byte_to_line(mark), buf:byte_to_line(point)
+  if first > last then first, last = last, first end
+  local spans = {}
+  if right > left then
+    for line = math.max(first, scroll), math.min(last, scroll + visible) do
+      local s, e = extent(buf, line, left, right, tw)
+      if e > s then spans[#spans + 1] = { start = s, finish = e, face = "rectangle", priority = 100 } end
+    end
+  end
+  decor.set(v, NS, spans)
+end
 
 return M

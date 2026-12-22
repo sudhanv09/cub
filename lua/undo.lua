@@ -3,6 +3,9 @@
 -- API
 --   undo.record(buf, kind, pos, text)   kind "insert" | "delete"; called by edit only
 --   undo.boundary(buf)                  ends the current undo step
+--   undo.mark(buf) -> mark              ends the current step and names the newest one
+--   undo.amalgamate(buf, mark)          merges the steps made since mark into one (keyboard
+--                                       macros: one step per repetition)
 --   undo.command_done(buf, name)        called by the command loop after every command:
 --                                        consecutive "self_insert" commands are merged into one
 --                                        step (at most 20 characters, split when switching between
@@ -228,6 +231,42 @@ end
 function M.boundary(buf)
   local st = states[buf]
   if st then end_step(st) end
+end
+
+function M.mark(buf)
+  local st = states[buf]
+  if not st then return EMPTY end
+  end_step(st)
+  return st.done[#st.done] or EMPTY
+end
+
+function M.amalgamate(buf, mark)
+  local st = states[buf]
+  if not st then return end
+  end_step(st)
+  local done = st.done
+  local base = 0
+  if mark ~= EMPTY then
+    base = #done
+    while base > 0 and done[base] ~= mark do base = base - 1 end
+    if base == 0 then return end -- undone or dropped from the history meanwhile
+  end
+  local step = done[base + 1]
+  if not step or not done[base + 2] then return end
+  -- A state saved between two of the merged steps can no longer be reached.
+  local saved = st.saved
+  if saved == done[#done] then
+    st.saved = step
+  else
+    for i = base + 1, #done - 1 do
+      if done[i] == saved then st.saved = LOST end
+    end
+  end
+  for i = base + 2, #done do
+    local part = done[i]
+    done[i] = nil
+    for j = 1, #part do step[#step + 1] = part[j] end
+  end
 end
 
 local function class_of(text)

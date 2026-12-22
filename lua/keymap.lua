@@ -38,6 +38,19 @@
 --   keymap.read_key_sequence() -> seq, binding, owner_name
 --                                       yields inside a command coroutine to read the next key
 --                                       sequence without executing it (reuses KEY/TEXT dedup)
+--   keymap.read_key() -> key | nil      like read_key_sequence, but takes exactly one key even
+--                                       when it is bound as a prefix; nil when C-g
+--   keymap.transient(keys)              keys = { [key] = cmd }: an overlay that stays while its
+--                                       keys are pressed; any other key or a mouse press removes
+--                                       it and then works normally
+--   keymap.repeat_group(keys)           the same shape; after a multi-key sequence ran one of its
+--                                       commands, keymap.transient(keys) (variable repeat_mode;
+--                                       not while a minibuffer is open)
+--   keymap.defer(fn)                    runs fn once the current keymap.handle is done, outside
+--                                       any command (keyboard macro replay)
+--   keymap.ding()                       signals a failure: sets keymap.dinged (also done for an
+--                                       undefined sequence); a keyboard macro stops on it
+--   keymap.swallowed                    the event just handled was the twin of a consumed key
 --   keymap.lossage() -> list            last 100 handled keys/commands, oldest to newest
 --   keymap.last_key() -> string|nil     the newest of them; for a command, the key that ran it
 --   keymap.pending() -> string|nil     the pending prefix ("C-x") or nil
@@ -64,6 +77,8 @@
 local core = require "core"
 local commands = require "commands"
 local echo = require "echo"
+local hooks = require "hooks"
+local vars = require "vars"
 local ffi = core.ffi
 local band = bit.band
 
@@ -409,19 +424,102 @@ function M.clear_prefix()
   pending = {}
 end
 
+local transient = nil -- the overlay of M.transient while it is on the stack
+
+local function end_transient()
+  if transient then
+    M.pop(transient)
+    transient = nil
+  end
+end
+
+function M.transient(keys)
+  end_transient()
+  transient = M.new()
+  transient.name = "repeat"
+  for key, cmd in pairs(keys) do M.bind(transient, key, cmd) end
+  M.push(transient)
+end
+
+-- A key outside the transient map removes it before the key is looked up.
+local function leave_transient(key)
+  if transient and transient.keys[key] == nil then end_transient() end
+end
+
+hooks.add("pre_event", function(ev)
+  if transient and ev.kind == core.EV.MOUSE_DOWN then end_transient() end
+end)
+
+vars.define("repeat_mode", {
+  default = true,
+  type = "boolean",
+  doc = "After a multi-key command such as C-x o or C-x u, its last key alone repeats it.",
+})
+
+local repeat_groups = {} -- command name -> the { key = command } map offered after it
+
+function M.repeat_group(keys)
+  for _, cmd in pairs(keys) do repeat_groups[cmd] = keys end
+end
+
+M.repeat_group { o = "other_window" }
+M.repeat_group { u = "undo" }
+M.repeat_group { right = "next_buffer", left = "previous_buffer" }
+M.repeat_group {
+  ["+"] = "text_scale_increase", ["="] = "text_scale_increase",
+  ["-"] = "text_scale_decrease", ["0"] = "text_scale_reset",
+}
+
+local function offer_repeat(cmd)
+  local keys = repeat_groups[cmd]
+  if not keys or not vars.get("repeat_mode") then return end
+  local minibuffer = package.loaded.minibuffer
+  if minibuffer and minibuffer.active() then return end
+  M.transient(keys)
+  if echo.last == "" then
+    local names = {}
+    for key in pairs(keys) do names[#names + 1] = key end
+    table.sort(names)
+    echo.show("Repeat with " .. table.concat(names, ", "))
+  end
+end
+
+local deferred = {}
+
+function M.defer(fn) deferred[#deferred + 1] = fn end
+
+M.dinged = false
+
+function M.ding() M.dinged = true end
+
+M.swallowed = false
+
 function M.reset()
   pending = {}
   twin = nil
   rks = nil
+  deferred = {}
+  end_transient()
+end
+
+local function read(single, what)
+  local co = commands.running()
+  if not co then
+    error("keymap." .. what .. ": must be called inside a command", 3)
+  end
+  end_transient()
+  rks = { co = co, seq = {}, single = single }
+  return coroutine.yield()
 end
 
 function M.read_key_sequence()
-  local co = commands.running()
-  if not co then
-    error("keymap.read_key_sequence: must be called inside a command", 2)
-  end
-  rks = { co = co, seq = {} }
-  return coroutine.yield()
+  local seq, binding, owner = read(false, "read_key_sequence")
+  return seq, binding, owner
+end
+
+function M.read_key()
+  local key = read(true, "read_key")
+  return key
 end
 
 local function seq_with(base, key)
@@ -434,7 +532,7 @@ local function rks_feed(key)
   local seq = rks.seq
   seq[#seq + 1] = key
   local node, owner = find(seq)
-  if type(node) == "table" then
+  if type(node) == "table" and not rks.single then
     echo.show(table.concat(seq, " ") .. "-")
     return
   end
@@ -472,6 +570,7 @@ end
 
 -- Consumes one key of the sequence: continues a prefix, runs a command, or reports it unbound.
 local function feed(key)
+  if #pending == 0 then leave_transient(key) end
   local seq = pending_with(key)
   local node, owner = find(seq)
   if type(node) == "table" then
@@ -490,6 +589,7 @@ local function feed(key)
       if not ok then echo.error(tostring(err)) end
     else
       commands.run(node)
+      if was_pending then offer_repeat(node) end
     end
   elseif not was_pending and owner.exclusive and owner.default then
     record_lossage(key, nil)
@@ -497,6 +597,7 @@ local function feed(key)
   else
     record_lossage(key, nil)
     echo.show(table.concat(seq, " ") .. " is undefined")
+    M.ding()
   end
 end
 
@@ -508,6 +609,7 @@ local function handle_key(ev, expect)
 
   if ch and expect and expect.kind == "KEY"
       and (expect.ch:lower() == ch:lower() or band(mods, MOD_SHIFT) ~= 0) then
+    M.swallowed = true
     return
   end
 
@@ -557,6 +659,7 @@ local function handle_text(ev, expect)
   local single = is_ascii_char(text)
 
   if expect and expect.kind == "TEXT" and (text == expect.ch or (expect.any and single)) then
+    M.swallowed = true
     return
   end
 
@@ -572,6 +675,7 @@ local function handle_text(ev, expect)
     return
   end
 
+  end_transient()
   for i = #stack, 1, -1 do
     local m = stack[i]
     if m.text then
@@ -588,9 +692,24 @@ local last_mods = 0
 
 function M.shift_held() return band(last_mods, MOD_SHIFT) ~= 0 end
 
+-- A deferred job may dispatch events of its own; the keystroke de-duplication of the real
+-- input around it is set aside meanwhile.
+local function run_deferred()
+  local jobs = deferred
+  deferred = {}
+  local saved_twin, saved_mods = twin, last_mods
+  twin = nil
+  for i = 1, #jobs do
+    local ok, err = pcall(jobs[i])
+    if not ok then echo.error(tostring(err)) end
+  end
+  twin, last_mods = saved_twin, saved_mods
+end
+
 function M.handle(ev)
   local expect = twin
   twin = nil
+  M.swallowed = false
   if ev.kind == core.EV.KEY then
     last_mods = ev.mods
     handle_key(ev, expect)
@@ -598,6 +717,7 @@ function M.handle(ev)
     last_mods = 0
     handle_text(ev, expect)
   end
+  if deferred[1] then run_deferred() end
 end
 
 return M

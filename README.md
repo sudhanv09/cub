@@ -112,6 +112,23 @@ Opening a directory via `C-x d`, `C-x C-j`, `C-x 4 d`, `C-x C-f`, or `./build/cu
 
 Prompts run in a real editable minibuffer (motion, kill/yank, undo, `Up`/`Down` or `M-p`/`M-n` per-prompt history, `Tab` completion) and can nest. In `*Help*`, `Tab`/`S-Tab` cycle links, `Enter` follows them (including jumping to Lua source files), and `q` closes the help window. Mode-line strings accept C3-expanded format tokens: `%l` (1-based line), `%c` (column, tabs expanded), `%L` (line count), `%p` (`Top`, `Bot`, `All` or `NN%`), `%%` (literal `%`). Modules add their own parts with `cub.modes.define_segment(name, side, order, fn)`.
 
+### Macros, registers, rectangles and themes
+
+| Action | Emacs Key |
+| :--- | :--- |
+| Record a macro / finish / run it | `F3` / `F4` (or `C-x (` / `C-x )` / `C-x e`, then `e`) |
+| Insert the macro counter while recording | `F3` |
+| Name the last macro / run it on each line of the region | `C-x C-k n` / `C-x C-k r` |
+| Point, window layout to a register; jump | `C-x r SPC` / `C-x r w`; `C-x r j` |
+| Text / number to a register; insert; add | `C-x r s` / `C-x r n`; `C-x r i`; `C-x r +` |
+| Set / jump to / list bookmarks | `C-x r m` / `C-x r b` / `C-x r l` |
+| Rectangle mark mode | `C-x SPC`, then `C-w`, `M-w`, `C-y`, `C-t` |
+| Kill / delete / yank / copy a rectangle | `C-x r k` / `d` / `y` / `M-w` |
+| Fill / open / clear / number a rectangle | `C-x r t` / `o` / `c` / `N` |
+| Append the next kill / yank with point before | `C-M-w` / `C-u C-y` |
+
+`C-u N` before running a macro repeats it, `C-u 0` until an error or a failing search. After `C-x o`, `C-x u`, `C-x Right` / `Left` or `C-x C-=` the last key alone repeats the command (`repeat_mode`). `M-x load_theme` switches between `dark`, `light`, `high-contrast` and themes made with `cub.themes.define(name, { colors = {...}, faces = {...} })`.
+
 ## Configuration
 cub loads `~/.config/cub/init.lua` after its defaults. An error in it, or a setting with a bad value, is shown on the echo line (and logged to `*Messages*`) while the defaults stay in effect. User bindings (`cub.bind`) live above the keymap preset, so switching `cub.config.keys` never wipes your custom keys.
 
@@ -151,6 +168,10 @@ cub.hook("after_save", function(buf) cub.echo.show("wrote " .. buf.path) end)
 | `trim_trailing_whitespace` / `ensure_final_newline` | `false` / `false` | Buffer-local; applied on save |
 | `word_char(ch)` | letters, digits, `_`, non-ASCII | Buffer-local predicate for word commands |
 | `kill_ring_size` | `60` | Entries kept in the kill ring |
+| `theme` | `"dark"` | Color theme (`"dark"`, `"light"`, `"high-contrast"` or your own) |
+| `repeat_mode` | `true` | Repeat keys after multi-key commands |
+| `bookmark_file` | `nil` | Bookmarks file; `nil` = `$XDG_STATE_HOME/cub/bookmarks` or `~/.local/state/cub/bookmarks` |
+| `kbd_macro_max_repeat` | `100000` | Cap on `C-u 0` macro repetitions |
 | `autosave_idle_ms` / `autosave_keystrokes` | `2000` / `300` | Autosave after idle time or edit count (`0` = off) |
 | `autosave_dir` | `nil` | Directory for autosaves (`nil`: next to the file) |
 | `auto_revert_mode` / `auto_revert_interval_ms` | `true` / `5000` | Reload unmodified buffers whose files changed on disk |
