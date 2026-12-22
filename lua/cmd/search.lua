@@ -1,197 +1,986 @@
--- cmd.search: Emacs incremental search and query-replace.
+-- cmd.search: Emacs incremental search (literal and Lua pattern) and query-replace.
 --
 -- Smart case: a query without an uppercase ASCII letter matches case-insensitively, one with an
--- uppercase letter matches exactly. Applies to both commands.
+-- uppercase letter matches exactly. M-c toggles that decision for the current search. Pattern
+-- search uses Lua patterns matched within each line (never across newlines), with UTF-8 safe
+-- match boundaries; an unfinished or malformed pattern is an error state in the prompt and
+-- never raises.
 --
 -- Commands
---   isearch_forward   prompt "I-search"; typing extends the query and searches from the search
---                     start: the current match's start, or where the search began when there is
---                     no match yet (first match at or after it). Point goes to the match end.
---   isearch_backward  prompt "I-search backward"; typing searches for the last match starting at
---                     or before the current match's start (no match yet: the last match ending at
---                     or before where the search began). Point goes to the match start.
+--   isearch_forward / isearch_backward   prompt "I-search" (backward adds " backward"); typing
+--                     extends the query and searches from the search start: the current match's
+--                     start, or where the search began when there is no match yet (first match at
+--                     or after it). Point goes to the match end (backward: match start).
+--   isearch_forward_pattern / isearch_backward_pattern   the same with Lua patterns per line;
+--                     label "Pattern I-search".
+--   isearch_symbol_at_point   M-s .   start a forward search with the symbol at point as query
 --   search            alias of isearch_forward (the 0.2 key)
 --     Inside the prompt:
+--       label         base label, state ("Failing ", "Wrapped ", "Failing wrapped ",
+--                     "Invalid pattern") and match counter "[current/total]" appended; past 1000
+--                     matches the total is shown as "1000+". Counter work is bounded per
+--                     keystroke. " backward" stays at the end.
 --       C-s / C-r     next match forward / backward (forward from the current match end,
 --                     backward ending at or before the current match start). Switching direction
 --                     first keeps the current match and moves point to its other end. With an
 --                     empty query they reuse the last accepted search string.
---       A search without a match fails: label "Failing I-search" (state.error = true), point
---       stays at the last match. C-s / C-r on a failing search wrap to the buffer start / end:
---       label "Wrapped I-search" (kept for the rest of the search; "Failing wrapped I-search"
---       when it fails again). " backward" is appended to
---       the label for backward searches.
+--       DEL / backspace / delete   pop the last search state (a typed change, a yank, a
+--                     direction switch or a C-s / C-r repeat), restoring point, match, query
+--                     and direction.
+--       C-w           yank the next word from the buffer into the query
+--       M-e           edit the query in place (backspace then edits text instead of popping)
+--       M-c           toggle case folding for the current search
 --       enter         accepts: point stays, the mark is set (inactive) where the search began,
 --                     a non-empty query becomes the last search string and enters the prompt
 --                     history (of the label the search started with).
 --       C-g / escape  restores point, mark state and scroll; nothing is saved.
---     The mark is inactive during the search; the view scrolls to show the match. Decor
---     namespace "search" on the view: the current match with face isearch (priority 20), the
---     other matches in the visible lines with face match (priority 10); cleared at the end.
+--     A search without a match fails: label "Failing I-search" (state.error = true), point
+--     stays at the last match. C-s / C-r on a failing search wrap to the buffer start / end:
+--     label "Wrapped I-search" (kept for the rest of the search; "Failing wrapped I-search"
+--     when it fails again). A malformed pattern sets "Invalid pattern" and state.error, point
+--     stays. Decor namespace "search" on the view: the current match with face isearch
+--     (priority 20), other matches in the visible lines with face match (priority 10); cleared
+--     at the end.
 --   query_replace     prompts "Query replace" then "Query replace <from> with" (empty search text
 --                     or Escape cancels silently; empty replacement allowed), then walks the
---                     matches from point (no wrap) with the single-key prompt
---                     "Query replacing <from> with <to> (y/n/!/q)", point at each match end:
---                       y  replace this match and go on     n  skip it
---                       !  replace this and all remaining   q / Escape / C-g  stop
---                     Other keys are ignored. Matches are highlighted as in isearch. The whole
---                     command is one undo step. At the end the echo line shows
---                     "Replaced N occurrences"; point is left after the last replacement (where
---                     it started when nothing was replaced) and the mark is inactive.
+--                     matches from point (inside the active region when there is one) with the
+--                     single-key prompt "Query replacing <from> with <to> (y/n/!/q)":
+--                       y / space  replace this match and go on   n / DEL  skip it
+--                       !  replace this and all remaining       q / RET / Escape / C-g  stop
+--                       .  replace this match and stop          ,  replace and stay (the next
+--                          key moves on)                         ^  go back to the previous
+--                          occurrence
+--                     Matches are highlighted as in isearch. Case preservation (variable
+--                     query_replace_preserve_case) applies when the query has no uppercase
+--                     letters and case folding is on. The whole command is one undo step. At
+--                     the end the echo line shows "Replaced N occurrences"; point is left after
+--                     the last replacement (where it started when nothing was replaced) and the
+--                     mark is inactive.
+--   query_replace_pattern   C-M-%: query_replace with Lua patterns; %0..%9 in the replacement
+--                     expand captures (%% is a literal %).
+--   M.valid_pattern(pattern) -> bool
+--   M.read_query(label, pattern_mode) -> text|nil
+--                     prompt.read for a literal search string (no validation) or, with
+--                     pattern_mode, a Lua pattern that keeps "Invalid pattern" as an error state
+--                     in the prompt until the pattern parses or the prompt is cancelled.
 local commands = require "commands"
 local prompt = require "prompt"
 local view = require "view"
 local edit = require "edit"
 local echo = require "echo"
 local decor = require "decor"
+local vars = require "vars"
+local config = require "config"
 
 local M = {}
 
 local NS = "search"
 local last_search -- last accepted isearch string
 
-local function find_opts(query, backward)
-  return { case_fold = not query:find("%u"), backward = backward }
-end
+local COUNT_LIMIT = 1000
+local COUNT_BYTE_LIMIT = 262144
+local COUNT_CHUNK = 16384
+local HIGHLIGHT_LIMIT = 1000
 
-local function find_forward(buf, query, from)
-  if from > buf:len() then return nil end
-  return buf:find(query, from, find_opts(query))
+vars.define("query_replace_preserve_case", {
+  default = true,
+  type = "boolean",
+  doc = "Preserve the case pattern of matched text when query-replace searches for a lowercase string.",
+})
+
+-- Literal search (C buffer find, so matches may cross leaf chunks; queries from the user are
+-- single-line). Returns { start, finish }.
+local function lit_find_forward(buf, query, from, case_fold, upper)
+  if from > (upper or buf:len()) then return nil end
+  local pos = buf:find(query, from, { case_fold = case_fold })
+  if not pos then return nil end
+  local finish = pos + #query
+  if upper and finish > upper then return nil end
+  return { start = pos, finish = finish }
 end
 
 -- Last match starting before `before`.
-local function find_starting_before(buf, query, before)
+local function lit_find_starting_before(buf, query, before, case_fold)
   if before < 1 then return nil end
-  return buf:find(query, before, find_opts(query, true))
+  local pos = buf:find(query, before, { case_fold = case_fold, backward = true })
+  if not pos then return nil end
+  return { start = pos, finish = pos + #query }
 end
 
 -- Last match ending at or before `pos`.
-local function find_ending_by(buf, query, pos)
-  return find_starting_before(buf, query, pos - #query + 1)
+local function lit_find_ending_by(buf, query, pos, case_fold)
+  local before = pos - #query + 1
+  if before < 1 then return nil end
+  return lit_find_starting_before(buf, query, before, case_fold)
 end
 
--- Highlights [cur, cur + #query) as the current match (cur may be nil) and every other
--- non-overlapping match of query in the visible lines.
-local function highlight(v, query, cur)
+---------------------------------------------------------------------------
+-- Pattern matching (Lua patterns per line, UTF-8 safe boundaries)
+---------------------------------------------------------------------------
+
+-- Syntax check for Lua patterns: pcall only reports errors reached while matching a subject,
+-- so an unfinished capture after unmatched text would otherwise slip through.
+local function pattern_syntax_error(pattern)
+  local i, n = 1, #pattern
+  local captures = 0
+  while i <= n do
+    local c = pattern:sub(i, i)
+    if c == "%" then
+      local d = pattern:sub(i + 1, i + 1)
+      if d == "" then return "malformed pattern (ends with '%')" end
+      if d == "b" then
+        if i + 3 > n then return "malformed pattern (missing arguments to '%b')" end
+        i = i + 4
+      elseif d == "f" then
+        if pattern:sub(i + 2, i + 2) ~= "[" then
+          return "malformed pattern (missing '[' after '%f')"
+        end
+        i = i + 2
+      else
+        i = i + 2
+      end
+    elseif c == "[" then
+      local j = i + 1
+      if pattern:sub(j, j) == "^" then j = j + 1 end
+      if pattern:sub(j, j) == "]" then j = j + 1 end
+      local closed = false
+      while j <= n do
+        local d = pattern:sub(j, j)
+        if d == "%" then
+          if j == n then return "malformed pattern (ends with '%')" end
+          j = j + 2
+        elseif d == "]" then
+          closed = true
+          j = j + 1
+          break
+        else
+          j = j + 1
+        end
+      end
+      if not closed then return "malformed pattern (missing ']')" end
+      i = j
+    elseif c == "(" then
+      captures = captures + 1
+      if captures > 32 then return "too many captures" end
+      i = i + 1
+    elseif c == ")" then
+      if captures > 0 then captures = captures - 1 end
+      i = i + 1
+    elseif c == "*" or c == "+" or c == "-" or c == "?" then
+      i = i + 1
+    else
+      i = i + 1
+    end
+  end
+  if captures ~= 0 then return "unfinished capture" end
+  return nil
+end
+
+function M.valid_pattern(pattern)
+  if pattern == "" then return true end
+  if pattern_syntax_error(pattern) then return false end
+  if not pcall(string.find, "", pattern, 1) then return false end
+  return pcall(string.find, "abc 123", pattern, 1)
+end
+
+function M.read_query(label, pattern_mode)
+  if not pattern_mode then return prompt.read(label) end
+  local base = label
+  return prompt.read(label, {
+    on_change = function(text, state)
+      if text ~= "" and not M.valid_pattern(text) then
+        state.error = true
+        state.label = "Invalid pattern"
+      else
+        state.error = false
+        state.label = base
+      end
+    end,
+    keys = {
+      enter = function(state)
+        local text = state.text
+        if text ~= "" and not M.valid_pattern(text) then
+          state.error = true
+          state.label = "Invalid pattern"
+          return
+        end
+        state.accept()
+      end,
+    },
+  })
+end
+
+local function pack(...)
+  return { n = select("#", ...), ... }
+end
+
+-- 0-based byte offsets in `text`: start inclusive, finish exclusive.
+local function raw_line_find(text, pattern, init_off)
+  local ok, res = pcall(function() return pack(string.find(text, pattern, init_off + 1)) end)
+  if not ok then return nil, res end
+  if res[1] == nil then return nil end
+  local caps = {}
+  for i = 3, res.n do caps[i - 2] = res[i] end
+  return { start = res[1] - 1, finish = res[2], caps = caps }
+end
+
+local function is_cont(text, off)
+  if off < 0 or off >= #text then return false end
+  local b = text:byte(off + 1)
+  return b >= 0x80 and b <= 0xBF
+end
+
+local function char_len_at(text, off)
+  local b = text:byte(off + 1)
+  if not b then return 1 end
+  if b >= 0xF0 then return 4 elseif b >= 0xE0 then return 3 elseif b >= 0xC0 then return 2 end
+  return 1
+end
+
+local function snap_boundary(text, off)
+  local n = #text
+  while off < n and is_cont(text, off) do off = off + 1 end
+  return off
+end
+
+-- First acceptable match at or after init_off (a UTF-8 boundary), and the next search offset.
+-- Matches that start inside a UTF-8 character are skipped; a match ending inside one is
+-- widened to the character boundary so no edit or span splits a character.
+local function scan_line_next(text, pattern, init_off)
+  local cur = init_off
+  local n = #text
+  while cur <= n do
+    if is_cont(text, cur) then
+      cur = snap_boundary(text, cur)
+    else
+      local m, err = raw_line_find(text, pattern, cur)
+      if err then return nil, nil, err end
+      if not m then return nil end
+      if is_cont(text, m.start) then
+        local nextb = snap_boundary(text, m.start)
+        if nextb <= m.start then nextb = m.start + 1 end
+        cur = nextb
+      else
+        if m.finish > m.start and m.finish < n and is_cont(text, m.finish) then
+          m.finish = snap_boundary(text, m.finish)
+        end
+        local next_off
+        if m.finish > m.start then
+          next_off = m.finish
+        elseif m.start >= n then
+          next_off = n + 1
+        else
+          next_off = m.start + char_len_at(text, m.start)
+        end
+        return m, next_off
+      end
+    end
+  end
+  return nil
+end
+
+local function line_matches_all(text, pattern)
+  local list = {}
+  local cur = 0
+  while cur <= #text do
+    local m, next_off, err = scan_line_next(text, pattern, cur)
+    if err then return nil, err end
+    if not m then break end
+    list[#list + 1] = m
+    if not next_off or next_off <= cur then break end
+    cur = next_off
+  end
+  return list
+end
+
+-- First match per line at or after `from`, inside [lo, hi] (byte offsets). Returns
+-- { start, finish, caps } or nil, err.
+local function pat_find_forward(buf, pattern, from, lo, hi)
+  lo = lo or 0
+  local len = buf:len()
+  hi = hi or len
+  local pos = math.max(from or 0, lo)
+  if pos > hi then return nil end
+  local line_count = buf:line_count()
+  if line_count == 0 then return nil end
+  local line = math.min(buf:byte_to_line(math.min(pos, len)), line_count - 1)
+  local pos_line = line
+  while line < line_count do
+    local ls = buf:line_to_byte(line)
+    if ls > hi then break end
+    local le = select(2, buf:line_bounds(line))
+    local text = buf:read(ls, le - ls)
+    local cur = 0
+    if line == pos_line then cur = math.max(0, pos - ls) end
+    while cur <= #text do
+      local m, next_off, err = scan_line_next(text, pattern, cur)
+      if err then return nil, err end
+      if not m then break end
+      local abs_start = ls + m.start
+      local abs_finish = ls + m.finish
+      if abs_start > hi then return nil end
+      if abs_start >= lo and abs_finish <= hi then
+        return { start = abs_start, finish = abs_finish, caps = m.caps }
+      end
+      if abs_finish > hi then
+        if m.start >= #text then break end
+        local nxt = m.start + char_len_at(text, m.start)
+        if nxt <= cur then nxt = cur + 1 end
+        cur = nxt
+      else
+        if not next_off or next_off <= cur then break end
+        cur = next_off
+      end
+    end
+    line = line + 1
+    if line >= line_count then break end
+    if buf:line_to_byte(line) > hi then break end
+  end
+  return nil
+end
+
+-- Last match from the end of the buffer backwards satisfying:
+--   mode "starting_before": match.start < bound
+--   mode "ending_by":       match.finish <= bound
+-- Optional lo lower bound on match.start and exclude_empty_at (drop an empty match there).
+local function pat_find_backward(buf, pattern, mode, bound, lo, exclude_empty_at)
+  local line_count = buf:line_count()
+  if line_count == 0 or bound < 0 then return nil end
+  local len = buf:len()
+  if bound > len + 1 then bound = len + 1 end
+  local probe = math.max(0, math.min(bound - 1, len))
+  local line = math.min(buf:byte_to_line(probe), line_count - 1)
+  while line >= 0 do
+    local ls = buf:line_to_byte(line)
+    if not (mode == "starting_before" and ls >= bound) then
+      local le = select(2, buf:line_bounds(line))
+      local text = buf:read(ls, le - ls)
+      local list, err = line_matches_all(text, pattern)
+      if err then return nil, err end
+      local best
+      for i = 1, #list do
+        local m = list[i]
+        local s, f = ls + m.start, ls + m.finish
+        local ok = (mode == "starting_before") and (s < bound) or (mode == "ending_by" and f <= bound)
+        if lo and s < lo then ok = false end
+        if exclude_empty_at and s == exclude_empty_at and f == s then ok = false end
+        if ok then best = { start = s, finish = f, caps = m.caps } end
+      end
+      if best then return best end
+    end
+    line = line - 1
+  end
+  return nil
+end
+
+---------------------------------------------------------------------------
+-- Match counter and highlighting
+---------------------------------------------------------------------------
+
+local function format_counter(count, more, bytes_limited, cur_idx, cur_start)
+  local total
+  if more then
+    total = tostring(COUNT_LIMIT) .. "+"
+  elseif bytes_limited then
+    total = "?"
+  else
+    total = tostring(count)
+  end
+  local cur
+  if cur_start == nil then
+    cur = "0"
+  elseif cur_idx then
+    cur = tostring(cur_idx)
+  elseif more then
+    cur = tostring(COUNT_LIMIT) .. "+"
+  else
+    cur = "?"
+  end
+  return "[" .. cur .. "/" .. total .. "]"
+end
+
+-- Counts non-overlapping literal matches from the buffer start, capped at COUNT_LIMIT (+ one
+-- look-ahead to know when the cap is exceeded) and a bounded byte scan in chunks. C buf.find
+-- has no end bound, so a plain C find per match would scan a whole 10 MB buffer for a query
+-- with no matches; scanning a bounded prefix in Lua keeps each keystroke's counter bounded.
+local function count_literal(buf, query, case_fold, cur_start)
+  local len = buf:len()
+  local scan_limit = math.min(len, COUNT_BYTE_LIMIT)
+  local q = case_fold and string.lower(query) or query
+  local qlen = #query
+  local count, cur_idx = 0, nil
+  local more, bytes_limited = false, false
+  local base = 0
+  while base < scan_limit do
+    local read_len = math.min(COUNT_CHUNK + qlen - 1, len - base)
+    if read_len <= 0 then break end
+    local chunk = buf:read(base, read_len)
+    if case_fold then chunk = string.lower(chunk) end
+    local offset = 0
+    local last_end = base
+    while offset < #chunk do
+      local s, e = string.find(chunk, q, offset + 1, true)
+      if not s then break end
+      local abs_start = base + s - 1
+      if abs_start >= scan_limit then
+        bytes_limited = len > scan_limit
+        offset = #chunk
+        break
+      end
+      count = count + 1
+      if count > COUNT_LIMIT then
+        more = true
+        count = COUNT_LIMIT
+        break
+      end
+      if cur_start ~= nil and abs_start == cur_start then cur_idx = count end
+      offset = e
+      last_end = base + e
+    end
+    if more then break end
+    local chunk_end = base + #chunk
+    if chunk_end >= len then break end
+    local next_base = chunk_end - (qlen - 1)
+    if last_end > next_base then next_base = last_end end
+    if next_base >= scan_limit then
+      bytes_limited = len > scan_limit
+      break
+    end
+    if next_base <= base then next_base = base + 1 end
+    base = next_base
+  end
+  if len <= COUNT_BYTE_LIMIT then bytes_limited = false end
+  return count, more, cur_idx, bytes_limited
+end
+
+local function count_pattern(buf, pattern, cur_start)
+  local line_count = buf:line_count()
+  local count, cur_idx = 0, nil
+  local more, bytes_limited = false, false
+  local scanned = 0
+  local line = 0
+  while line < line_count and count <= COUNT_LIMIT do
+    local ls = buf:line_to_byte(line)
+    local le = select(2, buf:line_bounds(line))
+    local text = buf:read(ls, le - ls)
+    scanned = scanned + #text + 1
+    local cur = 0
+    while cur <= #text do
+      local m, next_off, err = scan_line_next(text, pattern, cur)
+      if err then return 0, false, nil, false, err end
+      if not m then break end
+      count = count + 1
+      if count > COUNT_LIMIT then
+        more = true
+        count = COUNT_LIMIT
+        break
+      end
+      local abs_start = ls + m.start
+      if cur_start ~= nil and abs_start == cur_start then cur_idx = count end
+      if not next_off or next_off <= cur then break end
+      cur = next_off
+    end
+    if more or count > COUNT_LIMIT then break end
+    if scanned >= COUNT_BYTE_LIMIT then
+      bytes_limited = true
+      break
+    end
+    line = line + 1
+  end
+  return count, more, cur_idx, bytes_limited
+end
+
+-- Highlights [cur_start, cur_finish) as the current match and every other non-overlapping
+-- match of query in the visible lines (and inside [lo, hi) when given).
+local function highlight(v, query, cur_start, cur_finish, case_fold, pattern_mode, lo, hi)
   local spans = {}
-  if cur then spans[1] = { start = cur, finish = cur + #query, face = "isearch", priority = 20 } end
+  if cur_start and cur_finish and cur_finish > cur_start then
+    spans[1] = { start = cur_start, finish = cur_finish, face = "isearch", priority = 20 }
+  end
   if query ~= "" then
     local buf = v.buf
-    local first = math.min(v.scroll_line, buf:line_count() - 1)
-    local last = math.min(first + math.max(v:visible_lines(), 1) - 1, buf:line_count() - 1)
-    local from = buf:line_to_byte(first)
-    local _, stop = buf:line_bounds(last)
-    local opts = find_opts(query)
-    while from < stop do
-      local pos = buf:find(query, from, opts)
-      if not pos or pos + #query > stop then break end
-      if pos ~= cur then spans[#spans + 1] = { start = pos, finish = pos + #query, face = "match", priority = 10 } end
-      from = pos + #query
+    local len = buf:len()
+    lo = lo or 0
+    hi = hi or len
+    local line_count = buf:line_count()
+    if line_count > 0 then
+      local first = math.min(v.scroll_line, line_count - 1)
+      local last = math.min(first + math.max(v:visible_lines(), 1) - 1, line_count - 1)
+      local added = 0
+      if pattern_mode then
+        for line = first, last do
+          local ls = buf:line_to_byte(line)
+          local le = select(2, buf:line_bounds(line))
+          if le >= lo and ls <= hi then
+            local text = buf:read(ls, le - ls)
+            local cur = 0
+            while cur <= #text do
+              local m, next_off, err = scan_line_next(text, query, cur)
+              if err or not m then break end
+              local s, f = ls + m.start, ls + m.finish
+              if s >= hi then break end
+              if s >= lo and f <= hi and f > s
+                  and not (cur_start and s == cur_start and f == cur_finish) then
+                spans[#spans + 1] = { start = s, finish = f, face = "match", priority = 10 }
+                added = added + 1
+                if added >= HIGHLIGHT_LIMIT then break end
+              end
+              if not next_off or next_off <= cur then break end
+              cur = next_off
+            end
+          end
+          if added >= HIGHLIGHT_LIMIT then break end
+        end
+      else
+        local from = math.max(buf:line_to_byte(first), lo)
+        local _, stop = buf:line_bounds(last)
+        stop = math.min(stop, hi)
+        local opts = { case_fold = case_fold }
+        while from < stop do
+          local pos = buf:find(query, from, opts)
+          if not pos or pos >= stop then break end
+          local finish = pos + #query
+          if finish > stop then break end
+          if not (cur_start and pos == cur_start and finish == cur_finish) then
+            spans[#spans + 1] = { start = pos, finish = finish, face = "match", priority = 10 }
+            added = added + 1
+            if added >= HIGHLIGHT_LIMIT then break end
+          end
+          from = finish
+        end
+      end
     end
   end
   decor.set(v, NS, spans)
 end
 
-local function isearch(backward)
+---------------------------------------------------------------------------
+-- isearch
+---------------------------------------------------------------------------
+
+local function char_at(buf, pos)
+  return buf:read(pos, buf:next_char(pos) - pos)
+end
+
+local function word_at(buf, pos)
+  return config.word_char(char_at(buf, pos))
+end
+
+local function word_before(buf, pos)
+  local p = buf:prev_char(pos)
+  return config.word_char(buf:read(p, pos - p))
+end
+
+-- End of the next word (skips non-word characters, then consumes the word).
+local function word_end(buf, pos)
+  local len = buf:len()
+  while pos < len and not word_at(buf, pos) do pos = buf:next_char(pos) end
+  while pos < len and word_at(buf, pos) do pos = buf:next_char(pos) end
+  return pos
+end
+
+-- Start of the previous word.
+local function word_start(buf, pos)
+  while pos > 0 and not word_before(buf, pos) do pos = buf:prev_char(pos) end
+  while pos > 0 and word_before(buf, pos) do pos = buf:prev_char(pos) end
+  return pos
+end
+
+local function symbol_bounds(buf, pos)
+  local len = buf:len()
+  local function ch_at(p) return buf:read(p, buf:next_char(p) - p) end
+  local start, finish = pos, pos
+  if pos < len and config.word_char(ch_at(pos)) then
+    while finish < len and config.word_char(ch_at(finish)) do finish = buf:next_char(finish) end
+    while start > 0 do
+      local p = buf:prev_char(start)
+      if not config.word_char(buf:read(p, start - p)) then break end
+      start = p
+    end
+  else
+    while start > 0 do
+      local p = buf:prev_char(start)
+      if not config.word_char(buf:read(p, start - p)) then break end
+      start = p
+    end
+    finish = pos
+  end
+  if finish > start then return start, finish end
+  return nil
+end
+
+local function isearch(backward_init, pattern_mode, initial_opts)
+  initial_opts = initial_opts or {}
   local v = view.current()
   local buf = v.buf
-  local origin = v:point()
+  local origin = initial_opts.origin or v:point()
   local saved = {
     mark_active = v.mark_active, scroll_line = v.scroll_line, scroll_x = v.scroll_x, follow = v.follow,
   }
   v:deactivate_mark()
-  local query = ""
-  local ms             -- start of the current match (valid for query) or nil
-  local anchor         -- start of the last successful match: typing searches from here
-  local failing, wrapped = false, false
+  local query = initial_opts.query or ""
+  local backward = backward_init ~= false and backward_init or false
+  local m, anchor, failing, wrapped, invalid = nil, nil, false, false, false
+  local case_override = nil
+  local editing = false
+  local states = {}
+  local restoring, skip_push_once = false, false
+  local kind_name = pattern_mode and "Pattern I-search" or "I-search"
+
+  local function effective_fold()
+    if pattern_mode then return false end
+    if case_override ~= nil then return case_override end
+    return not query:find("%u")
+  end
+
+  local function search_forward_from(pos)
+    if pattern_mode then
+      return pat_find_forward(buf, query, pos, 0, buf:len())
+    end
+    return lit_find_forward(buf, query, pos, effective_fold())
+  end
+
+  local function search_backward_from_anchor(anchor_pos)
+    if pattern_mode then
+      return pat_find_backward(buf, query, "starting_before", anchor_pos + 1, 0)
+    end
+    return lit_find_starting_before(buf, query, anchor_pos + 1, effective_fold())
+  end
+
+  local function search_backward_from_origin(pos)
+    if pattern_mode then
+      return pat_find_backward(buf, query, "ending_by", pos, 0)
+    end
+    return lit_find_ending_by(buf, query, pos, effective_fold())
+  end
+
+  local function label_text()
+    local base
+    if invalid then
+      base = "Invalid pattern"
+    elseif failing then
+      base = (wrapped and "Failing wrapped " or "Failing ") .. kind_name
+    elseif wrapped then
+      base = "Wrapped " .. kind_name
+    else
+      base = kind_name
+    end
+    if not invalid and query ~= "" then
+      local cur_start = m and m.start or nil
+      local count, more, cur_idx, bytes_limited, err
+      if pattern_mode then
+        count, more, cur_idx, bytes_limited, err = count_pattern(buf, query, cur_start)
+      else
+        count, more, cur_idx, bytes_limited = count_literal(buf, query, effective_fold(), cur_start)
+      end
+      if not err then
+        base = base .. " " .. format_counter(count, more, bytes_limited, cur_idx, cur_start)
+      end
+    end
+    if backward then base = base .. " backward" end
+    return base
+  end
 
   local function relabel(state)
-    local label
-    if failing then
-      label = wrapped and "Failing wrapped I-search" or "Failing I-search"
-    else
-      label = wrapped and "Wrapped I-search" or "I-search"
-    end
-    state.label = backward and label .. " backward" or label
-    state.error = failing
+    state.label = label_text()
+    state.error = invalid or failing
+  end
+
+  local function push_state()
+    states[#states + 1] = {
+      query = query, backward = backward, m = m, anchor = anchor,
+      failing = failing, wrapped = wrapped, invalid = invalid,
+      case_override = case_override, point = v:point(),
+    }
   end
 
   local function show_match()
-    v:set_point(backward and ms or ms + #query)
+    v:set_point(backward and m.start or m.finish)
     v:ensure_visible()
-    highlight(v, query, ms)
+    highlight(v, query, m.start, m.finish, effective_fold(), pattern_mode)
   end
 
-  -- pos: the new match start or nil (search failed; point stays).
-  local function land(pos, state)
-    if pos then
-      ms, anchor, failing = pos, pos, false
+  local function land(new_m, state)
+    if new_m then
+      m, anchor, failing, invalid = new_m, new_m.start, false, false
       show_match()
     else
-      ms, failing = nil, true
-      highlight(v, query, nil)
+      m, failing = nil, true
+      highlight(v, query, nil, nil, effective_fold(), pattern_mode)
     end
     relabel(state)
   end
 
-  local function on_change(text, state)
-    query = text
+  local function do_search(state)
     if query == "" then
-      ms, anchor, failing, wrapped = nil, nil, false, false
+      m, anchor, failing, wrapped, invalid = nil, nil, false, false, false
       v:set_point(origin)
       v:ensure_visible()
-      highlight(v, "", nil)
+      highlight(v, "", nil, nil, true, false)
       relabel(state)
       return
     end
-    local pos
-    if not backward then
-      pos = find_forward(buf, query, anchor or origin)
-    elseif anchor then
-      pos = find_starting_before(buf, query, anchor + 1)
-    else
-      pos = find_ending_by(buf, query, origin)
+    if pattern_mode and not M.valid_pattern(query) then
+      m = nil
+      failing, invalid = false, true
+      highlight(v, "", nil, nil, true, false)
+      relabel(state)
+      return
     end
+    local pos, err
+    if not backward then
+      pos, err = search_forward_from(anchor or origin)
+    elseif anchor then
+      pos, err = search_backward_from_anchor(anchor)
+    else
+      pos, err = search_backward_from_origin(origin)
+    end
+    if err then
+      m = nil
+      failing, invalid = false, true
+      highlight(v, "", nil, nil, true, false)
+      relabel(state)
+      return
+    end
+    invalid = false
     land(pos, state)
+  end
+
+  local function on_change(text, state)
+    if restoring then
+      query = text
+      return
+    end
+    if skip_push_once then
+      skip_push_once = false
+      query = text
+      do_search(state)
+      return
+    end
+    if text == query then
+      relabel(state)
+      return
+    end
+    push_state()
+    query = text
+    do_search(state)
+  end
+
+  local function restore_state(state)
+    local snap = table.remove(states)
+    if not snap then return end
+    restoring = true
+    if state.text ~= snap.query then
+      state.text = snap.query
+    else
+      query = snap.query
+    end
+    restoring = false
+    backward = snap.backward
+    m, anchor, failing, wrapped, invalid, case_override =
+      snap.m, snap.anchor, snap.failing, snap.wrapped, snap.invalid, snap.case_override
+    v:set_point(snap.point)
+    v:ensure_visible()
+    if invalid or not m then
+      highlight(v, query, nil, nil, effective_fold(), pattern_mode)
+    else
+      highlight(v, query, m.start, m.finish, effective_fold(), pattern_mode)
+    end
+    relabel(state)
   end
 
   local function step(to_backward)
     return function(state)
       local switched = to_backward ~= backward
-      backward = to_backward
       if query == "" then
-        if last_search then state.text = last_search else relabel(state) end
-        return
-      end
-      if switched and ms then
-        failing = false
-        show_match()
+        if last_search then
+          if not switched then push_state() end
+          backward = to_backward
+          skip_push_once = true
+          state.text = last_search
+          return
+        end
+        if switched then
+          push_state()
+          backward = to_backward
+        end
         relabel(state)
         return
       end
-      local pos
+      if switched then
+        push_state()
+        backward = to_backward
+        if m then
+          failing = false
+          show_match()
+          relabel(state)
+          return
+        end
+      else
+        push_state()
+      end
+      local pos, err
       if failing and not switched then
-        pos = backward and find_starting_before(buf, query, buf:len() + 1) or find_forward(buf, query, 0)
+        if backward then
+          if pattern_mode then
+            pos, err = pat_find_backward(buf, query, "starting_before", buf:len() + 1, 0)
+          else
+            pos = lit_find_starting_before(buf, query, buf:len() + 1, effective_fold())
+          end
+        else
+          pos, err = search_forward_from(0)
+        end
         if pos then wrapped = true end
       elseif backward then
-        pos = find_ending_by(buf, query, ms or v:point())
+        if m then
+          if pattern_mode then
+            local exclude = (m.finish == m.start) and m.start or nil
+            pos, err = pat_find_backward(buf, query, "ending_by", m.start, 0, exclude)
+          else
+            pos = lit_find_ending_by(buf, query, m.start, effective_fold())
+          end
+        else
+          pos, err = search_backward_from_origin(v:point())
+        end
       else
-        pos = find_forward(buf, query, ms and ms + #query or v:point())
+        if m then
+          if pattern_mode then
+            local from
+            if m.finish > m.start then
+              from = m.finish
+            elseif m.start < buf:len() then
+              from = buf:next_char(m.start)
+            end
+            if from then pos, err = search_forward_from(from) end
+          else
+            pos = search_forward_from(m.finish)
+          end
+        else
+          pos, err = search_forward_from(v:point())
+        end
       end
-      if pos or not ms then
+      if err then
+        m = nil
+        failing, invalid = false, true
+        highlight(v, "", nil, nil, true, false)
+        relabel(state)
+        return
+      end
+      if pos or not m then
         land(pos, state)
       else
-        failing = true -- the current match stays
+        failing = true
         relabel(state)
       end
     end
   end
 
-  local ok, result = pcall(prompt.read, backward and "I-search backward" or "I-search", {
+  local function delete_key(cmd)
+    return function(state)
+      if editing then
+        commands.run(cmd)
+      else
+        restore_state(state)
+      end
+    end
+  end
+
+  local function yank_word(state)
+    local new_query
+    if backward then
+      local base = v:point()
+      local start = word_start(buf, base)
+      if start < base then
+        new_query = buf:read(start, base - start) .. query
+      end
+    else
+      local base = v:point()
+      local finish = word_end(buf, base)
+      if finish > base then
+        new_query = query .. buf:read(base, finish - base)
+      end
+    end
+    if not new_query or new_query == query then return end
+    push_state()
+    skip_push_once = true
+    state.text = new_query
+  end
+
+  local function toggle_case(state)
+    push_state()
+    case_override = not effective_fold()
+    if query == "" or pattern_mode then
+      relabel(state)
+      return
+    end
+    local pos, err
+    if not backward then
+      pos, err = search_forward_from(origin)
+    else
+      pos, err = search_backward_from_origin(origin)
+    end
+    if err then
+      m = nil
+      failing, invalid = false, true
+      highlight(v, "", nil, nil, true, false)
+      relabel(state)
+      return
+    end
+    invalid = false
+    if pos then
+      m, anchor, failing = pos, pos.start, false
+      show_match()
+    else
+      m, failing = nil, true
+      highlight(v, query, nil, nil, effective_fold(), pattern_mode)
+    end
+    relabel(state)
+  end
+
+  -- Initial search state (used by prefilled symbol search; normal searches start empty).
+  local initial_label
+  if query ~= "" then
+    push_state() -- let DEL return to an empty search at the search origin
+    local pos, err
+    if pattern_mode and not M.valid_pattern(query) then
+      invalid = true
+    elseif not backward then
+      pos, err = search_forward_from(origin)
+      if err then invalid = true end
+    else
+      pos, err = search_backward_from_origin(origin)
+      if err then invalid = true end
+    end
+    if not invalid and pos then
+      m, anchor = pos, pos.start
+      show_match()
+    elseif not invalid then
+      failing = true
+    end
+    initial_label = label_text()
+  else
+    initial_label = label_text()
+  end
+
+  local ok, result = pcall(prompt.read, initial_label, {
+    initial = query ~= "" and query or nil,
     on_change = on_change,
     keys = {
       ["C-s"] = step(false),
       ["C-r"] = step(true),
+      ["backspace"] = delete_key("delete_backward"),
+      ["delete"] = delete_key("delete_forward"),
+      ["C-w"] = yank_word,
+      ["M-e"] = function(_state) editing = true end,
+      ["M-c"] = toggle_case,
+      ["enter"] = function(state)
+        if pattern_mode and query ~= "" and not M.valid_pattern(query) then
+          state.error = true
+          state.label = "Invalid pattern" .. (backward and " backward" or "")
+          return
+        end
+        state.accept()
+      end,
     },
   })
   decor.clear(v, NS)
@@ -207,80 +996,338 @@ local function isearch(backward)
   if result ~= "" then last_search = result end
 end
 
-commands.define("isearch_forward", function() isearch(false) end, "incremental search forward")
-commands.define("isearch_backward", function() isearch(true) end, "incremental search backward")
-commands.define("search", function() isearch(false) end, "incremental search forward")
-
-commands.define("query_replace", function()
+commands.define("isearch_forward", function() isearch(false, false) end, "incremental search forward")
+commands.define("isearch_backward", function() isearch(true, false) end, "incremental search backward")
+commands.define("search", function() isearch(false, false) end, "incremental search forward")
+commands.define("isearch_forward_pattern", function() isearch(false, true) end,
+  "Incremental search forward with a Lua pattern (matched per line)")
+commands.define("isearch_backward_pattern", function() isearch(true, true) end,
+  "Incremental search backward with a Lua pattern (matched per line)")
+commands.define("isearch_symbol_at_point", function()
   local v = view.current()
   local buf = v.buf
-  local from = prompt.read("Query replace")
-  if from == nil or from == "" then return end
-  local to = prompt.read("Query replace " .. from .. " with")
-  if to == nil then return end
+  local s, e = symbol_bounds(buf, v:point())
+  if not s then
+    echo.error("No symbol at point")
+    return
+  end
+  isearch(false, false, { query = buf:read(s, e - s), origin = s })
+end, "Incremental search forward for the symbol at point")
 
-  local opts = find_opts(from)
+---------------------------------------------------------------------------
+-- query-replace (literal and Lua pattern)
+---------------------------------------------------------------------------
+
+-- Case pattern transfer for a lowercase query: all-caps old text upper-cases the
+-- replacement, all-capitalized old words capitalize its words, other text is unchanged.
+local function apply_case(replacement, matched)
+  if not matched:find("%a") then return replacement end
+  local all_upper = matched:find("%u") ~= nil and matched:find("%l") == nil
+  local multi_upper = false
+  for word in matched:gmatch("%a+") do
+    if #word >= 2 and word:match("^%u+$") then multi_upper = true; break end
+  end
+  if all_upper and multi_upper then
+    return (replacement:gsub("[a-z]", string.upper))
+  end
+  local any, all_capwords = false, true
+  for word in matched:gmatch("%a+") do
+    any = true
+    if not word:match("^%u%l*$") then all_capwords = false; break end
+  end
+  if any and all_capwords then
+    local in_word = false
+    return (replacement:gsub("[%z\1-\127\194-\244][\128-\191]*", function(ch)
+      if not config.word_char(ch) then
+        in_word = false
+        return ch
+      end
+      local out
+      if in_word then
+        out = (ch:gsub("[A-Z]", string.lower))
+      else
+        out = (ch:gsub("[a-z]", string.upper))
+        in_word = true
+      end
+      return out
+    end))
+  end
+  return replacement
+end
+
+local function expand_replacement(template, whole, caps)
+  local out = {}
+  local i, n = 1, #template
+  while i <= n do
+    local c = template:sub(i, i)
+    if c == "%" and i < n then
+      local d = template:sub(i + 1, i + 1)
+      if d == "%" then
+        out[#out + 1] = "%"
+        i = i + 2
+      elseif d == "0" then
+        out[#out + 1] = whole
+        i = i + 2
+      elseif d:match("%d") then
+        out[#out + 1] = caps[tonumber(d)] or ""
+        i = i + 2
+      else
+        out[#out + 1] = c
+        i = i + 1
+      end
+    else
+      out[#out + 1] = c
+      i = i + 1
+    end
+  end
+  return table.concat(out)
+end
+
+local function query_replace_impl(pattern_mode)
+  local v = view.current()
+  local buf = v.buf
+  local sel_s, sel_e = v:selection()
+  local region = sel_s ~= nil
   local origin = v:point()
-  local pos = origin    -- where the next search starts
-  local last_end        -- end of the last replacement
-  local match           -- start of the match being asked about
-  local count = 0
+  local from, to
+  if pattern_mode then
+    from = M.read_query("Query replace pattern", true)
+    if from == nil or from == "" then return end
+    to = prompt.read("Query replace pattern " .. from .. " with")
+    if to == nil then return end
+  else
+    from = M.read_query("Query replace", false)
+    if from == nil or from == "" then return end
+    to = prompt.read("Query replace " .. from .. " with")
+    if to == nil then return end
+  end
   v:deactivate_mark()
 
-  -- Moves to the next match at or after pos; false when there is none.
-  local function next_match()
-    match = buf:find(from, pos, opts)
-    if not match then return false end
-    v:set_point(match + #from)
+  local lo, hi_marker, search_start
+  if region then
+    lo = sel_s
+    hi_marker = edit.marker(buf, sel_e, true)
+    search_start = lo
+  else
+    lo = 0
+    search_start = origin
+  end
+  local case_fold = not from:find("%u")
+  local preserve = (not pattern_mode) and vars.get("query_replace_preserve_case") and case_fold
+  local function upper_bound() return hi_marker and hi_marker.pos or buf:len() end
+
+  local function find_fwd(pos, upper)
+    if pattern_mode then
+      return pat_find_forward(buf, from, pos, lo, upper)
+    end
+    if pos > upper then return nil end
+    local p = buf:find(from, pos, { case_fold = case_fold })
+    if not p then return nil end
+    local finish = p + #from
+    if finish > upper then return nil end
+    return { start = p, finish = finish }
+  end
+
+  local count = 0
+  local last_end
+  local cur
+  local history = {}
+
+  local function highlight_cur()
+    if not cur then return end
+    local end_pos = cur.replaced and cur.new_finish or cur.finish
+    highlight(v, from, cur.start, end_pos, case_fold, pattern_mode, lo, upper_bound())
+  end
+
+  local function set_current(m)
+    cur = { start = m.start, finish = m.finish, caps = m.caps, replaced = false }
+    if pattern_mode and m.finish == m.start and m.start < buf:len() then
+      cur.adv = buf:next_char(m.start) - m.start
+    end
+    v:set_point(m.finish)
     v:ensure_visible()
-    highlight(v, from, match)
+    highlight_cur()
+  end
+
+  local function next_pos_for_current()
+    if cur.replaced then
+      if pattern_mode and cur.finish == cur.start then
+        if cur.adv then return cur.start + #cur.repl + cur.adv end
+        return nil
+      end
+      return cur.start + #cur.repl
+    end
+    if pattern_mode and cur.finish == cur.start then
+      if cur.adv then return cur.start + cur.adv end
+      return nil
+    end
+    return cur.finish
+  end
+
+  local function make_entry()
+    return {
+      start = cur.start, finish = cur.finish, caps = cur.caps,
+      replaced = cur.replaced, new_finish = cur.new_finish, repl = cur.repl, adv = cur.adv,
+      end_pos = cur.replaced and cur.new_finish or cur.finish,
+      next_pos = next_pos_for_current(),
+    }
+  end
+
+  local function do_replace_current()
+    if cur.replaced then return end
+    local start, finish = cur.start, cur.finish
+    local old_len = finish - start
+    local repl
+    if pattern_mode then
+      local whole = buf:read(start, old_len)
+      repl = expand_replacement(to, whole, cur.caps)
+    else
+      repl = to
+      if preserve then
+        repl = apply_case(to, buf:read(start, old_len))
+      end
+    end
+    if pattern_mode and finish == start then
+      if start < buf:len() then
+        cur.adv = buf:next_char(start) - start
+      else
+        cur.adv = nil
+      end
+    end
+    edit.replace(buf, start, finish, repl)
+    count = count + 1
+    cur.replaced = true
+    cur.repl = repl
+    cur.new_finish = start + #repl
+    last_end = cur.new_finish
+    v:set_point(cur.new_finish)
+  end
+
+  local function advance_after_current(state)
+    local entry = make_entry()
+    history[#history + 1] = entry
+    if entry.next_pos == nil then return false end
+    local m, err = find_fwd(entry.next_pos, upper_bound())
+    if err or not m then return false end
+    set_current(m)
     return true
   end
 
-  local function replace()
-    edit.replace(buf, match, match + #from, to)
-    count = count + 1
-    pos = match + #to
-    last_end = pos
-    v:set_point(pos)
-  end
-
-  local function skip(state)
-    pos = match + #from
-    if not next_match() then state.accept() end
-  end
-
-  local function yes(state)
-    replace()
-    if not next_match() then state.accept() end
-  end
-
-  local function all(state)
-    repeat
-      replace()
-      match = buf:find(from, pos, opts)
-    until not match
+  local function replace_all_from(pos, state)
+    while pos do
+      local m, err = find_fwd(pos, upper_bound())
+      if err or not m then break end
+      set_current(m)
+      do_replace_current()
+      local entry = make_entry()
+      history[#history + 1] = entry
+      pos = entry.next_pos
+    end
     state.accept()
   end
 
+  local function go_back(state)
+    local entry = table.remove(history)
+    if not entry then return end
+    cur = {
+      start = entry.start, finish = entry.finish, caps = entry.caps,
+      replaced = entry.replaced, new_finish = entry.new_finish, repl = entry.repl,
+      adv = entry.adv, stayed = false,
+    }
+    v:set_point(entry.end_pos)
+    v:ensure_visible()
+    highlight_cur()
+  end
+
+  local function on_key(key)
+    return function(state)
+      if not cur then state.accept(); return end
+      if cur.stayed then
+        if key == "y" or key == "space" or key == "n" then
+          local entry = make_entry()
+          history[#history + 1] = entry
+          cur.stayed = false
+          if entry.next_pos then
+            local m, err = find_fwd(entry.next_pos, upper_bound())
+            if not err and m then
+              set_current(m)
+              return
+            end
+          end
+          state.accept()
+        elseif key == "." then
+          state.accept()
+        elseif key == "q" then
+          state.cancel()
+        elseif key == "!" then
+          local entry = make_entry()
+          history[#history + 1] = entry
+          cur.stayed = false
+          replace_all_from(entry.next_pos, state)
+        elseif key == "^" then
+          cur.stayed = false
+          go_back(state)
+        end
+        return
+      end
+      if key == "y" or key == "space" then
+        if not cur.replaced then do_replace_current() end
+        if not advance_after_current(state) then state.accept() end
+      elseif key == "n" then
+        if not advance_after_current(state) then state.accept() end
+      elseif key == "." then
+        if not cur.replaced then do_replace_current() end
+        state.accept()
+      elseif key == "," then
+        if not cur.replaced then do_replace_current() end
+        cur.stayed = true
+        highlight_cur()
+      elseif key == "!" then
+        if not cur.replaced then do_replace_current() end
+        local entry = make_entry()
+        history[#history + 1] = entry
+        replace_all_from(entry.next_pos, state)
+      elseif key == "^" then
+        go_back(state)
+      elseif key == "q" then
+        state.cancel()
+      end
+    end
+  end
+
+  local first, initial_err = find_fwd(search_start, upper_bound())
   local ok, err = pcall(function()
-    if next_match() then
+    if not initial_err and first then
+      set_current(first)
       prompt.read("Query replacing " .. from .. " with " .. to .. " (y/n/!/q)", {
         exclusive = true,
         keys = {
-          y = yes,
-          n = skip,
-          ["!"] = all,
-          q = function(state) state.cancel() end,
+          y = on_key("y"),
+          ["space"] = on_key("space"),
+          n = on_key("n"),
+          backspace = on_key("n"),
+          delete = on_key("n"),
+          ["!"] = on_key("!"),
+          ["."] = on_key("."),
+          [","] = on_key(","),
+          ["^"] = on_key("^"),
+          q = on_key("q"),
+          enter = on_key("q"),
         },
       })
     end
   end)
+  if hi_marker then edit.release(hi_marker) end
   decor.clear(v, NS)
   if not ok then error(err, 0) end
   v:set_point(last_end or origin)
   v:deactivate_mark()
   echo.show("Replaced " .. count .. " occurrences")
-end, "replace text interactively")
+end
+
+commands.define("query_replace", function() query_replace_impl(false) end,
+  "Replace text interactively")
+commands.define("query_replace_pattern", function() query_replace_impl(true) end,
+  "Replace text interactively with a Lua pattern (matched per line)")
 
 return M

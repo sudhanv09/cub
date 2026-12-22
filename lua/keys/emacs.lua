@@ -99,6 +99,11 @@ function M.apply(map)
   bind("C-s", "isearch_forward")
   bind("C-r", "isearch_backward")
   bind("M-%", "query_replace")
+  bind("C-M-s", "isearch_forward_pattern")
+  bind("C-M-r", "isearch_backward_pattern")
+  bind("C-M-%", "query_replace_pattern")
+  bind("M-s .", "isearch_symbol_at_point")
+  bind("M-s o", "occur")
 
   -- Files & buffers.
   bind("C-x C-f", "open_file")
