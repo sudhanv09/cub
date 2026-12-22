@@ -180,8 +180,8 @@ local function theme(kind, p)
     kind = kind,
     palette = palette,
     syntax = {
-      comment = "bg4",
-      doc_comment = "bg4",
+      comment = "gray_245", -- as in gruvbox.vim; the Emacs port's bg4 is hard to read
+      doc_comment = "gray_245",
       keyword = "red",
       string = "green",
       escape = "aqua",
