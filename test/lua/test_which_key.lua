@@ -66,9 +66,9 @@ do
   H.eq(wb.special, true, "*which-key* is special")
   H.eq(wb.read_only, true, "*which-key* is read-only")
   local txt = wb:text()
-  H.ok(txt:find("C-x C-f", 1, true), "child key shown")
+  H.ok(txt:find("C-f ", 1, true), "child key shown")
   H.ok(txt:find("open_file", 1, true), "child command name shown")
-  H.ok(txt:find("C-x 4", 1, true), "nested prefix child shown")
+  H.ok(txt:find("4%s+%+%d+ keys"), "nested prefix shown as one entry")
 
   H.keys("C-g")
   H.eq(which_buf(), nil, "C-g hides which-key")
@@ -93,7 +93,7 @@ do
   local wb = which_buf()
   H.ok(wb ~= nil, "which-key shown for C-x 4")
   local txt = wb:text()
-  H.ok(txt:find("C-x 4 f", 1, true), "C-x 4 f listed")
+  H.ok(txt:find("f%s+find_file_other_window"), "C-x 4 f listed")
   H.ok(txt:find("find_file_other_window", 1, true), "find_file_other_window listed")
   H.ok(txt:find("switch_to_buffer_other_window", 1, true), "switch_to_buffer_other_window listed")
   H.ok(txt:find("dired_other_window", 1, true), "dired_other_window listed")
@@ -137,11 +137,11 @@ do
   H.keys("C-x")
   show_now()
   local txt = which_buf():text()
-  H.ok(txt:find("C-x 8 q", 1, true) and txt:find("zz_which_map_cmd", 1, true),
+  H.ok(txt:find("8 q", 1, true) and txt:find("zz_which_map_cmd", 1, true),
     "overlay map binding listed")
-  H.ok(txt:find("C-x m", 1, true), "major mode map binding listed")
-  H.ok(txt:find("C-x 9", 1, true), "global map binding listed")
-  H.ok(txt:find("C-x C-f", 1, true), "preset binding listed")
+  H.ok(txt:find("m ", 1, true), "major mode map binding listed")
+  H.ok(txt:find("9 ", 1, true), "global map binding listed")
+  H.ok(txt:find("C-f ", 1, true), "preset binding listed")
   H.keys("C-g")
   H.eq(which_buf(), nil, "list hidden")
 

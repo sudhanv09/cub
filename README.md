@@ -4,7 +4,7 @@ A spiritual successor to Emacs built around **simplicity**, **performance**, and
 
 **cub** pairs a small, fast **C3 core** (text storage, files, window, multi-view rendering, faces/spans) with a hackable **LuaJIT layer** that owns everything with a name: buffers, windows, modes, keymaps, commands, the minibuffer, undo, the kill ring, hooks, variables, faces and configuration.
 
-> **Status:** `v0.4.2`: classic minibuffer completion with `*Completions*`, `dabbrev` (`M-/`), native **Dired** and **wdired** (`C-x d`, `C-x C-j`, `C-x C-q` inline batch file renaming), true multi-buffer `find-file` (`C-x C-f`, `C-x 4 f/b/d`), live font zoom (`C-x C-+`/`C--`/`C-0`), basic mouse support (click-to-focus/place point, drag-to-select, shift-click, wheel scroll on hovered window), Wayland + X11 windowing, plus all `0.3` Emacs fundamentals (splits, nestable minibuffer, major/minor modes, faces & decorations, `M-x`, `C-h` introspection, isearch/query-replace, autosave/recovery).
+> **Status:** `v0.4.3`: auto pairs, indentation, comments, bracket motion, `occur`, live Lua eval and which-key; classic minibuffer completion with `*Completions*`, `dabbrev` (`M-/`), native **Dired** and **wdired** (`C-x d`, `C-x C-j`, `C-x C-q` inline batch file renaming), true multi-buffer `find-file` (`C-x C-f`, `C-x 4 f/b/d`), live font zoom (`C-x C-+`/`C--`/`C-0`), basic mouse support (click-to-focus/place point, drag-to-select, shift-click, wheel scroll on hovered window), Wayland + X11 windowing, plus all `0.3` Emacs fundamentals (splits, nestable minibuffer, major/minor modes, faces & decorations, `M-x`, `C-h` introspection, isearch/query-replace, autosave/recovery).
 
 See [DESIGN.md](DESIGN.md) for the architecture, the C3 ↔ Lua boundary and the roadmap.
 
@@ -51,8 +51,20 @@ The font comes from `cub.config.font_path`, else the first match of `fc-match mo
 | Kill to end of line / kill whole line | `C-k` / `C-S-Backspace` |
 | Open line at point / join line / move line up & down | `C-o` / `M-^` / `M-Up` & `M-Down` |
 | Indent / dedent / newline with auto-indent | `Tab` / `S-Tab` / `Enter` or `C-j` |
+| Indent region / shift region | `C-M-\` / `C-x Tab` |
+| Comment region or line end / comment line | `M-;` / `C-x C-;` |
+| First non-blank / one space, none, original / delete spaces / delete blank lines | `M-m` / `M-SPC` / `M-\` / `C-x C-o` |
+| Transpose characters / words / lines | `C-t` / `M-t` / `C-x C-t` |
+| Kill up to and including a character | `M-z` |
+| Fill paragraph / upcase, downcase region | `M-q` / `C-x C-u`, `C-x C-l` |
+| Bracket expressions: forward, back, up, down, kill, mark | `C-M-f` / `C-M-b` / `C-M-u` / `C-M-d` / `C-M-k` / `C-M-SPC` |
+| Matching bracket / mark word, paragraph | `C-]` / `M-@`, `M-h` |
+| Insert next key literally / repeat last command | `C-q` / `C-x z` (then `z`) |
+| Position info / count words | `C-x =` / `M-=` |
 | Incremental search forward / backward | `C-s` / `C-r` (`C-s`/`C-r` repeat, `Enter` accept, `C-g` restore) |
 | Query-replace | `M-%` (`y` replace, `n` skip, `!` all, `q`/`Esc`/`C-g` stop) |
+| Search with a Lua pattern / replace with a pattern | `C-M-s`, `C-M-r` / `C-M-%` |
+| List matching lines (`C-u`: Lua pattern) / search symbol at point | `M-s o` / `M-s .` |
 | Find file / other window / save / save as | `C-x C-f` / `C-x 4 f` / `C-x C-s` / `C-x C-w` |
 | Switch buffer / other window / kill / buffer list / read-only | `C-x b` / `C-x 4 b` / `C-x k` / `C-x C-b` / `C-x C-q` |
 | Dired / jump to current dir / Dired other window | `C-x d` / `C-x C-j` / `C-x 4 d` |
@@ -62,10 +74,19 @@ The font comes from `cub.config.font_path`, else the first match of `fc-match mo
 | Prefix argument (`C-u`, `C-u 4`, `C-u -`; digits and `-` with Meta) | `C-u`, `M-0`..`M-9`, `M--` |
 | Expand word from open buffers / complete it in a prompt | `M-/` / `C-M-/` |
 | Execute named command (`Tab` completes) | `M-x` |
+| Evaluate Lua: expression / before point or region | `M-:` / `C-x C-e` |
 | Describe key / command / variable / bindings / mode | `C-h k` / `C-h f` / `C-h v` / `C-h b` / `C-h m` |
 | Where-is / apropos / lossage / `*Messages*` | `C-h w` / `C-h a` / `C-h l` / `C-h e` |
 | Quit (asks twice when non-special buffers have unsaved changes) | `C-x C-c` or window close |
 | Focus window, place point, drag select, shift-click, wheel scroll | Mouse left click / drag / Shift+click / wheel |
+
+### Typing aids
+On by default; turn one off with `M-x electric_pair_mode`, or in `init.lua` with `cub.modes.disable_minor(nil, "electric_pair_mode")`.
+
+- `electric_pair_mode`: typing `(` inserts `()`, typing `)` steps over it, and an opener wraps the active region.
+- `electric_indent_mode`: `Enter` indents after an opener or a block keyword, and closers return to their opener's level.
+- `show_paren_mode`: highlights the bracket matching the one at point.
+- which-key: pausing after a prefix such as `C-x` lists the keys that can follow (`which_key_delay`, `false` turns it off).
 
 ### Completion in prompts
 `M-x`, `C-h f/v/w`, `C-x b`, `C-x C-f`, `C-x C-w` and the Dired prompts complete with the same keys. A name can be typed by the starts of its parts: `e_c` finds `execute_extended_command`, `l/c/d.l` finds `lua/cmd/dired.lua`.
@@ -145,4 +166,4 @@ All variables are registered in `cub.vars` and inspectable with `C-h v` (includi
 - Unsaved changes are autosaved to `#name#` next to the file, readable only by you (`0600`). Opening a file with a newer autosave offers to recover it; declining keeps the autosave untouched until you save, revert or open again. Saving deletes it.
 
 ## Limitations in `0.4`
-No Vertico/Orderless/Consult completion UI, async subprocesses, LSP, syntax highlighting, regex search, or soft wrap yet.
+No Vertico/Orderless/Consult completion UI, async subprocesses, LSP, syntax highlighting, regular expressions (Lua patterns instead), or soft wrap yet.

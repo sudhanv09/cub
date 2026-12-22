@@ -26,6 +26,7 @@ local M = {}
 
 local NAME = "*which-key*"
 local FIRST_LINE = 2 -- buffer line of the first binding row
+local GUTTER = 8 -- characters the line numbers and scrollbar may take
 
 vars.define("which_key_delay", {
   default = 1.0,
@@ -70,19 +71,47 @@ function M.hide()
   end
 end
 
--- Rows are the active bindings whose key sequence extends the prefix.
-local function child_rows(prefix)
-  local bindings = keymap.active_bindings()
+-- Cells { key, cmd } for the keys that can follow the prefix, in binding order. Keys behind a
+-- further prefix are one cell "4  +3 keys"; a further prefix with a single key is spelled out.
+local function child_cells(prefix)
   local head = prefix .. " "
-  local rows = {}
-  for i = 1, #bindings do
-    local b = bindings[i]
+  local cells, groups = {}, {}
+  for _, b in ipairs(keymap.active_bindings()) do
     if b.keys:sub(1, #head) == head then
-      rows[#rows + 1] = {
-        keys = b.keys,
-        cmd = type(b.cmd) == "string" and b.cmd or "<function>",
-      }
+      local rest = b.keys:sub(#head + 1)
+      local cmd = type(b.cmd) == "string" and b.cmd or "<function>"
+      local first = rest:match("^(%S+) ")
+      local group = first and groups[first]
+      if group then
+        group.count = group.count + 1
+        group.key, group.cmd = first, "+" .. group.count .. " keys"
+      else
+        local cell = { key = rest, cmd = cmd, count = 1 }
+        if first then groups[first] = cell end
+        cells[#cells + 1] = cell
+      end
     end
+  end
+  return cells
+end
+
+-- Lays the cells out in columns, filled top to bottom, `width` characters wide.
+local function layout_rows(cells, width)
+  local key_w, cmd_w = 0, 0
+  for _, c in ipairs(cells) do
+    key_w, cmd_w = math.max(key_w, #c.key), math.max(cmd_w, #c.cmd)
+  end
+  local cell_w = key_w + 2 + cmd_w + 3
+  local cols = math.max(1, math.floor((width + 3) / cell_w))
+  local count = math.ceil(#cells / cols)
+  local rows = {}
+  for r = 1, count do
+    local parts = {}
+    for i = r, #cells, count do
+      local c = cells[i]
+      parts[#parts + 1] = string.format("%-" .. key_w .. "s  %-" .. cmd_w .. "s", c.key, c.cmd)
+    end
+    rows[r] = (table.concat(parts, "   "):gsub("%s+$", ""))
   end
   return rows
 end
@@ -108,20 +137,13 @@ local function fit(s)
 end
 
 local function show(prefix)
-  local rows = child_rows(prefix)
-  if #rows == 0 then return end
-  local key_w = 0
-  for i = 1, #rows do
-    if #rows[i].keys > key_w then key_w = #rows[i].keys end
-  end
-  local lines = { prefix .. ":", "" }
-  for i = 1, #rows do
-    local r = rows[i]
-    lines[#lines + 1] = "  " .. r.keys .. string.rep(" ", key_w - #r.keys + 2) .. r.cmd
-  end
+  local cells = child_cells(prefix)
+  if #cells == 0 then return end
   M.hide()
   local from = window.current()
   if #window.list() > 1 then from = window.next(from) end
+  if not from.rect then window.layout() end
+  local rows = layout_rows(cells, math.floor(from.rect.w / core.ui.metrics().char_w) - GUTTER)
   local view = from.view
   local kept = {
     win = from, buf = view.buf, point = view:point(),
@@ -130,7 +152,7 @@ local function show(prefix)
   local buf = buffer.get_or_create(NAME, { special = true, read_only = true })
   buf.special = true
   buf.read_only = true
-  fill(buf, table.concat(lines, "\n"))
+  fill(buf, prefix .. ":\n\n" .. table.concat(rows, "\n"))
   local win = window.display_buffer(buf)
   shown = { buf = buf, win = win, prefix = prefix, kept = kept, rows = #rows }
   fit(shown)

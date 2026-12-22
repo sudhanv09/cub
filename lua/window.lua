@@ -397,6 +397,7 @@ function M.sync_all()
 end
 
 hooks.add("buffer_killed", function(buf)
+  if not root then return end -- startup, before init
   local replacement = nil
   for _, w in ipairs(M.list()) do
     if w.view.buf == buf then
