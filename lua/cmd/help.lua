@@ -1,7 +1,7 @@
 -- cmd.help: M-x, help-mode, *Help*, describe-*, where-is, apropos, lossage, and *Buffer List*.
 --
 -- Commands (bound in keymap presets, not here)
---   execute_extended_command   M-x     prompt for a command name with Tab completion; preserves prefix_arg
+--   execute_extended_command   M-x     prompt for a command name with completion; preserves prefix_arg
 --   describe_key               C-h k   read a key sequence and describe its binding in *Help*
 --   describe_function          C-h f   describe a command in *Help*
 --   describe_variable          C-h v   describe a variable in *Help* (including buffer-local override)
@@ -28,51 +28,12 @@ local prompt = require "prompt"
 local echo = require "echo"
 local hooks = require "hooks"
 local window = require "window"
+local sources = require "completion_sources"
 
 local M = {}
 
 local HELP_BUF_NAME = "*Help*"
 local MENU_BUF_NAME = "*Buffer List*"
-
----------------------------------------------------------------------------
--- Completion helpers
----------------------------------------------------------------------------
-
-local function longest_common_prefix(names)
-  local prefix = names[1]
-  for i = 2, #names do
-    local s = names[i]
-    local max = math.min(#prefix, #s)
-    local k = 0
-    while k < max and prefix:byte(k + 1) == s:byte(k + 1) do k = k + 1 end
-    prefix = prefix:sub(1, k)
-  end
-  return prefix
-end
-
-local function make_completer(label, list_fn)
-  return function(text)
-    local names = list_fn()
-    local matches = {}
-    for i = 1, #names do
-      local n = names[i]
-      if n:sub(1, #text) == text then
-        matches[#matches + 1] = n
-      end
-    end
-    if #matches == 0 then return text end
-    local completed = longest_common_prefix(matches)
-    if completed == text and #matches > 1 then
-      echo.show(label .. ": " .. text .. "  [" .. table.concat(matches, "  ") .. "]")
-    end
-    return completed
-  end
-end
-
-local complete_command = make_completer("M-x", commands.list)
-local complete_describe_cmd = make_completer("Describe command", commands.list)
-local complete_variable = make_completer("Describe variable", vars.list)
-local complete_where_is = make_completer("Where is command", commands.list)
 
 ---------------------------------------------------------------------------
 -- Display, quit, and optional decoration helpers
@@ -484,7 +445,7 @@ modes.define_major("help-mode", {
 
 commands.define("execute_extended_command", function()
   local saved_prefix = commands.prefix_arg
-  local name = prompt.read("M-x", { complete = complete_command })
+  local name = prompt.read("M-x", { source = sources.commands() })
   if name == nil or name == "" then return end
   if not commands.get(name) then
     echo.error("Unknown command: " .. name)
@@ -538,7 +499,7 @@ end, "Display documentation for the command bound to a key sequence")
 commands.define("describe_function", function(name)
   local orig_buf = origin_buffer()
   if name == nil then
-    name = prompt.read("Describe command", { complete = complete_describe_cmd })
+    name = prompt.read("Describe command", { source = sources.commands() })
     if name == nil or name == "" then return end
   end
   local info = commands.get(name)
@@ -566,7 +527,7 @@ end, "Display documentation for a named command in *Help*")
 commands.define("describe_variable", function(name)
   local orig_buf = origin_buffer()
   if name == nil then
-    name = prompt.read("Describe variable", { complete = complete_variable })
+    name = prompt.read("Describe variable", { source = sources.variables() })
     if name == nil or name == "" then return end
   end
   local info = vars.info(name)
@@ -685,7 +646,7 @@ end, "Display documentation for the current buffer's major and minor modes")
 
 commands.define("where_is", function(name)
   if name == nil then
-    name = prompt.read("Where is command", { complete = complete_where_is })
+    name = prompt.read("Where is command", { source = sources.commands() })
     if name == nil or name == "" then return end
   end
   local keys = keymap.where_is(name, buffer.current())

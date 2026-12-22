@@ -16,6 +16,8 @@
 --   kill_ring_size           60
 --   autosave_idle_ms         2000    autosave after this long without edits (0 = off)
 --   autosave_keystrokes      300     ... or after this many edits since the last autosave
+--   completion_ignored_extensions  { ".o", ".a", ".so", ".elc", ".pyc", "~" }
+--                                   file name suffixes shown as low priority in completion
 -- API
 --   config.apply() -> pushes font and ui settings to core; a font that fails to load keeps the
 --                     previous font and shows the error on the echo line. Headless: the font
@@ -115,6 +117,12 @@ vars.define("autosave_keystrokes", {
   default = 300,
   type = { integer = { min = 0 } },
   doc = "Autosave after this many edits since last autosave (0 disables).",
+})
+
+vars.define("completion_ignored_extensions", {
+  default = { ".o", ".a", ".so", ".elc", ".pyc", "~" },
+  type = "table",
+  doc = "File name suffixes shown as low priority in file completion.",
 })
 
 vars.define("ui.pad_x", {

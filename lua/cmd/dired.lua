@@ -17,6 +17,7 @@ local hooks = require "hooks"
 local window = require "window"
 local dired = require "dired"
 local fileops = require "fileops"
+local sources = require "completion_sources"
 
 local M = {}
 
@@ -104,7 +105,7 @@ if not commands.get("quit_window") then
 end
 
 ---------------------------------------------------------------------------
--- Path & completion helpers
+-- Path helpers
 ---------------------------------------------------------------------------
 
 local function split_path(path)
@@ -138,71 +139,6 @@ local function resolve_dest(base_dir, input)
     return dired.normalize(input)
   end
   return dired.normalize(dired.join(base_dir, input))
-end
-
-local function longest_common_prefix(names)
-  local prefix = names[1]
-  for i = 2, #names do
-    local n = names[i]
-    local k = 0
-    while k < #prefix and k < #n and prefix:byte(k + 1) == n:byte(k + 1) do
-      k = k + 1
-    end
-    prefix = prefix:sub(1, k)
-  end
-  -- Do not stop inside a UTF-8 character.
-  local first = names[1]
-  while #prefix > 0 do
-    local b = first:byte(#prefix + 1)
-    if not b or b < 0x80 or b >= 0xC0 then break end
-    prefix = prefix:sub(1, -2)
-  end
-  return prefix
-end
-
-local function complete_dir(text)
-  local dir, name = split_path(text)
-  local search_dir = (dir == "" and "." or dir)
-  local names = core.file.list(search_dir)
-  if not names then return text end
-  local matches = {}
-  for i = 1, #names do
-    local n = names[i]
-    if n:sub(1, #name) == name then
-      local full = (search_dir == "." and n or (trailing_slash(search_dir) .. n))
-      local st = core.file.stat(full)
-      if st and st.is_dir then
-        matches[#matches + 1] = n .. "/"
-      end
-    end
-  end
-  if #matches == 0 then return text end
-  table.sort(matches)
-  local completed = dir .. longest_common_prefix(matches)
-  if completed == text and #matches > 1 then
-    echo.show("Dired: " .. text .. "  [" .. table.concat(matches, "  ") .. "]")
-  end
-  return completed
-end
-
-local function make_name_completer(buf, label)
-  return function(text)
-    local entries = dired.entries(buf)
-    local matches = {}
-    for i = 1, #entries do
-      local n = entries[i].name
-      if n:sub(1, #text) == text then
-        matches[#matches + 1] = n
-      end
-    end
-    if #matches == 0 then return text end
-    table.sort(matches)
-    local completed = longest_common_prefix(matches)
-    if completed == text and #matches > 1 then
-      echo.show(label .. ": " .. text .. "  [" .. table.concat(matches, "  ") .. "]")
-    end
-    return completed
-  end
 end
 
 ---------------------------------------------------------------------------
@@ -456,19 +392,19 @@ end
 commands.define("dired", function()
   local dir = prompt.read("Dired (directory)", {
     initial = dired_prompt_initial(),
-    complete = complete_dir,
+    source = sources.files({ dirs_only = true }),
   })
   if dir == nil or dir == "" then return end
-  M.open_dir(dir)
+  M.open_dir(sources.expand(dir))
 end, "Open a Dired buffer for a directory")
 
 commands.define("dired_other_window", function()
   local dir = prompt.read("Dired (directory)", {
     initial = dired_prompt_initial(),
-    complete = complete_dir,
+    source = sources.files({ dirs_only = true }),
   })
   if dir == nil or dir == "" then return end
-  M.open_dir(dir, { other_window = true, select_window = true })
+  M.open_dir(sources.expand(dir), { other_window = true, select_window = true })
 end, "Open a Dired buffer for a directory in another window")
 
 commands.define("dired_jump", function()
@@ -544,7 +480,12 @@ commands.define("dired_goto_file", function()
   local buf = require_dired_buf()
   if not buf then return end
   local name = prompt.read("Goto file", {
-    complete = make_name_completer(buf, "Goto file"),
+    source = sources.names(function()
+      local entries = dired.entries(buf)
+      local names = {}
+      for i = 1, #entries do names[i] = entries[i].name end
+      return names
+    end),
   })
   if name == nil or name == "" then return end
   if not move_point_to_name(buf, name) then
@@ -1091,11 +1032,11 @@ local function do_transfer(buf, op_name, prompt_verb, done_verb, fn)
   local default_dir = trailing_slash(other_dired_dir(buf))
   local raw = prompt.read(prompt_verb .. " " .. describe_targets(targets) .. " to", {
     initial = default_dir,
-    complete = complete_dir,
+    source = sources.files({ dirs_only = true }),
   })
   if raw == nil or raw == "" then return end
 
-  local mapping, err, dest_dir = compute_dest_paths(buf, targets, raw, op_name)
+  local mapping, err, dest_dir = compute_dest_paths(buf, targets, sources.expand(raw), op_name)
   if not mapping then
     echo.error(err)
     return
@@ -1439,10 +1380,10 @@ commands.define("dired_create_empty_file", function()
   if not buf then return end
   local raw = prompt.read("Create empty file", {
     initial = trailing_slash(buf.dired.dir),
-    complete = complete_dir,
+    source = sources.files({ dirs_only = true }),
   })
   if raw == nil or raw == "" then return end
-  local path = resolve_dest(buf.dired.dir, raw)
+  local path = resolve_dest(buf.dired.dir, sources.expand(raw))
   if fileops.exists(path) then
     echo.error("File already exists: " .. path)
     return
@@ -1455,10 +1396,10 @@ commands.define("dired_create_directory", function()
   if not buf then return end
   local raw = prompt.read("Create directory", {
     initial = trailing_slash(buf.dired.dir),
-    complete = complete_dir,
+    source = sources.files({ dirs_only = true }),
   })
   if raw == nil or raw == "" then return end
-  local path = resolve_dest(buf.dired.dir, raw)
+  local path = resolve_dest(buf.dired.dir, sources.expand(raw))
   execute_create_plan(buf, "mkdir", path)
 end, "Create a directory (including missing parent directories)")
 

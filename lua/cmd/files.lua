@@ -6,12 +6,13 @@
 --                    differs from the one recorded at load/save time (buf.mtime_ns; a file that
 --                    appeared since counts too) it asks yes_no "File changed on disk; overwrite?"
 --                    first; no (or Escape) echoes "Save cancelled" and writes nothing.
---   save_as  C-S-s   prompt "save as: " (initial: current path); empty answer or Escape echoes
---                    "Save cancelled". Saving to the current path runs the same disk-change check.
---   open_file C-x C-f  prompt "open: " starting with the current file's directory. Tab completes
---                    the last path component with the directory listing: the common prefix of the
---                    matches (directories end with '/'); when it is ambiguous and adds nothing, the
---                    candidates are listed on the echo line. Opening a directory opens a Dired
+--   save_as  C-S-s   prompt "save as: " (initial: current path, with file completion); the
+--                    accepted path is expanded. Empty answer or Escape echoes "Save cancelled".
+--                    Saving to the current path runs the same disk-change check.
+--   open_file C-x C-f  prompt "open: " starting with the current file's directory, with file
+--                    completion (directories end with '/'; ambiguous candidates are listed in
+--                    *Completions*). The accepted path is expanded ("~/" -> $HOME; text before
+--                    the last "//" or "/~/" is dropped). Opening a directory opens a Dired
 --                    buffer. If a buffer already visits the file, switches to it without reloading.
 --                    Otherwise creates a new buffer (leaving the current buffer untouched), loads
 --                    the file into it (missing path -> empty buffer with "(New file)"; other errors
@@ -53,6 +54,7 @@ local hooks = require "hooks"
 local timer = require "timer"
 local config = require "config"
 local echo = require "echo"
+local sources = require "completion_sources"
 
 local M = {}
 
@@ -194,12 +196,12 @@ end
 
 commands.define("save_as", function()
   local buf = buffer.current()
-  local path = prompt.read("save as", { initial = buf.path or "" })
+  local path = prompt.read("save as", { initial = buf.path or "", source = sources.files() })
   if path == nil or path == "" then
     echo.show("Save cancelled")
     return
   end
-  save_to(buf, path)
+  save_to(buf, sources.expand(path))
 end, "save the buffer under a new path")
 
 commands.define("save", function()
@@ -211,41 +213,6 @@ end, "save the buffer")
 ---------------------------------------------------------------------------
 -- Open, revert, recover
 ---------------------------------------------------------------------------
-
-local function longest_common_prefix(names)
-  local prefix = names[1]
-  for i = 2, #names do
-    local n = names[i]
-    local k = 0
-    while k < #prefix and k < #n and prefix:byte(k + 1) == n:byte(k + 1) do k = k + 1 end
-    prefix = prefix:sub(1, k)
-  end
-  -- Do not stop inside a UTF-8 character.
-  local first = names[1]
-  while #prefix > 0 do
-    local b = first:byte(#prefix + 1)
-    if not b or b < 0x80 or b >= 0xC0 then break end
-    prefix = prefix:sub(1, -2)
-  end
-  return prefix
-end
-
--- Tab completion for the open prompt.
-local function complete_path(text)
-  local dir, name = split(text)
-  local names = core.file.list(dir == "" and "." or dir)
-  if not names then return text end
-  local matches = {}
-  for _, n in ipairs(names) do
-    if n:sub(1, #name) == name then matches[#matches + 1] = n end
-  end
-  if #matches == 0 then return text end
-  local completed = dir .. longest_common_prefix(matches)
-  if completed == text and #matches > 1 then
-    echo.show("open: " .. text .. "  [" .. table.concat(matches, "  ") .. "]")
-  end
-  return completed
-end
 
 -- Resets the view after the buffer text was replaced wholesale.
 local function reset_view(buf)
@@ -320,11 +287,12 @@ end
 local function do_open_file(other_window)
   local buf = buffer.current()
   local dir = buf and buf.path and split(buf.path) or ""
-  local path = prompt.read("open", { initial = dir, complete = complete_path })
+  local path = prompt.read("open", { initial = dir, source = sources.files() })
   if path == nil or path == "" then
     echo.show("Open cancelled")
     return
   end
+  path = sources.expand(path)
   local st = core.file.stat(path)
   if st and st.is_dir then
     local dired = require "dired"

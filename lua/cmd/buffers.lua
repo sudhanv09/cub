@@ -1,7 +1,7 @@
 -- cmd.buffers: multi-buffer switching, killing, *Messages*, and read-only toggle.
 --
 -- Commands (bound in keymap presets, not here)
---   switch_to_buffer              prompt with Tab completion over live buffers; empty uses 2nd MRU;
+--   switch_to_buffer              prompt with completion over live buffers; empty uses 2nd MRU;
 --                                 non-existent name creates a new non-special buffer
 --   switch_to_buffer_other_window same as switch_to_buffer, displayed in another window (selected)
 --   kill_buffer                   kills current buffer (confirms if modified and not special)
@@ -12,37 +12,14 @@ local prompt = require "prompt"
 local buffer = require "buffer"
 local view = require "view"
 local echo = require "echo"
+local sources = require "completion_sources"
 
 local M = {}
-
-local function common_prefix(names)
-  local prefix = names[1]
-  for i = 2, #names do
-    local s = names[i]
-    local max = math.min(#prefix, #s)
-    local k = 0
-    while k < max and prefix:byte(k + 1) == s:byte(k + 1) do k = k + 1 end
-    prefix = prefix:sub(1, k)
-  end
-  return prefix
-end
-
-local function complete_buffer(text)
-  local matches = {}
-  for _, b in ipairs(buffer.list()) do
-    if b.name:sub(1, #text) == text then
-      matches[#matches + 1] = b.name
-    end
-  end
-  if #matches == 0 then return nil end
-  if #matches == 1 then return matches[1] end
-  return common_prefix(matches)
-end
 
 local function do_switch_to_buffer(other_window)
   local list = buffer.list()
   local default_buf = list[2] or list[1]
-  local text = prompt.read("switch to buffer", { complete = complete_buffer })
+  local text = prompt.read("switch to buffer", { source = sources.buffers() })
   if text == nil then return end
   local target
   if text == "" then

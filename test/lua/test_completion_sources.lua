@@ -1,0 +1,374 @@
+-- completion_sources: built-in sources, substitution/expansion and file completion.
+jit.off()
+local H = dofile("test/lua/helpers.lua")
+require("bindings").apply("emacs")
+local core = require "core"
+local ffi = core.ffi
+local vars = require "vars"
+local buffer = require "buffer"
+local view = require "view"
+local prompt = require "prompt"
+local minibuffer = require "minibuffer"
+local completion = require "completion"
+local sources = require "completion_sources"
+
+local function sh(cmd) assert(os.execute(cmd .. " >/dev/null 2>&1"), cmd) end
+local function spit(path, text)
+  local f = assert(io.open(path, "wb"))
+  f:write(text)
+  f:close()
+end
+local function join(a, b)
+  if a:sub(-1) == "/" then return a .. b end
+  return a .. "/" .. b
+end
+local function mkdirp(path) sh("mkdir -p '" .. path .. "'") end
+local function match_all() return true end
+local function has(list, value)
+  for i = 1, #list do if list[i] == value then return true end end
+  return false
+end
+local function candidate(result, text)
+  for i = 1, #result.items do
+    if result.items[i].text == text then return result.items[i] end
+  end
+  return nil
+end
+local function direct_candidate(cands, text)
+  for i = 1, #cands do
+    if cands[i].text == text then return cands[i] end
+  end
+  return nil
+end
+
+local root = "build/test_completion_sources_tmp"
+sh("rm -rf " .. root)
+local cwd = os.getenv("PWD")
+if not cwd or cwd == "" then
+  local p = io.popen("pwd")
+  cwd = p:read("*l")
+  p:close()
+end
+local abs_root = join(cwd, root)
+local abs_home = abs_root .. "/home"
+
+pcall(ffi.cdef, "int setenv(const char *name, const char *value, int overwrite);")
+pcall(ffi.cdef, "int unsetenv(const char *name);")
+local old_home = os.getenv("HOME")
+assert(ffi.C.setenv("HOME", abs_home, 1) == 0, "setenv HOME")
+
+mkdirp(root .. "/subdir")
+mkdirp(root .. "/targetdir")
+mkdirp(root .. "/dir.o")
+mkdirp(root .. "/dir with space")
+mkdirp(root .. "/multi/foo_a")
+mkdirp(root .. "/multi/foo_b")
+mkdirp(root .. "/walk/lua/cmd")
+mkdirp(root .. "/unreadable")
+mkdirp(abs_home .. "/sub")
+
+spit(root .. "/file.txt", "file\n")
+spit(root .. "/.hidden", "hidden\n")
+spit(root .. "/obj.o", "o")
+spit(root .. "/lib.a", "a")
+spit(root .. "/plug.so", "so")
+spit(root .. "/code.elc", "elc")
+spit(root .. "/mod.pyc", "pyc")
+spit(root .. "/backup~", "bak")
+spit(root .. "/with space.txt", "space\n")
+spit(root .. "/caf\xc3\xa9.txt", "utf8\n")
+spit(root .. "/na\xc3\xafve file.txt", "utf8 space\n")
+spit(root .. "/subdir/inside.txt", "inside\n")
+spit(root .. "/targetdir/target.txt", "target\n")
+spit(root .. "/multi/foo_a/r_one.txt", "one\n")
+spit(root .. "/multi/foo_b/r_two.txt", "two\n")
+spit(root .. "/walk/lua/cmd/dired.lua", "-- dired\n")
+spit(root .. "/unreadable/secret.txt", "secret\n")
+spit(abs_home .. "/homefile.txt", "home\n")
+spit(abs_home .. "/sub/home_sub.txt", "sub\n")
+sh("ln -s targetdir '" .. root .. "/linkdir'")
+sh("chmod 000 '" .. root .. "/unreadable'")
+
+-- A small subsequence style stands in for completion.styles.partial until the real one lands.
+completion.styles.partial = function(field, text)
+  if #field == 0 then return true end
+  local i = 1
+  for j = 1, #text do
+    if text:byte(j) == field:byte(i) then
+      i = i + 1
+      if i > #field then return true end
+    end
+  end
+  return false
+end
+
+---------------------------------------------------------------------------
+-- commands, variables, buffers, names
+---------------------------------------------------------------------------
+
+do
+  local src = sources.commands()
+  H.eq(src.category, "command")
+  H.eq(src.words, true)
+  local r = completion.matches(src, "open_fil")
+  H.ok(candidate(r, "open_file") ~= nil, "commands() completes command names")
+  H.eq(completion.step(src, "open_fil"), "open_file")
+
+  local vsrc = sources.variables()
+  H.eq(vsrc.category, "variable")
+  H.eq(vsrc.words, true)
+  local vr = completion.matches(vsrc, "completion_ignore")
+  H.ok(candidate(vr, "completion_ignored_extensions") ~= nil, "variables() completes variable names")
+  local info = vars.info("completion_ignored_extensions")
+  H.ok(info ~= nil and info.doc ~= nil and info.doc ~= "", "completion_ignored_extensions defined with doc")
+  H.eq(info.default[1], ".o", "ignored extensions default")
+  H.eq(info.default[6], "~", "ignored extensions default backup suffix")
+
+  local b1 = buffer.new("zz_comp_alpha")
+  local b2 = buffer.new("zz_comp_beta")
+  local hidden = buffer.new(" zz_minibuf")
+  local completions = buffer.new("*Completions*", { special = true })
+  local bsrc = sources.buffers()
+  H.eq(bsrc.category, "buffer")
+  H.eq(#bsrc.styles, 3)
+  H.eq(bsrc.styles[1], "basic")
+  H.eq(bsrc.styles[2], "partial")
+  H.eq(bsrc.styles[3], "substring")
+  local br = completion.matches(bsrc, "zz_comp_")
+  H.ok(candidate(br, "zz_comp_alpha") and candidate(br, "zz_comp_beta"), "buffers() lists live buffers")
+  local raw = bsrc.candidates("", "", match_all)
+  H.ok(direct_candidate(raw, "zz_comp_alpha") ~= nil, "buffers() includes normal buffers")
+  H.eq(direct_candidate(raw, " zz_minibuf"), nil, "buffers() excludes minibuffer buffers")
+  H.eq(direct_candidate(raw, "*Completions*"), nil, "buffers() excludes *Completions*")
+  buffer.kill(b1); buffer.kill(b2); buffer.kill(hidden); buffer.kill(completions)
+
+  local nsrc = sources.names(function() return { "one.txt", "two.txt" } end)
+  H.eq(nsrc.category, "name")
+  local nr = completion.matches(nsrc, "tw")
+  H.ok(candidate(nr, "two.txt") ~= nil, "names() lists fn() names")
+end
+
+---------------------------------------------------------------------------
+-- substitute and expand
+---------------------------------------------------------------------------
+
+do
+  H.eq(sources.substitute("/a//etc"), "/etc")
+  H.eq(sources.substitute("/a/~/x"), "~/x")
+  H.eq(sources.substitute("/a/~"), "~")
+  H.eq(sources.substitute("a//b"), "/b")
+  H.eq(sources.substitute("/~/"), "~/")
+  H.eq(sources.substitute("~"), "~")
+  H.eq(sources.substitute("~user/x"), "~user/x")
+
+  H.eq(sources.expand("~"), abs_home)
+  H.eq(sources.expand("~/x"), abs_home .. "/x")
+  H.eq(sources.expand("dir//etc/x"), "/etc/x")
+  H.eq(sources.expand("~user/x"), "~user/x")
+  H.eq(sources.expand("/~/x"), abs_home .. "/x")
+end
+
+local files = sources.files()
+local dirs = sources.files({ dirs_only = true })
+
+---------------------------------------------------------------------------
+-- files(): substitution, tilde, root, empty input
+---------------------------------------------------------------------------
+
+do
+  -- "~" and "/~" complete to "~/"
+  H.eq(completion.step(files, "~"), "~/", "bare ~ completes to ~/")
+  local tr = completion.matches(files, "~")
+  H.eq(#tr.items, 1, "bare ~ has one candidate")
+  H.eq(tr.items[1].text, "~/")
+  H.eq(tr.items[1].prefix, "")
+  H.eq(completion.step(files, "/~"), "~/", "/~ completes to ~/")
+
+  -- "~/" lists $HOME and keeps the tilde in the input prefix
+  local hr = completion.matches(files, "~/")
+  H.ok(candidate(hr, "homefile.txt") ~= nil, "~/ lists HOME entries")
+  H.ok(candidate(hr, "sub/") ~= nil, "~/ lists HOME subdirectories with slash")
+  H.eq(candidate(hr, "homefile.txt").prefix, "~/", "~/ candidates keep tilde prefix")
+  H.eq(completion.step(files, "~/homef"), "~/homefile.txt", "~/ completion keeps tilde")
+
+  -- "/~/" is a shadow reset to HOME
+  local sr = completion.matches(files, "/~/")
+  H.ok(candidate(sr, "homefile.txt") ~= nil, "/~/ lists HOME entries")
+  H.eq(candidate(sr, "homefile.txt").prefix, "~/", "/~/ candidates carry ~/ prefix")
+  H.eq(completion.step(files, "/a/~/homef"), "~/homefile.txt", "shadowed home completes to ~/")
+
+  -- shadowed absolute path carries the substituted prefix
+  local shadow = "/a//" .. abs_root .. "/fi"
+  local shr = completion.matches(files, shadow)
+  local shc = candidate(shr, "file.txt")
+  H.ok(shc ~= nil, "shadowed absolute path lists entries")
+  H.eq(shc.prefix, abs_root .. "/", "shadowed candidates carry the substituted prefix")
+  H.eq(completion.step(files, shadow), abs_root .. "/file.txt")
+
+  -- "//" and root "/" list the root directory
+  local rr = completion.matches(files, "//")
+  H.ok(#rr.items > 0, "// lists root")
+  H.eq(rr.items[1].prefix, "/", "// candidates carry / prefix")
+  H.ok(candidate(rr, "tmp/") ~= nil or candidate(rr, "etc/") ~= nil, "// lists root directories")
+  local root_r = completion.matches(files, "/")
+  H.ok(candidate(root_r, "tmp/") ~= nil or candidate(root_r, "etc/") ~= nil, "/ lists root")
+
+  -- empty input lists the current directory
+  local cr = completion.matches(files, "")
+  H.ok(#cr.items > 0, "empty input lists current directory")
+  H.ok(candidate(cr, "lua/") ~= nil, "empty input lists cwd entries")
+end
+
+---------------------------------------------------------------------------
+-- files(): hidden, symlinks, missing and unreadable directories
+---------------------------------------------------------------------------
+
+do
+  local r = completion.matches(files, root .. "/")
+  local hidden = candidate(r, ".hidden")
+  H.ok(hidden ~= nil, "hidden files are listed by the directory walk")
+  H.ok(candidate(completion.matches(files, root .. "/."), ".hidden") ~= nil, "hidden file matches dot prefix")
+
+  -- symlink to a directory completes with a trailing slash
+  local lstat = core.file.lstat(root .. "/linkdir")
+  H.ok(lstat ~= nil and lstat.type == "symlink", "fixture linkdir is a symlink")
+  local link = candidate(r, "linkdir/")
+  H.ok(link ~= nil, "symlinked directory completes with trailing slash")
+  H.eq(completion.step(files, root .. "/linkd"), root .. "/linkdir/")
+
+  -- missing directory yields no candidates (and does not error)
+  local missing = completion.matches(files, root .. "/zz_missing/")
+  H.eq(#missing.items, 0, "missing directory yields no candidates")
+
+  -- unreadable directory yields no candidates
+  if core.file.list(root .. "/unreadable") == nil then
+    local unreadable = completion.matches(files, root .. "/unreadable/")
+    H.eq(#unreadable.items, 0, "unreadable directory yields no candidates")
+  end
+  sh("chmod 755 '" .. root .. "/unreadable'")
+end
+
+---------------------------------------------------------------------------
+-- files(): component walk
+---------------------------------------------------------------------------
+
+do
+  -- existing components are kept as typed, even when match rejects them
+  local function custom_match(field, text)
+    return (field == "c" and text == "cmd") or (field == "d.l" and text == "dired.lua")
+  end
+  local cands = files.candidates(root .. "/walk/lua/c/", "d.l", custom_match)
+  H.eq(#cands, 1, "component walk yields one candidate")
+  H.eq(cands[1].text, "dired.lua")
+  H.eq(cands[1].prefix, root .. "/walk/lua/cmd/", "walk candidate prefix is the real directory")
+
+  -- the fake partial style matches abbreviated directory components
+  local input = root .. "/walk/l/c/d.l"
+  local r = completion.matches(files, input)
+  H.eq(r.style, "partial", "component walk uses the partial style")
+  local walked = candidate(r, "dired.lua")
+  H.ok(walked ~= nil, "component walk finds dired.lua")
+  H.eq(walked.prefix, root .. "/walk/lua/cmd/")
+  H.eq(completion.step(files, input), root .. "/walk/lua/cmd/dired.lua")
+
+  -- several matching directories each yield their candidates
+  local multi = completion.matches(files, root .. "/multi/foo_/r")
+  H.eq(#multi.items, 2, "component walk yields candidates from both directories")
+  local set = { [root .. "/multi/foo_a/r_one.txt"] = true, [root .. "/multi/foo_b/r_two.txt"] = true }
+  for i = 1, #multi.items do
+    local c = multi.items[i]
+    H.ok(set[c.prefix .. c.text], "multi-directory candidate path: " .. tostring(c.prefix .. c.text))
+  end
+end
+
+---------------------------------------------------------------------------
+-- files(): dirs_only, ignored extensions, spaces and UTF-8
+---------------------------------------------------------------------------
+
+do
+  local r = completion.matches(dirs, root .. "/")
+  H.ok(#r.items > 0, "dirs_only lists directories")
+  for i = 1, #r.items do
+    H.ok(r.items[i].text:sub(-1) == "/", "dirs_only returns directories only: " .. r.items[i].text)
+  end
+  H.ok(candidate(r, "subdir/") ~= nil, "dirs_only includes subdir/")
+  H.ok(candidate(r, "linkdir/") ~= nil, "dirs_only includes symlink dir/")
+  H.eq(candidate(r, "file.txt"), nil, "dirs_only excludes files")
+
+  local cands = files.candidates(root .. "/", "", match_all)
+  for _, name in ipairs({ "obj.o", "lib.a", "plug.so", "code.elc", "mod.pyc", "backup~" }) do
+    local c = direct_candidate(cands, name)
+    H.ok(c ~= nil and c.low == true, "ignored extension marked low: " .. name)
+  end
+  H.ok(direct_candidate(cands, "file.txt").low ~= true, "normal file is not low")
+  H.ok(direct_candidate(cands, "dir.o/").low ~= true, "directory is never low")
+
+  -- completion.matches drops low candidates when a normal one matches
+  local listed = completion.matches(files, root .. "/")
+  H.eq(candidate(listed, "obj.o"), nil, "low candidate dropped when normal matches")
+  H.ok(candidate(listed, "file.txt") ~= nil, "normal candidate kept")
+
+  -- the variable controls which suffixes are low
+  local old_ignored = vars.get("completion_ignored_extensions")
+  vars.set("completion_ignored_extensions", { ".txt" })
+  local custom = files.candidates(root .. "/", "", match_all)
+  H.eq(direct_candidate(custom, "file.txt").low, true, "variable suffix marks file.txt low")
+  H.ok(direct_candidate(custom, "obj.o").low ~= true, "non-listed suffix normal")
+  vars.set("completion_ignored_extensions", old_ignored)
+
+  -- names with spaces and UTF-8 bytes
+  H.eq(completion.step(files, root .. "/with"), root .. "/with space.txt", "name with space completes")
+  H.eq(completion.step(files, root .. "/caf\xc3\xa9"), root .. "/caf\xc3\xa9.txt", "UTF-8 name completes")
+  H.eq(completion.step(files, root .. "/na\xc3\xafve"), root .. "/na\xc3\xafve file.txt", "UTF-8 name with space completes")
+end
+
+---------------------------------------------------------------------------
+-- End to end: C-x C-f with ~/... and with a // path
+---------------------------------------------------------------------------
+
+local function clear_prompt()
+  local s = minibuffer.active()
+  assert(s, "minibuffer active")
+  for _ = 1, #s.buf:text() do H.keys("backspace") end
+end
+
+do
+  spit(abs_home .. "/opened_home.txt", "from home\n")
+  H.keys("C-x C-f")
+  H.ok(prompt.active(), "C-x C-f opens prompt")
+  clear_prompt()
+  H.eq(H.minibuffer(), "open: ")
+  H.type("~/opened")
+  H.keys("tab")
+  H.eq(H.minibuffer(), "open: ~/opened_home.txt", "TAB completes under ~/")
+  H.keys("enter")
+  H.ok(not prompt.active(), "enter closes open prompt")
+  local buf = H.buf()
+  H.eq(buf.path, abs_home .. "/opened_home.txt", "~/ path expands to HOME")
+  H.eq(H.text(), "from home\n", "content loaded from ~/ path")
+
+  -- Fresh current buffer without a path for the // path test.
+  local fresh = buffer.new("*comp_end_to_end*")
+  view.current():set_buffer(fresh)
+  buffer.set_current(fresh)
+
+  spit(abs_root .. "/shadow_target.txt", "shadow\n")
+  H.keys("C-x C-f")
+  H.ok(prompt.active(), "C-x C-f opens prompt")
+  clear_prompt()
+  H.type("/x//" .. abs_root .. "/shadow_target.txt")
+  H.keys("enter")
+  H.ok(not prompt.active(), "enter closes second open prompt")
+  buf = H.buf()
+  H.eq(buf.path, abs_root .. "/shadow_target.txt", "// path expands to the real path")
+  H.eq(H.text(), "shadow\n", "content loaded from // path")
+end
+
+-- cleanup
+sh("chmod 755 '" .. root .. "/unreadable'")
+os.execute("rm -rf '" .. root .. "'")
+if old_home then
+  ffi.C.setenv("HOME", old_home, 1)
+else
+  ffi.C.unsetenv("HOME")
+end
