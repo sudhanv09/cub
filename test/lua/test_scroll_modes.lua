@@ -85,21 +85,27 @@ w0.view.scroll_line, w0.view.scroll_y_px = 0, 0
 w1.view.scroll_line, w1.view.scroll_y_px = 0, 0
 w0.view:sync()
 w1.view:sync()
-local vis0 = w0.view:visible_lines()
+local vr0 = core.ui.visible_range(w0.view.id)
+local step0 = vr0.row_count
 
 commands.run("follow_mode")
 H.eq(modes.is_minor_enabled(buf, "follow_mode"), true, "follow_mode enabled")
 H.ok(modes.mode_line(buf):find("Follow", 1, true) ~= nil, "mode line has Follow lighter")
-H.eq(w1.view.scroll_line, vis0, "sibling follows right after first window")
+H.eq(w1.view.scroll_line, step0, "sibling follows right after first window with no overlap or gap")
+w0.view:sync()
+w1.view:sync()
+local vr0_a = core.ui.visible_range(w0.view.id)
+local vr1_a = core.ui.visible_range(w1.view.id)
+H.eq(vr1_a.first_line, vr0_a.last_line + 1, "follow_mode zero overlap and zero gap")
 
 -- Scrolling w0 pulls w1 along right after w0's last visible row.
 w0.view:scroll(10)
 H.eq(w0.view.scroll_line, 10, "w0 scrolled to 10")
-H.eq(w1.view.scroll_line, 10 + vis0, "w1 followed to 10 + vis0")
+H.eq(w1.view.scroll_line, 10 + step0, "w1 followed to 10 + step0")
 
 -- Scrolling w1 pulls w0 backwards right before w1.
 w1.view:scroll(5)
-H.eq(w1.view.scroll_line, 15 + vis0, "w1 scrolled to 15 + vis0")
+H.eq(w1.view.scroll_line, 15 + step0, "w1 scrolled to 15 + step0")
 H.eq(w0.view.scroll_line, 15, "w0 adjusted backward to 15")
 
 -- Other buffers are unaffected because follow_mode is buffer-local.
@@ -109,7 +115,22 @@ H.eq(modes.is_minor_enabled(other, "follow_mode"), false, "follow_mode is buffer
 -- Syncing stays aligned.
 window.sync_all()
 H.eq(w0.view.scroll_line, 15, "sync keeps w0")
-H.eq(w1.view.scroll_line, 15 + vis0, "sync keeps w1")
+H.eq(w1.view.scroll_line, 15 + step0, "sync keeps w1")
+
+-- M4: switching to w2 (C-x o) and typing keeps w2's point visible in w2.
+w0.view:set_point(0)
+w0.view.scroll_line = 0
+w1.view:set_point(0)
+window.sync_all()
+H.keys("C-x o")
+H.eq(window.current(), w1, "C-x o selected second window")
+H.type("Z")
+window.sync_all()
+local w1_pt_line = buf:byte_to_line(w1.view:point())
+local w1_vr = core.ui.visible_range(w1.view.id)
+H.ok(w1_pt_line >= w1_vr.first_line and w1_pt_line <= w1_vr.last_line,
+  "point stays visible in second window after typing Z")
+H.keys("C-x o")
 
 -- Disabling follow_mode stops syncing siblings.
 commands.run("follow_mode")

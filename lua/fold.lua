@@ -31,6 +31,7 @@
 --   fold_close_all C-c f S-m
 --   fold_open_all  C-c f S-r
 local core = require "core"
+local edit = require "edit"
 local hooks = require "hooks"
 local commands = require "commands"
 local buffer = require "buffer"
@@ -81,7 +82,15 @@ local function normalize_ranges(list, line_count)
   for i = 2, #valid do
     local cur = valid[i]
     local prev = out[#out]
-    if cur[1] <= prev[2] then
+    if cur[1] == prev[2] then
+      -- Shared boundary line (e.g. `} else {`): trim prev so cur's header stays visible.
+      prev[2] = cur[1] - 1
+      if prev[2] <= prev[1] then
+        out[#out] = cur
+      else
+        out[#out + 1] = cur
+      end
+    elseif cur[1] < prev[2] then
       if cur[2] > prev[2] then prev[2] = cur[2] end
     else
       out[#out + 1] = cur
@@ -193,6 +202,36 @@ local function active_range_at(buf, line)
   return nil
 end
 
+local function merge_non_overlapping(accepted, candidates)
+  if #accepted == 0 then return candidates end
+  if #candidates == 0 then return accepted end
+  local out = {}
+  local ai, ci = 1, 1
+  local an, cn = #accepted, #candidates
+  while ai <= an and ci <= cn do
+    local a, c = accepted[ai], candidates[ci]
+    if a[2] < c[1] then
+      out[#out + 1] = a
+      ai = ai + 1
+    elseif c[2] < a[1] then
+      out[#out + 1] = c
+      ci = ci + 1
+    else
+      -- Overlaps a higher-priority fold: keep `a`, skip `c`.
+      ci = ci + 1
+    end
+  end
+  while ai <= an do
+    out[#out + 1] = accepted[ai]
+    ai = ai + 1
+  end
+  while ci <= cn do
+    out[#out + 1] = candidates[ci]
+    ci = ci + 1
+  end
+  return out
+end
+
 local function active_all_ranges(buf)
   local chosen = vars.get("fold_provider", buf)
   if chosen ~= nil then
@@ -200,11 +239,14 @@ local function active_all_ranges(buf)
     if not entry then return {} end
     return provider_all_ranges(entry, buf)
   end
+  local accepted = {}
   for i = 1, #sorted_providers do
     local list = provider_all_ranges(sorted_providers[i], buf)
-    if #list > 0 then return list end
+    if #list > 0 then
+      accepted = merge_non_overlapping(accepted, list)
+    end
   end
-  return {}
+  return accepted
 end
 
 ---------------------------------------------------------------------------
@@ -245,35 +287,119 @@ M.register_provider("marker", {
   all_ranges = marker_all_ranges,
 })
 
--- 2. Delimiter provider: multi-line { ... } blocks, skipping simple "..." / '...' strings.
+-- 2. Delimiter provider: multi-line { ... } blocks.
+-- Skips line comments (//, --, non-directive #), block comments (/* ... */, --[[ ... ]]),
+-- and quoted strings ("...", '...' with backslash escapes). Keeps `} else {` lines visible.
+local C_DIRECTIVES = {
+  include = true, define = true, undef = true,
+  ["if"] = true, ifdef = true, ifndef = true, elif = true, ["else"] = true, endif = true,
+  pragma = true, error = true, warning = true, line = true,
+}
+
+local function is_c_directive(text, hash_pos)
+  if text:find("[^ \t]", 1) ~= hash_pos then return false end
+  local word = text:match("^#%s*(%a+)", hash_pos)
+  return word ~= nil and C_DIRECTIVES[word] == true
+end
+
 local function delimiter_all_ranges(buf)
   local n = buf:line_count()
   local stack = {}
   local ranges = {}
+  local block_end = nil -- closing pattern string for active multi-line block comment
+  local last_closed_line = -1
   for line = 0, n - 1 do
     local text = buf:line_text(line)
-    local in_quote = nil
-    local escaped = false
-    for i = 1, #text do
-      local b = text:byte(i)
-      if escaped then
-        escaped = false
-      elseif in_quote then
-        if b == 92 then -- '\'
-          escaped = true
-        elseif b == in_quote then
-          in_quote = nil
-        end
+    local len = #text
+    local i = 1
+    while i <= len do
+      if block_end then
+        local _, e = text:find(block_end, i, true)
+        if not e then break end
+        block_end = nil
+        i = e + 1
       else
-        if b == 34 or b == 39 then -- '"' or "'"
-          in_quote = b
-        elseif b == 123 then -- '{'
+        local p = text:find("[{}\"'/%-#]", i)
+        if not p then break end
+        local b = text:byte(p)
+        if b == 123 then -- '{'
+          if last_closed_line == line then
+            -- Closing '}' and opening '{' on the same line (e.g. `} else {`):
+            -- trim ranges that ended on this line so the line stays visible.
+            for r = #ranges, 1, -1 do
+              local f = ranges[r]
+              if f[2] ~= line then break end
+              if line - 1 > f[1] then
+                f[2] = line - 1
+              else
+                table.remove(ranges, r)
+              end
+            end
+            last_closed_line = -1
+          end
           stack[#stack + 1] = line
+          i = p + 1
         elseif b == 125 then -- '}'
           local start_line = table.remove(stack)
           if start_line and line > start_line then
             ranges[#ranges + 1] = { start_line, line }
+            last_closed_line = line
           end
+          i = p + 1
+        elseif b == 34 or b == 39 then -- '"' or "'"
+          local q = b
+          local j = p + 1
+          while j <= len do
+            local cb = text:byte(j)
+            if cb == 92 then -- '\'
+              j = j + 2
+            elseif cb == q then
+              j = j + 1
+              break
+            else
+              j = j + 1
+            end
+          end
+          i = j
+        elseif b == 47 then -- '/'
+          local nb = text:byte(p + 1)
+          if nb == 47 then -- '//'
+            break
+          elseif nb == 42 then -- '/*'
+            local _, e = text:find("*/", p + 2, true)
+            if not e then
+              block_end = "*/"
+              break
+            end
+            i = e + 1
+          else
+            i = p + 1
+          end
+        elseif b == 45 then -- '-'
+          if text:byte(p + 1) == 45 then -- '--'
+            local eq = text:match("^%[(=*)%[", p + 2)
+            if eq then
+              local close_pat = "]" .. eq .. "]"
+              local _, e = text:find(close_pat, p + 4 + #eq, true)
+              if not e then
+                block_end = close_pat
+                break
+              end
+              i = e + 1
+            else
+              break
+            end
+          else
+            i = p + 1
+          end
+        elseif b == 35 then -- '#'
+          if is_c_directive(text, p) then
+            i = p + 1
+          else
+            break
+          end
+        else
+          i = p + 1
         end
       end
     end
@@ -303,13 +429,15 @@ local function line_indent(text, tab_w)
   return nil -- blank line
 end
 
-local function indent_tab_width()
+local function indent_tab_width(buf)
+  local tw = buf and vars.info("tab_width") and vars.get("tab_width", buf)
+  if tw then return tw end
   return (vars.info("ui.tab_width") and vars.get("ui.tab_width")) or 2
 end
 
 local function indent_all_ranges(buf)
   local n = buf:line_count()
-  local tab_w = indent_tab_width()
+  local tab_w = indent_tab_width(buf)
   local stack = {} -- { line, indent }
   local last_nb = -1
   local ranges = {}
@@ -352,7 +480,7 @@ end
 local function indent_range_at(buf, line)
   local n = buf:line_count()
   if line < 0 or line >= n then return nil end
-  local tab_w = indent_tab_width()
+  local tab_w = indent_tab_width(buf)
   local ind = line_indent(buf:line_text(line), tab_w)
   if ind == nil then return nil end
   local s, e = indent_fold_from(buf, line, ind, tab_w)
@@ -640,6 +768,43 @@ hooks.add("buffer_killed", function(buf)
   states_by_buf[buf] = nil
   pending_edits[buf] = nil
 end)
+
+local function clear_buf_folds(buf)
+  pending_edits[buf] = nil
+  local vm = states_by_buf[buf]
+  if vm then
+    for v, st in pairs(vm) do
+      if #st.folds > 0 then
+        st.folds = {}
+        st.gen = bump_gen()
+      end
+      local prev = last_pushed[v]
+      if prev and prev.buf_id == buf.id then
+        core.ui.set_folds(v.id, nil)
+        prev.gen, prev.has_folds = st.gen, false
+        v:invalidate()
+      end
+    end
+  end
+  local win_mod = package.loaded.window
+  local list_fn = win_mod and (win_mod.all or win_mod.list)
+  if win_mod and win_mod.current and win_mod.current() and list_fn then
+    for _, w in ipairs(list_fn()) do
+      local v = w.view
+      if v and v.buf == buf then
+        core.ui.set_folds(v.id, nil)
+        v:invalidate()
+      end
+    end
+  end
+end
+
+-- Drop all folds before edit.reset_markers (called by buffer:load on reload/revert).
+local orig_reset_markers = edit.reset_markers
+edit.reset_markers = function(buf)
+  clear_buf_folds(buf)
+  return orig_reset_markers(buf)
+end
 
 hooks.add("before_change", function(buf, s, e)
   local vm = states_by_buf[buf]

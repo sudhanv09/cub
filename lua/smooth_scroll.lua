@@ -67,8 +67,19 @@ function M.active(v)
   return has_active()
 end
 
+local is_chrome_view, cannot_scroll_vertically
+
 local function apply_px(v, px)
   if px == 0 then return false end
+  if is_chrome_view(v) or cannot_scroll_vertically(v) then
+    if v and v.scroll_y_px ~= 0 then
+      v.scroll_line = 0
+      v.scroll_row_byte = 0
+      v.scroll_y_px = 0
+      v:push()
+    end
+    return false
+  end
   local l0, r0, y0 = v.scroll_line, v.scroll_row_byte, v.scroll_y_px
   local prev = animating
   animating = true
@@ -146,14 +157,39 @@ vars.define("smooth_scroll_lines", {
   doc = "Lines scrolled per wheel notch.",
 })
 
-local function is_chrome_view(v)
+is_chrome_view = function(v)
   if not v or not v.buf then return true end
   local name = v.buf.name
-  return type(name) == "string" and name:sub(1, 1) == " "
+  if type(name) == "string" and name:sub(1, 1) == " " then return true end
+  local win_mod = package.loaded.window
+  if win_mod and win_mod.minibuffer_view and win_mod.minibuffer_view() == v then return true end
+  return false
+end
+
+cannot_scroll_vertically = function(v)
+  if not v or not v.buf then return true end
+  local lc = v.buf:line_count()
+  if lc <= 1 then
+    if not v.wrap then return true end
+    v:push()
+    local _, e = core.ui.visual_line_bounds(v.id, 0)
+    if e >= v.buf:len() then return true end
+  end
+  return false
 end
 
 function M.wheel(v, dy, per_step)
   if not v or not dy or dy == 0 or is_chrome_view(v) then return end
+  if cannot_scroll_vertically(v) then
+    M.cancel(v)
+    if v.scroll_y_px ~= 0 or v.scroll_line ~= 0 then
+      v.scroll_line = 0
+      v.scroll_row_byte = 0
+      v.scroll_y_px = 0
+      v:push()
+    end
+    return
+  end
   local smooth_lines = vars.get("smooth_scroll_lines")
   local lines = (smooth_lines and smooth_lines ~= 3) and smooth_lines or per_step or smooth_lines or 3
   if not vars.get("smooth_scroll") then

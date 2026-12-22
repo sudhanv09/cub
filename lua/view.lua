@@ -190,10 +190,16 @@ local function each_tab(buf, s, e, fn)
   end
 end
 
+local function effective_tab_width(buf)
+  local tw = buf and vars.info("tab_width") and vars.get("tab_width", buf)
+  if tw then return tw end
+  return (vars.info("ui.tab_width") and vars.get("ui.tab_width")) or 2
+end
+
 function View:column(pos)
   local buf = self.buf
   local start = buf:line_to_byte(buf:byte_to_line(pos))
-  local width = vars.get("ui.tab_width")
+  local width = effective_tab_width(buf)
   local col, ci = 0, buf:char_index(start) -- the character with index ci is in column col
   each_tab(buf, start, pos, function(t)
     local ti = buf:char_index(t)
@@ -207,7 +213,7 @@ end
 function View:pos_at_column(line, col)
   local buf = self.buf
   local start, finish = buf:line_bounds(line)
-  local width = vars.get("ui.tab_width")
+  local width = effective_tab_width(buf)
   col = math.max(col, 0)
   local at, ci = 0, buf:char_index(start)
   local found
@@ -283,6 +289,7 @@ function View:push()
     wrap = self.wrap,
     fill_column = self.fill_column,
     show_whitespace = self.show_whitespace,
+    tab_width = (vars.info("tab_width") and vars.get("tab_width", self.buf)) or 0,
   })
 end
 
@@ -331,6 +338,7 @@ local function same_as_last(self, dirty)
     and s.scroll_row_byte == self.scroll_row_byte and s.scroll_y_px == self.scroll_y_px
     and s.scroll_x == self.scroll_x and s.wrap == self.wrap
     and s.fill_column == self.fill_column and s.show_whitespace == self.show_whitespace
+    and s.tab_width == effective_tab_width(buf)
     and s.follow == self.follow and s.name == buf.name
     and s.dirty == dirty and s.read_only == buf.read_only and s.mode_gen == modes.gen
 end
@@ -362,6 +370,7 @@ function View:sync()
   s.gen, s.point, s.mark, s.mark_active = buf.gen, pos, self._mark.pos, self.mark_active
   s.scroll_line, s.scroll_row_byte, s.scroll_y_px = self.scroll_line, self.scroll_row_byte, self.scroll_y_px
   s.scroll_x, s.wrap, s.fill_column, s.show_whitespace = self.scroll_x, self.wrap, self.fill_column, self.show_whitespace
+  s.tab_width = effective_tab_width(buf)
   s.follow = self.follow
   s.name, s.dirty, s.read_only, s.mode_gen = buf.name, dirty, buf.read_only, mode_gen
   self._synced = s

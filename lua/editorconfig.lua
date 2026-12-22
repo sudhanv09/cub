@@ -10,8 +10,8 @@
 -- .editorconfig (every one above the file up to `root = true`; variable editorconfig turns
 -- it off) is applied afterwards, so it wins: indent_style, indent_size, tab_width,
 -- trim_trailing_whitespace, insert_final_newline (ensure_final_newline), end_of_line (lf,
--- crlf). tab_width is what indentation commands count a tab as; the display width stays
--- ui.tab_width. Binary files get neither file, and are never altered on save.
+-- crlf). tab_width controls display width per view as well as indentation commands (nil:
+-- ui.tab_width). Binary files get neither file, and are never altered on save.
 --
 -- API
 --   editorconfig.apply(buf, path?, fresh?)  drops what the previous apply set on buf, then
@@ -45,11 +45,35 @@ vars.define("dir_locals", {
   doc = "Apply .dir-locals.lua files (data only, never run) to the files below them.",
 })
 
+local function invalidate_buf_views(buf)
+  if not buf then return end
+  local seen = {}
+  local win_mod = package.loaded.window
+  local list_fn = win_mod and (win_mod.all or win_mod.list)
+  if win_mod and win_mod.current and win_mod.current() and list_fn then
+    for _, w in ipairs(list_fn()) do
+      local v = w.view
+      if v and v.buf == buf and not seen[v] then
+        seen[v] = true
+        v:invalidate()
+      end
+    end
+  end
+  local view_mod = package.loaded.view
+  local cur = view_mod and view_mod.current and view_mod.current()
+  if cur and cur.buf == buf and not seen[cur] then
+    cur:invalidate()
+  end
+end
+
 vars.define("tab_width", {
   default = nil,
   type = { nullable = { integer = { min = 1 } } },
   buffer_local = true,
-  doc = "Columns indentation commands count a tab as (nil: ui.tab_width).",
+  on_change = function(_val, buf)
+    if buf then invalidate_buf_views(buf) end
+  end,
+  doc = "Columns per tab stop for display and indentation in this buffer (nil: ui.tab_width).",
 })
 
 ---------------------------------------------------------------------------
@@ -521,6 +545,7 @@ end
 
 function M.apply(buf, path, fresh)
   local crlf = core.buf.crlf(buf.id)
+  local old_tw = buf.locals.tab_width
   drop(buf, fresh)
   if path then
     local record = { names = {}, seen = {}, previous = {} }
@@ -534,6 +559,7 @@ function M.apply(buf, path, fresh)
       if vars.get("editorconfig") then apply_editorconfig(buf, record, path) end
     end
   end
+  if buf.locals.tab_width ~= old_tw then invalidate_buf_views(buf) end
   if core.buf.crlf(buf.id) ~= crlf then require("modes").update_mode_line() end
 end
 

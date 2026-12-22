@@ -378,3 +378,130 @@ do
   if v.buf ~= orig then v:set_buffer(orig) end
   H.eq(ranges_str(v), "", "no stale folds on original buffer after kill")
 end
+
+-- 10. M7 & M8 & buffer-local tab_width (save/restore custom_test priority).
+do
+  -- Neutralize the priority-100 test providers from section 4 for built-in combination checks.
+  fold.register_provider("custom_test", { priority = 100, all_ranges = function() return {} end })
+  fold.register_provider("custom_fn", { priority = 0, all_ranges = function() return {} end })
+
+  -- M8a: `} else {` stays visible when closing all folds.
+  local src_else = table.concat({
+    "fn main() {",   -- 0
+    "}",             -- 1
+    "if x {",        -- 2
+    "  a",           -- 3
+    "} else {",      -- 4
+    "  b",           -- 5
+    "}",             -- 6
+    "rest",          -- 7
+  }, "\n")
+  H.set_text(src_else, 0)
+  H.keys("C-c f S-m")
+  H.eq(ranges_str(), "0-1,2-3,4-6", "M8a: if/else keeps '} else {' line visible")
+  H.eq(fold.is_hidden(H.view(), 4), false, "M8a: line 4 '} else {' is not hidden")
+
+  -- M8b: providers combine per range (Lua table + function; marker + C function).
+  local src_lua = table.concat({
+    "local t = {",   -- 0
+    "  1,",          -- 1
+    "}",             -- 2
+    "function f()",  -- 3
+    "  body()",      -- 4
+    "  more()",      -- 5
+    "end",           -- 6
+  }, "\n")
+  H.set_text(src_lua, 0)
+  H.keys("C-c f S-m")
+  H.eq(ranges_str(), "0-2,3-5", "M8b: Lua multi-line table does not suppress function fold")
+  H.eq(fold.is_hidden(H.view(), 4), true, "M8b: Lua function body folded")
+  H.keys("C-c f S-r")
+  H.view():set_point(H.buf():line_to_byte(4))
+  H.keys("C-c f c")
+  H.eq(ranges_str(), "3-5", "M8b: fold_close inside Lua function works via indent fallback")
+
+  local src_mixed = table.concat({
+    "local t = {{{1,2}}}", -- 0 (single-line marker ignored)
+    "{{{",                 -- 1
+    "x",                   -- 2
+    "}}}",                 -- 3
+    "function f() {",      -- 4
+    "  a;",                -- 5
+    "}",                   -- 6
+  }, "\n")
+  H.set_text(src_mixed, 0)
+  H.keys("C-c f S-m")
+  H.eq(ranges_str(), "1-3,4-6", "M8b: marker pair does not suppress delimiter fold outside it")
+
+  -- M8c: braces inside line comments, block comments, and apostrophes inside comments are ignored.
+  local src_comments = table.concat({
+    "int f() {",           -- 0
+    "  // closes }",       -- 1
+    "  /* block } */",     -- 2
+    "  /* multi",          -- 3
+    "     } */",           -- 4
+    "  x;",                -- 5
+    "}",                   -- 6
+    "int g() {",           -- 7
+    "  z; // don't {",     -- 8
+    "}",                   -- 9
+    "function h() {",      -- 10
+    "  -- don't }",        -- 11
+    "  --[[ lua } ]]",     -- 12
+    "  return 1",          -- 13
+    "}",                   -- 14
+    "def py() {",          -- 15
+    "  # comment }",       -- 16
+    "  pass",              -- 17
+    "}",                   -- 18
+  }, "\n")
+  H.set_text(src_comments, 0)
+  H.keys("C-c f S-m")
+  H.eq(ranges_str(), "0-6,7-9,10-14,15-18", "M8c: comments and apostrophes in comments ignored")
+
+  -- M7: revert drops folds across views.
+  local path = os.tmpname()
+  local function write_file(s)
+    local f = io.open(path, "w")
+    f:write(s)
+    f:close()
+  end
+  write_file("fn a() {\n  x;\n  y;\n}\nfn b() {\n  z;\n}\n")
+  local commands = require "commands"
+  commands.run("open_file")
+  H.keys("C-a C-k"); H.type(path); H.keys("enter")
+  local rbuf, rv = H.buf(), H.view()
+  H.keys("C-c f S-m")
+  rv:sync()
+  H.eq(ranges_str(rv), "0-3,4-6", "folds closed before revert")
+  write_file("// new1\n// new2\nfn a() {\n  x;\n  y;\n}\nfn b() {\n  z;\n}\n")
+  commands.run("revert")
+  rv:sync()
+  H.eq(ranges_str(rv), "", "M7: revert drops all folds on buffer")
+  buffer.kill(rbuf)
+  os.remove(path)
+
+  -- Buffer-local tab_width in view:column / view:pos_at_column and indent folding.
+  local buf = H.buf()
+  local v = H.view()
+  H.set_text("\ta\n    b\n", 0)
+  vars.set_local(buf, "tab_width", 8)
+  H.eq(v:column(1), 8, "view:column uses buffer-local tab_width=8")
+  H.eq(v:pos_at_column(0, 8), 1, "view:pos_at_column uses buffer-local tab_width=8")
+  vars.set_local(buf, "tab_width", 4)
+  H.eq(v:column(1), 4, "view:column uses buffer-local tab_width=4")
+  H.eq(v:pos_at_column(0, 4), 1, "view:pos_at_column uses buffer-local tab_width=4")
+
+  -- With tab_width=8, "    b" (col 4) < "\ta" (col 8), so no indent fold from line 0 to 1.
+  -- With tab_width=2, "\ta" (col 2) < "    b" (col 4), so line 0 folds 0-1.
+  vars.set_local(buf, "fold_provider", "indent")
+  vars.set_local(buf, "tab_width", 8)
+  H.keys("C-c f S-m")
+  H.eq(ranges_str(v), "", "indent fold respects buffer-local tab_width=8")
+  vars.set_local(buf, "tab_width", 2)
+  H.keys("C-c f S-m")
+  H.eq(ranges_str(v), "0-1", "indent fold respects buffer-local tab_width=2")
+  vars.set_local(buf, "tab_width", nil)
+  vars.set_local(buf, "fold_provider", nil)
+  fold.open_all(v)
+end
