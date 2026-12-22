@@ -285,6 +285,24 @@ local checks = {
     eq(n(C.cub_clip_get(out, 8)), 4)
     eq(ffi.string(out, 4), "clip")
   end,
+  cub_primary_set = function() eq(C.cub_primary_set("prim", 4), 0) end,
+  cub_primary_get = function()
+    local out = ffi.new("char[8]")
+    eq(n(C.cub_primary_get(out, 8)), 4)
+    eq(ffi.string(out, 4), "prim")
+    eq(n(C.cub_clip_get(out, 8)), 4)
+    eq(ffi.string(out, 4), "clip", "the clipboard is separate")
+  end,
+  cub_sys_set_pointer = function()
+    eq(C.cub_sys_set_pointer(core.POINTER.RESIZE_V), 0)
+    eq(C.cub_sys_set_pointer(99), -7)
+  end,
+  cub_view_scrollbar = function()
+    local out = ffi.new("int[6]")
+    eq(C.cub_view_scrollbar(view, out), 0, "three lines fit")
+    eq(C.cub_view_scrollbar(view, nil), -7)
+    eq(C.cub_view_scrollbar(99999, out), -1)
+  end,
   cub_font_load = function()
     eq(n(C.cub_font_load("/no/such/font.otf", 17, 0)), -6)
     eq(n(C.cub_font_load(nil, 5, 0)), -7)
@@ -437,14 +455,15 @@ local run_order = {
   "cub_view_text_width", "cub_view_point_x", "cub_view_pos_at",
   "cub_ui_set_echo", "cub_ui_set_mode_line", "cub_ui_redraw",
   "cub_ui_metrics", "cub_view_set_rect", "cub_view_set_mode_line", "cub_view_set_prompt",
-  "cub_ui_set_views", "cub_ui_set_face", "cub_view_set_spans", "cub_view_free",
+  "cub_ui_set_views", "cub_view_scrollbar", "cub_ui_set_face", "cub_view_set_spans", "cub_view_free",
   "cub_buf_delete", "cub_buf_crlf", "cub_buf_set_crlf", "cub_file_write", "cub_file_load", "cub_file_stat", "cub_dir_list",
   "cub_file_writable", "cub_file_realpath",
   "cub_file_remove", "cub_file_lstat", "cub_file_readlink", "cub_file_rename", "cub_file_copy",
   "cub_dir_create", "cub_dir_remove", "cub_file_chmod", "cub_file_symlink", "cub_file_touch",
   "cub_user_name", "cub_group_name",
   "cub_sys_now_ms", "cub_sys_set_timer", "cub_sys_set_title", "cub_sys_headless",
-  "cub_clip_set", "cub_clip_get", "cub_buf_free", "cub_sys_quit",
+  "cub_clip_set", "cub_clip_get", "cub_primary_set", "cub_primary_get", "cub_sys_set_pointer",
+  "cub_buf_free", "cub_sys_quit",
 }
 eq(#run_order, #order, "run order covers every declared function")
 for _, name in ipairs(run_order) do checks[name]() end

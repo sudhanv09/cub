@@ -1,5 +1,8 @@
 -- echo: the one-line message area. Keeps the last message so tests and
 -- commands can read it back, and logs non-empty messages into *Messages*.
+-- While a minibuffer covers that line the message is drawn after its input
+-- (src/api_ui.c3), never part of it, and cleared by the next key, button press
+-- or edit (minibuffer.lua).
 local core = require "core"
 
 local M = { last = "", last_error = false }

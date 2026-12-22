@@ -15,6 +15,7 @@ struct EventNorm
   // but is neither Meta nor a reason to drop text, so layouts can type @ { [ \ | ~.
   uint down;
   uint buttons_held; // bit per CUB mouse button (1 << (button - 1))
+  GfxPoint hover_at; // pointer position of the last hover event
 }
 
 const uint MODKEY_SHIFT_L = 1 << 0;
@@ -220,6 +221,34 @@ fn bool EventNorm.convert(&self, GfxEvent* e, GfxPoint mouse, double time_ms, Cu
     default:
       return false;
   }
+}
+
+// gfx queues no motion while no button is held (it would flood its 32-event queue),
+// so the main loop asks once per wake, with the queue drained: true with a
+// MOUSE_MOVE (button 0) when the pointer moved since the last call. Also the place
+// where a button whose release never arrived is noticed, and reported as such a move.
+fn bool EventNorm.hover(&self, GfxWindow* win, CubEvent* out)
+{
+  desktop_sync(win, g_pointer_shape);
+  bool released = false;
+  if (self.buttons_held != 0)
+  {
+    static GfxMouseButton[3] buttons = { LEFT, MIDDLE, RIGHT };
+    foreach (i, b : buttons)
+    {
+      if (!gfx::is_mouse_down(b)) self.buttons_held &= ~(1u << i);
+    }
+    if (self.buttons_held != 0) return false;
+    released = true;
+    GfxEventMask mask = win.get_enabled_events();
+    mask.mouse_motion = false;
+    win.set_enabled_events(mask);
+  }
+  GfxPoint at = win.get_mouse();
+  if (!released && ((at.x == self.hover_at.x && at.y == self.hover_at.y) || !win.is_mouse_inside())) return false;
+  self.hover_at = at;
+  *out = { .kind = CUB_EV_MOUSE_MOVE, .mods = self.mods(), .x = at.x, .y = at.y, .time_ms = cub_sys_now_ms() };
+  return true;
 }
 
 // Converts one gfx event for `win` and performs the window-side effects.

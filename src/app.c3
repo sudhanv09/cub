@@ -84,6 +84,8 @@ fn int run_window(String[] args)
       if (sys_quit_requested()) break;
       next = gfx::poll();
     }
+    CubEvent hover;
+    if (!sys_quit_requested() && norm.hover(win, &hover)) rt.dispatch(&hover);
 
     if (!sys_quit_requested() && sys_timer_take_due())
     {

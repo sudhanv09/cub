@@ -1,4 +1,5 @@
--- mouse: clicks, drags, wheel scrolling and minibuffer clicks through cub_dispatch.
+-- mouse: clicks, multi-clicks, drags, the primary selection, scrollbars, dividers, tabs,
+-- links, pointer shapes, wheel scrolling and minibuffer clicks through cub_dispatch.
 local H = dofile("test/lua/helpers.lua")
 local core = require "core"
 local ffi = core.ffi
@@ -8,10 +9,52 @@ local buffer = require "buffer"
 local mouse = require "mouse"
 local commands = require "commands"
 local minibuffer = require "minibuffer"
+local vars = require "vars"
+local echo = require "echo"
+local main_buf = buffer.current()
 
 local EV = core.EV
 local MOD = core.MOD
 local VIEW = core.ui.VIEW
+local POINTER = core.POINTER
+
+-- The tab bar and the divider API belong to other modules: small stand-ins.
+local tabs = { y = 5, selected = {} }
+-- One tab label, 10 pixels wide at (0, tabs.y), only while `tabs.shown`.
+function tabs.at(x, y)
+  if tabs.shown and y <= tabs.y and x < 10 then return 2 end
+end
+function tabs.select(i) tabs.selected[#tabs.selected + 1] = i end
+package.loaded.tabs = tabs
+
+window.ensure_layout = window.ensure_layout or function()
+  for _, w in ipairs(window.list()) do
+    if not w.rect then return window.layout() end
+  end
+end
+window.divider_at = function(x, y)
+  local mode_h = core.ui.metrics().mode_h
+  for _, w in ipairs(window.list()) do
+    local split = w.parent
+    if split and split.a == w then
+      local r = w.rect
+      if split.dir == "right" then
+        if math.abs(x - (r.x + r.w)) <= 2 and y >= r.y and y < r.y + r.h then
+          return split, split.dir
+        end
+      elseif x >= r.x and x < r.x + r.w and y >= r.y + r.h - mode_h and y <= r.y + r.h then
+        return split, split.dir
+      end
+    end
+  end
+end
+window.set_ratio = function(split, ratio)
+  split.ratio = math.max(0.1, math.min(0.9, ratio))
+  window.layout()
+end
+
+-- A fake clock: presses are a second apart unless a test says otherwise.
+local now = 0
 
 local function event(kind, x, y, button, mods)
   local ev = ffi.new("CubEvent")
@@ -20,11 +63,14 @@ local function event(kind, x, y, button, mods)
   ev.y = y
   ev.button = button or 0
   ev.mods = mods or 0
-  ev.time_ms = core.sys.now()
+  ev.time_ms = now
   return ev
 end
 
-local function down(x, y, mods) H.dispatch(event(EV.MOUSE_DOWN, x, y, 1, mods)) end
+local function down(x, y, mods, after)
+  now = now + (after or 1000)
+  H.dispatch(event(EV.MOUSE_DOWN, x, y, 1, mods))
+end
 local function up(x, y) H.dispatch(event(EV.MOUSE_UP, x, y, 1)) end
 local function move(x, y) H.dispatch(event(EV.MOUSE_MOVE, x, y, 1)) end
 local function scroll(x, y, dy)
@@ -74,8 +120,8 @@ H.ok(w1.rect.x == w0.rect.w, "right window beside the root")
 -- left click in the other window selects it and places point at the clicked character
 local x, y = click_pos(w1, 1, 3)
 local want = core.ui.pos_at(w1.view.id, x, y)
-H.dispatch(event(EV.MOUSE_DOWN, x, y, 1))
-H.dispatch(event(EV.MOUSE_UP, x, y, 1))
+down(x, y)
+up(x, y)
 H.ok(window.current() == w1, "clicked window selected")
 H.ok(view.current() == w1.view, "clicked view current")
 H.eq(w1.view:point(), want, "point at pos_at")
@@ -103,13 +149,11 @@ H.ok(window.current() == w0, "mode line click selects window")
 H.ok(view.current() == w0.view, "mode line click selects view")
 H.eq(w0.view:point(), w0_point, "mode line click keeps point")
 
--- middle and right buttons are ignored
-H.dispatch(event(EV.MOUSE_DOWN, w1.rect.x + 20, w1.rect.y + 20, 2))
+-- the right button is ignored
 H.dispatch(event(EV.MOUSE_DOWN, w1.rect.x + 20, w1.rect.y + 20, 3))
-H.dispatch(event(EV.MOUSE_UP, w1.rect.x + 20, w1.rect.y + 20, 2))
 H.dispatch(event(EV.MOUSE_UP, w1.rect.x + 20, w1.rect.y + 20, 3))
-H.ok(window.current() == w0, "middle/right buttons keep selection")
-H.eq(w0.view:point(), w0_point, "middle/right buttons keep point")
+H.ok(window.current() == w0, "the right button keeps selection")
+H.eq(w0.view:point(), w0_point, "the right button keeps point")
 
 -- shift+left click extends the region from the current point
 local p = buf:line_to_byte(2) + 2
@@ -241,4 +285,438 @@ do
   H.eq(v.scroll_x, 499 * m.char_w, "stops at the widest visible line")
   H.keys("right")
   H.eq(v.scroll_x, m.char_w, "point motion scrolls back to point")
+end
+
+local m = core.ui.metrics()
+
+local function hover(px, py) H.dispatch(event(EV.MOUSE_MOVE, px, py, 0)) end
+local function click(px, py, mods, after)
+  down(px, py, mods, after)
+  up(px, py)
+end
+local function middle(px, py)
+  H.dispatch(event(EV.MOUSE_DOWN, px, py, 2))
+  H.dispatch(event(EV.MOUSE_UP, px, py, 2))
+end
+
+-- A single window showing `text`, scrolled to the top.
+local function fresh(text)
+  window.delete_others()
+  window.current().view:set_buffer(main_buf)
+  buffer.set_current(main_buf)
+  H.set_text(text, 0)
+  local win = window.current()
+  win.view.scroll_line, win.view.scroll_x = 0, 0
+  win.view:deactivate_mark()
+  window.layout()
+  window.sync_all()
+  return win
+end
+
+local function selected()
+  local v = H.view()
+  local a, b = v:selection()
+  return a and v.buf:read(a, b - a)
+end
+
+-- double click selects the word, triple the line, a fourth starts over
+do
+  local text = "alpha beta_2  (gamma)\nsecond line here\nthird"
+  local win = fresh(text)
+  local bx, by = click_pos(win, 0, 7)
+  click(bx, by)
+  H.eq(selected(), nil)
+  click(bx, by, 0, 100)
+  H.eq(selected(), "beta_2", "double click")
+  click(bx, by, 0, 100)
+  H.eq(selected(), "alpha beta_2  (gamma)\n", "triple click takes the newline")
+  click(bx, by, 0, 100)
+  H.eq(selected(), nil, "fourth click is a plain one")
+
+  -- the count starts over when too late or too far
+  click(bx, by)
+  click(bx, by, 0, 600)
+  H.eq(selected(), nil, "too late")
+  vars.set("double_click_time", 1000)
+  click(bx, by, 0, 600)
+  H.eq(selected(), "beta_2", "double_click_time")
+  vars.reset("double_click_time")
+  click(bx, by)
+  click(bx + 2 * m.char_w, by, 0, 100)
+  H.eq(selected(), nil, "too far")
+  click(bx + 2 * m.char_w + 3, by, 0, 100)
+  H.eq(selected(), "beta_2", "a few pixels are the same place")
+
+  -- the character under the pointer, even on its far half
+  local ax, ay = click_pos(win, 0, 4)
+  ax = ax + math.floor(m.char_w / 2) - 1
+  click(ax, ay)
+  click(ax, ay, 0, 100)
+  H.eq(selected(), "alpha", "last letter's right half")
+  local sx, sy = click_pos(win, 0, 12)
+  click(sx, sy)
+  click(sx, sy, 0, 100)
+  H.eq(selected(), "  ", "a run of blanks")
+  local px, py = click_pos(win, 0, 14)
+  click(px, py)
+  click(px, py, 0, 100)
+  H.eq(selected(), "(", "a punctuation character")
+
+  -- dragging after a double click extends by words, either way
+  local gx, gy = click_pos(win, 0, 17)
+  local first_x, first_y = click_pos(win, 0, 1)
+  click(bx, by)
+  down(bx, by, 0, 100)
+  move(gx, gy)
+  H.eq(selected(), "beta_2  (gamma")
+  H.eq(win.view:point(), 20, "point at the far end")
+  move(first_x, first_y)
+  H.eq(selected(), "alpha beta_2")
+  H.eq(win.view:point(), 0)
+  move(bx, by)
+  H.eq(selected(), "beta_2", "the first word stays selected")
+  move(gx, gy)
+  up(gx, gy)
+  H.eq(core.sys.primary_get(), "beta_2  (gamma", "released selection is primary")
+  -- shift click extends what a double click selected
+  local tx, ty = click_pos(win, 2, 2)
+  click(tx, ty, MOD.SHIFT)
+  H.eq(selected(), "beta_2  (gamma)\nsecond line here\nthi")
+
+  -- dragging after a triple click extends by lines
+  local l1x, l1y = click_pos(win, 1, 3)
+  local l2x, l2y = click_pos(win, 2, 1)
+  local l0x, l0y = click_pos(win, 0, 1)
+  click(l1x, l1y)
+  click(l1x, l1y, 0, 100)
+  down(l1x, l1y, 0, 100)
+  H.eq(selected(), "second line here\n")
+  move(l2x, l2y)
+  H.eq(selected(), "second line here\nthird")
+  move(l0x, l0y)
+  H.eq(selected(), "alpha beta_2  (gamma)\nsecond line here\n")
+  -- released outside the window: the selection ends where the pointer was clamped
+  up(-30, -30)
+  H.eq(core.sys.primary_get(), selected())
+  H.eq(win.view:point(), 0)
+  move(l2x, l2y)
+  H.eq(win.view:point(), 0, "no drag after the release")
+end
+
+-- selecting the last visible line does not move the text from under the pointer
+do
+  local win = fresh(lines(200))
+  local v = win.view
+  local row = v:visible_lines() - 1
+  local bx, by = click_pos(win, row, 2)
+  click(bx, by)
+  click(bx, by, 0, 100)
+  down(bx, by, 0, 100)
+  H.eq(selected(), "line " .. row + 1 .. "\n")
+  H.eq(v.scroll_line, 0)
+  move(bx + m.char_w, by)
+  H.eq(v.scroll_line, 0)
+  up(bx + m.char_w, by)
+end
+
+-- a release that never arrives
+do
+  local win = fresh("one two three\nfour five six")
+  local ax, ay = click_pos(win, 0, 0)
+  local bx, by = click_pos(win, 0, 7)
+  core.sys.primary_set("")
+  down(ax, ay)
+  move(bx, by)
+  hover(bx + m.char_w, by)
+  H.eq(core.sys.primary_get(), selected(), "a hover ends the drag")
+  local point = win.view:point()
+  move(ax, by + m.line_h)
+  H.eq(win.view:point(), point)
+  -- and the next press starts over
+  down(ax, ay)
+  move(bx, by)
+  local cx, cy = click_pos(win, 1, 2)
+  local dx, dy = click_pos(win, 1, 6)
+  down(cx, cy)
+  H.eq(selected(), nil)
+  move(dx, dy)
+  H.eq(selected(), "r fi")
+  up(dx, dy)
+end
+
+-- primary selection and middle click
+do
+  local win = fresh("hello world\n\ntail")
+  local v, buf = win.view, win.view.buf
+  core.sys.primary_set("")
+  core.sys.clip_set("clipboard")
+  local tx, ty = click_pos(win, 2, 4)
+  middle(tx, ty)
+  H.eq(buf:text(), "hello world\n\ntail", "nothing selected, nothing pasted")
+  H.eq(v:point(), 0, "and point stays")
+  H.eq(H.echo(), "No selection is available")
+
+  H.keys("C-a S-right S-right")
+  H.eq(core.sys.primary_get(), "he", "keyboard selections are primary too")
+  core.sys.primary_set("other")
+  commands.run(function() end)
+  H.eq(core.sys.primary_get(), "other", "an unchanged region does not take it back")
+  H.keys("S-right")
+  H.eq(core.sys.primary_get(), "hel")
+
+  local ex, ey = click_pos(win, 1, 0)
+  middle(ex, ey)
+  H.eq(buf:text(), "hello world\nhel\ntail", "pasted at the pointer")
+  H.eq(v:point(), 15)
+  H.eq(v.mark_active, false)
+  H.eq(v:raw_mark(), 12, "mark at the start of the paste")
+  H.eq(core.sys.clip_get(), "clipboard", "the clipboard is untouched")
+  commands.run("undo")
+  H.eq(buf:text(), "hello world\n\ntail", "one undo step")
+
+  buf.read_only = true
+  middle(ex, ey)
+  buf.read_only = false
+  H.eq(buf:text(), "hello world\n\ntail")
+  H.ok(echo.last_error, "read-only is reported")
+
+  -- into another window, and into the minibuffer
+  local other = window.split("right")
+  window.layout()
+  H.ok(window.current() == win)
+  local ox, oy = click_pos(other, 2, 0)
+  core.sys.primary_set("P ")
+  middle(ox, oy)
+  H.ok(window.current() == other, "middle click selects the window")
+  H.eq(buf:text(), "hello world\n\ntP ail")
+  commands.run(function() minibuffer.read("Ask") end)
+  local session = minibuffer.active()
+  window.layout()
+  core.sys.primary_set("in prompt")
+  middle(m.fb_w - 5, m.fb_h - math.floor(m.echo_h / 2))
+  H.eq(session.buf:text(), "in prompt")
+  H.keys("escape")
+end
+
+-- scrollbar: the thumb is dragged where it was grabbed, a press beside it pages
+do
+  local win = fresh(lines(200))
+  local other = window.split("right")
+  other.view:set_buffer(buffer.get_or_create("*short*"))
+  window.layout()
+  window.sync_all()
+  H.ok(window.current() == win)
+  window.select(other)
+  window.sync_all()
+  local v = win.view
+  local bx, _, top, height, thumb, size = core.ui.scrollbar(v.id)
+  H.eq(thumb, top)
+  local grab_x, grab_y = bx + 1, thumb + 3
+  down(grab_x, grab_y)
+  move(grab_x, grab_y)
+  H.eq(v.scroll_line, 0, "grabbing does not move")
+  move(grab_x - 200, grab_y + 50)
+  local _, _, _, _, now_at = core.ui.scrollbar(v.id)
+  local step = math.ceil((height - size) / (200 - v:visible_lines()))
+  H.ok(v.scroll_line > 0)
+  H.ok(now_at >= thumb + 50 and now_at <= thumb + 50 + step, "thumb follows: " .. now_at - thumb)
+  move(grab_x, grab_y + 5000)
+  H.eq(v.scroll_line, 200 - v:visible_lines(), "clamped at the end")
+  move(grab_x, grab_y - 5000)
+  H.eq(v.scroll_line, 0)
+  up(grab_x, grab_y)
+  move(grab_x, grab_y + 50)
+  H.eq(v.scroll_line, 0, "released")
+  H.ok(window.current() == other, "scrolling does not select the window")
+
+  local page = v:visible_lines() - 2
+  click(grab_x, top + height - 2)
+  H.eq(v.scroll_line, page, "below the thumb: a page down")
+  window.sync_all()
+  click(grab_x, top + 1)
+  H.eq(v.scroll_line, 0, "above: a page up")
+  -- the few pixels left of the bar grab it too
+  click(bx - 3, top + height - 2)
+  H.eq(v.scroll_line, page)
+  hover(grab_x, grab_y)
+  H.eq(mouse.pointer(), POINTER.ARROW)
+end
+
+-- split dividers
+do
+  local win = fresh("text")
+  local right = window.split("right")
+  window.layout()
+  local edge = right.rect.x
+  local py = right.rect.y + 40
+  down(edge, py)
+  move(edge + 100, py + 30)
+  H.eq(right.rect.x, edge + 100, "the divider follows the pointer")
+  up(edge + 100, py)
+  move(edge, py)
+  H.eq(right.rect.x, edge + 100, "released")
+  -- grabbed two pixels off: it stays two pixels off
+  edge = right.rect.x
+  down(edge + 2, py)
+  move(edge + 2, py)
+  H.eq(right.rect.x, edge)
+  move(edge - 48, py)
+  H.eq(right.rect.x, edge - 50)
+  up(edge - 48, py)
+  H.eq(win.view:selection(), nil, "no text is selected")
+
+  -- the mode line above a horizontal split
+  window.delete_others()
+  local top = window.current()
+  local below = window.split("below")
+  window.layout()
+  window.select(below)
+  local line = below.rect.y
+  down(top.rect.x + 40, line - 4)
+  H.ok(window.current() == top, "a mode line press selects its window")
+  move(top.rect.x + 40, line - 4 + 60)
+  up(top.rect.x + 40, line - 4 + 60)
+  H.eq(below.rect.y, line + 60)
+end
+
+-- tabs
+do
+  fresh("text")
+  tabs.shown = true
+  click(3, 2)
+  H.eq(#tabs.selected, 1)
+  H.eq(tabs.selected[1], 2)
+  hover(3, 2)
+  H.eq(mouse.pointer(), POINTER.HAND)
+  tabs.shown = false
+  hover(3, 2)
+  H.ok(mouse.pointer() ~= POINTER.HAND)
+end
+
+-- pointer shapes
+do
+  local win = fresh("some text")
+  local right = window.split("right")
+  window.layout()
+  local tx, ty = click_pos(win, 0, 2)
+  hover(tx, ty)
+  H.eq(mouse.pointer(), POINTER.TEXT)
+  hover(tx, win.rect.y + win.rect.h - 3)
+  H.eq(mouse.pointer(), POINTER.ARROW, "mode line")
+  hover(right.rect.x, ty)
+  H.eq(mouse.pointer(), POINTER.RESIZE_H)
+  down(right.rect.x, ty)
+  move(tx, ty)
+  H.eq(mouse.pointer(), POINTER.RESIZE_H, "kept while dragging")
+  up(tx, ty)
+  hover(tx + 20, ty)
+  H.eq(mouse.pointer(), POINTER.TEXT)
+  down(tx + 20, ty)
+  move(tx + 40, win.rect.y + win.rect.h - 3)
+  H.eq(mouse.pointer(), POINTER.TEXT, "kept while selecting")
+  up(tx + 40, win.rect.y + win.rect.h - 3)
+  H.eq(mouse.pointer(), POINTER.ARROW, "updated on release")
+  hover(tx, m.fb_h - 2)
+  H.eq(mouse.pointer(), POINTER.ARROW, "echo area")
+  commands.run(function() minibuffer.read("Ask") end)
+  hover(tx, m.fb_h - math.floor(m.echo_h / 2))
+  H.eq(mouse.pointer(), POINTER.TEXT, "minibuffer")
+  H.keys("escape")
+  window.delete_others()
+  window.split("below")
+  window.layout()
+  hover(tx, window.list()[2].rect.y - 3)
+  H.eq(mouse.pointer(), POINTER.RESIZE_V)
+end
+
+-- links in *Help*
+do
+  local win = fresh("x")
+  local help = buffer.get_or_create("*Help*", { special = true })
+  require("edit").insert(help, 0, "see mouse_yank_primary here\n", { undo = false })
+  help._help_links = { { start = 4, finish = 22, kind = "command", target = "mouse_yank_primary" } }
+  win.view:set_buffer(help)
+  buffer.set_current(help)
+  window.layout()
+  window.sync_all()
+  local lx, ly = click_pos(win, 0, 10)
+  local ox, oy = click_pos(win, 0, 1)
+  hover(lx, ly)
+  H.eq(mouse.pointer(), POINTER.HAND)
+  hover(ox, oy)
+  H.eq(mouse.pointer(), POINTER.TEXT)
+  -- dragging from a link selects instead
+  down(lx, ly)
+  move(ox, oy)
+  up(ox, oy)
+  H.ok(win.view:selection(), "dragged")
+  H.ok(help._help_links, "not followed")
+  click(lx, ly)
+  H.ok(help:text():find("mouse_yank_primary is", 1, true)
+    or help:text():find("Insert the primary selection", 1, true), help:text())
+end
+
+-- clicking a candidate in *Completions*
+do
+  fresh("text")
+  local names = { "apple", "apricot", "banana" }
+  local source = {
+    category = "name",
+    candidates = function()
+      local out = {}
+      for i, name in ipairs(names) do out[i] = { text = name } end
+      return out
+    end,
+  }
+  local win, result = window.current(), "unset"
+  commands.run(function() result = minibuffer.read("Pick", { source = source }) end)
+  H.keys("tab")
+  local function list()
+    for _, w in ipairs(window.list()) do
+      if w.view.buf.name == "*Completions*" then return w end
+    end
+  end
+  H.ok(list(), "listed")
+  window.layout()
+  window.sync_all()
+  local hx, hy = click_pos(list(), 0, 1)
+  click(hx, hy)
+  H.ok(minibuffer.active(), "the header is not a candidate")
+  -- below the last line is not the last candidate
+  list().view:scroll(3)
+  window.sync_all()
+  local ex, ey = click_pos(list(), 3, 1)
+  click(ex, ey)
+  H.ok(minibuffer.active(), "below the list")
+  list().view:scroll(-3)
+  window.sync_all()
+  local cx, cy = click_pos(list(), 3, 1)
+  click(cx, cy)
+  H.eq(minibuffer.active(), nil, "accepted")
+  H.eq(result, "apricot")
+  H.eq(list(), nil, "list closed")
+  H.ok(window.current() == win, "selected window kept")
+end
+
+-- wheel: lines per step, and sideways with Shift
+do
+  local win = fresh(lines(100) .. "\n" .. ("w"):rep(300))
+  local v = win.view
+  vars.set("mouse_wheel_scroll_lines", 5)
+  scroll(50, 50, -1)
+  H.eq(v.scroll_line, 5)
+  scroll(50, 50, 1)
+  H.eq(v.scroll_line, 0)
+  v.scroll_line = 90
+  window.sync_all()
+  local ev = event(EV.SCROLL, 50, 50, 0, MOD.SHIFT)
+  ev.dy = -1
+  H.dispatch(ev)
+  H.eq(v.scroll_line, 90, "Shift scrolls sideways only")
+  H.eq(v.scroll_x, 5 * m.char_w)
+  ev = event(EV.SCROLL, 50, 50, 0, MOD.SHIFT)
+  ev.dy = 1
+  H.dispatch(ev)
+  H.eq(v.scroll_x, 0)
+  vars.reset("mouse_wheel_scroll_lines")
 end
