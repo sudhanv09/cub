@@ -52,6 +52,18 @@ local function move(pos)
   view.current():set_point(pos, { extend = keymap.shift_held() })
 end
 
+local function narrow_bounds(buf)
+  local n = package.loaded.narrow
+  if n and n.bounds then return n.bounds(buf) end
+  return 0, buf:len()
+end
+
+local function narrow_line_bounds(buf)
+  local n = package.loaded.narrow
+  if n and n.line_bounds then return n.line_bounds(buf) end
+  return 0, buf:line_count() - 1
+end
+
 commands.define("goto_line", function()
   local text = prompt.read("goto line")
   if text == nil or text == "" then return end
@@ -61,8 +73,10 @@ commands.define("goto_line", function()
     return
   end
   local buf, v = buffer.current(), view.current()
-  local line = math.max(1, math.min(tonumber(n), buf:line_count()))
-  v:set_point(buf:line_to_byte(line - 1))
+  local first_line, last_line = narrow_line_bounds(buf)
+  local lo, hi = narrow_bounds(buf)
+  local line = math.max(1, math.min(tonumber(n), last_line - first_line + 1))
+  v:set_point(math.max(lo, math.min(buf:line_to_byte(first_line + line - 1), hi)))
 end, "Go to a line number")
 
 local PAIRS = { ["("] = ")", ["["] = "]", ["{"] = "}" }
@@ -137,23 +151,26 @@ end
 
 commands.define("forward_paragraph", function()
   local buf, v = buffer.current(), view.current()
-  local last = buf:line_count() - 1
+  local _, last = narrow_line_bounds(buf)
+  local _, hi = narrow_bounds(buf)
   local line = buf:byte_to_line(v:point())
   while line <= last and blank(buf, line) do line = line + 1 end
   while line <= last and not blank(buf, line) do line = line + 1 end
-  move(line > last and buf:len() or buf:line_to_byte(line))
+  move(line > last and hi or math.min(buf:line_to_byte(line), hi))
 end, "Move to the next blank line")
 
 commands.define("backward_paragraph", function()
   local buf, v = buffer.current(), view.current()
+  local first = narrow_line_bounds(buf)
+  local lo = narrow_bounds(buf)
   local pos = v:point()
   local line = buf:byte_to_line(pos)
   -- Inside the text of a paragraph its own line is scanned too; at a line start or on a
   -- blank line the scan begins on the line above.
   if pos == buf:line_to_byte(line) or blank(buf, line) then line = line - 1 end
-  while line >= 0 and blank(buf, line) do line = line - 1 end
-  while line >= 0 and not blank(buf, line) do line = line - 1 end
-  move(line < 0 and 0 or buf:line_to_byte(line))
+  while line >= first and blank(buf, line) do line = line - 1 end
+  while line >= first and not blank(buf, line) do line = line - 1 end
+  move(line < first and lo or math.max(buf:line_to_byte(line), lo))
 end, "Move to the previous blank line")
 
 commands.define("jump_back", function()

@@ -32,6 +32,7 @@ local MODULES = {
   "cmd.wdired",  -- editable Dired file names
   "cmd.wrap",    -- soft wrap visual-line-mode
   "fold",        -- code folding with provider interface
+  "narrow",      -- narrowing (C-x n n / C-x n w)
 }
 
 for _, name in ipairs(MODULES) do
