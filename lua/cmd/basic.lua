@@ -226,27 +226,39 @@ define("backward_char", function()
 end, "Move one character left")
 define("next_line", function() vertical(commands.numeric_prefix()) end, "Move to the next line")
 define("previous_line", function() vertical(-commands.numeric_prefix()) end, "Move to the previous line")
+-- The pixel x of display column `col`, for the mono visual_move goal
+-- (which takes pixels, not columns). Unclamped: a goal column past the
+-- current line's end still keeps its pixel goal for the next line.
+local function goal_px(v, col)
+  if col == nil then return nil end
+  return col * core.ui.metrics().char_w
+end
+
 define("page_down", function()
   local v = view.current()
   local n = commands.numeric_prefix()
   if n < 0 then n = -n end
   v:push()
-  local goal = v.goal_x
+  local src_col = v.goal_col or v:column(v:point())
+  local goal = (v.family and v.family ~= 0) and v.goal_x or goal_px(v, src_col)
   local dst, out_x = core.ui.visual_move(v.id, v:point(), n * v:page_rows(1), goal or -1)
   local lo, hi = narrow_bounds(v.buf)
   move(math.max(lo, math.min(dst, hi)), { keep_goal = true })
-  v.goal_x = goal or out_x
+  if v.family and v.family ~= 0 then v.goal_x = goal or out_x
+  elseif v.goal_col == nil then v.goal_col = src_col end
 end, "Move one page down")
 define("page_up", function()
   local v = view.current()
   local n = commands.numeric_prefix()
   if n < 0 then n = -n end
   v:push()
-  local goal = v.goal_x
+  local src_col = v.goal_col or v:column(v:point())
+  local goal = (v.family and v.family ~= 0) and v.goal_x or goal_px(v, src_col)
   local dst, out_x = core.ui.visual_move(v.id, v:point(), -n * v:page_rows(-1), goal or -1)
   local lo, hi = narrow_bounds(v.buf)
   move(math.max(lo, math.min(dst, hi)), { keep_goal = true })
-  v.goal_x = goal or out_x
+  if v.family and v.family ~= 0 then v.goal_x = goal or out_x
+  elseif v.goal_col == nil then v.goal_col = src_col end
 end, "Move one page up")
 
 define("line_start", function()
