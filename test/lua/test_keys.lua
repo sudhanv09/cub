@@ -245,3 +245,14 @@ local ru_sym = 0x6d3
 eq(C.cub_key_translate(ru_sym, ru_sym, 0, 0, 0, res), 1)
 eq(ffi.string(res.text, res.text_len), "\209\129", "Cyrillic keysym maps to UTF-8")
 eq(res.emit_key, 0)
+
+-- Numpad navigation keys (NumLock off) map to their standard named keys.
+for _, pair in ipairs({
+  { 0xff89, "tab" }, { 0xff95, "home" }, { 0xff96, "left" }, { 0xff97, "up" },
+  { 0xff98, "right" }, { 0xff99, "down" }, { 0xff9a, "pageup" },
+  { 0xff9b, "pagedown" }, { 0xff9c, "end" }, { 0xff9e, "insert" }, { 0xff9f, "delete" },
+}) do
+  eq(C.cub_key_translate(pair[1], pair[1], 0, 0, 0, res), 1, pair[2])
+  eq(ffi.string(res.key, res.key_len), pair[2])
+  eq(res.text_len, 0)
+end

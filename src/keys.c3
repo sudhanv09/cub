@@ -51,7 +51,18 @@ fn String special_key_name(uint sym)
     case 0xffc7: return "f10";
     case 0xffc8: return "f11";
     case 0xffc9: return "f12";
+    case 0xff89: return "tab";          // KP_Tab
     case 0xff8d: return "enter";        // KP_Enter
+    case 0xff95: return "home";         // KP_Home
+    case 0xff96: return "left";         // KP_Left
+    case 0xff97: return "up";           // KP_Up
+    case 0xff98: return "right";        // KP_Right
+    case 0xff99: return "down";         // KP_Down
+    case 0xff9a: return "pageup";       // KP_Page_Up
+    case 0xff9b: return "pagedown";     // KP_Page_Down
+    case 0xff9c: return "end";          // KP_End
+    case 0xff9e: return "insert";       // KP_Insert
+    case 0xff9f: return "delete";       // KP_Delete
     default: return "";
   }
 }
