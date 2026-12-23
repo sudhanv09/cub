@@ -505,16 +505,17 @@ commands.define("rename_file_and_buffer", function()
       echo.show("Rename cancelled")
       return
     end
+    -- Not fileops.move: a buffer visiting `to` stays on that name, never on the backup.
     backup = backup_path(to)
-    local bok, berr = fileops.move(to, backup)
+    local bok, berr = core.file.rename(to, backup)
     if not bok then
-      echo.error("Rename failed: " .. tostring(berr))
+      echo.error("Rename failed: " .. to .. ": " .. tostring(berr))
       return
     end
   end
   local ok, err = fileops.move(from, to)
   if not ok then
-    if backup then fileops.move(backup, to) end
+    if backup then core.file.rename(backup, to) end
     echo.error("Rename failed: " .. tostring(err))
     return
   end

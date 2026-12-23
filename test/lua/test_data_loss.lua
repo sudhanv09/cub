@@ -194,6 +194,27 @@ local function run()
   commands.run("save")
   H.ok(not prompt.active(), "no question after a rename")
   reset()
+
+  -- Renaming onto a file that is open leaves that buffer on its name, not on the backup.
+  spit("from", "new\n")
+  spit("target", "old\n")
+  local other = open("target")
+  H.type("!")
+  buf = open("from")
+  to_path("rename_file_and_buffer", "target")
+  H.type("y")
+  H.eq(slurp("target"), "new\n")
+  H.eq(buf.path, dir .. "/target")
+  H.eq(other.path, dir .. "/target", "the open buffer stays on the name")
+  window.set_buffer(window.current(), other)
+  commands.run("save")
+  H.ok(prompt.active(), "its unsaved text does not silently replace the renamed file")
+  H.type("n")
+  H.eq(slurp("target"), "new\n")
+  for _, name in ipairs(core.file.list(dir)) do
+    H.ok(not name:find("backup"), "nothing left behind: " .. name)
+  end
+  reset()
 end
 
 local ok, err = xpcall(run, debug.traceback)
