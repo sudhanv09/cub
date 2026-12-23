@@ -820,6 +820,9 @@ fn sz TextBuf.pos_at_column(&self, sz line, sz col, sz tab_width)
   while (it.next(&cl))
   {
     if (cl.start >= finish) break;
+    // A CRLF cluster whose '\n' lies at finish starts before the line end; never
+    // return the byte between '\r' and '\n'.
+    if (cl.cp == '\r' && cl.start + cl.len > finish) return cl.start;
     if (cl.cp == '\n' || cl.cp == '\r') continue;
     sz end = cl.start + cl.len;
     if (end > finish) end = finish;
