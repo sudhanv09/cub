@@ -14,6 +14,8 @@
 --           exclusive = true  single-key mode: no text editing, unbound keys ignored
 --                             (yes/no, query-replace answers)
 --           source = src      a completion source (lua/completion.lua); replaces `complete`
+--           history = name    key of the history (default: the label), for prompts whose
+--                             label names what they act on
 --     state: { text (assignable: replaces the input), error (assignable: prompt drawn with
 --             the "error" face), label (assignable: display label only; history stays keyed
 --             by the read() label), accept(), cancel(), older(), newer() }
@@ -735,7 +737,7 @@ function M.read(label, opts)
   local prev_buf = buffer.current()
   local s = {
     label = label,
-    history_label = label,
+    history_label = opts.history or label,
     buf = buf,
     view = view.new(buf),
     co = co,

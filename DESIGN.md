@@ -358,6 +358,27 @@ Text a view shows but the buffer does not have: type hints and messages. Point, 
 
 ---
 
+## 15. Dired Commands on File Contents (0.6.1)
+
+`lua/cmd/dired_tools.lua` (commands in its header): shell commands, differences, compression,
+search and replace.
+
+- **Programs** run through `proc.start`. Work with several steps (list an archive, check it,
+  unpack it) is a task coroutine that each program's `on_exit` resumes; prompts are all asked
+  before it starts. `dired_stop_jobs` kills the programs and timers; `quit` hooks remove
+  unfinished results.
+- **Results** are built in `.cub-tmp-N` beside the target and renamed into place, so a failed
+  or stopped run leaves nothing. A single file loses its original after success (as with
+  gzip); packing and unpacking archives keep theirs.
+- **Unpacking** lists the archive first and refuses absolute names, `..`, and members below
+  something that is not a directory (a link leading outside).
+- **Shell commands** go to `sh -c` with every name single-quoted and `./` before a leading
+  dash; the `?` form is one script with a subshell per file and the last failure's status.
+- **Differences** use `diff.lines`; above 8 MB together the `diff` program runs instead and
+  its output is shown in the same way (cut at 4 MB). Binary files go to `cmp`.
+- **Search** reads files (or their buffers) in 8 ms timer slices. Query replace is
+  `cmd.search`'s loop run once per file with a match, one undo step each.
+
 ## Headless Screen Driver (for Agents and Scripts)
 
 `require("screen")` drives `cub` headlessly through the real event path (`cub_dispatch`), the real software renderer (`ui_draw`), and a real font, under a deterministic script-controlled clock. Nothing in normal windowed runs executes it or pays per-frame cost.

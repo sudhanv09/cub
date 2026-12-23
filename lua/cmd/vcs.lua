@@ -44,9 +44,6 @@ local MAX_DIFF_LINES = 5000
 local MAX_LOG_LINES = 2000
 
 faces.define("vcs_section", { fg = 0xdcd2b4, bold = true }, "Group titles in the version control status.")
-faces.define("diff_added", { fg = 0x98c379, inherit = "default" }, "Added lines of a diff.")
-faces.define("diff_removed", { fg = 0xe67878, inherit = "default" }, "Removed lines of a diff.")
-faces.define("diff_hunk", { fg = 0x56b6c2, inherit = "default" }, "Hunk headers of a diff.")
 
 local DIFF_FACES = { added = "diff_added", removed = "diff_removed", hunk = "diff_hunk" }
 

@@ -455,6 +455,8 @@ local function file_buffer_for(path)
   return target
 end
 
+M.file_buffer_for = file_buffer_for
+
 local function show_target(target, opts, kill)
   if opts.other_window then
     window.display_buffer(target, { select = opts.select ~= false })

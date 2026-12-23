@@ -875,6 +875,7 @@ local function quit()
     echo.show("Quit cancelled")
     return
   end
+  hooks.run("quit")
   core.sys.quit()
 end
 
