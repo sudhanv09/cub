@@ -75,6 +75,40 @@ fn void uri_line_append(String line, DString* out)
   out.append_char(0);
 }
 
+// True when `data[:len]` has at least one local file:// URI and every non-empty,
+// non-comment line is a valid local file:// URI. Used to gate text/plain drops.
+fn bool uri_list_all_file_uris(char* data, long len)
+{
+  if (data == null || len <= 0) return false;
+  @pool()
+  {
+    DString scratch = dstring::temp();
+    String all = ((String)data[:len]);
+    bool has_uri = false;
+    sz start = 0;
+    while (start <= all.len)
+    {
+      sz end = start;
+      while (end < all.len && all[end] != '\n') end++;
+      String line = all[start:end - start];
+      while (line.len > 0 && is_uri_space(line[line.len - 1])) line = line[:line.len - 1];
+      sz lead = 0;
+      while (lead < line.len && (line[lead] == ' ' || line[lead] == '\t')) lead++;
+      if (lead > 0) line = line[lead..];
+      if (line.len > 0 && line[0] != '#')
+      {
+        sz before = scratch.len();
+        uri_line_append(line, &scratch);
+        if (scratch.len() == before) return false;
+        has_uri = true;
+      }
+      if (end >= all.len) break;
+      start = end + 1;
+    }
+    return has_uri;
+  };
+}
+
 // Parses a URI list into `out`; returns the total NUL-separated length and copies it
 // only when it fits in cap bytes. Invalid arguments return 0.
 fn long uri_list_parse(char* data, long len, char* out, long cap)

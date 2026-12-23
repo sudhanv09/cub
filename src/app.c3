@@ -78,6 +78,10 @@ fn int run_window(String[] args)
       repeat_ms = platform_repeat_wait_ms();
     }
 
+    // Async Wayland drop transfer: pump non-blockingly and bound wait_for while active.
+    platform_wl_drop_pump();
+    double drop_ms = platform_drop_wait_ms();
+
     Duration wait_for = gfx::WAIT_FOREVER;
     double remaining = sys_timer_remaining_ms();
     if (remaining >= 0) wait_for = time::us((long)(remaining * 1000.0) + 1);
@@ -85,6 +89,11 @@ fn int run_window(String[] args)
     {
       Duration rep = time::us((long)(repeat_ms * 1000.0) + 1);
       if (wait_for == gfx::WAIT_FOREVER || rep < wait_for) wait_for = rep;
+    }
+    if (drop_ms >= 0.0)
+    {
+      Duration drp = time::us((long)(drop_ms * 1000.0) + 1);
+      if (wait_for == gfx::WAIT_FOREVER || drp < wait_for) wait_for = drp;
     }
 
     // Drain every queued event in arrival order before redrawing so fast typing never

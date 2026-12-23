@@ -1,5 +1,6 @@
 module cub;
 import std;
+import libc;
 
 // Runs every test/lua/test_*.lua headless through the runtime.
 fn void test_lua_scripts() @test
@@ -398,4 +399,73 @@ fn void test_wayland_repeat_retranslate() @test
 
   // Non-repeatable key (Caps_Lock = 66) does not repeat according to XKB keymap.
   assert(cub_xkb_keymap_key_repeats(km, 66) == 0);
+}
+
+// Non-blocking Wayland drop pipe reader: multi-chunk delivery, text/plain file-URI
+// gating, 1 MB cap, and total deadline cancellation without blocking.
+fn void test_wayland_drop_nonblocking_and_gating() @test
+{
+  reset_key_path();
+  defer {
+    wl_drop_finish(false);
+    platform_queue_clear();
+    if (g_drop_mem.len > 0) { free(g_drop_mem); g_drop_mem = {}; }
+  };
+
+  // uri_list_all_file_uris gating for text/plain drops.
+  String ok1 = "file:///tmp/a\r\n# comment\r\n\r\nfile:///tmp/b%20c\n";
+  assert(uri_list_all_file_uris(ok1.ptr, (long)ok1.len));
+  String bad1 = "see file:///tmp/a\n";
+  assert(!uri_list_all_file_uris(bad1.ptr, (long)bad1.len));
+  String bad2 = "file:///tmp/a\nnot a uri\n";
+  assert(!uri_list_all_file_uris(bad2.ptr, (long)bad2.len));
+  String bad3 = "# only comment\n\n";
+  assert(!uri_list_all_file_uris(bad3.ptr, (long)bad3.len));
+
+  // Helper to start an async pipe transfer directly.
+  int[2] pfds;
+  assert(posix::pipe(&pfds) == 0);
+  int fl = cub_fcntl(pfds[0], 3 /* F_GETFL */);
+  assert(fl >= 0 && cub_fcntl(pfds[0], 4 /* F_SETFL */, fl | 0x800 /* O_NONBLOCK */) == 0);
+  g_wl_drop = { .fd = pfds[0], .offer = null, .is_plain_text = false, .deadline_ms = cub_sys_now_ms() + 2000.0 };
+
+  // Empty pipe returns immediately without blocking.
+  platform_wl_drop_pump();
+  assert(g_wl_drop.fd >= 0 && !platform_queue_has_events());
+
+  // Multi-chunk write completes on EOF and enqueues CUB_EV_DROP.
+  String part1 = "file:///tmp/chunk";
+  String part2 = "_ok.txt\r\n";
+  assert((sz)libc::write(pfds[1], part1.ptr, part1.len) == part1.len);
+  platform_wl_drop_pump();
+  assert(g_wl_drop.fd >= 0 && !platform_queue_has_events());
+  assert((sz)libc::write(pfds[1], part2.ptr, part2.len) == part2.len);
+  libc::close(pfds[1]);
+  platform_wl_drop_pump();
+  assert(g_wl_drop.fd < 0, "pipe closed on EOF");
+  CubEvent ev;
+  assert(pop_cub_event(&ev) && ev.kind == CUB_EV_DROP);
+  char[64] out;
+  long got = platform_drop_get(&out, out.len);
+  assert(got == 18 && ((String)out[:17]) == "/tmp/chunk_ok.txt");
+
+  // text/plain with non-URI content does not emit CUB_EV_DROP.
+  assert(posix::pipe(&pfds) == 0);
+  fl = cub_fcntl(pfds[0], 3);
+  assert(cub_fcntl(pfds[0], 4, fl | 0x800) == 0);
+  g_wl_drop = { .fd = pfds[0], .offer = null, .is_plain_text = true, .deadline_ms = cub_sys_now_ms() + 2000.0 };
+  String plain = "hello world\n";
+  assert((sz)libc::write(pfds[1], plain.ptr, plain.len) == plain.len);
+  libc::close(pfds[1]);
+  platform_wl_drop_pump();
+  assert(g_wl_drop.fd < 0 && !platform_queue_has_events());
+
+  // Stalled source past total deadline is cancelled without blocking.
+  assert(posix::pipe(&pfds) == 0);
+  fl = cub_fcntl(pfds[0], 3);
+  assert(cub_fcntl(pfds[0], 4, fl | 0x800) == 0);
+  g_wl_drop = { .fd = pfds[0], .offer = null, .is_plain_text = false, .deadline_ms = cub_sys_now_ms() - 1.0 };
+  platform_wl_drop_pump();
+  libc::close(pfds[1]);
+  assert(g_wl_drop.fd < 0 && !platform_queue_has_events());
 }

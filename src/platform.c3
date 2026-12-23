@@ -24,6 +24,10 @@ extern fn void cub_xkb_compose_table_unref(void* table) @cname("xkb_compose_tabl
 // Xlib XKB entry points absent from std::gfx's bindings.
 extern fn CULong cub_xkb_lookup_keysym(x11::XDisplay* d, x11::KeyCode kc, uint modifiers, uint* mods_ret, CULong* sym_ret) @cname("XkbLookupKeySym");
 extern fn int cub_x_refresh_keyboard_mapping(void* event) @cname("XRefreshKeyboardMapping");
+extern fn CInt cub_fcntl(CInt fd, CInt cmd, ...) @cname("fcntl");
+
+const sz PLATFORM_DROP_MAX_BYTES = 1024 * 1024; // 1 MB limit for drop payloads
+const double PLATFORM_DROP_DEADLINE_MS = 2000.0; // total deadline for async Wayland drop read
 
 // ---------------------------------------------------------------------------
 // Shared state
@@ -768,6 +772,105 @@ alias WlDropFn = fn void(void*, wl::WlProxy*);
 WlDropFn g_wl_drop_original;
 bool g_wl_drop_hooked;
 
+struct WlDropTransfer
+{
+  int fd;
+  wl::WlProxy* offer;
+  bool is_plain_text;
+  double deadline_ms;
+  char* buf;
+  sz len;
+  sz cap;
+}
+
+WlDropTransfer g_wl_drop = { .fd = -1 };
+
+fn void wl_drop_destroy_offer(wl::WlProxy* offer, bool finish)
+{
+  if (offer == null) return;
+  if (finish && wl::wl_proxy_get_version(offer) >= 3)
+  {
+    wl::wl_data_offer_finish(offer);
+  }
+  void* ud = wl::wl_proxy_get_user_data(offer);
+  if (ud != null) free(ud);
+  wl::wl_data_offer_destroy(offer);
+  if (wl::ctx.wl_display != null) wl::wl_display_flush(wl::ctx.wl_display);
+}
+
+fn void wl_drop_finish(bool ok)
+{
+  if (g_wl_drop.fd >= 0) libc::close(g_wl_drop.fd);
+  if (g_wl_drop.buf != null) libc::free(g_wl_drop.buf);
+  wl::WlProxy* offer = g_wl_drop.offer;
+  g_wl_drop = { .fd = -1 };
+  wl_drop_destroy_offer(offer, ok);
+}
+
+fn void platform_wl_drop_pump()
+{
+  if (g_wl_drop.fd < 0) return;
+  char[4096] tmp;
+  while (true)
+  {
+    sz n = (sz)libc::read(g_wl_drop.fd, &tmp, tmp.len);
+    if (n > 0)
+    {
+      if (g_wl_drop.len + n > PLATFORM_DROP_MAX_BYTES)
+      {
+        wl_drop_finish(false);
+        return;
+      }
+      if (g_wl_drop.len + n > g_wl_drop.cap)
+      {
+        sz next_cap = g_wl_drop.cap == 0 ? 4096 : g_wl_drop.cap * 2;
+        while (next_cap < g_wl_drop.len + n) next_cap *= 2;
+        if (next_cap > PLATFORM_DROP_MAX_BYTES) next_cap = PLATFORM_DROP_MAX_BYTES;
+        char* next = (char*)libc::realloc(g_wl_drop.buf, (usz)next_cap);
+        if (next == null)
+        {
+          wl_drop_finish(false);
+          return;
+        }
+        g_wl_drop.buf = next;
+        g_wl_drop.cap = next_cap;
+      }
+      mem::copy(&g_wl_drop.buf[g_wl_drop.len], &tmp, (usz)n);
+      g_wl_drop.len += n;
+      continue;
+    }
+    if (n == 0)
+    {
+      if (g_wl_drop.len > 0)
+      {
+        if (!g_wl_drop.is_plain_text || uri_list_all_file_uris(g_wl_drop.buf, (long)g_wl_drop.len))
+        {
+          cub_sys_drop_put(g_wl_drop.buf, (long)g_wl_drop.len);
+        }
+      }
+      wl_drop_finish(true);
+      return;
+    }
+    int err = libc::errno();
+    if (err == 4 /* EINTR */) continue;
+    if (err == 11 /* EAGAIN */) break;
+    wl_drop_finish(false);
+    return;
+  }
+  if (cub_sys_now_ms() >= g_wl_drop.deadline_ms)
+  {
+    wl_drop_finish(false);
+  }
+}
+
+fn double platform_drop_wait_ms()
+{
+  if (g_wl_drop.fd < 0) return -1.0;
+  double rem = g_wl_drop.deadline_ms - cub_sys_now_ms();
+  if (rem <= 0.0) return 0.0;
+  return rem < 10.0 ? rem : 10.0;
+}
+
 fn void platform_store_drop(char* data, long len)
 {
   long n = uri_list_parse(data, len, null, 0);
@@ -792,38 +895,47 @@ fn void platform_store_drop(char* data, long len)
 
 fn void platform_wl_drop(void* data, wl::WlProxy* device)
 {
+  // Own the entire Wayland drop transfer so we issue exactly one wl_data_offer_receive
+  // and read asynchronously without ever blocking the main loop.
   GfxWindow* win = wl::ctx.dnd_win;
   wl::WlProxy* offer = wl::ctx.dnd_offer;
-  if (win != null && offer != null)
+  wl::ctx.dnd_win = null;
+  wl::ctx.dnd_offer = null;
+  if (offer == null) return;
+
+  wl_drop_finish(false);
+
+  void* ud = wl::wl_proxy_get_user_data(offer);
+  int type = ud != null ? *(int*)ud : 0; // 1 = TEXT, 2 = FILE
+  if (win == null || (type != 1 && type != 2))
   {
-    void* ud = wl::wl_proxy_get_user_data(offer);
-    int type = ud != null ? *(int*)ud : 0;
-    if (type == 2 /* FILE */)
-    {
-      int[2] pfds;
-      if (posix::pipe(&pfds) == 0)
-      {
-        wl::wl_data_offer_receive(offer, "text/uri-list", pfds[1]);
-        libc::close(pfds[1]);
-        wl::wl_display_flush(wl::ctx.wl_display);
-        DString raw = dstring::temp();
-        char[4096] buf;
-        Posix_pollfd pfd = { .fd = pfds[0], .events = os::POLLIN };
-        while (os::poll(&pfd, 1, 100) > 0)
-        {
-          if ((pfd.revents & os::POLLIN) == 0) break;
-          sz n = (sz)libc::read(pfds[0], &buf, buf.len);
-          if (n <= 0) break;
-          raw.append_bytes(buf[:n]);
-          if (raw.len() > 64 * mem::MB) break;
-        }
-        libc::close(pfds[0]);
-        String s = raw.str_view();
-        if (s.len > 0) cub_sys_drop_put(s.ptr, (long)s.len);
-      }
-    }
+    wl_drop_destroy_offer(offer, false);
+    return;
   }
-  if (g_wl_drop_original != null) g_wl_drop_original(data, device);
+
+  int[2] pfds;
+  if (posix::pipe(&pfds) != 0)
+  {
+    wl_drop_destroy_offer(offer, false);
+    return;
+  }
+  (void)cub_fcntl(pfds[0], 2 /* F_SETFD */, 1 /* FD_CLOEXEC */);
+  (void)cub_fcntl(pfds[1], 2 /* F_SETFD */, 1 /* FD_CLOEXEC */);
+  int fl = cub_fcntl(pfds[0], 3 /* F_GETFL */);
+  if (fl >= 0) (void)cub_fcntl(pfds[0], 4 /* F_SETFL */, fl | 0x800 /* O_NONBLOCK */);
+
+  ZString mime = type == 2 ? "text/uri-list" : "text/plain;charset=utf-8";
+  wl::wl_data_offer_receive(offer, mime, pfds[1]);
+  libc::close(pfds[1]);
+  wl::wl_display_flush(wl::ctx.wl_display);
+
+  g_wl_drop = {
+    .fd = pfds[0],
+    .offer = offer,
+    .is_plain_text = type == 1,
+    .deadline_ms = cub_sys_now_ms() + PLATFORM_DROP_DEADLINE_MS,
+  };
+  platform_wl_drop_pump();
 }
 
 fn void wl_drop_hook()
