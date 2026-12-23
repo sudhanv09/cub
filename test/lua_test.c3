@@ -108,42 +108,95 @@ fn void test_quit_and_timer_state() @test
   assert(sys_quit_requested());
 }
 
+// Drives the real key translation and marker path from (keycode, keysym, modifiers)
+// instead of raw gfx key events.
+fn bool marker_event(EventNorm* n, uint marker, GfxPoint mouse, double time, CubEvent* out)
+{
+  GfxEvent ev = { .type = KEY_CHAR };
+  ev.key_char.value = marker;
+  return n.convert(&ev, mouse, time, out);
+}
+
+fn void reset_key_path()
+{
+  platform_focus_lost();
+  g_pending_keys = {};
+  g_next_key_id = 1;
+}
+
 fn void test_event_normalization() @test
 {
+  assert(g_win == null);
+  reset_key_path();
   EventNorm n;
   CubEvent out;
   GfxPoint mouse = { 7, 9 };
 
+  // Raw gfx key events no longer produce KEY/TEXT events.
+  GfxEvent raw_key = { .type = KEY_PRESSED };
+  raw_key.key.value = Q;
+  assert(!n.convert(&raw_key, mouse, 1.0, &out), "raw KEY_PRESSED is ignored");
+  GfxEvent raw_up = { .type = KEY_RELEASED };
+  raw_up.key.value = Q;
+  assert(!n.convert(&raw_up, mouse, 1.0, &out), "raw KEY_RELEASED is ignored");
+  GfxEvent raw_ch = { .type = KEY_CHAR };
+  raw_ch.key_char.value = 'q';
+  assert(!n.convert(&raw_ch, mouse, 1.0, &out), "a raw KEY_CHAR codepoint is not a marker");
+
   // Ctrl held: KEY carries the ctrl bit, TEXT is suppressed.
-  GfxEvent ctrl = { .type = KEY_PRESSED };
-  ctrl.key.value = CONTROL_L;
-  assert(!n.convert(&ctrl, mouse, 1.0, &out), "modifier alone produces no event");
-  GfxEvent ch = { .type = KEY_CHAR };
-  ch.key_char.value = 'q';
-  assert(!n.convert(&ch, mouse, 1.0, &out));
-  GfxEvent key = { .type = KEY_PRESSED };
-  key.key.value = Q;
-  assert(n.convert(&key, mouse, 2.5, &out));
+  platform_modifier_press(2, 37); // Control_L
+  assert((platform_mods() & CUB_MOD_CTRL) != 0);
+  uint id = g_next_key_id;
+  platform_key_event(37, 'q', 'q', 0, platform_mods(), 0, false, false);
+  assert(g_next_key_id == id + 1, "one key record");
+  assert(marker_event(&n, id, mouse, 2.5, &out));
   assert(out.kind == CUB_EV_KEY && (out.mods & CUB_MOD_CTRL) != 0);
   assert(out.key_len == 1 && out.key[0] == 'q' && out.time_ms == 2.5);
+  assert(!marker_event(&n, id | PLATFORM_MARKER_TEXT, mouse, 2.5, &out), "Ctrl suppresses text");
+  platform_modifier_release(2, 37);
 
-  GfxEvent ctrl_up = { .type = KEY_RELEASED };
-  ctrl_up.key.value = CONTROL_L;
-  assert(!n.convert(&ctrl_up, mouse, 1.0, &out));
-  ch.key_char.value = 0x20AC; // euro sign, 3 bytes
-  assert(n.convert(&ch, mouse, 1.0, &out));
+  // Without Ctrl the same key is KEY + TEXT; a non-ASCII keysym is text only.
+  id = g_next_key_id;
+  platform_key_event(24, 0x20ac, 0x20ac, 0, platform_mods(), 0, false, false);
+  assert(!marker_event(&n, id, mouse, 1.0, &out), "non-ASCII has no key name");
+  assert(marker_event(&n, id | PLATFORM_MARKER_TEXT, mouse, 1.0, &out));
   assert(out.kind == CUB_EV_TEXT && out.text_len == 3 && out.mods == 0);
   assert(out.text[0] == (char)0xE2 && out.text[1] == (char)0x82 && out.text[2] == (char)0xAC);
-  ch.key_char.value = 10;
-  assert(!n.convert(&ch, mouse, 1.0, &out), "control characters are not text");
 
-  key.key.value = PAGE_DOWN;
-  assert(n.convert(&key, mouse, 1.0, &out));
-  assert(out.key_len == 8 && out.key[0] == 'p');
-  key.key.value = BACKTICK;
-  assert(n.convert(&key, mouse, 1.0, &out) && out.key[0] == '`');
-  key.key.value = WORLD1;
-  assert(!n.convert(&key, mouse, 1.0, &out), "unnamed keys are dropped");
+  // Control characters give no text (and no key).
+  id = g_next_key_id;
+  platform_key_event(28, 0x0a, 0x0a, 0, platform_mods(), 0, false, false);
+  assert(g_next_key_id == id, "control characters are not text");
+  id = g_next_key_id;
+  platform_key_event(30, 0, 0, 0, platform_mods(), 0, false, false);
+  assert(g_next_key_id == id, "unnamed keys are dropped");
+
+  // Named keys.
+  id = g_next_key_id;
+  platform_key_event(117, 0xff56, 0xff56, 0, platform_mods(), 0, false, false);
+  assert(marker_event(&n, id, mouse, 1.0, &out));
+  assert(out.kind == CUB_EV_KEY && out.key_len == 8 && out.key[0] == 'p');
+  assert(!marker_event(&n, id | PLATFORM_MARKER_TEXT, mouse, 1.0, &out));
+  id = g_next_key_id;
+  platform_key_event(41, '`', '`', 0, platform_mods(), 0, false, false);
+  assert(marker_event(&n, id, mouse, 1.0, &out) && out.key[0] == '`');
+  assert(marker_event(&n, id | PLATFORM_MARKER_TEXT, mouse, 1.0, &out) && out.text[0] == '`');
+
+  // A modifier released while unfocused does not stick.
+  platform_modifier_press(2, 37);
+  platform_modifier_press(4, 56);
+  assert(platform_mods() == (CUB_MOD_CTRL | CUB_MOD_ALT));
+  GfxEvent focus = { .type = WINDOW_FOCUS_OUT };
+  assert(n.convert(&focus, mouse, 1.0, &out) && out.kind == CUB_EV_FOCUS && out.button == 0);
+  assert(platform_mods() == 0, "focus loss clears modifiers");
+  platform_modifier_release(2, 37);
+  platform_modifier_release(4, 56);
+  id = g_next_key_id;
+  platform_key_event(30, 'a', 'a', 0, platform_mods(), 0, false, false);
+  assert(marker_event(&n, id, mouse, 1.0, &out));
+  assert(out.kind == CUB_EV_KEY && out.mods == 0 && out.key[0] == 'a');
+  assert(marker_event(&n, id | PLATFORM_MARKER_TEXT, mouse, 1.0, &out));
+  assert(out.kind == CUB_EV_TEXT && out.mods == 0 && out.text[0] == 'a');
 
   // Mouse: MOVE only while a button is held; focus loss forgets the button.
   GfxEvent motion = { .type = MOUSE_MOTION };
@@ -159,9 +212,12 @@ fn void test_event_normalization() @test
   assert(n.convert(&focus_in, mouse, 1.0, &out) && out.kind == CUB_EV_FOCUS && out.button == 1);
   assert(n.convert(&motion, mouse, 1.0, &out), "focus-in must not drop a held button");
   assert(out.kind == CUB_EV_MOUSE_MOVE && out.button == 3);
-  GfxEvent focus = { .type = WINDOW_FOCUS_OUT };
-  assert(n.convert(&focus, mouse, 1.0, &out) && out.kind == CUB_EV_FOCUS && out.button == 0);
+  GfxEvent focus_out = { .type = WINDOW_FOCUS_OUT };
+  assert(n.convert(&focus_out, mouse, 1.0, &out) && out.kind == CUB_EV_FOCUS && out.button == 0);
   assert(!n.convert(&motion, mouse, 1.0, &out));
+
+  GfxEvent resize = { .type = WINDOW_RESIZED };
+  assert(n.convert(&resize, mouse, 1.0, &out) && out.kind == CUB_EV_RESIZE);
 
   GfxEvent scroll = { .type = MOUSE_SCROLL };
   scroll.delta.vector = { 1.5f, -2.0f };
@@ -169,41 +225,44 @@ fn void test_event_normalization() @test
   assert(out.kind == CUB_EV_SCROLL && out.dx == 1.5f && out.dy == -2.0f && out.x == 7);
 }
 
-// AltGr (right Alt on gfx) is a character-level shifter, not Meta: it must neither
-// report ALT nor suppress the text it produces. Left Alt stays Meta.
+// AltGr (right Alt) is a character-level shifter, not Meta: it must neither report
+// ALT nor suppress the text it produces. Left Alt stays Meta and suppresses text.
 fn void test_event_altgr_is_not_alt() @test
 {
+  reset_key_path();
   EventNorm n;
   CubEvent out;
   GfxPoint mouse = { 0, 0 };
 
-  GfxEvent altgr = { .type = KEY_PRESSED };
-  altgr.key.value = ALT_R;
-  assert(!n.convert(&altgr, mouse, 1.0, &out));
+  // AltGr is tracked but is not Meta and produces no event on its own.
+  platform_modifier_press(5, 100); // ALT_R / AltGr
+  assert(platform_mods() == 0, "AltGr is not Meta");
 
-  // X11 delivers the character before its key press; gfx also flags the press with mod.alt.
-  GfxEvent ch = { .type = KEY_CHAR };
-  ch.key_char.value = '@';
-  assert(n.convert(&ch, mouse, 1.0, &out), "AltGr must not suppress text");
+  // AltGr + symbol: KEY and TEXT, no ALT bit.
+  uint id = g_next_key_id;
+  platform_key_event(100, '@', '@', 0, platform_mods(), 0, false, false);
+  assert(marker_event(&n, id, mouse, 1.0, &out));
+  assert(out.kind == CUB_EV_KEY && (out.mods & CUB_MOD_ALT) == 0 && out.key_len == 1 && out.key[0] == '@');
+  assert(marker_event(&n, id | PLATFORM_MARKER_TEXT, mouse, 1.0, &out), "AltGr must not suppress text");
   assert(out.kind == CUB_EV_TEXT && out.text_len == 1 && out.text[0] == '@' && out.mods == 0);
 
-  GfxEvent q = { .type = KEY_PRESSED };
-  q.key.value = Q;
-  q.key.mod.alt = true;
-  assert(n.convert(&q, mouse, 1.0, &out));
-  assert(out.kind == CUB_EV_KEY && (out.mods & CUB_MOD_ALT) == 0, "AltGr+q is not M-q");
+  // AltGr + letter: the letter still arrives as KEY + TEXT, not M-letter.
+  id = g_next_key_id;
+  platform_key_event(16, 'q', 'q', 0, platform_mods(), 0, false, false);
+  assert(marker_event(&n, id, mouse, 1.0, &out));
+  assert(out.kind == CUB_EV_KEY && (out.mods & CUB_MOD_ALT) == 0 && out.key[0] == 'q');
+  assert(marker_event(&n, id | PLATFORM_MARKER_TEXT, mouse, 1.0, &out));
+  assert(out.kind == CUB_EV_TEXT && out.mods == 0 && out.text[0] == 'q');
+  platform_modifier_release(5, 100);
 
-  GfxEvent altgr_up = { .type = KEY_RELEASED };
-  altgr_up.key.value = ALT_R;
-  assert(!n.convert(&altgr_up, mouse, 1.0, &out));
-
-  GfxEvent alt = { .type = KEY_PRESSED };
-  alt.key.value = ALT_L;
-  assert(!n.convert(&alt, mouse, 1.0, &out));
-  GfxEvent l = { .type = KEY_PRESSED };
-  l.key.value = L;
-  assert(n.convert(&l, mouse, 1.0, &out));
+  // Left Alt is Meta and suppresses text.
+  platform_modifier_press(4, 56); // ALT_L
+  assert((platform_mods() & CUB_MOD_ALT) != 0);
+  id = g_next_key_id;
+  platform_key_event(38, 'l', 'l', 0, platform_mods(), 0, false, false);
+  assert(marker_event(&n, id, mouse, 1.0, &out));
   assert(out.kind == CUB_EV_KEY && (out.mods & CUB_MOD_ALT) != 0 && out.key[0] == 'l');
-  ch.key_char.value = 'l';
-  assert(!n.convert(&ch, mouse, 1.0, &out), "text typed with left Alt held is dropped");
+  assert(!marker_event(&n, id | PLATFORM_MARKER_TEXT, mouse, 1.0, &out), "text typed with left Alt held is dropped");
+  platform_modifier_release(4, 56);
+  platform_focus_lost();
 }

@@ -145,6 +145,25 @@ typedef struct {
   int32_t priority;
 } CubSpan;
 
+typedef struct {
+  int width;
+  int height;
+  int normal_w;
+  int normal_h;
+  int state;
+  int screen_w;
+  int screen_h;
+} CubWindowInfo;
+
+typedef struct {
+  unsigned int mods;
+  int key_len;
+  char key[16];
+  int text_len;
+  char text[16];
+  int emit_key;
+} CubKeyResult;
+
 int64_t cub_buf_new(void);
 int     cub_buf_free(int64_t buf);
 int64_t cub_buf_len(int64_t buf);
@@ -199,6 +218,19 @@ int64_t cub_clip_get(char* out, int64_t cap);
 int     cub_primary_set(const char* text, int64_t len);
 int64_t cub_primary_get(char* out, int64_t cap);
 int     cub_sys_set_pointer(int shape);
+float   cub_sys_display_scale(void);
+int     cub_sys_window_info(CubWindowInfo* out);
+int     cub_sys_window_resize(int w, int h);
+int     cub_sys_window_set_state(int state);
+int     cub_sys_drop_put(const char* data, int64_t len);
+int64_t cub_sys_drop_get(char* out, int64_t cap);
+int64_t cub_uri_list_parse(const char* data, int64_t len, char* out, int64_t cap);
+int     cub_key_translate(unsigned int keysym, unsigned int base, unsigned int latin,
+                          unsigned int mods, unsigned int composed, CubKeyResult* out);
+float   cub_display_scale_from_wayland(int scale_120);
+float   cub_display_scale_from_xft(const char* resources, int64_t len);
+int     cub_scale_px(int logical, float display_scale);
+int     cub_scale_coord(int logical, float display_scale);
 
 int64_t cub_font_load(const char* path, int64_t len, int index);
 int     cub_font_free(int64_t font);
@@ -254,10 +286,11 @@ end
 
 M.EV = {
   KEY = 1, TEXT = 2, MOUSE_DOWN = 3, MOUSE_UP = 4, MOUSE_MOVE = 5,
-  SCROLL = 6, RESIZE = 7, FOCUS = 8, CLOSE = 9, TIMER = 10,
+  SCROLL = 6, RESIZE = 7, FOCUS = 8, CLOSE = 9, TIMER = 10, DROP = 11,
 }
 M.MOD = { SHIFT = 1, CTRL = 2, ALT = 4, SUPER = 8 }
 M.POINTER = { ARROW = 0, TEXT = 1, HAND = 2, RESIZE_H = 3, RESIZE_V = 4 }
+M.WIN = { NORMAL = 0, MAXIMIZED = 1, FULLSCREEN = 2 }
 
 local ERR = {
   [-1] = "bad_handle", [-2] = "range", [-3] = "io", [-4] = "not_found",
@@ -365,7 +398,9 @@ end
 function buf.line_bounds(b, line)
   local start = buf.line_to_byte(b, line)
   if line + 1 < buf.line_count(b) then
-    return start, buf.line_to_byte(b, line + 1) - 1
+    local finish = buf.line_to_byte(b, line + 1) - 1
+    -- A mixed-file CRLF line ends before its "\r\n" cluster.
+    return start, buf.cluster_start(b, finish)
   end
   return start, buf.len(b)
 end
@@ -512,6 +547,31 @@ end
 -- shape: a value of M.POINTER.
 function sys.set_pointer(shape) C.cub_sys_set_pointer(shape) end
 
+function sys.display_scale() return C.cub_sys_display_scale() end
+
+local window_info_out = ffi.new("CubWindowInfo")
+-- -> { width, height (logical window units), normal_w, normal_h, state (M.WIN), screen_w, screen_h }
+function sys.window_info()
+  local rc = C.cub_sys_window_info(window_info_out)
+  if rc ~= 0 then return nil, err_name(rc) end
+  local w = window_info_out
+  return {
+    width = w.width, height = w.height, normal_w = w.normal_w, normal_h = w.normal_h,
+    state = w.state, screen_w = w.screen_w, screen_h = w.screen_h,
+  }
+end
+
+function sys.window_resize(w, h) return C.cub_sys_window_resize(w, h) end
+function sys.window_set_state(state) return C.cub_sys_window_set_state(state) end
+
+-- Delivers a text/uri-list file drop through the platform drop queue.
+function sys.drop_put(data) return check(C.cub_sys_drop_put(data, #data), "drop_put") end
+
+-- Paths of the last file drop (NUL-separated), consumed by the call.
+function sys.drop_get()
+  return copy_out(function(out, cap) return C.cub_sys_drop_get(out, cap) end) or ""
+end
+
 ---------------------------------------------------------------------------
 -- Pixels
 ---------------------------------------------------------------------------
@@ -572,6 +632,12 @@ function ui.family_fallbacks(family, list)
 end
 
 function ui.set_font_size(px) check(C.cub_ui_set_font_size(px), "ui.set_font_size") end
+
+-- Physical pixels per logical pixel (1 at 100%); pixel constants and font size given to
+-- C3 are multiplied by it, and Lua-layout pixel constants use ui.scale_px.
+function ui.display_scale() return C.cub_sys_display_scale() end
+function ui.scale_px(px) return C.cub_scale_px(px, C.cub_sys_display_scale()) end
+function ui.scale_coord(x) return C.cub_scale_coord(x, C.cub_sys_display_scale()) end
 
 -- cfg: same shape as ui.default_config (missing fields use the defaults).
 local cfg_out = ffi.new("CubUiConfig")

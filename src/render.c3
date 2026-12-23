@@ -91,6 +91,9 @@ struct Renderer
   long main_id;    // the main font the metrics come from; 0 = none
   int main;        // its slot + 1; 0 = none
   float scale;
+  float display_scale; // physical pixels per logical pixel of the framebuffer
+  int logical_w;       // window size in logical units the framebuffer was made for
+  int logical_h;
   float em_px;     // em size of the main font, matched by other fonts
   int ascent_px;
   int line_h;
@@ -152,12 +155,31 @@ fn void Renderer.set_line_spacing(&self, int spacing)
   self.line_spacing = spacing;
 }
 
-fn void Renderer.sync_size(&self, GfxWindow* win)
+// Syncs the framebuffer with the window's logical size and display_scale. Returns true
+// when the framebuffer size or the scale changed (Lua gets a RESIZE event).
+fn bool Renderer.sync_size(&self, GfxWindow* win)
 {
   GfxPoint cur = win.get_size();
-  if (cur.x <= 0 || cur.y <= 0 || (cur.x == self.fb_w && cur.y == self.fb_h)) return;
-  // On failure keep drawing into the old framebuffer; the size check retries next frame.
-  if (catch self.alloc_fb(cur.x, cur.y, win)) return;
+  if (cur.x <= 0 || cur.y <= 0) return false;
+  float ds = g_display_scale;
+  // Wayland surface coordinates are logical and the buffer is physical; X11 window
+  // pixels are already device pixels (Xft.dpi only scales text and pixel constants).
+  int tw = on_wayland() ? scale_px(cur.x, ds) : cur.x;
+  int th = on_wayland() ? scale_px(cur.y, ds) : cur.y;
+  bool scale_changed = ds != self.display_scale;
+  bool fb_changed = tw != self.fb_w || th != self.fb_h;
+  bool logical_changed = cur.x != self.logical_w || cur.y != self.logical_h;
+  if (!scale_changed && !fb_changed && !logical_changed) return false;
+  self.display_scale = ds;
+  if (fb_changed)
+  {
+    // On failure keep drawing into the old framebuffer; the size check retries next frame.
+    if (catch self.alloc_fb(tw, th, win)) return false;
+  }
+  self.logical_w = cur.x;
+  self.logical_h = cur.y;
+  platform_surface_sized(win);
+  return fb_changed || scale_changed;
 }
 
 fn bool Renderer.use_font(&self) @inline => self.main != 0 && !self.headless;
@@ -1146,7 +1168,8 @@ fn int Renderer.measure_string(&self, String text, float pixel_size)
     sz start = i;
     uint cp;
     int cells;
-    next_cluster_slice(text, &i, &cp, &cells);
+    bool single;
+    next_cluster_slice(text, &i, &cp, &cells, &single);
     if (is_control(cp))
     {
       w += self.control_width_in(&run, (uint)cp);
@@ -1160,7 +1183,6 @@ fn int Renderer.measure_string(&self, String text, float pixel_size)
       continue;
     }
     int cell_w = run.natural ? 0 : self.cell_advance('0', run.size);
-    bool single = (i - start) == utf8_seq_len(text[start]);
     if (run.natural)
     {
       int adv = self.run_advance(&run, (CInt)cp);
@@ -1223,7 +1245,8 @@ fn void Renderer.draw_string(&self, String text, int x, int y, float pixel_size,
     sz start = i;
     uint cp;
     int cells;
-    next_cluster_slice(text, &i, &cp, &cells);
+    bool single;
+    next_cluster_slice(text, &i, &cp, &cells, &single);
     if (is_control(cp))
     {
       Face* esc = face_get(CUB_FACE_ESCAPE);
@@ -1243,7 +1266,6 @@ fn void Renderer.draw_string(&self, String text, int x, int y, float pixel_size,
       continue;
     }
     int cell_w = run.natural ? 0 : self.cell_advance('0', run.size);
-    bool single = (i - start) == utf8_seq_len(text[start]);
     int adv = run.natural ? self.run_advance(&run, (CInt)cp) : cells * cell_w;
     if (single && cells > 0)
     {
@@ -1317,38 +1339,46 @@ fn void Renderer.draw_text_rect(&self, int x, int y, int w, char[3] rgb, UiLayou
 // given, else the row's); `baseline` is the row baseline.
 fn void Renderer.draw_cursor(&self, int x, int y_top, int cell_w, UiConfig* cfg, UiLayout* layout, int h, int baseline, int min_cell_w)
 {
-  int cell = cell_w > 2 ? cell_w : min_cell_w;
+  int edge = scale_px(1, g_display_scale);
+  int bar = scale_px(2, g_display_scale);
+  int cell = cell_w > bar ? cell_w : min_cell_w;
   int box_h = h > 0 ? h : self.line_h;
   if (self.unfocused)
   {
-    self.draw_rect(x, y_top, cell, 1, cfg.cursor, layout.clip_text);
-    self.draw_rect(x, y_top + box_h - 1, cell, 1, cfg.cursor, layout.clip_text);
-    self.draw_text_rect_h(x, y_top, 1, box_h, cfg.cursor, layout);
-    self.draw_text_rect_h(x + cell - 1, y_top, 1, box_h, cfg.cursor, layout);
+    self.draw_rect(x, y_top, cell, edge, cfg.cursor, layout.clip_text);
+    self.draw_rect(x, y_top + box_h - edge, cell, edge, cfg.cursor, layout.clip_text);
+    self.draw_text_rect_h(x, y_top, edge, box_h, cfg.cursor, layout);
+    self.draw_text_rect_h(x + cell - edge, y_top, edge, box_h, cfg.cursor, layout);
     return;
   }
-  self.draw_text_rect_h(x, y_top, cfg.cursor_style == BLOCK ? cell : 2, box_h, cfg.cursor, layout);
+  self.draw_text_rect_h(x, y_top, cfg.cursor_style == BLOCK ? cell : bar, box_h, cfg.cursor, layout);
 }
 
-// Underline under one cell, kept inside the row. LINE is a 1 px row 2 px below
-// the row baseline; WAVY a zigzag of 2 px amplitude and 4 px period, phased on
-// window x so adjacent cells join up.
+// Underline under one cell, kept inside the row. In logical pixels: LINE is a
+// 1 px row 2 px below the row baseline; WAVY a zigzag of 2 px amplitude and 4 px
+// period, phased on window x so adjacent cells join up.
 fn void Renderer.draw_underline(&self, UlStyle style, int x, int w, int y_top, char[3] rgb, UiLayout* layout, int h, int baseline)
 {
   int last = y_top + h - 1;
+  int u = scale_px(1, g_display_scale);
   if (style == LINE)
   {
-    int y = baseline + 2;
-    self.draw_rect(x, y < last ? y : last, w, 1, rgb, layout.clip_text);
+    int y = baseline + scale_px(2, g_display_scale);
+    int low = last - u + 1;
+    self.draw_rect(x, y < low ? y : low, w, u, rgb, layout.clip_text);
     return;
   }
-  int top = baseline + 1;
-  if (top > last - 2) top = last - 2;
+  int top = baseline + u;
+  if (top > last - 3 * u + 1) top = last - 3 * u + 1;
   if (top < y_top) top = y_top;
-  for (int px = x; px < x + w; px++)
+  int end = x + w;
+  for (int px = x; px < end;)
   {
-    int phase = px & 3;
-    self.draw_rect(px, top + (phase <= 2 ? phase : 4 - phase), 1, 1, rgb, layout.clip_text);
+    int phase = (px / u) & 3;
+    int next = (px / u + 1) * u;
+    if (next > end) next = end;
+    self.draw_rect(px, top + (phase <= 2 ? phase : 4 - phase) * u, next - px, u, rgb, layout.clip_text);
+    px = next;
   }
 }
 
@@ -1435,7 +1465,7 @@ fn sz vis_line_end(TextBuf* text, NarrowBounds* nb, sz line) @inline
 {
   if (line >= nb.end_line) return nb.end_byte;
   sz next = text.line_to_byte(line + 1);
-  return next > 0 ? next - 1 : 0;
+  return text.cluster_start(next > 0 ? next - 1 : 0);
 }
 
 fn bool vis_line_has_nl(NarrowBounds* nb, sz line) @inline => line < nb.end_line;
@@ -2227,7 +2257,7 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
     long rx = (long)line_origin + (long)st.fill_column * (long)char_w;
     if (rx >= layout.clip_text.x0 && rx < layout.clip_text.x1)
     {
-      self.draw_rect((int)rx, layout.y0, 1, clamp_int((long)layout.text_y1 - (long)layout.y0), ruler_col, layout.clip_text);
+      self.draw_rect((int)rx, layout.y0, scale_px(1, g_display_scale), clamp_int((long)layout.text_y1 - (long)layout.y0), ruler_col, layout.clip_text);
     }
   }
 
@@ -2337,11 +2367,13 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
       if ((show_ws & CUB_WS_TABS) != 0 || (trailing_ws && start >= trail_start))
       {
         int mid_y = y_top + cursor_h / 2;
-        int bx = cell_x + 2;
-        int bw = w - 4;
-        if (bw < 2) { bx = cell_x; bw = w > 0 ? w : 1; }
-        self.draw_rect(bx, mid_y, bw, 1, ws_fg, layout.clip_text);
-        if (bw >= 3) self.draw_rect(bx + bw - 1, mid_y - 2, 1, 5, ws_fg, layout.clip_text);
+        int u = scale_px(1, g_display_scale);
+        int inset = scale_px(2, g_display_scale);
+        int bx = cell_x + inset;
+        int bw = w - 2 * inset;
+        if (bw < inset) { bx = cell_x; bw = w > 0 ? w : 1; }
+        self.draw_rect(bx, mid_y, bw, u, ws_fg, layout.clip_text);
+        if (bw >= 3 * u) self.draw_rect(bx + bw - u, mid_y - inset, u, scale_px(5, g_display_scale), ws_fg, layout.clip_text);
       }
       if (is_cursor)
       {
@@ -2410,9 +2442,10 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
       }
       if (cp == ' ' && ((show_ws & CUB_WS_SPACES) != 0 || (trailing_ws && start >= trail_start)))
       {
-        int dx = cell_x + w / 2 - 1;
-        int dy = y_top + cursor_h / 2 - 1;
-        int ds = (trailing_ws && start >= trail_start) ? 3 : 2;
+        int u = scale_px(1, g_display_scale);
+        int dx = cell_x + w / 2 - u;
+        int dy = y_top + cursor_h / 2 - u;
+        int ds = scale_px((trailing_ws && start >= trail_start) ? 3 : 2, g_display_scale);
         self.draw_rect(dx, dy, ds, ds, ws_fg, layout.clip_text);
       }
       if (is_cursor && !solid) self.draw_cursor(cell_x, y_top, first_w, cfg, layout, cursor_h, row_baseline, self.space_adv_px);
@@ -2480,7 +2513,8 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
     if (rel_top >= hidden_above) { rel_top -= hidden_above; } else { rel_top = 0; }
 
     int thumb_h = (int)((sz)layout.viewport_h * layout.visible_lines / vis_total);
-    if (thumb_h < 20) thumb_h = 20;
+    int min_thumb = scale_px(20, g_display_scale);
+    if (thumb_h < min_thumb) thumb_h = min_thumb;
     if (thumb_h > layout.viewport_h) thumb_h = layout.viewport_h;
 
     sz max_scroll = vis_total - layout.visible_lines;
@@ -2769,9 +2803,9 @@ fn void Renderer.draw_mode_line(&self, String left, String right, TextBuf* text,
   Clip clip = layout.clip_mode;
   int w     = clamp_int((long)layout.x1 - (long)layout.x0);
   self.draw_rect(layout.x0, layout.mode_y, w, layout.mode_h, bg, clip);
-  self.draw_rect(layout.x0, layout.mode_y, w, 1, cfg.mode_line_border, clip);
+  self.draw_rect(layout.x0, layout.mode_y, w, scale_px(1, g_display_scale), cfg.mode_line_border, clip);
 
-  int text_y  = layout.mode_y + 4;
+  int text_y  = layout.mode_y + scale_px(4, g_display_scale);
   int left_x  = layout.x0 + cfg.pad_x;
   int right_w = self.measure_string(right, cfg.font_px);
   int right_x = layout.x1 - cfg.pad_x - right_w;
@@ -2784,13 +2818,14 @@ fn void Renderer.draw_mode_line(&self, String left, String right, TextBuf* text,
 // 1 px divider lines on the rect's left and top edges, over everything else in the view.
 fn void Renderer.draw_dividers(&self, UiConfig* cfg, UiLayout* layout)
 {
+  int div = scale_px(1, g_display_scale);
   if ((layout.flags & CUB_VIEW_DIVIDER_LEFT) != 0)
   {
-    self.draw_rect(layout.x0, layout.y0, 1, clamp_int((long)layout.y1 - (long)layout.y0), cfg.mode_line_border, layout.clip_view);
+    self.draw_rect(layout.x0, layout.y0, div, clamp_int((long)layout.y1 - (long)layout.y0), cfg.mode_line_border, layout.clip_view);
   }
   if ((layout.flags & CUB_VIEW_DIVIDER_TOP) != 0)
   {
-    self.draw_rect(layout.x0, layout.y0, clamp_int((long)layout.x1 - (long)layout.x0), 1, cfg.mode_line_border, layout.clip_view);
+    self.draw_rect(layout.x0, layout.y0, clamp_int((long)layout.x1 - (long)layout.x0), div, cfg.mode_line_border, layout.clip_view);
   }
 }
 
@@ -2802,5 +2837,5 @@ fn void Renderer.draw_echo_line(&self, String text, bool is_error, UiConfig* cfg
   if (text.len == 0) return;
 
   char[3] col = is_error ? cfg.echo_error_fg : cfg.echo_fg;
-  self.draw_string(text, cfg.pad_x, layout.echo_y + 4, cfg.font_px, col);
+  self.draw_string(text, cfg.pad_x, layout.echo_y + scale_px(4, g_display_scale), cfg.font_px, col);
 }

@@ -36,6 +36,7 @@ fn int run_window(String[] args)
     return 1;
   }
   defer win.destroy();
+  win.set_dnd(true);
 
   // Mouse motion/enter/leave would flood gfx's 32-event queue; motion is
   // re-enabled only while a button is held (see EventNorm.normalize).
@@ -60,19 +61,31 @@ fn int run_window(String[] args)
   {
     if (ui_wants_redraw())
     {
-      GfxPoint cur = win.get_size();
-      if (cur.x > 0 && cur.y > 0 && (cur.x != g_ui.r.fb_w || cur.y != g_ui.r.fb_h))
+      if (g_ui.r.sync_size(win))
       {
-        g_ui.r.sync_size(win);
-        CubEvent rev = { .kind = CUB_EV_RESIZE, .x = cur.x, .y = cur.y, .time_ms = cub_sys_now_ms() };
+        CubEvent rev = { .kind = CUB_EV_RESIZE, .x = g_ui.r.fb_w, .y = g_ui.r.fb_h, .time_ms = cub_sys_now_ms() };
         rt.dispatch(&rev);
+        if (sys_quit_requested()) break;
       }
       ui_draw(win);
+    }
+
+    // Wayland key repeat: fire when due and wake the wait no later than the next one.
+    double repeat_ms = platform_repeat_wait_ms();
+    if (repeat_ms == 0.0)
+    {
+      platform_repeat_fire();
+      repeat_ms = platform_repeat_wait_ms();
     }
 
     Duration wait_for = gfx::WAIT_FOREVER;
     double remaining = sys_timer_remaining_ms();
     if (remaining >= 0) wait_for = time::us((long)(remaining * 1000.0) + 1);
+    if (repeat_ms >= 0.0)
+    {
+      Duration rep = time::us((long)(repeat_ms * 1000.0) + 1);
+      if (wait_for == gfx::WAIT_FOREVER || rep < wait_for) wait_for = rep;
+    }
 
     // Drain every queued event before redrawing so fast typing never drops keys.
     GfxEvent? next = gfx::wait(wait_for);

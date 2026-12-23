@@ -60,6 +60,17 @@ fn int cub_screen_timer_take_due() @export("cub_screen_timer_take_due")
   return sys_timer_take_due() ? 1 : 0;
 }
 
+// Sets the display scale of a headless session, where no platform reports one.
+// The caller re-applies the config and the font size, then sends RESIZE, as a
+// backend's scale change does.
+fn int cub_screen_set_scale(float scale) @export("cub_screen_set_scale")
+{
+  if (g_win != null || !(scale >= DISPLAY_SCALE_MIN && scale <= DISPLAY_SCALE_MAX)) return CUB_E_INVALID;
+  g_display_scale = scale;
+  ui_state().redraw = true;
+  return CUB_OK;
+}
+
 fn int cub_screen_open(int w, int h) @export("cub_screen_open")
 {
   if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return CUB_E_INVALID;
@@ -571,7 +582,8 @@ fn void dump_one_view(DString* ds, UiState* u, int slot, CubViewRect* rc,
       sz rel_top = top_line >= nb.start_line ? (top_line - nb.start_line) : 0;
       if (rel_top >= hidden_above) { rel_top -= hidden_above; } else { rel_top = 0; }
       int thumb_h = (int)((sz)layout.viewport_h * layout.visible_lines / vis_total);
-      if (thumb_h < 20) thumb_h = 20;
+      int min_thumb = scale_px(20, g_display_scale);
+      if (thumb_h < min_thumb) thumb_h = min_thumb;
       if (thumb_h > layout.viewport_h) thumb_h = layout.viewport_h;
       sz max_scroll = vis_total - layout.visible_lines;
       sz scrolled = rel_top > max_scroll ? max_scroll : rel_top;

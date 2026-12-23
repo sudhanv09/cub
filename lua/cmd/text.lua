@@ -163,11 +163,7 @@ end
 
 local function adjust_boundary(buf, pos)
   pos = math.max(0, math.min(pos, buf:len()))
-  while pos > 0 and pos < buf:len() do
-    local b = buf:read(pos, 1):byte()
-    if b >= 128 and b <= 191 then pos = pos - 1 else break end
-  end
-  return pos
+  return buf:cluster_start(pos)
 end
 
 local function map_pos(old, rs, re, new_text)
@@ -908,22 +904,83 @@ end, "Wrap the paragraph at or after point to fill_column characters")
 
 local auto_filling = false
 
-local function auto_fill_line(buf, v, line, col, old_point)
+-- Last space in [ls+1, stop) of a line, scanning backward in chunks (no byte cap).
+local function last_space_before(buf, ls, stop)
+  local pos = stop
+  while pos > ls + 1 do
+    local cstart = math.max(ls + 1, pos - 4096)
+    local s = buf:read(cstart, pos - cstart)
+    local idx = s and s:match(".*() ")
+    if idx then return cstart + idx - 1 end
+    pos = cstart
+  end
+  return nil
+end
+
+-- The full line prefix, reading the line in chunks until the prefix is decided.
+local function full_line_prefix(buf, ls, le)
+  local pos = ls
+  local acc = ""
+  while pos < le do
+    local take = math.min(64, le - pos)
+    acc = acc .. buf:read(pos, take)
+    pos = pos + take
+    local indent = acc:match("^[ \t]*") or ""
+    local after = acc:sub(#indent + 1)
+    local need = false
+    if #after == 0 then
+      need = pos < le
+    else
+      local marker = nil
+      for _, m in ipairs { "--", "//", "#", ">" } do
+        if after:sub(1, #m) == m then marker = m; break end
+      end
+      if marker then
+        local rest = after:sub(#marker + 1)
+        local mws = rest:match("^[ \t]*") or ""
+        if #mws == #rest then need = pos < le end
+      elseif after:sub(1, 1) == "-" or after:sub(1, 1) == "/" then
+        need = pos < le
+      end
+    end
+    if not need then break end
+  end
+  local prefix = line_prefix(acc)
+  return prefix, #prefix
+end
+
+local function auto_fill_line(buf, v, line, col, old_point, typed_space)
   if buf.read_only then return end
   local fill_column = math.max(1, vars.get("fill_column", buf) or 80)
   if col <= fill_column then return end
   if line < 0 or line >= buf:line_count() then return end
   local ls, le = buf:line_bounds(line)
-  local line_len = le - ls
-  if line_len <= fill_column then return end
   local tw = tab_width_of(buf)
-  local limit = math.min(line_len, fill_column * 8 + 64)
+  local stop = buf:at_column(line, fill_column + 1, tw)
+  local limit = math.max(0, math.min(le, stop) - ls)
   local text = buf:read(ls, limit)
   local prefix = line_prefix(text)
   local fit = core.text.fit(text, fill_column + 1, tw)
   local break_byte = text:sub(1, fit):match(".*() ")
-  if not break_byte or break_byte <= #prefix then return end
-  local abs = ls + break_byte - 1
+  local abs
+  if break_byte and break_byte > #prefix then
+    abs = ls + break_byte - 1
+  elseif typed_space and old_point then
+    -- No space at or before fill_column: the typed space ends a long word; if an
+    -- earlier space exists before it (e.g. after a wide/emoji run), break there.
+    local typed_abs = old_point - 1
+    if typed_abs > ls and typed_abs < le and buf:read(typed_abs, 1) == " " then
+      local cand = last_space_before(buf, ls, typed_abs)
+      if cand then
+        local full_prefix = full_line_prefix(buf, ls, le)
+        if cand - ls + 1 > #full_prefix then
+          abs = cand
+          prefix = full_prefix
+        end
+      end
+    end
+  end
+  if not abs then return end
   local lo, hi = narrow_bounds(buf)
   if abs < lo or abs + 1 > hi then return end
   local saved = old_point or v:point()
@@ -938,13 +995,13 @@ end
 
 local function auto_fill_after_space(buf, v)
   local col = v:column(v:point())
-  auto_fill_line(buf, v, buf:byte_to_line(v:point()), col, v:point())
+  auto_fill_line(buf, v, buf:byte_to_line(v:point()), col, v:point(), true)
 end
 
 local function auto_fill_after_ret(info)
   local buf = info.buf
   if buf ~= buffer.current() then return end
-  auto_fill_line(buf, view.current(), info.line, info.col, view.current():point())
+  auto_fill_line(buf, view.current(), info.line, info.col, view.current():point(), false)
 end
 
 commands.define("auto_fill_mode", function()

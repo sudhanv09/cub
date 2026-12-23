@@ -12,6 +12,7 @@ GfxWindow* g_win;       // null when headless
 double g_timer_at_ms;   // absolute now_ms deadline; <= 0 means no timer
 bool g_fake_clock;
 double g_fake_now_ms;
+float g_display_scale = DISPLAY_SCALE_DEFAULT; // physical pixels per logical pixel
 
 // Clipboard and primary selection. `mem` is the last text set through the ABI:
 // the whole selection when headless and the fallback when the OS one is empty or
@@ -182,4 +183,74 @@ fn int cub_sys_set_pointer(int shape) @export("cub_sys_set_pointer")
   g_pointer_shape = shape;
   if (g_win != null) desktop_pointer(g_win, shape);
   return CUB_OK;
+}
+
+fn float cub_sys_display_scale() @export("cub_sys_display_scale") => g_display_scale;
+
+fn int cub_sys_window_info(CubWindowInfo* out) @export("cub_sys_window_info")
+{
+  if (out == null) return CUB_E_INVALID;
+  if (g_win == null) return CUB_E_INVALID;
+  if (!platform_window_info(g_win, out)) return CUB_E_INVALID;
+  return CUB_OK;
+}
+
+fn int cub_sys_window_resize(int w, int h) @export("cub_sys_window_resize")
+{
+  if (w <= 0 || h <= 0) return CUB_E_INVALID;
+  if (g_win == null) return CUB_OK;
+  return platform_window_resize(g_win, w, h) ? CUB_OK : CUB_E_INVALID;
+}
+
+fn int cub_sys_window_set_state(int state) @export("cub_sys_window_set_state")
+{
+  if (state < CUB_WIN_NORMAL || state > CUB_WIN_FULLSCREEN) return CUB_E_INVALID;
+  if (g_win == null) return CUB_OK;
+  return platform_window_set_state(g_win, state) ? CUB_OK : CUB_E_INVALID;
+}
+
+fn int cub_sys_drop_put(char* data, long len) @export("cub_sys_drop_put")
+{
+  if (len < 0 || (data == null && len > 0)) return CUB_E_INVALID;
+  platform_store_drop(data, len);
+  return CUB_OK;
+}
+
+fn long cub_sys_drop_get(char* out, long cap) @export("cub_sys_drop_get")
+{
+  if (cap < 0 || (out == null && cap > 0)) return CUB_E_INVALID;
+  return platform_drop_get(out, cap);
+}
+
+// Pure platform helpers (also exported for tests and Lua).
+fn int cub_key_translate(uint keysym, uint base, uint latin, uint mods, uint composed, CubKeyResult* out) @export("cub_key_translate")
+{
+  if (out == null) return CUB_E_INVALID;
+  return key_translate(keysym, base, latin, mods, composed, out);
+}
+
+fn long cub_uri_list_parse(char* data, long len, char* out, long cap) @export("cub_uri_list_parse")
+{
+  if (cap < 0 || (out == null && cap > 0)) return CUB_E_INVALID;
+  return uri_list_parse(data, len, out, cap);
+}
+
+fn float cub_display_scale_from_wayland(int scale_120) @export("cub_display_scale_from_wayland")
+{
+  return display_scale_from_wayland(scale_120);
+}
+
+fn float cub_display_scale_from_xft(char* resources, long len) @export("cub_display_scale_from_xft")
+{
+  return display_scale_from_xft(resources, len);
+}
+
+fn int cub_scale_px(int logical, float display_scale) @export("cub_scale_px")
+{
+  return scale_px(logical, display_scale);
+}
+
+fn int cub_scale_coord(int logical, float display_scale) @export("cub_scale_coord")
+{
+  return scale_coord(logical, display_scale);
 }

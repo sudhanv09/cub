@@ -771,7 +771,8 @@ fn sz TextBuf.display_column(&self, sz line_start, sz pos, sz tab_width)
       sz j = i;
       uint cp;
       int n;
-      next_cluster_slice(c, &j, &cp, &n);
+      bool single;
+      next_cluster_slice(c, &j, &cp, &n, &single);
       // The cluster is trusted only when every codepoint it scanned was complete
       // in this chunk and the codepoint after it is complete too: a truncated
       // lead near the chunk end could continue in the next chunk and join.
@@ -811,7 +812,7 @@ fn sz TextBuf.display_column(&self, sz line_start, sz pos, sz tab_width)
 fn sz TextBuf.pos_at_column(&self, sz line, sz col, sz tab_width)
 {
   sz start = self.line_to_byte(line);
-  sz finish = line + 1 < self.line_count() ? self.line_to_byte(line + 1) - 1 : self.len();
+  sz finish = line + 1 < self.line_count() ? self.cluster_start(self.line_to_byte(line + 1) - 1) : self.len();
   sz tw = tab_width > 0 ? tab_width : 1;
   sz at = 0;
   sz pos = start;
@@ -820,6 +821,9 @@ fn sz TextBuf.pos_at_column(&self, sz line, sz col, sz tab_width)
   while (it.next(&cl))
   {
     if (cl.start >= finish) break;
+    // A CRLF cluster whose '\n' lies at finish starts before the line end; never
+    // return the byte between '\r' and '\n'.
+    if (cl.cp == '\r' && cl.start + cl.len > finish) return cl.start;
     if (cl.cp == '\n' || cl.cp == '\r') continue;
     sz end = cl.start + cl.len;
     if (end > finish) end = finish;

@@ -128,7 +128,7 @@ local function fit(s)
   if not win.rect then window.layout() end
   local m = core.ui.metrics()
   local total = node.a.rect.h + win.rect.h
-  local want = (FIRST_LINE + s.rows) * m.line_h + 2 * vars.get("ui.pad_y") + m.mode_h
+  local want = (FIRST_LINE + s.rows) * m.line_h + 2 * core.ui.scale_px(vars.get("ui.pad_y")) + m.mode_h
   local ratio = math.max(0.5, (total - want) / total)
   if ratio ~= node.ratio then
     node.ratio = ratio

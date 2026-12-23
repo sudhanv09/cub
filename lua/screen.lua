@@ -8,6 +8,7 @@
 --   local S = require("screen").open { width = 1000, height = 640, font_px = 20 }
 --   S.keys("C-x 3"); S.type("hello"); S.click(400, 300); S.wheel(400, 300, -3)
 --   S.step(16)
+--   S.set_scale(2)   -- display scale change, as a compositor reports it
 --   S.shot("/tmp/a.png")
 --   print(S.dump())
 --   local d = S.diff("/tmp/a.png", "/tmp/b.png", { out = "/tmp/diff.png", zoom = 2 })
@@ -35,6 +36,7 @@ void    cub_screen_clock_set(double ms);
 double  cub_screen_clock_advance(double delta_ms);
 double  cub_screen_timer_due_ms(void);
 int     cub_screen_timer_take_due(void);
+int     cub_screen_set_scale(float scale);
 int     cub_screen_open(int w, int h);
 int     cub_screen_resize(int w, int h);
 int     cub_screen_draw(void);
@@ -98,6 +100,22 @@ local function key_event(spec)
   return ev
 end
 
+local function set_scale(scale)
+  if type(scale) ~= "number" or C.cub_screen_set_scale(scale) < 0 then
+    error("screen: scale must be a number in [0.5, 4] (headless only)", 3)
+  end
+end
+
+-- The RESIZE a backend sends after a scale change: main.lua re-applies the config.
+local function resized(w, h)
+  local ev = ffi.new("CubEvent")
+  ev.kind = EV.RESIZE
+  ev.x = w
+  ev.y = h
+  dispatch(ev)
+  C.cub_screen_draw()
+end
+
 local function apply_font(opts)
   local font_file = opts.font or opts.font_path
   if font_file then
@@ -159,6 +177,7 @@ function M.open(opts)
   local start_ms = opts.start_ms or 1000
 
   C.cub_screen_clock_set(start_ms)
+  set_scale(opts.scale or 1)
   check_rc(C.cub_screen_open(width, height), "screen.open")
 
   if opts.load_init then
@@ -166,9 +185,7 @@ function M.open(opts)
   end
   apply_font(opts)
 
-  window.layout()
-  window.sync_all()
-  C.cub_screen_draw()
+  resized(width, height)
 
   local S = {}
 
@@ -276,14 +293,22 @@ function M.open(opts)
     C.cub_screen_draw()
   end
 
+  local function resize(w, h)
+    width, height = math.floor(w), math.floor(h)
+    check_rc(C.cub_screen_resize(width, height), "screen.resize")
+  end
+
   function S.resize(w, h)
-    check_rc(C.cub_screen_resize(math.floor(w), math.floor(h)), "screen.resize")
-    local ev = ffi.new("CubEvent")
-    ev.kind = EV.RESIZE
-    ev.x = math.floor(w)
-    ev.y = math.floor(h)
-    dispatch(ev)
-    C.cub_screen_draw()
+    resize(w, h)
+    resized(width, height)
+  end
+
+  -- With w and h the framebuffer changes in the same event, as a Wayland
+  -- window's buffer does with its scale.
+  function S.set_scale(scale, w, h)
+    set_scale(scale)
+    if w then resize(w, h) end
+    resized(width, height)
   end
 
   function S.step(ms)
@@ -345,6 +370,7 @@ function M.open(opts)
   S.diff = M.diff
 
   function S.close()
+    if core.ui.display_scale() ~= 1 then S.set_scale(1) end
     C.cub_screen_clock_set(-1)
   end
 
@@ -379,6 +405,7 @@ local function handle_line(state, line)
     if a[4] then
       if a[4]:find("/", 1, true) then opts.font = a[4] else opts.font_family = a[4] end
     end
+    if a[5] then opts.scale = tonumber(a[5]) end
     state.S = M.open(opts)
     return true, "opened"
   end
@@ -388,7 +415,10 @@ local function handle_line(state, line)
   end
   local S = state.S
 
-  if cmd == "keys" then
+  if cmd == "scale" then
+    S.set_scale(tonumber(rest))
+    return true, ""
+  elseif cmd == "keys" then
     S.keys(rest)
     return true, ""
   elseif cmd == "type" then

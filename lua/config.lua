@@ -338,6 +338,8 @@ function M.apply()
       font_ok, font_err = false, problems
     end
     if problems then echo.error("font: " .. problems) end
+  else
+    core.ui.set_font_size(vars.get("font_px")) -- the size in pixels follows display_scale
   end
   themes.apply(ui_proxy) -- pushes the ui settings and builds the faces
   local win = package.loaded.window

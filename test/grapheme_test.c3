@@ -362,7 +362,8 @@ fn void leaf_border_sweep_case_fn(TextBuf* text, char[] case_bytes)
         sz s0 = i;
         uint cp;
         int cells;
-        next_cluster_slice(all[:total], &i, &cp, &cells);
+        bool single_cp;
+        next_cluster_slice(all[:total], &i, &cp, &cells, &single_cp);
         assert(nr < 1400);
         rstart[nr] = s0;
         rend[nr] = i;
@@ -421,13 +422,22 @@ fn void leaf_border_sweep_case_fn(TextBuf* text, char[] case_bytes)
       assert(iter.next(&cl) && cl.start == rstart[j1] && cl.len == rend[j1] - rstart[j1]);
     }
 
-    // Line 0 of the buffer ends at its first '\n' (the suffix has none).
+    // Line 0 of the buffer ends at its first '\n' (the suffix has none),
+    // before a CRLF cluster.
     sz finish = total;
     for (sz q = 0; q < clen; q++)
     {
       if (case_bytes[q] == '\n')
       {
         finish = start + q;
+        break;
+      }
+    }
+    for (sz k = 0; k < nr; k++)
+    {
+      if (rstart[k] <= finish && finish < rend[k])
+      {
+        finish = rstart[k];
         break;
       }
     }
@@ -452,6 +462,12 @@ fn void leaf_border_sweep_case_fn(TextBuf* text, char[] case_bytes)
         for (sz k = j0; k < nr && !found; k++)
         {
           if (rstart[k] >= finish) break;
+          if (rcp[k] == '\r' && rend[k] > finish)
+          {
+            expected = rstart[k];
+            found = true;
+            break;
+          }
           if (rcp[k] == '\n' || rcp[k] == '\r') continue;
           sz end = rend[k] > finish ? finish : rend[k];
           int w = rcp[k] == '\t' ? 4 - at % 4 : rcells[k];

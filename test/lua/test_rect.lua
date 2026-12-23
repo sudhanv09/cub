@@ -58,7 +58,7 @@ H.set_text("abc\r\ndefg\nghi\n", 0)
 H.view():set_mark(H.buf():at_column(0, 1, 4), true)
 H.view():set_point(H.buf():at_column(1, 4, 4))
 H.keys("C-x r d")
-H.eq(H.text(), "a\nd\nghi\n")
+H.eq(H.text(), "a\r\nd\nghi\n")
 H.eq(H.buf():line_count(), 4, "rectangle delete must not merge CRLF lines")
 
 -- open_rectangle leaves lines that end at or before its left edge alone.

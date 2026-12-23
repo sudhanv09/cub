@@ -58,6 +58,21 @@ View.__index = View
 local M = {}
 local current = nil
 
+local alive = setmetatable({}, { __mode = "k" }) -- every view, for M.rescale
+
+-- A display scale change: the pixel offsets the views keep grow with the text, so
+-- each view goes on showing the same part of it.
+function M.rescale(factor)
+  local function px(n) return n and math.floor(n * factor + 0.5) end
+  for v in pairs(alive) do
+    v.scroll_x, v.scroll_y_px, v.goal_x = px(v.scroll_x), px(v.scroll_y_px), px(v.goal_x)
+    for _, kept in pairs(v._scroll) do
+      kept.x, kept.y_px = px(kept.x), px(kept.y_px)
+    end
+    v:invalidate()
+  end
+end
+
 function M.new(buf)
   local v = setmetatable({
     buf = buf,
@@ -78,6 +93,7 @@ function M.new(buf)
   }, View)
   v._point = edit.marker(buf, 0, false)
   v._mark = edit.marker(buf, 0, false)
+  alive[v] = true
   if current == nil then current = v end
   return v
 end
@@ -125,6 +141,7 @@ function View:set_buffer(buf)
 end
 
 function View:destroy()
+  alive[self] = nil
   require("hooks").run("view_destroyed", self)
   edit.release(self._point)
   edit.release(self._mark)
@@ -298,7 +315,7 @@ function View:ensure_visible(_line)
     return true
   end
   local x = core.ui.point_x(self.id)
-  local right = math.max(0, core.ui.text_width(self.id) - H_MARGIN)
+  local right = math.max(0, core.ui.text_width(self.id) - core.ui.scale_px(H_MARGIN))
   local scroll_x = self.scroll_x
   if x < scroll_x then
     scroll_x = x

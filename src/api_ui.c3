@@ -612,7 +612,7 @@ fn void ui_draw(GfxWindow* win)
   if (echo_visible) u.r.draw_echo_line(u.echo, u.echo_error, &u.cfg, &window);
   if (over_echo != null && u.echo.len > 0) ui_draw_echo_after(u, over_echo);
 
-  if (win != null && u.r.surf != null) win.blit_surface(u.r.surf);
+  if (win != null && u.r.surf != null) platform_blit(win, u.r.surf);
   u.redraw = false;
 }
 
@@ -684,7 +684,8 @@ fn int cub_ui_set_font_size(float px) @export("cub_ui_set_font_size")
 {
   if (!(px > 0.0f)) return CUB_E_INVALID;
   UiState* u = ui_state();
-  u.cfg.font_px = px;
+  // px is logical: the font is rasterised at the real physical pixel size.
+  u.cfg.font_px = (float)((double)px * (double)g_display_scale);
   u.layout_gen += 1;
   u.redraw = true;
   return CUB_OK;
@@ -698,14 +699,15 @@ fn int cub_ui_set_config(CubUiConfig* c) @export("cub_ui_set_config")
 
   UiState* u = ui_state();
   UiConfig* cfg = &u.cfg;
-  cfg.pad_x = c.pad_x;
-  cfg.pad_y = c.pad_y;
+  // Padding and line spacing are logical pixel constants, scaled like the font.
+  cfg.pad_x = scale_px(c.pad_x, g_display_scale);
+  cfg.pad_y = scale_px(c.pad_y, g_display_scale);
   cfg.line_numbers = (LineNumbers)c.line_numbers;
   cfg.cursor_style = (CursorStyle)c.cursor_style;
   cfg.highlight_current_line = c.highlight_current_line != 0;
   cfg.show_scrollbar = c.show_scrollbar != 0;
   cfg.tab_width = c.tab_width;
-  u.r.set_line_spacing(c.line_spacing);
+  u.r.set_line_spacing(scale_px(c.line_spacing, g_display_scale));
   u.r.raw_blend = c.gamma_correct == 0;
   cfg.bg = { (char)(c.bg >> 16), (char)(c.bg >> 8), (char)c.bg, 255 };
   cfg.fg = rgb_of(c.fg);

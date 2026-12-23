@@ -12,7 +12,9 @@
 -- shrink_window_horizontally (prefix columns), shrink_window_if_larger_than_buffer,
 -- other_window_prefix (one-shot: the next command's displayed buffer goes to another window,
 -- dropped when that command displays none),
--- text_scale_increase, text_scale_decrease, text_scale_reset.
+-- text_scale_increase, text_scale_decrease, text_scale_reset,
+-- toggle_fullscreen (leaving fullscreen restores the previous size).
+local core = require "core"
 local commands = require "commands"
 local window = require "window"
 local config = require "config"
@@ -164,5 +166,13 @@ commands.define("text_scale_reset", function()
   end
   echo.show(string.format("Font size: %gpx", config.font_px))
 end, "Reset the font size to the configured size")
+
+commands.define("toggle_fullscreen", function()
+  local info = core.sys.window_info()
+  if not info then return end
+  local next_state = info.state == core.WIN.FULLSCREEN and core.WIN.NORMAL or core.WIN.FULLSCREEN
+  core.sys.window_set_state(next_state)
+  require("window_state").note()
+end, "Toggle fullscreen; leaving restores the previous size")
 
 return M
