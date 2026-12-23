@@ -18,6 +18,7 @@ const LuaModule[*] LUA_MODULES = {
   { "buffer", $embed("../lua/buffer.lua") },
   { "edit", $embed("../lua/edit.lua") },
   { "undo", $embed("../lua/undo.lua") },
+  { "diff", $embed("../lua/diff.lua") },
   { "keymap", $embed("../lua/keymap.lua") },
   { "which_key", $embed("../lua/which_key.lua") },
   { "commands", $embed("../lua/commands.lua") },
