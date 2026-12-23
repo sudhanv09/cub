@@ -72,6 +72,7 @@ fn void sys_reset(bool headless, GfxWindow* win)
   g_timer_at_ms = 0;
   g_clip.reset();
   g_primary.reset();
+  platform_queue_clear();
   g_pointer_shape = CUB_POINTER_ARROW;
   if (win != null) desktop_open(win);
 }

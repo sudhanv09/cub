@@ -10,10 +10,6 @@ import std::gfx::x11 @public;
 // state and geometry, file drops, and the full-buffer blit used when a Wayland buffer
 // is larger than the logical surface.
 
-const uint PLATFORM_MARKER_DROP   = 0xFFFFFFFF;
-const uint PLATFORM_MARKER_RESIZE = 0xFFFFFFFE;
-const uint PLATFORM_MARKER_TEXT   = 0x80000000;
-
 extern fn uint cub_xkb_state_key_get_level(void* state, uint key, uint layout) @cname("xkb_state_key_get_level");
 extern fn int cub_xkb_state_mod_name_is_active(void* state, ZString name, uint type) @cname("xkb_state_mod_name_is_active");
 extern fn int cub_xkb_keymap_num_levels_for_key(void* keymap, uint key, uint layout) @cname("xkb_keymap_num_levels_for_key");
@@ -39,18 +35,34 @@ uint g_server_mods;               // authoritative CUB_MOD_* reported by Wayland
 
 char[] g_drop_mem;                // pending NUL-separated dropped paths
 
-struct PendingKey
+// Unified arrival-ordered platform event queue (dynamically grown; no fixed-size
+// drops and no separate X11 key drain that could reorder keys past FocusOut/mouse).
+struct X11KeyRecord
 {
-  uint id;
-  bool has_key;
-  bool has_text;
-  CubEvent key;
-  CubEvent text;
+  uint keycode;
+  uint state;
+  bool press;
 }
 
-const int PENDING_KEYS = 64;
-PendingKey[PENDING_KEYS] g_pending_keys;
-uint g_next_key_id = 1;
+enum PlatformQueueKind
+{
+  GFX,
+  CUB,
+  X11_KEY,
+}
+
+struct PlatformQueueItem
+{
+  PlatformQueueKind kind;
+  GfxEvent gfx;
+  CubEvent cub;
+  X11KeyRecord x11_key;
+}
+
+PlatformQueueItem* g_ev_buf;
+sz g_ev_len;
+sz g_ev_cap;
+sz g_ev_head;
 
 // Wayland client-side repeat (the compositor only reports rate/delay).
 bool g_repeat_active;
@@ -65,56 +77,68 @@ CubEvent g_repeat_text;
 void* g_compose_state;
 
 // ---------------------------------------------------------------------------
-// Markers in the std::gfx queue
+// Unified arrival-ordered event queue
 // ---------------------------------------------------------------------------
 
-fn void platform_push_marker(uint value)
+fn void platform_queue_push(PlatformQueueItem item)
 {
-  if (g_win == null) return;
-  GfxEvent event;
-  event.type = KEY_CHAR;
-  event.key_char.value = value;
-  event.common.win = g_win;
-  gfx::_gfx.queue_events = true;
-  gfx::event_queue_push(&event);
+  if (g_ev_len == g_ev_cap)
+  {
+    sz next_cap = g_ev_cap == 0 ? 64 : g_ev_cap * 2;
+    PlatformQueueItem* next = (PlatformQueueItem*)libc::realloc(g_ev_buf, (usz)next_cap * PlatformQueueItem::size);
+    if (next == null) return;
+    g_ev_buf = next;
+    g_ev_cap = next_cap;
+  }
+  g_ev_buf[g_ev_len++] = item;
+  if (on_wayland()) wl::ctx.woken = true;
 }
 
-fn void platform_push_resize_marker()
+fn void platform_queue_push_cub(CubEvent ev)
 {
-  platform_push_marker(PLATFORM_MARKER_RESIZE);
-  ui_mark_resized();
+  platform_queue_push({ .kind = CUB, .cub = ev });
 }
 
-// Translations of one keystroke; returns true and fills `out` when `marker` is one.
-fn bool platform_marker_event(uint marker, CubEvent* out)
+fn bool platform_queue_has_events() @inline => g_ev_head < g_ev_len;
+
+fn bool platform_queue_pop(PlatformQueueItem* out)
 {
-  if (marker == PLATFORM_MARKER_DROP)
+  if (g_ev_head >= g_ev_len) return false;
+  *out = g_ev_buf[g_ev_head++];
+  if (g_ev_head >= g_ev_len)
   {
-    *out = {};
-    out.kind = CUB_EV_DROP;
-    return true;
+    g_ev_len = 0;
+    g_ev_head = 0;
   }
-  if (marker == PLATFORM_MARKER_RESIZE)
-  {
-    *out = {};
-    out.kind = CUB_EV_RESIZE;
-    out.x = g_ui.r.fb_w;
-    out.y = g_ui.r.fb_h;
-    return true;
-  }
-  uint id = marker & ~PLATFORM_MARKER_TEXT;
-  bool want_text = (marker & PLATFORM_MARKER_TEXT) != 0;
-  PendingKey* p = &g_pending_keys[id & (PENDING_KEYS - 1)];
-  if (p.id != id || id == 0) return false;
-  if (want_text)
-  {
-    if (!p.has_text) return false;
-    *out = p.text;
-    return true;
-  }
-  if (!p.has_key) return false;
-  *out = p.key;
   return true;
+}
+
+fn void platform_queue_clear()
+{
+  if (g_ev_buf != null) libc::free(g_ev_buf);
+  g_ev_buf = null;
+  g_ev_len = 0;
+  g_ev_cap = 0;
+  g_ev_head = 0;
+}
+
+fn void platform_on_gfx_event(GfxEvent* event)
+{
+  if (event == null) return;
+  platform_queue_push({ .kind = GFX, .gfx = *event });
+}
+
+fn void platform_push_drop_event()
+{
+  CubEvent ev = { .kind = CUB_EV_DROP };
+  platform_queue_push_cub(ev);
+}
+
+fn void platform_push_resize_event()
+{
+  CubEvent ev = { .kind = CUB_EV_RESIZE, .x = g_ui.r.fb_w, .y = g_ui.r.fb_h };
+  platform_queue_push_cub(ev);
+  ui_mark_resized();
 }
 
 // ---------------------------------------------------------------------------
@@ -221,13 +245,8 @@ fn void platform_focus_gained()
 
 fn void platform_push_key_record(CubEvent* key, bool has_key, CubEvent* text, bool has_text)
 {
-  if (!has_key && !has_text) return;
-  uint id = g_next_key_id++;
-  if (id == 0 || id >= PLATFORM_MARKER_TEXT) id = g_next_key_id++;
-  PendingKey* p = &g_pending_keys[id & (PENDING_KEYS - 1)];
-  *p = { .id = id, .has_key = has_key, .has_text = has_text, .key = *key, .text = *text };
-  if (has_key) platform_push_marker(id);
-  if (has_text) platform_push_marker(id | PLATFORM_MARKER_TEXT);
+  if (has_key) platform_queue_push_cub(*key);
+  if (has_text) platform_queue_push_cub(*text);
 }
 
 fn void platform_key_emit(CubKeyResult* res, uint repeat_kc, bool can_repeat)
@@ -697,7 +716,7 @@ fn void platform_store_drop(char* data, long len)
   {
     g_drop_mem = parsed;
   }
-  platform_push_marker(PLATFORM_MARKER_DROP);
+  platform_push_drop_event();
 }
 
 fn void platform_wl_drop(void* data, wl::WlProxy* device)
@@ -778,7 +797,7 @@ fn void wl_toplevel_configure_hook(void* data, wl::WlProxy* toplevel, int width,
   if (next != g_win_state)
   {
     g_win_state = next;
-    platform_push_resize_marker();
+    platform_push_resize_event();
   }
 }
 
@@ -844,19 +863,9 @@ x11::XWindow g_x11_drop_requestor;
 x11::Atom g_x11_drop_property;
 x11::Atom g_x11_drop_target;
 
-// X11 key events are recorded in the wire callback and translated after the event
-// loop (Xlib/XKB lookups must not run inside Xlib's event decoding).
-struct X11KeyRecord
-{
-  uint keycode;
-  uint state;
-  bool press;
-}
-
-const int X11_KEYS_MAX = 128;
-X11KeyRecord[X11_KEYS_MAX] g_x11_keys;
-int g_x11_keys_head;
-int g_x11_keys_len;
+// X11 key events are rewritten in the wire hook into a sentinel Expose event so they
+// stay in exact arrival order with mouse and focus events, then translated outside Xlib's
+// wire decoding when popped from g_ev_queue.
 
 X11WireFn g_x11_prev_press;
 X11WireFn g_x11_prev_release;
@@ -994,18 +1003,21 @@ fn void platform_x11_set_state(GfxWindow* win, int state)
   x11::xFlush(d);
 }
 
-fn void x11_process_key(uint keycode, uint raw_state, bool press)
+fn void x11_translate_key(X11KeyRecord rec, CubEvent* key_out, bool* has_key, CubEvent* text_out, bool* has_text)
 {
+  *has_key = false;
+  *has_text = false;
   x11::XDisplay* d = x11::ctx.display;
-  x11::KeyCode kc = (x11::KeyCode)(char)keycode;
+  if (d == null) return;
+  x11::KeyCode kc = (x11::KeyCode)(char)rec.keycode;
   // ev.xkey.state holds the authoritative server modifiers (Mod1=Alt, Mod5=AltGr)
   // and XKB group for this event.
-  uint state = raw_state & 0xffff;
+  uint state = rec.state & 0xffff;
   uint group = (state >> 13) & 3;
   uint mods = x11_state_to_mods(state);
   g_server_mods = mods;
   CULong base_sym = x11::xkbKeycodeToKeysym(d, kc, (int)group, 0);
-  if (!press)
+  if (!rec.press)
   {
     if (g_repeat_active && g_repeat_kc == (uint)kc) platform_repeat_clear();
     return;
@@ -1026,7 +1038,36 @@ fn void x11_process_key(uint keycode, uint raw_state, bool press)
   }
   bool consumed;
   uint composed = platform_compose_feed((uint)sym, &consumed);
-  platform_key_event(keycode, (uint)base_sym, (uint)sym, (uint)latin_sym, mods, composed, consumed, false);
+  CubKeyResult res;
+  if (key_translate((uint)sym, (uint)base_sym, (uint)latin_sym, mods, composed, &res) == 0) return;
+  if (consumed) res.text_len = 0;
+  if (res.emit_key != 0 && res.key_len > 0)
+  {
+    *key_out = { .kind = CUB_EV_KEY, .mods = res.mods, .key_len = res.key_len };
+    mem::copy(&key_out.key, &res.key, (usz)res.key_len);
+    *has_key = true;
+  }
+  if (res.text_len > 0)
+  {
+    *text_out = { .kind = CUB_EV_TEXT, .mods = res.mods, .text_len = res.text_len };
+    mem::copy(&text_out.text, &res.text, (usz)res.text_len);
+    *has_text = true;
+  }
+}
+
+fn void x11_on_repaint_cb(GfxWindow* win, GfxRect bounds)
+{
+  if (bounds.height == -1 && (bounds.width == -1 || bounds.width == -2))
+  {
+    platform_queue_push({
+      .kind = X11_KEY,
+      .x11_key = {
+        .keycode = (uint)bounds.x,
+        .state = (uint)bounds.y,
+        .press = bounds.width == -1,
+      },
+    });
+  }
 }
 
 fn int x11_button_press_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
@@ -1066,20 +1107,31 @@ fn void x11_rewrite_ignored(x11::XEvent* ev)
   ev.xclient.format = 0;
 }
 
+fn void x11_rewrite_key_expose(x11::XEvent* ev, uint keycode, uint state, bool press)
+{
+  // Keep ev.xany.window intact; real Expose always has width/height >= 0.
+  ev.xexpose.type = 12; // Expose
+  ev.xexpose.x = (int)keycode;
+  ev.xexpose.y = (int)(state & 0xffff);
+  ev.xexpose.width = press ? -1 : -2;
+  ev.xexpose.height = -1;
+  ev.xexpose.count = 0;
+}
+
 fn int x11_key_press_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
 {
   int ok = g_x11_prev_press != null ? g_x11_prev_press(d, ev, wire) : 1;
   if (ok == 0) return ok;
   if (ev.type == 2)
   {
-    if (g_win != null && ev.xkey.window == g_win.src.window && g_x11_keys_len < X11_KEYS_MAX)
+    if (g_win != null && ev.xkey.window == g_win.src.window)
     {
-      g_x11_keys[(g_x11_keys_head + g_x11_keys_len) % X11_KEYS_MAX] = {
-        .keycode = (uint)ev.xkey.keycode, .state = (uint)ev.xkey.state, .press = true,
-      };
-      g_x11_keys_len++;
+      x11_rewrite_key_expose(ev, (uint)ev.xkey.keycode, (uint)ev.xkey.state, true);
     }
-    x11_rewrite_ignored(ev);
+    else
+    {
+      x11_rewrite_ignored(ev);
+    }
   }
   return ok;
 }
@@ -1090,14 +1142,14 @@ fn int x11_key_release_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
   if (ok == 0) return ok;
   if (ev.type == 3)
   {
-    if (g_win != null && ev.xkey.window == g_win.src.window && g_x11_keys_len < X11_KEYS_MAX)
+    if (g_win != null && ev.xkey.window == g_win.src.window)
     {
-      g_x11_keys[(g_x11_keys_head + g_x11_keys_len) % X11_KEYS_MAX] = {
-        .keycode = (uint)ev.xkey.keycode, .state = (uint)ev.xkey.state, .press = false,
-      };
-      g_x11_keys_len++;
+      x11_rewrite_key_expose(ev, (uint)ev.xkey.keycode, (uint)ev.xkey.state, false);
     }
-    x11_rewrite_ignored(ev);
+    else
+    {
+      x11_rewrite_ignored(ev);
+    }
   }
   return ok;
 }
@@ -1166,8 +1218,7 @@ fn void x11_open(GfxWindow* win)
   g_x11_map_dirty = false;
   g_x11_mappings_len = 0;
   g_x11_drop_dirty = false;
-  g_x11_keys_head = 0;
-  g_x11_keys_len = 0;
+  win.set_repaint_callback(&x11_on_repaint_cb);
   x11::XDisplay* d = x11::ctx.display;
   g_x11_xdnd_aware = x11::xInternAtom(d, "XdndAware", 0);
   g_x11_xdnd_selection = x11::xInternAtom(d, "XdndSelection", 0);
@@ -1214,11 +1265,15 @@ fn void platform_open(GfxWindow* win)
   g_win_state = CUB_WIN_NORMAL;
   g_repeat_active = false;
   g_drop_mem = {};
-  g_pending_keys = {};
-  g_next_key_id = 1;
+  platform_queue_clear();
   platform_modifiers_clear();
   g_compose_state = null;
   platform_compose_init();
+
+  // Route every std::gfx event into the dynamically-grown arrival-ordered queue so
+  // gfx's 32-slot ring buffer cannot drop bursts.
+  gfx::set_all_event_callback(&platform_on_gfx_event, null);
+  gfx::_gfx.queue_events = false;
 
   GfxPoint dims = win.get_size();
   if (dims.x > 0 && dims.y > 0)
@@ -1253,13 +1308,6 @@ fn void platform_sync(GfxWindow* win)
   }
   x11::XDisplay* d = x11::ctx.display;
   if (d == null) return;
-  while (g_x11_keys_len > 0)
-  {
-    X11KeyRecord rec = g_x11_keys[g_x11_keys_head];
-    g_x11_keys_head = (g_x11_keys_head + 1) % X11_KEYS_MAX;
-    g_x11_keys_len--;
-    x11_process_key(rec.keycode, rec.state, rec.press);
-  }
   if (g_x11_xft_dirty)
   {
     g_x11_xft_dirty = false;
@@ -1283,7 +1331,7 @@ fn void platform_sync(GfxWindow* win)
     if (next != g_win_state)
     {
       g_win_state = next;
-      platform_push_resize_marker();
+      platform_push_resize_event();
     }
   }
   if (g_x11_drop_dirty)

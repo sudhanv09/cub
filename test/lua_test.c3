@@ -108,26 +108,26 @@ fn void test_quit_and_timer_state() @test
   assert(sys_quit_requested());
 }
 
-// Drives the real key translation and marker path from (keycode, keysym, modifiers)
-// instead of raw gfx key events.
-fn bool marker_event(EventNorm* n, uint marker, GfxPoint mouse, double time, CubEvent* out)
+// Pops the next platform CubEvent from the unified arrival-ordered queue.
+fn bool pop_cub_event(CubEvent* out)
 {
-  GfxEvent ev = { .type = KEY_CHAR };
-  ev.key_char.value = marker;
-  return n.convert(&ev, mouse, time, out);
+  PlatformQueueItem item;
+  if (!platform_queue_pop(&item) || item.kind != CUB) return false;
+  *out = item.cub;
+  return true;
 }
 
 fn void reset_key_path()
 {
   platform_focus_lost();
-  g_pending_keys = {};
-  g_next_key_id = 1;
+  platform_queue_clear();
 }
 
 fn void test_event_normalization() @test
 {
   assert(g_win == null);
   reset_key_path();
+  defer platform_queue_clear();
   EventNorm n;
   CubEvent out;
   GfxPoint mouse = { 7, 9 };
@@ -141,46 +141,39 @@ fn void test_event_normalization() @test
   assert(!n.convert(&raw_up, mouse, 1.0, &out), "raw KEY_RELEASED is ignored");
   GfxEvent raw_ch = { .type = KEY_CHAR };
   raw_ch.key_char.value = 'q';
-  assert(!n.convert(&raw_ch, mouse, 1.0, &out), "a raw KEY_CHAR codepoint is not a marker");
+  assert(!n.convert(&raw_ch, mouse, 1.0, &out), "raw KEY_CHAR is ignored");
 
   // Ctrl held (reported by server state): KEY carries the ctrl bit, TEXT is suppressed.
   g_server_mods = x11_state_to_mods(1u << 2); // ControlMask
   assert((platform_mods() & CUB_MOD_CTRL) != 0);
-  uint id = g_next_key_id;
   platform_key_event(37, 'q', 'q', 0, platform_mods(), 0, false, false);
-  assert(g_next_key_id == id + 1, "one key record");
-  assert(marker_event(&n, id, mouse, 2.5, &out));
+  assert(pop_cub_event(&out));
   assert(out.kind == CUB_EV_KEY && (out.mods & CUB_MOD_CTRL) != 0);
-  assert(out.key_len == 1 && out.key[0] == 'q' && out.time_ms == 2.5);
-  assert(!marker_event(&n, id | PLATFORM_MARKER_TEXT, mouse, 2.5, &out), "Ctrl suppresses text");
+  assert(out.key_len == 1 && out.key[0] == 'q');
+  assert(!platform_queue_has_events(), "Ctrl suppresses text");
   g_server_mods = 0;
 
   // Without Ctrl the same key is KEY + TEXT; a non-ASCII keysym is text only.
-  id = g_next_key_id;
   platform_key_event(24, 0x20ac, 0x20ac, 0, platform_mods(), 0, false, false);
-  assert(!marker_event(&n, id, mouse, 1.0, &out), "non-ASCII has no key name");
-  assert(marker_event(&n, id | PLATFORM_MARKER_TEXT, mouse, 1.0, &out));
+  assert(pop_cub_event(&out));
   assert(out.kind == CUB_EV_TEXT && out.text_len == 3 && out.mods == 0);
   assert(out.text[0] == (char)0xE2 && out.text[1] == (char)0x82 && out.text[2] == (char)0xAC);
+  assert(!platform_queue_has_events());
 
   // Control characters give no text (and no key).
-  id = g_next_key_id;
   platform_key_event(28, 0x0a, 0x0a, 0, platform_mods(), 0, false, false);
-  assert(g_next_key_id == id, "control characters are not text");
-  id = g_next_key_id;
+  assert(!platform_queue_has_events(), "control characters are not text");
   platform_key_event(30, 0, 0, 0, platform_mods(), 0, false, false);
-  assert(g_next_key_id == id, "unnamed keys are dropped");
+  assert(!platform_queue_has_events(), "unnamed keys are dropped");
 
   // Named keys.
-  id = g_next_key_id;
   platform_key_event(117, 0xff56, 0xff56, 0, platform_mods(), 0, false, false);
-  assert(marker_event(&n, id, mouse, 1.0, &out));
+  assert(pop_cub_event(&out));
   assert(out.kind == CUB_EV_KEY && out.key_len == 8 && out.key[0] == 'p');
-  assert(!marker_event(&n, id | PLATFORM_MARKER_TEXT, mouse, 1.0, &out));
-  id = g_next_key_id;
+  assert(!platform_queue_has_events());
   platform_key_event(41, '`', '`', 0, platform_mods(), 0, false, false);
-  assert(marker_event(&n, id, mouse, 1.0, &out) && out.key[0] == '`');
-  assert(marker_event(&n, id | PLATFORM_MARKER_TEXT, mouse, 1.0, &out) && out.text[0] == '`');
+  assert(pop_cub_event(&out) && out.kind == CUB_EV_KEY && out.key[0] == '`');
+  assert(pop_cub_event(&out) && out.kind == CUB_EV_TEXT && out.text[0] == '`');
 
   // Focus loss clears cached server modifiers so nothing sticks while unfocused.
   g_server_mods = x11_state_to_mods((1u << 2) | (1u << 3)); // ControlMask | Mod1Mask
@@ -188,12 +181,9 @@ fn void test_event_normalization() @test
   GfxEvent focus = { .type = WINDOW_FOCUS_OUT };
   assert(n.convert(&focus, mouse, 1.0, &out) && out.kind == CUB_EV_FOCUS && out.button == 0);
   assert(platform_mods() == 0, "focus loss clears modifiers");
-  id = g_next_key_id;
   platform_key_event(30, 'a', 'a', 0, platform_mods(), 0, false, false);
-  assert(marker_event(&n, id, mouse, 1.0, &out));
-  assert(out.kind == CUB_EV_KEY && out.mods == 0 && out.key[0] == 'a');
-  assert(marker_event(&n, id | PLATFORM_MARKER_TEXT, mouse, 1.0, &out));
-  assert(out.kind == CUB_EV_TEXT && out.mods == 0 && out.text[0] == 'a');
+  assert(pop_cub_event(&out) && out.kind == CUB_EV_KEY && out.mods == 0 && out.key[0] == 'a');
+  assert(pop_cub_event(&out) && out.kind == CUB_EV_TEXT && out.mods == 0 && out.text[0] == 'a');
 
   // Mouse: MOVE only while a button is held; focus loss forgets the button.
   GfxEvent motion = { .type = MOUSE_MOTION };
@@ -243,6 +233,7 @@ extern fn void test_xkb_context_unref(void* ctx) @cname("xkb_context_unref");
 fn void test_event_altgr_is_not_alt() @test
 {
   reset_key_path();
+  defer platform_queue_clear();
   EventNorm n;
   CubEvent out;
   GfxPoint mouse = { 0, 0 };
@@ -270,11 +261,10 @@ fn void test_event_altgr_is_not_alt() @test
   assert(xkb_state_to_mods(de_st) == 0, "de Right Alt (ISO_Level3_Shift) is not Meta");
 
   // AltGr + symbol: KEY and TEXT, no ALT bit.
-  uint id = g_next_key_id;
   platform_key_event(108, '@', '@', 0, xkb_state_to_mods(de_st), 0, false, false);
-  assert(marker_event(&n, id, mouse, 1.0, &out));
+  assert(pop_cub_event(&out));
   assert(out.kind == CUB_EV_KEY && (out.mods & CUB_MOD_ALT) == 0 && out.key_len == 1 && out.key[0] == '@');
-  assert(marker_event(&n, id | PLATFORM_MARKER_TEXT, mouse, 1.0, &out), "AltGr must not suppress text");
+  assert(pop_cub_event(&out), "AltGr must not suppress text");
   assert(out.kind == CUB_EV_TEXT && out.text_len == 1 && out.text[0] == '@' && out.mods == 0);
   test_xkb_state_update_key(de_st, 108, 0);
 
@@ -288,11 +278,10 @@ fn void test_event_altgr_is_not_alt() @test
   defer test_xkb_state_unref(us_st);
   test_xkb_state_update_key(us_st, 108, 1); // press Alt_R
   assert(xkb_state_to_mods(us_st) == CUB_MOD_ALT, "us Right Alt (Alt_R) is Meta");
-  id = g_next_key_id;
   platform_key_event(53, 'x', 'x', 0, xkb_state_to_mods(us_st), 0, false, false);
-  assert(marker_event(&n, id, mouse, 1.0, &out));
+  assert(pop_cub_event(&out));
   assert(out.kind == CUB_EV_KEY && (out.mods & CUB_MOD_ALT) != 0 && out.key[0] == 'x');
-  assert(!marker_event(&n, id | PLATFORM_MARKER_TEXT, mouse, 1.0, &out), "text typed with Alt_R held is dropped");
+  assert(!platform_queue_has_events(), "text typed with Alt_R held is dropped");
   test_xkb_state_update_key(us_st, 108, 0);
   assert(xkb_state_to_mods(us_st) == 0);
 
@@ -311,4 +300,42 @@ fn void test_x11_mapping_event_layout() @test
   assert((uptr)&ev.request - base == (uptr)&ev.window - base + CULong::size);
   assert((uptr)&ev.first_keycode - base == (uptr)&ev.request - base + int::size);
   assert((uptr)&ev.count - base == (uptr)&ev.first_keycode - base + int::size);
+}
+
+// Unified arrival-ordered queue: large bursts never drop events, and interleaved
+// key, mouse and focus events stay in exact arrival order.
+fn void test_platform_queue_burst_and_order() @test
+{
+  reset_key_path();
+  defer platform_queue_clear();
+  // 100 printable keys -> 200 events (KEY + TEXT), well past gfx's 32-slot limit.
+  for (uint i = 0; i < 100; i++)
+  {
+    uint ch = 'a' + (i % 26);
+    platform_key_event(30 + (i % 26), ch, ch, 0, 0, 0, false, false);
+  }
+  for (uint i = 0; i < 100; i++)
+  {
+    char expect = (char)('a' + (i % 26));
+    CubEvent k, t;
+    assert(pop_cub_event(&k) && k.kind == CUB_EV_KEY && k.key[0] == expect);
+    assert(pop_cub_event(&t) && t.kind == CUB_EV_TEXT && t.text[0] == expect);
+  }
+  assert(!platform_queue_has_events());
+
+  // Interleaved X11 key -> mouse press -> focus out -> X11 key release stay ordered.
+  x11_on_repaint_cb(null, { 64, 0, -1, -1 }); // Alt_L press
+  GfxEvent down = { .type = MOUSE_BUTTON_PRESSED };
+  down.button.value = LEFT;
+  platform_on_gfx_event(&down);
+  GfxEvent fout = { .type = WINDOW_FOCUS_OUT };
+  platform_on_gfx_event(&fout);
+  x11_on_repaint_cb(null, { 64, 8, -2, -1 }); // Alt_L release
+
+  PlatformQueueItem it;
+  assert(platform_queue_pop(&it) && it.kind == X11_KEY && it.x11_key.keycode == 64 && it.x11_key.press);
+  assert(platform_queue_pop(&it) && it.kind == GFX && it.gfx.type == MOUSE_BUTTON_PRESSED);
+  assert(platform_queue_pop(&it) && it.kind == GFX && it.gfx.type == WINDOW_FOCUS_OUT);
+  assert(platform_queue_pop(&it) && it.kind == X11_KEY && it.x11_key.keycode == 64 && !it.x11_key.press);
+  assert(!platform_queue_has_events());
 }

@@ -35,11 +35,8 @@ fn bool EventNorm.convert(&self, GfxEvent* e, GfxPoint mouse, double time_ms, Cu
   {
     case KEY_PRESSED:
     case KEY_RELEASED:
-      return false; // keys come through platform markers only
     case KEY_CHAR:
-      if (!platform_marker_event(e.key_char.value, out)) return false;
-      out.time_ms = time_ms;
-      return true;
+      return false; // keys come through the unified platform queue only
     case MOUSE_BUTTON_PRESSED:
     case MOUSE_BUTTON_RELEASED:
       int b = cub_button(e.button.value);
