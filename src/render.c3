@@ -430,13 +430,29 @@ fn RunFont Renderer.run_for(&self, Composed* c, int base_family)
 {
   float scale = c.scale > 0.0f ? c.scale : 1.0f;
   int family = c.family != 0 ? c.family : base_family;
-  return self.run_font(family, c.style, scale);
+  RunFont run = self.run_font(family, c.style, scale);
+  if (!self.is_proportional(base_family) && c.family != 0)
+  {
+    // Monospace view: the face's family draws the glyph, but advances stay
+    // on the main font's cell. Mark the run as a cell run whose drawing
+    // font is the face's family.
+    run.natural = false;
+    run.family = c.family;
+  }
+  return run;
+}
+
+// Whether a view's base family is proportional (loaded and not the default).
+fn bool Renderer.is_proportional(&self, int base_family)
+{
+  return base_family != 0 && base_family != CUB_FAMILY_DEFAULT
+    && base_family < MAX_FAMILIES && g_families[base_family].fonts[0] != 0;
 }
 
 // The advance of cp in a run's font, in pixels.
 fn int Renderer.run_advance(&self, RunFont* run, CInt cp)
 {
-  if (run.natural) return self.natural_advance(run.slot, cp, run.size);
+  if (run.natural) return self.natural_advance(font_source(run.family, run.style, cp), cp, run.size);
   return self.cell_advance(cp, run.size);
 }
 
@@ -467,7 +483,8 @@ fn int Renderer.control_width_in(&self, RunFont* run, uint cp)
 {
   if (run != null && run.natural)
   {
-    return self.natural_advance(run.slot, '^', run.size) + self.natural_advance(run.slot, control_letter(cp), run.size);
+    return self.natural_advance(font_source(run.family, run.style, '^'), '^', run.size)
+      + self.natural_advance(font_source(run.family, run.style, control_letter(cp)), control_letter(cp), run.size);
   }
   float size = run != null ? run.size : self.cached_px;
   return self.cell_advance('^', size) + self.cell_advance(control_letter(cp), size);
@@ -488,10 +505,11 @@ fn int Renderer.kern(&self, CInt prev, CInt cp)
 fn int Renderer.kern_run(&self, RunFont* run, CInt prev, CInt cp)
 {
   if (prev < 0 || !self.use_font()) return 0;
-  int kern = (int)((float)stbtt_get_codepoint_kern_advance(&g_fonts[run.slot].font.info, prev, cp) * run.scale_px);
+  int slot = run.natural ? font_source(run.family, run.style, cp) : run.slot;
+  int kern = (int)((float)stbtt_get_codepoint_kern_advance(&g_fonts[slot].font.info, prev, cp) * run.scale_px);
   if (kern < 0)
   {
-    int prev_adv = run.natural ? self.natural_advance(run.slot, prev, run.size)
+    int prev_adv = run.natural ? self.natural_advance(font_source(run.family, run.style, prev), prev, run.size)
                                : self.cell_advance(prev, run.size);
     if (kern < -prev_adv / 2) kern = -prev_adv / 2;
   }
@@ -724,12 +742,12 @@ fn void PointXCache.push(&self, sz pos, int rx, CInt prev)
 // Checkpoints stay valid for the same text, layout and line; after one edit only
 // the prefix up to the edit remains, and any other change drops them. Always stores
 // the new walk state and records missing checkpoints passed on the way.
-fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ulong layout_gen, PointXCache* cache)
+fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ulong layout_gen, ulong layout_rev, PointXCache* cache)
 {
   LineCol lc    = text.byte_to_line_col(point);
   sz line_start = point - lc.col;
 
-  if (cache.cps_text != text || cache.cps_layout_gen != layout_gen || cache.cps_layout_rev != cache.layout_rev || cache.cps_tab_width != cfg.tab_width || cache.cps_family != cfg.family || cache.cps_line_start != line_start)
+  if (cache.cps_text != text || cache.cps_layout_gen != layout_gen || cache.cps_layout_rev != layout_rev || cache.cps_tab_width != cfg.tab_width || cache.cps_family != cfg.family || cache.cps_line_start != line_start)
   {
     cache.cp_len = 0;
   }
@@ -750,7 +768,7 @@ fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ul
   cache.cps_text = text;
   cache.cps_edits = text.edits;
   cache.cps_layout_gen = layout_gen;
-  cache.cps_layout_rev = cache.layout_rev;
+  cache.cps_layout_rev = layout_rev;
   cache.cps_tab_width = cfg.tab_width;
   cache.cps_family = cfg.family;
   cache.cps_line_start = line_start;
@@ -758,7 +776,7 @@ fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ul
   LineIter it;
   bool reuse = cache.text == text
     && cache.layout_gen == layout_gen
-    && cache.layout_rev == cache.layout_rev
+    && cache.layout_rev == layout_rev
     && cache.tab_width == cfg.tab_width
     && cache.family == cfg.family
     && cache.line_start == line_start
@@ -824,7 +842,7 @@ fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ul
       cache.text = text;
       cache.edits = text.edits;
       cache.layout_gen = layout_gen;
-      cache.layout_rev = cache.layout_rev;
+      cache.layout_rev = layout_rev;
       cache.tab_width = cfg.tab_width;
       cache.family = cfg.family;
       cache.line_start = line_start;
@@ -839,7 +857,7 @@ fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ul
   cache.text = text;
   cache.edits = text.edits;
   cache.layout_gen = layout_gen;
-  cache.layout_rev = cache.layout_rev;
+  cache.layout_rev = layout_rev;
   cache.tab_width = cfg.tab_width;
   cache.family = cfg.family;
   cache.line_start = line_start;
@@ -2110,19 +2128,20 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
       if (solid) self.draw_cursor(cell_x, y_top, first_w, cfg, layout, cursor_h, row_baseline, self.space_adv_px);
       if (glyphs)
       {
-        if (c != null && c.scale > 0.0f)
+        // Draw with the same run LineIter measured with, plus the paint
+        // face's bold/italic. The layout run is authoritative for family,
+        // size and natural mode, so measure and draw can never disagree.
+        RunFont draw_run = it.run;
+        if (c != null) draw_run.style = c.style;
+        if (c != null && c.family != 0)
         {
-          RunFont draw_run = self.run_for(c, cfg.family);
-          self.blit_glyph_run(control ? '^' : (CInt)cp, cell_x, row_baseline, solid ? plain_bg : fg, layout.clip_text, &draw_run);
-          if (control) self.blit_glyph_run(control_letter(cp), cell_x + first_w, row_baseline, fg, layout.clip_text, &draw_run);
+          // A face's family draws its own glyphs; advances stay on the
+          // main font's cell in a monospace view (run_for handles that),
+          // and take the family's own advances in a proportional view.
+          draw_run = self.run_for(c, cfg.family);
         }
-        else
-        {
-          int family = c != null ? c.family : 0;
-          uint style = c != null ? c.style : 0;
-          self.blit_glyph(control ? '^' : (CInt)cp, cell_x, row_baseline, solid ? plain_bg : fg, layout.clip_text, family, style);
-          if (control) self.blit_glyph(control_letter(cp), cell_x + first_w, row_baseline, fg, layout.clip_text, family, style);
-        }
+        self.blit_glyph_run(control ? '^' : (CInt)cp, cell_x, row_baseline, solid ? plain_bg : fg, layout.clip_text, &draw_run);
+        if (control) self.blit_glyph_run(control_letter(cp), cell_x + first_w, row_baseline, fg, layout.clip_text, &draw_run);
       }
       if (cp == ' ' && ((show_ws & CUB_WS_SPACES) != 0 || (trailing_ws && start >= trail_start)))
       {

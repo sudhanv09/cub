@@ -838,7 +838,7 @@ fn int cub_view_point_x(long view) @export("cub_view_point_x")
       }
     }
   }
-  return u.r.point_x_cached(text, point, &vcfg, u.layout_gen, &v.point_x_cache);
+  return u.r.point_x_cached(text, point, &vcfg, u.layout_gen, v.layout_gen, &v.point_x_cache);
 }
 
 fn long cub_view_pos_at(long view, int x, int y) @export("cub_view_pos_at")

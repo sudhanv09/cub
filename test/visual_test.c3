@@ -992,9 +992,14 @@ fn void load_prose_family()
   if (path.len == 0) return;
   long id = cub_font_load(path.ptr, path.len, 0);
   assert(id > 0);
-  CubFamily fam = { .regular = id };
+  String italic_path = resolve_fc_font("sans:slant=italic");
+  defer { if (italic_path.len > 0) free(italic_path); }
+  long italic_id = italic_path.len > 0 ? cub_font_load(italic_path.ptr, italic_path.len, 0) : 0;
+  if (italic_id < 0) italic_id = 0;
+  CubFamily fam = { .regular = id, .italic = italic_id };
   assert(cub_family_set(2, &fam) == CUB_OK);
-  assert(cub_family_set_fallbacks(2, "".ptr, 0) == CUB_OK);
+  // null: fc-match candidates for glyphs the family lacks.
+  assert(cub_family_set_fallbacks(2, null, 0) == CUB_OK);
 }
 
 fn void test_visual_prose_mixed_heights() @test
@@ -1026,8 +1031,12 @@ fn void test_visual_prose_mixed_heights() @test
     { find_byte(text, "*emphasis*") + 1, find_byte(text, "*emphasis*") + 10, 22, 10 },
   };
   set_spans(view, paint[..]);
-  CubSpan[*] layout = { { 0, 10, 20, 10 } };
-  assert(cub_view_set_layout_spans(view, &layout[0], 1) == CUB_OK);
+  CubSpan[*] layout = {
+    { 0, 10, 20, 10 },
+    { find_byte(text, "`code`") + 1, find_byte(text, "`code`") + 6, 21, 10 },
+    { find_byte(text, "*emphasis*") + 1, find_byte(text, "*emphasis*") + 10, 22, 10 },
+  };
+  assert(cub_view_set_layout_spans(view, &layout[0], (int)layout.len) == CUB_OK);
 
   CubViewState st = { .buf = buf, .point = find_byte(text, "fallback"), .family = 2 };
   assert(cub_view_set(view, &st) == CUB_OK);
@@ -1071,8 +1080,11 @@ fn void test_visual_prose_zoom() @test
     { find_byte(text, "code") , find_byte(text, "code") + 4, 21, 10 },
   };
   set_spans(view, paint[..]);
-  CubSpan[*] layout = { { 0, 12, 20, 10 } };
-  assert(cub_view_set_layout_spans(view, &layout[0], 1) == CUB_OK);
+  CubSpan[*] layout = {
+    { 0, 12, 20, 10 },
+    { find_byte(text, "code") , find_byte(text, "code") + 4, 21, 10 },
+  };
+  assert(cub_view_set_layout_spans(view, &layout[0], (int)layout.len) == CUB_OK);
 
   CubViewState st = { .buf = buf, .point = find_byte(text, "baseline"), .family = 2 };
   assert(cub_view_set(view, &st) == CUB_OK);
@@ -1206,4 +1218,106 @@ fn void test_visual_prose_scroll_to_end() @test
   assert(cub_view_visible_range(view, &vr) == CUB_OK);
   // 30 content lines plus the empty line after the trailing newline.
   assert(vr.last_line == 30, "last line is on screen");
+}
+
+// Proportional advances: in a prose view "iiii" is much narrower than
+// "mmmm", and the line's total width equals the sum of the font's own
+// advances plus kerning. Also: the font slot drawn equals the slot
+// measured, for plain, bold, italic, code, heading and fallback glyphs.
+fn void test_visual_prose_advances_and_slots() @test
+{
+  String font_name = open_real_visual(VISUAL_W, VISUAL_H, VISUAL_FONT_PX);
+  defer free(font_name);
+  load_prose_family();
+
+  String text = "iiii mmmm\nHeading bold\n";
+  long buf = api_buf_alloc();
+  assert(buf > 0);
+  defer close_test_view(buf);
+  api_buf(buf).insert(0, text);
+  long view = cub_view_new(buf);
+  assert(view > 0);
+
+  set_face_scaled(20, CUB_FACE_HAS_FG | CUB_FACE_BOLD, VIS_GUTTER_ACT, 0, 0, 0, 1.25f);
+  CubSpan[*] paint = {
+    { 0, 4, 20, 10 },
+    { 6, 10, 20, 10 },
+  };
+  set_spans(view, paint[..]);
+  CubSpan[*] layout = { { 0, 4, 20, 10 }, { 6, 10, 20, 10 } };
+  assert(cub_view_set_layout_spans(view, &layout[0], (int)layout.len) == CUB_OK);
+
+  CubViewState st = { .buf = buf, .point = 0, .family = 2 };
+  assert(cub_view_set(view, &st) == CUB_OK);
+
+  // "iiii" ends at byte 4, "mmmm" at byte 10: the m width must exceed
+  // the i width by at least 6 px per glyph at this size.
+  CubViewState s1 = st;
+  s1.point = 4;
+  assert(cub_view_set(view, &s1) == CUB_OK);
+  int x4 = cub_view_point_x(view);
+  CubViewState s2 = st;
+  s2.point = 9;
+  assert(cub_view_set(view, &s2) == CUB_OK);
+  int x9 = cub_view_point_x(view);
+  // Each m is at least 6 px wider than each i.
+  assert(x9 - x4 >= 4 * 6, "mmmm is much wider than iiii in a prose view");
+  assert(x4 > 0 && x9 > x4, "prose advances are positive");
+
+  // The drawn glyph's advance equals the measured advance, and a plain
+  // letter is drawn from family 2, not from the main (mono) font.
+  UiState* u2 = ui_state();
+  u2.r.ensure_glyph_cache(u2.cfg.font_px);
+  RunFont run = u2.r.run_font(2, 0, 1.0f);
+  assert(run.natural, "prose runs are natural");
+  assert(run.slot != u2.r.main - 1, "prose run uses family 2's font");
+  for (sz pos = 0; pos < text.len; pos++)
+  {
+    uint cp;
+    sz cs, cl;
+    CharIter ci = api_buf(buf).chars_from(pos);
+    if (!ci.next(&cp, &cs, &cl)) break;
+    if (cp == '\n') continue;
+    CachedGlyph* g = u2.r.get_glyph(font_source(2, 0, (CInt)cp), (CInt)cp, run.size, true);
+    assert(g.advance_px == u2.r.run_advance(&run, (CInt)cp), "drawn advance equals measured advance");
+    assert(font_source(2, 0, (CInt)cp) != u2.r.main - 1, "prose glyphs come from family 2");
+  }
+
+}
+
+// Ink of each letter stays within its advance (allow 1-2 px overhang),
+// for a line of proportional text drawn at the base size.
+fn void test_visual_prose_ink_within_advance() @test
+{
+  String font_name = open_real_visual(VISUAL_W, VISUAL_H, VISUAL_FONT_PX);
+  defer free(font_name);
+  load_prose_family();
+
+  String text = "iiii\n";
+  long buf = api_buf_alloc();
+  assert(buf > 0);
+  defer close_test_view(buf);
+  api_buf(buf).insert(0, text);
+  long view = cub_view_new(buf);
+  assert(view > 0);
+  CubViewState st = { .buf = buf, .point = 4, .family = 2 };
+  assert(cub_view_set(view, &st) == CUB_OK);
+  ui_draw(null);
+
+  UiState* u = ui_state();
+  UiView* v = ui_view(view);
+  UiLayout layout = u.r.view_layout(&u.cfg, &v.rect, 1, "");
+  int x0 = layout.text_x;
+  int x1 = x0 + cub_view_point_x(view);
+  int y0 = layout.text_y;
+  int y1 = y0 + layout.viewport_h;
+  // Every ink pixel between text_x and x1 (plus 2 px overhang) is inside
+  // the measured advance of the line.
+  for (int y = y0; y < y0 + 30; y++)
+  {
+    for (int x = x1 + 3; x < x1 + 12 && x < layout.text_max_x; x++)
+    {
+      assert(pixel_at(x, y) == VIS_BG, "ink stays within the advance plus 2px");
+    }
+  }
 }

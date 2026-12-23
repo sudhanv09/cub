@@ -44,15 +44,16 @@ local ffi = core.ffi
 local hooks = require "hooks"
 local faces = require "faces"
 
--- Layout spans move geometry: a face with a scale, or one that sets a family
--- in a proportional view. Faces are looked up by id; a face with a scale is
--- layout-affecting in every view, a family only in a proportional one.
+-- Layout spans move geometry: a face with a scale, a family, or bold/italic
+-- in a proportional view. Bold and italic change advances only when the
+-- view's family is proportional (in a monospace view they stay on cells),
+-- so in a monospace view they are not layout-affecting.
 local function is_layout_face(id, proportional)
   local rec = faces.get_by_id(id)
   if not rec then return false end
   local spec = rec.spec
-  if spec.scale ~= nil then return true end
-  return proportional and spec.family ~= nil
+  if spec.scale ~= nil or spec.family ~= nil then return true end
+  return proportional and (spec.bold == true or spec.italic == true)
 end
 
 local M = {}
