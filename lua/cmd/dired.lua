@@ -171,12 +171,18 @@ local function require_dired_buf()
 end
 
 -- Registers a command that needs a Dired buffer; echoes the standard message otherwise.
-local function dired_command(name, fn, doc)
+local function dired_command(name, fn, doc, dbg)
+  dbg = dbg or debug.getinfo(2, "Sl")
   commands.define(name, function()
     local buf = require_dired_buf()
     if not buf then return end
     return fn(buf)
   end, doc)
+  local entry = commands.get(name)
+  if entry and dbg then
+    entry.source_file = dbg.source and dbg.source:gsub("^@", "") or nil
+    entry.source_line = dbg.currentline or nil
+  end
 end
 
 local function marked_targets(buf, char, opts, empty_message)
@@ -189,13 +195,14 @@ local function marked_targets(buf, char, opts, empty_message)
 end
 
 local function marked_command(name, fn, doc)
+  local dbg = debug.getinfo(2, "Sl")
   dired_command(name, function(buf)
     local targets = marked_targets(buf)
     if not targets then
       return
     end
     return fn(buf, targets)
-  end, doc)
+  end, doc, dbg)
 end
 
 local function current_line(buf)
@@ -295,10 +302,11 @@ local function step_entry_line(buf, start_line, delta)
 end
 
 local function step_command(name, sign, doc)
+  local dbg = debug.getinfo(2, "Sl")
   dired_command(name, function(buf)
     local target = step_entry_line(buf, current_line(buf), sign * commands.numeric_prefix(1))
     if target then move_point_to_line(buf, target) end
-  end, doc)
+  end, doc, dbg)
 end
 
 local function describe_targets(targets)
@@ -710,9 +718,10 @@ local function mark_and_step(buf, mark_char, count)
 end
 
 local function mark_step_command(name, mark_char, doc)
+  local dbg = debug.getinfo(2, "Sl")
   dired_command(name, function(buf)
     mark_and_step(buf, mark_char, commands.numeric_prefix(1))
-  end, doc)
+  end, doc, dbg)
 end
 
 local function change_marks(buf, pred, new_mark)
