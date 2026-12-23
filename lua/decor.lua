@@ -501,6 +501,35 @@ function M.push_layout_spans(view)
     if a.start ~= b.start then return a.start < b.start end
     return a.seq < b.seq
   end)
+  -- Cap overlap like slice_and_push: drop the lowest-priority spans
+  -- wherever more than MAX_SPAN_OVERLAP cover one byte, so the push
+  -- cannot be rejected by SpanSet.set.
+  local max = core.ui.MAX_SPAN_OVERLAP
+  local dropped = {}
+  local active = {}
+  for idx, s in ipairs(out) do
+    local j = 0
+    for i = 1, #active do
+      if out[active[i]].finish > s.start then j = j + 1; active[j] = active[i] end
+    end
+    for i = #active, j + 1, -1 do active[i] = nil end
+    active[#active + 1] = idx
+    if #active > max then
+      local low = 1
+      for i = 2, #active do
+        local x, y = active[i], active[low]
+        if (out[x].priority or 0) < (out[y].priority or 0)
+          or ((out[x].priority or 0) == (out[y].priority or 0) and x < y) then low = i end
+      end
+      dropped[active[low]] = true
+      table.remove(active, low)
+    end
+  end
+  local kept = {}
+  for idx, s in ipairs(out) do
+    if not dropped[idx] then kept[#kept + 1] = s end
+  end
+  out = kept
   if #out > arr_cap then
     while arr_cap < #out do arr_cap = arr_cap * 2 end
     arr = ffi.new("CubSpan[?]", arr_cap)
