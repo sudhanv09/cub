@@ -43,6 +43,7 @@ local MODULES = {
   "narrow",      -- narrowing (C-x n n / C-x n w)
   "cmd.tabs",    -- tabs and the tab bar
   "winner",      -- undo and redo of window layouts
+  "lsp",         -- language servers (lsp_info, lsp_restart, lsp_stop, lsp_answer)
 }
 
 for _, name in ipairs(MODULES) do

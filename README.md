@@ -441,7 +441,45 @@ cub.hook("after_save", function(buf) cub.echo.show("wrote " .. buf.path) end)
 | `ui.highlight_current_line`, `ui.show_scrollbar` | `true`, `true` | |
 | `ui.colors.*` | from the theme | `0xRRGGBB` colors; setting one overrides every theme |
 
-All variables are registered in `cub.vars` and inspectable with `C-h v` (including Dired vars `dired_columns`, `dired_hide_details`, `dired_sort`, `dired_dirs_first`, `dired_show_hidden`, `dired_size_format`, `dired_time_format`, `dired_confirm_renames`, `dired_recursive_delete`, `dired_kill_on_open`). Hooks: `before_change`, `after_change`, `pre_command`, `post_command`, `before_save`, `after_save`, `buffer_opened`, `buffer_killed`, `theme_changed`, `dired_after_readin`, `dired_before_apply`, `dired_after_apply`, `<major-mode>_hook`. The full Lua API is documented at the top of each file in [`lua/`](lua).
+All variables are registered in `cub.vars` and inspectable with `C-h v` (including Dired vars `dired_columns`, `dired_hide_details`, `dired_sort`, `dired_dirs_first`, `dired_show_hidden`, `dired_size_format`, `dired_time_format`, `dired_confirm_renames`, `dired_recursive_delete`, `dired_kill_on_open`). Hooks: `before_change`, `after_change`, `pre_command`, `post_command`, `before_save`, `after_save`, `buffer_opened`, `buffer_killed`, `theme_changed`, `dired_after_readin`, `dired_before_apply`, `dired_after_apply`, `<major-mode>_hook`, `lsp_attach`, `lsp_detach`, `lsp_notification`, `exit`. The full Lua API is documented at the top of each file in [`lua/`](lua).
+
+### Language servers
+
+A file opened in a window gets the language servers of its major mode, when their programs are installed; a missing one is noted once in `*lsp-log*`.
+
+| Mode | Servers |
+| :--- | :--- |
+| C | `clangd` |
+| C3 | `c3lsp` or `c3-lsp` |
+| Lua | `lua-language-server` |
+| Python | `basedpyright-langserver` or `pyright-langserver`, and `ruff server` |
+| Rust, Go | `rust-analyzer`, `gopls` |
+| JSON, YAML, TOML | `vscode-json-language-server`, `yaml-language-server`, `taplo` |
+
+`M-x lsp_info` shows the servers of the buffer, `lsp_restart` and `lsp_stop` restart and stop them, `lsp_answer` answers a server's question. cub does not watch files for servers.
+
+```lua
+cub.config.lsp = false                       -- off; per buffer with cub.vars.set_local(buf, "lsp", false)
+cub.config.lsp_servers = {
+  -- A list replaces the mode's defaults; an entry named like a default only changes what it sets.
+  ["python-mode"] = { { name = "pyright", settings = { python = { analysis = { typeCheckingMode = "strict" } } } } },
+  ["c-mode"] = { { name = "clangd", cmd = { "clangd", "--background-index" } } },
+  ["text-mode"] = { { name = "harper", cmd = { "harper-ls", "--stdio" }, root_markers = { ".git" },
+    features = { "diagnostics" } } },
+  ["rust-mode"] = false,                     -- none
+}
+```
+
+A server entry is `name`, `cmd`, `root_markers`, `settings`, `init_options`, `features` (see [`lua/lsp/servers.lua`](lua/lsp/servers.lua)).
+
+| Setting | Default | Meaning |
+| :--- | :--- | :--- |
+| `lsp` | `true` (`false` without a window) | Use language servers; also buffer-local |
+| `lsp_servers` | `{}` | Servers per major mode |
+| `lsp_sync_delay_ms` | `150` | Pause after which edits are sent |
+| `lsp_timeout_ms` | `10000` | Time a request may take |
+| `lsp_linger_ms` | `30000` | How long a server outlives its last buffer |
+| `lsp_max_file_bytes` | `4194304` | Larger buffers are not sent to servers |
 
 ## Window, display scale and drops
 - The window remembers its normal size and maximized or fullscreen state across runs in the state files (`lua/state.lua`); a size larger than the screen is limited to the screen, and `--batch` runs never read or write this state. Wayland does not let clients place windows, so position is not saved.

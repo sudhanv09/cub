@@ -120,6 +120,7 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | `actions` | Actions on a completion candidate and on the thing at point (§12) |
 | `project`, `cmd/project` | Project roots, remembered projects, background file source; `C-x p` commands (§13) |
 | `vcs`, `vcs/{git,jj}` | Git and jj (§13) |
+| `lsp`, `lsp/client`, `lsp/servers` | Language server client (§13) |
 | `cmd/*` | Commands: `basic`, `indent`, `kill`, `word`, `line`, `search`, `nav`, `files`, `buffers`, `windows`, `help`, `dired`, `wdired`, `wrap`, `scroll_modes` |
 
 ---
@@ -268,9 +269,21 @@ family draws text with per-run fonts.
 - **Kill** sends `TERM` to the group and `KILL` 2 s later if the group still has members; output is discarded from then on. Leaving cub (`cub_sys_quit`, window closed, script finished or failed) sends `TERM`, waits up to 200 ms, sends `KILL`, reaps and joins the thread; `os.exit` still kills the groups. A signal that ends cub itself does not.
 - **`proc.run`** suspends the command like a prompt. Keys and clicks that arrive meanwhile are held and handled afterwards, so the command acts on the state it started with and typing is not lost; `C-g` kills the program and ends the command with `commands.QUIT`.
 
+## 13. Language Servers (0.6.2)
+
+`lua/lsp.lua` (API in its header) decides which servers serve a buffer and keeps them alive; `lua/lsp/client.lua` is one process and its protocol; `lua/lsp/servers.lua` is the table of servers per major mode. Diagnostics, hover, definition, symbols and completion are built on `lsp.request`, `lsp.clients`, the `lsp_attach` / `lsp_detach` / `lsp_notification` hooks and `lsp.apply_workspace_edit`.
+
+- **Processes.** One per (name, root), shared by buffers; a buffer may have several (pyright and ruff). The root is the nearest directory holding the first root marker, else the second, and so on, else the file's. Started after a window shows the buffer (a 0 ms timer, so mode hooks and `.dir-locals.lua` can still turn LSP off); ended `lsp_linger_ms` after the last buffer. A crash restarts with doubling pauses, five within five minutes give up. A protocol error (output that is not a message) ends the server without restart. Leaving cub runs the `exit` hook: `shutdown`, `exit`, at most 250 ms, then TERM/KILL as for every program.
+- **Nothing blocks.** `proc.start` with callbacks only. A message body is joined once from its pieces. Sync costs a `watch` per server while typing; the send happens before a request or after `lsp_sync_delay_ms` without an edit (one timer, not one per key). Nothing is armed when nothing is pending.
+- **Text.** `lsp.text.watch` gives incremental changes; full text for servers that want it and whenever `take()` says so. utf-8 is offered first. Malformed UTF-8 reaches a utf-16 server as one U+FFFD per byte and a utf-8 server as `?`, so both count the same units as cub does. Files above `lsp_max_file_bytes` are left out.
+- **Files on disk are not watched.** `client/registerCapability` is accepted and ignored; servers learn of changes from `didSave` and the open buffers, so a file changed outside cub and not open is seen only when the server looks for itself.
+- **Edits from servers** resolve every position against the text before the edit (inserts at a place first, in the order given), refuse overlaps, and are one undo step per buffer. Files not open are opened without being shown and left unsaved. Creating, renaming and deleting files is asked about first.
+- **Questions** (`window/showMessageRequest`) do not take the keyboard: they are shown, and `M-x lsp_answer` answers.
+- **Limits.** A server that stops reading its input lets the queued changes grow until it is restarted; nothing bounds that. A full-sync server costs one encoding of the whole text per pause (about 30 ms for 1 MB).
+
 ---
 
-## 13. Actions on a Candidate (0.6.0)
+## 14. Actions on a Candidate (0.6.0)
 
 `lua/actions.lua`:
 
@@ -293,7 +306,7 @@ family draws text with per-run fonts.
   command normally uses the current buffer; destructive actions keep those commands' own
   questions.
 
-## 14. Projects (0.6.0)
+## 15. Projects (0.6.0)
 
 `lua/project.lua` and `lua/cmd/project.lua`:
 
@@ -317,7 +330,7 @@ family draws text with per-run fonts.
 - `minibuffer.refresh(source?)` recomputes the innermost prompt's candidate list keeping its
   input and selection index (used by actions and growing sources).
 
-## 15. Git and jj (0.6.1)
+## 16. Git and jj (0.6.1)
 
 `lua/vcs.lua` finds the repository (the nearest parent with `.jj`, else `.git`) and runs programs; `lua/vcs/git.lua` and `lua/vcs/jj.lua` are the two backends behind one interface (in the header of `vcs.lua`); `lua/cmd/vcs.lua` owns the views. Everything goes through `proc.start`; nothing waits.
 

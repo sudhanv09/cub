@@ -23,6 +23,7 @@
 --   before_save(buf) / after_save(buf)
 --   buffer_opened(buf)
 --   theme_changed(name)                        a theme was applied anew (lua/themes.lua)
+--   exit()                                     cub is leaving (core.sys.quit)
 local M = {}
 local lists = {}
 
