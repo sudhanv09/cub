@@ -179,6 +179,16 @@ import std;
 //   int     cub_view_set_layout_spans(int64_t view, const CubSpan* spans, int count);
 //   int     cub_view_page_rows(int64_t view, int dir);
 //
+// Inline text (0.6.2) [src/inline.c3, src/api_ui.c3, src/render.c3]
+//   int     cub_view_set_inline(int64_t view, const CubInline* items, int count);
+//           replaces the view's text that is shown but not in the buffer; items sorted by
+//           pos, copied. CUB_INLINE_AT draws before the character at pos (pos snaps to its
+//           cluster) and counts for the line's width; the cursor at pos is after it.
+//           CUB_INLINE_END draws after the last character of pos's line. Empty texts are
+//           dropped; line breaks and control characters are drawn as a space. Switching the
+//           view to another buffer drops the items. CUB_E_RANGE for pos outside the text,
+//           CUB_E_INVALID for unsorted items or a bad face, kind or text.
+//
 // Handles (0.3): buffer and view ids are generational, (gen << 16) | (slot + 1) with gen >= 1
 // bumped when a slot is freed, so a freed id never aliases a later allocation.
 //
@@ -465,6 +475,18 @@ struct CubSpan
   long end;
   int face;
   int priority;
+}
+
+const int CUB_INLINE_AT  = 0; // before the character at pos
+const int CUB_INLINE_END = 1; // after the last character of pos's line
+
+struct CubInline
+{
+  long pos;
+  char* text;
+  long len;
+  int face;
+  int kind; // CUB_INLINE_*
 }
 
 // lstat(2) of a path (does not follow a final symlink).

@@ -639,6 +639,44 @@ struct LineIter
   int cell_w;      // one display cell in self.run (cell runs)
   int base_w;      // advance of the cluster's base in the measured run
   bool fast_ascii; // monospace cell run with no layout spans
+  // Inline text (cfg.inl): the items before a cluster widen the line before its cell.
+  sz inl_pos;      // pos of the next item, sz::max when there is none
+  sz inl_i;        // its index
+  sz inl_at;       // start of the last cluster that had items: those are
+  sz inl_first;    // [inl_first, inl_i) and take [cell_x - inl_w, cell_x)
+  int inl_w;
+}
+
+fn void LineIter.seek_inline(&self, sz pos)
+{
+  InlineSet* s = self.cfg.inl;
+  self.inl_at = sz::max;
+  self.inl_pos = sz::max;
+  if (s == null) return;
+  self.inl_i = first_inline_from(s.at_items(), pos);
+  if (self.inl_i < s.n_at) self.inl_pos = s.items[self.inl_i].pos;
+}
+
+// Widens the line by the items before the cluster [start, end).
+fn void LineIter.take_inline(&self, sz start, sz end)
+{
+  InlineSet* s = self.cfg.inl;
+  sz i = self.inl_i;
+  while (i < s.n_at && s.items[i].pos < end) i++;
+  self.inl_w = self.r.inline_width(self.cfg, self.inl_i, i);
+  self.inl_first = self.inl_i;
+  self.inl_at = start;
+  self.inl_i = i;
+  self.inl_pos = i < s.n_at ? s.items[i].pos : sz::max;
+  self.rx += self.inl_w;
+  self.prev = -1;
+}
+
+// x of the position after the text's last character, once next() has returned false.
+fn int LineIter.end_x(&self)
+{
+  InlineSet* s = self.cfg.inl;
+  return s == null ? self.rx : self.rx + self.r.inline_width(self.cfg, self.inl_i, s.n_at);
 }
 
 // Sets the walk's current run and the cell width it uses in cell (monospace) runs.
@@ -664,6 +702,7 @@ fn void LineIter.restart(&self, TextBuf* text, sz pos)
 {
   self.chars = text.clusters_from(pos);
   self.new_line();
+  self.seek_inline(pos);
   if (self.has_run)
   {
     self.sc.init(self.cfg.layout_spans, (long)pos);
@@ -682,6 +721,7 @@ fn void LineIter.init_at(&self, Renderer* r, TextBuf* text, sz pos, int rx, CInt
   self.has_run = cfg.layout_spans != null;
   self.use_run(r.run_font(cfg.family, 0, 1.0f));
   self.chars = text.clusters_from(pos);
+  self.seek_inline(pos);
   if (self.has_run)
   {
     self.sc.init(cfg.layout_spans, (long)pos);
@@ -709,7 +749,7 @@ fn bool LineIter.next(&self)
   {
     uint b = (uint)ch.chunk[ch.idx] & 0xFF;
     uint nb = (uint)ch.chunk[ch.idx + 1] & 0xFF;
-    if (b >= 0x20 && b <= 0x7E && nb < 0x80)
+    if (b >= 0x20 && b <= 0x7E && nb < 0x80 && ch.pos < self.inl_pos)
     {
       sz at = ch.pos;
       ch.idx += 1;
@@ -733,6 +773,7 @@ fn bool LineIter.next(&self)
   self.single_cp = cl.single_cp;
   self.start = cl.start;
   self.n = cl.len;
+  if (self.inl_pos < cl.start + cl.len) self.take_inline(cl.start, cl.start + cl.len);
   if (cp == '\r' || cp == '\n')
   {
     self.cell_x = self.rx;
@@ -820,6 +861,8 @@ struct MeasureKey
   ulong edits;
   ulong layout_gen;
   ulong layout_rev;
+  ulong inline_rev;
+  int inline_max;
   int family;
   int tab_width;
   int wrap_w;
@@ -830,7 +873,8 @@ struct MeasureKey
 fn bool MeasureKey.same_layout(&self, MeasureKey* o) @inline
 {
   return self.text == o.text && self.layout_gen == o.layout_gen
-    && self.layout_rev == o.layout_rev && self.family == o.family
+    && self.layout_rev == o.layout_rev && self.inline_rev == o.inline_rev
+    && self.inline_max == o.inline_max && self.family == o.family
     && self.tab_width == o.tab_width && self.wrap_w == o.wrap_w && self.font_px == o.font_px;
 }
 
@@ -840,6 +884,7 @@ fn MeasureKey make_measure_key(TextBuf* text, ulong layout_gen, ulong layout_rev
 {
   return {
     .text = text, .edits = text.edits, .layout_gen = layout_gen, .layout_rev = layout_rev,
+    .inline_rev = cfg.inl != null ? cfg.inl.rev : 0, .inline_max = cfg.inl != null ? cfg.inline_max : 0,
     .family = cfg.family, .tab_width = cfg.tab_width, .wrap_w = wrap_w, .font_px = cfg.font_px,
   };
 }
@@ -992,7 +1037,7 @@ fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ul
   cache.pos = pos;
   cache.rx = it.rx;
   cache.prev = it.prev;
-  return it.rx;
+  return it.end_x();
 }
 
 const Clip NO_CLIP = { int::min, int::min, int::max, int::max };
@@ -1810,9 +1855,12 @@ fn int Renderer.wrap_width(&self, UiLayout* layout)
 // Breaks after whitespace when a word overflows `wrap_w`; splits long words at cluster
 // boundaries (a wide character or combining sequence is never split); always advances
 // at least 1 cluster when row_start < line_end.
-fn sz Renderer.wrap_row_end(&self, TextBuf* text, sz row_start, sz line_end, int wrap_w, UiConfig* cfg)
+// `line_ends` says line_end ends the line (not a segment of a long one): the inline text
+// there goes with the last character, and moves down with its word when it does not fit.
+fn sz Renderer.wrap_row_end(&self, TextBuf* text, sz row_start, sz line_end, int wrap_w, UiConfig* cfg, bool line_ends = true)
 {
   if (row_start >= line_end) return line_end;
+  int tail = cfg.inl != null && line_ends ? self.inline_width_at(cfg, line_end) : 0;
   LineIter it;
   it.init(self, text, row_start, cfg);
   bool has_break = false;
@@ -1825,10 +1873,12 @@ fn sz Renderer.wrap_row_end(&self, TextBuf* text, sz row_start, sz line_end, int
     sz char_end = it.start + it.n;
     if (char_end > line_end) char_end = line_end;
     bool is_ws = it.cp == ' ' || it.cp == '\t';
-    if (it.rx > wrap_w)
+    int right = char_end >= line_end ? it.rx + tail : it.rx;
+    if (right > wrap_w)
     {
       if (it.start == row_start) return char_end; // always advance >= 1 cluster
-      if (is_ws) return char_end;                 // break after overflowing whitespace
+      // Break after overflowing whitespace, unless inline text is what does not fit.
+      if (is_ws && (cfg.inl == null || (it.cell_x <= wrap_w && (tail == 0 || char_end < line_end)))) return char_end;
       if (has_break && last_break > row_start) return last_break;
       return it.start;                            // hard split before the overflowed cluster
     }
@@ -1883,7 +1933,7 @@ fn void Renderer.find_wrap_row_containing(&self, TextBuf* text, sz line_start, s
   sz next_cp = cur + WRAP_CHECKPOINT_STEP;
   while (true)
   {
-    sz row_end = self.wrap_row_end(text, cur, seg_end, wrap_w, cfg);
+    sz row_end = self.wrap_row_end(text, cur, seg_end, wrap_w, cfg, seg_end == line_end);
     if (cache != null && cur >= next_cp)
     {
       cache.push(cur);
@@ -2011,7 +2061,7 @@ fn sz Renderer.skip_to_scroll_x(&self, TextBuf* text, sz line_start, sz line_end
 // Pixel x of `pos` measured from `row_start`.
 fn int Renderer.point_x_in_row(&self, TextBuf* text, sz row_start, sz pos, UiConfig* cfg)
 {
-  if (pos <= row_start) return 0;
+  if (pos <= row_start && cfg.inl == null) return 0;
   LineIter it;
   it.init(self, text, row_start, cfg);
   while (it.next())
@@ -2019,7 +2069,7 @@ fn int Renderer.point_x_in_row(&self, TextBuf* text, sz row_start, sz pos, UiCon
     if (it.start >= pos) return it.cell_x;
     if (pos < it.start + it.n) return it.cell_x;
   }
-  return it.rx;
+  return it.end_x();
 }
 
 // Pixel x of `point` in the visual row containing it, offset by line_x; sets out_row.
@@ -2158,6 +2208,189 @@ fn bool scrollbar_thumb(VisualRow[] rows, NarrowBounds* nb, FoldSet* folds, UiLa
   return true;
 }
 
+const String FOLD_MARKER = " ..."; // after a fold header's text
+
+// ---------------------------------------------------------------------------
+// Inline text (inline.c3): the run it is measured and drawn in, widths, drawing.
+// ---------------------------------------------------------------------------
+
+// The view's base font with the face's family and style. The face's scale is not applied:
+// inline text never changes a row's height. Needs the glyph cache of cfg.font_px.
+fn RunFont Renderer.inline_run(&self, Composed* c, UiConfig* cfg, int face)
+{
+  *c = {};
+  c.overlay(face_get(face));
+  c.scale = 0.0f;
+  return self.run_for(c, cfg.family);
+}
+
+// Walks an inline text by codepoint with the cells and advances drawing uses.
+struct InlineWalk
+{
+  Renderer* r;
+  RunFont* run;
+  String text;
+  sz i;
+  GraphemeState gs;
+  uint cp;
+  ushort props;
+  int cells;
+  int adv;
+  int cell_w;
+}
+
+fn InlineWalk Renderer.inline_walk(&self, String text, RunFont* run)
+{
+  return { .r = self, .run = run, .text = text, .cell_w = run.natural ? 0 : self.cell_advance('0', run.size) };
+}
+
+fn bool InlineWalk.next(&self)
+{
+  if (self.i >= self.text.len) return false;
+  sz used;
+  self.cp = utf8_unit((char[])self.text[self.i..], &used);
+  self.i += used;
+  self.props = gb_props(self.cp);
+  self.cells = self.gs.has_prev ? cluster_join_cells(self.gs.prev, self.props, self.gs.ext) : gb_width(self.props);
+  self.gs.consume(self.props);
+  if (self.cells == 0)
+  {
+    self.adv = 0;
+  }
+  else
+  {
+    self.adv = self.run.natural ? self.r.run_advance(self.run, (CInt)self.cp) : self.cells * self.cell_w;
+  }
+  return true;
+}
+
+// The width of text in run, or some width >= stop when it is at least that wide.
+fn int Renderer.inline_text_width(&self, String text, RunFont* run, int stop)
+{
+  InlineWalk w = self.inline_walk(text, run);
+  int width = 0;
+  while (width < stop && w.next()) width += w.adv;
+  return width;
+}
+
+// The width the AT items [i0, i1), all before one character, take: at most cfg.inline_max.
+fn int Renderer.inline_width(&self, UiConfig* cfg, sz i0, sz i1)
+{
+  int width = 0;
+  for (sz i = i0; i < i1 && width < cfg.inline_max; i++)
+  {
+    InlineItem* item = &cfg.inl.items[i];
+    Composed c @noinit;
+    RunFont run = self.inline_run(&c, cfg, item.face);
+    width += self.inline_text_width(cfg.inl.text_of(item), &run, cfg.inline_max - width);
+  }
+  return width < cfg.inline_max ? width : cfg.inline_max;
+}
+
+// The width of the AT items at exactly pos (the end of a line).
+fn int Renderer.inline_width_at(&self, UiConfig* cfg, sz pos)
+{
+  InlineItem[] at = cfg.inl.at_items();
+  return self.inline_width(cfg, first_inline_from(at, pos), first_inline_from(at, pos + 1));
+}
+
+// Draws one inline text from x, cut with an ellipsis where it does not end by `limit`.
+// Returns the x after what it takes.
+fn int Renderer.draw_inline(&self, UiConfig* cfg, UiLayout* layout, InlineItem* item, int x, int limit,
+                            int y_top, int row_h, int baseline)
+{
+  Composed c @noinit;
+  RunFont run = self.inline_run(&c, cfg, item.face);
+  String text = cfg.inl.text_of(item);
+  int room = limit - x;
+  if (room <= 0) return x;
+  int width = self.inline_text_width(text, &run, room + 1);
+  bool cut = width > room;
+  if (cut) width = room;
+
+  char[3] bg = c.has_bg ? c.bg : (char[3]){ cfg.bg[0], cfg.bg[1], cfg.bg[2] };
+  char[3] fg = c.has_fg ? c.fg : cfg.fg;
+  bool has_bg = c.has_bg;
+  if (c.inverse)
+  {
+    char[3] swap = fg;
+    fg = bg;
+    bg = swap;
+    has_bg = true;
+  }
+  if (has_bg) self.draw_text_rect_h(x, y_top, width, row_h, bg, layout);
+  if (c.underline != NONE)
+  {
+    self.draw_underline(c.underline, x, width, y_top, c.has_ul_color ? c.ul_color : fg, layout, row_h, baseline);
+  }
+  if (!self.use_font() || x >= layout.clip_text.x1 || x + width <= layout.clip_text.x0) return x + width;
+
+  const uint ELLIPSIS = 0x2026;
+  int ell_w = cut ? self.run_advance(&run, (CInt)ELLIPSIS) : 0;
+  InlineWalk w = self.inline_walk(text, &run);
+  int pen = x;
+  int base_x = x;
+  int base_w = 0;
+  while (pen < layout.clip_text.x1 && w.next())
+  {
+    // Cut before the cluster that would leave no room for the ellipsis.
+    if (cut && w.cells > 0 && pen + w.adv + ell_w > x + width)
+    {
+      if (pen + ell_w <= x + width) self.blit_glyph_run((CInt)ELLIPSIS, pen, baseline, fg, layout.clip_text, &run);
+      break;
+    }
+    if (w.cells > 0)
+    {
+      base_x = pen;
+      base_w = w.adv;
+    }
+    self.draw_cluster_piece(w.cp, w.props, w.cells, pen, base_x, base_w, baseline, fg, layout.clip_text, &run);
+    pen += w.adv;
+  }
+  return x + width;
+}
+
+// Draws the AT items [i0, i1) before one character into [x, x + width).
+fn void Renderer.draw_inline_group(&self, UiConfig* cfg, UiLayout* layout, sz i0, sz i1, int x, int width,
+                                   int y_top, int row_h, int baseline)
+{
+  int limit = x + width;
+  for (sz i = i0; i < i1; i++)
+  {
+    x = self.draw_inline(cfg, layout, &cfg.inl.items[i], x, limit, y_top, row_h, baseline);
+  }
+}
+
+// The END items of the line [line_start, line_end] after x, where its text ends on screen:
+// each behind a gap, none past the text area. Returns the pos of the item covering hit_x,
+// else -1. Drawing and clicks share it.
+fn long Renderer.walk_end_items(&self, UiConfig* cfg, UiLayout* layout, sz line_start, sz line_end, int x, int hit_x,
+                                bool draw, int y_top = 0, int row_h = 0, int baseline = 0)
+{
+  InlineItem[] items = cfg.inl.end_items();
+  for (sz i = first_inline_from(items, line_start); i < items.len && items[i].pos <= line_end; i++)
+  {
+    x += self.space_adv_px;
+    int room = layout.text_max_x - x;
+    if (room <= 0) break;
+    int right;
+    if (draw)
+    {
+      right = self.draw_inline(cfg, layout, &items[i], x, layout.text_max_x, y_top, row_h, baseline);
+    }
+    else
+    {
+      Composed c @noinit;
+      RunFont run = self.inline_run(&c, cfg, items[i].face);
+      int width = self.inline_text_width(cfg.inl.text_of(&items[i]), &run, room);
+      right = x + (width < room ? width : room);
+    }
+    if (hit_x >= x && hit_x < right) return (long)items[i].pos;
+    x = right;
+  }
+  return -1;
+}
+
 // Draws the visible rows of a view inside its layout. Single source of truth:
 // iterates the cached VisualRow[] slice directly.
 fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* text, SpanSet* spans,
@@ -2267,6 +2500,12 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
       uint cp = it.cp;
       if (cp == '\r' || cp == '\n') continue;
       row_rx = it.rx;
+
+      if (it.inl_at == start)
+      {
+        self.draw_inline_group(cfg, layout, it.inl_first, it.inl_i, line_origin + it.cell_x - it.inl_w, it.inl_w,
+                               y_top, row_h, row_baseline);
+      }
 
       bool is_cursor = cursor_on && point >= start && point < start + it.n;
       bool selected  = sel_active && start >= sel_start && start < sel_end;
@@ -2423,6 +2662,16 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
     if (row.is_last)
     {
       int eol_x = line_origin + row_rx;
+      if (cfg.inl != null)
+      {
+        // Inline text at the line's end: before the newline, the cursor and the selection.
+        InlineItem[] at = cfg.inl.at_items();
+        sz i0 = first_inline_from(at, row_end);
+        sz i1 = first_inline_from(at, row_end + 1);
+        int w = self.inline_width(cfg, i0, i1);
+        self.draw_inline_group(cfg, layout, i0, i1, eol_x, w, y_top, row_h, row_baseline);
+        eol_x += w;
+      }
       if (row.has_newline)
       {
         bool selected = sel_active && row_end >= sel_start && row_end < sel_end;
@@ -2449,13 +2698,19 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
         char[3] fold_fg = ff != null && (ff.flags & CUB_FACE_HAS_FG) != 0 ? rgb_of(ff.fg) : cfg.gutter_fg;
         int fold_fam = ff != null ? ff.family : 0;
         uint fold_style = ff != null ? face_style(ff.flags) : 0;
-        String marker = " ...";
-        int mw = self.measure_string(marker, cfg.font_px);
+        int mw = self.measure_string(FOLD_MARKER, cfg.font_px);
         if (ff != null && (ff.flags & CUB_FACE_HAS_BG) != 0)
         {
           self.draw_rect(eol_x, y_top, mw, row_h, rgb_of(ff.bg), layout.clip_text);
         }
-        self.draw_string(marker, eol_x, y_top, cfg.font_px, fold_fg, layout.clip_text, fold_fam, fold_style);
+        self.draw_string(FOLD_MARKER, eol_x, y_top, cfg.font_px, fold_fg, layout.clip_text, fold_fam, fold_style);
+        eol_x += mw;
+      }
+      if (cfg.inl != null && cfg.inl.end_items().len > 0)
+      {
+        sz line_start = text.line_to_byte(row.line);
+        if (line_start < nb.start_byte) line_start = nb.start_byte;
+        self.walk_end_items(cfg, layout, line_start, row_end, eol_x, -1, true, y_top, row_h, row_baseline);
       }
     }
   }

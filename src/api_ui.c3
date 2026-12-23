@@ -61,6 +61,7 @@ struct UiView
   ulong prompt_gen;
   PointXCache point_x_cache;
   PointXCache scroll_x_cache;
+  InlineSet inl; // inline text (cub_view_set_inline)
   WrapCache wrap_cache;
   VisualRow[] rows;
   sz rows_len;
@@ -74,6 +75,7 @@ fn void UiView.release(&self)
   self.syntax_layout_spans.free();
   self.layout_spans.free();
   self.folds.free();
+  self.inl.free();
   self.point_x_cache.free_store();
   self.scroll_x_cache.free_store();
   self.wrap_cache.free_store();
@@ -202,7 +204,23 @@ fn UiConfig view_cfg(UiState* u, UiView* v) @inline
   cfg.tab_width = view_tab_width(u, v);
   cfg.family = v.state.family;
   cfg.layout_spans = !v.layout_spans.is_empty() ? &v.layout_spans : (!v.syntax_layout_spans.is_empty() ? &v.syntax_layout_spans : null);
+  if (v.inl.items.len > 0) view_inline_cfg(u, v, &cfg);
   return cfg;
+}
+
+// Adds the view's inline text to cfg. In a wrapped view the inline text before one
+// character leaves room on a row for that character and the cursor.
+fn void view_inline_cfg(UiState* u, UiView* v, UiConfig* cfg)
+{
+  cfg.inl = &v.inl;
+  cfg.inline_max = int::max;
+  TextBuf* text = v.state.wrap != 0 ? api_buf(v.state.buf) : null;
+  if (text == null) return;
+  CubViewRect rect = ui_view_rect(u, v);
+  NarrowBounds nb = compute_narrow_bounds(text, v.narrowed, v.narrow_start, v.narrow_end);
+  UiLayout layout = u.r.view_layout(cfg, &rect, nb.line_count, v.prompt);
+  int room = u.r.wrap_width(&layout) - 2 * u.r.space_adv_px;
+  cfg.inline_max = room > 0 ? room : 0;
 }
 
 struct ViewFrame
@@ -330,7 +348,7 @@ fn bool next_row_cursor(UiState* u, UiView* v, TextBuf* text, NarrowBounds* nb, 
     sz rs = cur.row_end;
     sz seg_s, seg_e;
     wrap_segment_for(text, ls, le, rs, &seg_s, &seg_e);
-    sz re = u.r.wrap_row_end(text, rs, seg_e, wrap_w, &vcfg);
+    sz re = u.r.wrap_row_end(text, rs, seg_e, wrap_w, &vcfg, seg_e == le);
     // Keep wrap cache warm when moving forward linearly.
     v.wrap_cache.sync(make_measure_key(text, u.layout_gen, v.layout_gen, &vcfg, wrap_w), ls, le);
     *cur = make_row_cursor(u, v, text, nb, cur.line, rs, re, wrap_w);
@@ -347,7 +365,7 @@ fn bool next_row_cursor(UiState* u, UiView* v, TextBuf* text, NarrowBounds* nb, 
     UiConfig vcfg = view_cfg(u, v);
     sz seg_s, seg_e;
     wrap_segment_for(text, nls, nle, nls, &seg_s, &seg_e);
-    nre = u.r.wrap_row_end(text, nls, seg_e, wrap_w, &vcfg);
+    nre = u.r.wrap_row_end(text, nls, seg_e, wrap_w, &vcfg, seg_e == nle);
   }
   *cur = make_row_cursor(u, v, text, nb, nline, nls, nre, wrap_w);
   return true;
@@ -393,9 +411,7 @@ fn CubScrollAnchor cursor_to_anchor(TextBuf* text, NarrowBounds* nb, RowCursor* 
 
 fn RowCacheKey make_row_key(UiState* u, UiView* v, TextBuf* text, CubViewRect* rect)
 {
-  UiConfig cfg = u.cfg;
-  cfg.tab_width = view_tab_width(u, v);
-  cfg.family = v.state.family;
+  UiConfig cfg = view_cfg(u, v);
   return {
     .valid = true,
     .key = make_measure_key(text, u.layout_gen, v.layout_gen, &cfg),
@@ -877,6 +893,7 @@ fn int cub_view_set(long view, CubViewState* state) @export("cub_view_set")
     v.wrap_cache.invalidate();
     v.row_key.valid = false;
   }
+  if (v.state.buf != state.buf) v.inl.free(); // its positions belong to the old text
   v.state = *state;
   ui_state().redraw = true;
   return CUB_OK;
@@ -999,6 +1016,15 @@ fn long cub_view_pos_at(long view, int x, int y) @export("cub_view_pos_at")
   if (x < f.layout.text_x) return (long)hit.byte_start;
   UiConfig vcfg = view_cfg(u, v);
   int scroll_x = v.state.wrap != 0 ? 0 : (v.state.scroll_x < 0 ? 0 : v.state.scroll_x);
+  if (vcfg.inl != null && hit.is_last && vcfg.inl.end_items().len > 0)
+  {
+    // A click on a message after the line's text goes to the message's pos.
+    int eol_x = f.layout.text_x - scroll_x + u.r.point_x_in_row(text, hit.byte_start, hit.byte_end, &vcfg);
+    if (hit.is_folded) eol_x += u.r.measure_string(FOLD_MARKER, vcfg.font_px);
+    sz line_start = vis_line_start(text, &f.nb, hit.line);
+    long pos = u.r.walk_end_items(&vcfg, &f.layout, line_start, hit.byte_end, eol_x, x, false);
+    if (pos >= 0) return pos;
+  }
   return (long)u.r.pos_in_row(
     text,
     hit.byte_start,
@@ -1243,6 +1269,16 @@ fn int cub_view_page_rows(long view, int dir) @export("cub_view_page_rows")
 // ---------------------------------------------------------------------------
 // 0.4.6 visual row model, wrap, folds, narrowing. Contract in api_types.c3.
 // ---------------------------------------------------------------------------
+
+fn int cub_view_set_inline(long view, CubInline* items, int count) @export("cub_view_set_inline")
+{
+  TextBuf* text;
+  UiView* v = ui_view_text(view, &text);
+  if (v == null) return CUB_E_BAD_HANDLE;
+  int rc = v.inl.set(text, items, count);
+  if (rc == CUB_OK) ui_state().redraw = true;
+  return rc;
+}
 
 fn int cub_view_set_folds(long view, CubFoldRange* folds, int count) @export("cub_view_set_folds")
 {
