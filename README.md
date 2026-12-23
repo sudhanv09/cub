@@ -532,7 +532,7 @@ The faces are `diagnostic_error`, `diagnostic_warning`, `diagnostic_info` and `d
 - A file you cannot write opens read-only (`C-x C-q` overrides). A file with NUL bytes opens read-only, is never autosaved, and is saved byte for byte.
 - A symlink and its target share one buffer.
 - `M-x write_region` writes the region (or the buffer) to another file without changing what the buffer visits.
-- `.editorconfig` sets `indent_style`, `indent_size`, `tab_width`, `trim_trailing_whitespace`, `insert_final_newline` and `end_of_line` per file. `.dir-locals.lua`, a table such as `{ indent_width = 4 }`, sets buffer-local variables for the files below it; it is read as data and never run.
+- `.editorconfig` sets `indent_style`, `indent_size`, `tab_width`, `trim_trailing_whitespace`, `insert_final_newline` and `end_of_line` per file. `.dir-locals.lua`, a table such as `{ indent_width = 4 }`, sets buffer-local variables for the files below it; it is read as data and never run. It may turn `lsp` off but not on, and cannot name or start a program.
 
 ## Limitations in `0.5`
 No regular expressions (Lua patterns instead) yet.

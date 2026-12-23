@@ -872,6 +872,29 @@ end)
 -- Off, and leaving
 ---------------------------------------------------------------------------
 
+test("a project's .dir-locals.lua can turn lsp off but not on", function()
+  local dir = project()
+  local trace = dir .. "/trace"
+  use(fake("fake", { "--trace", trace }))
+  write_file(dir .. "/.dir-locals.lua", "{ lsp = true }\n")
+  write_file(dir .. "/a.txt", "a\n")
+  cub.config.lsp = false
+  local buf = open(dir .. "/a.txt")
+  idle(100)
+  H.eq(#lsp.clients(buf), 0)
+  H.eq(read_file(trace), nil)
+  H.eq(require("vars").get("lsp", buf), false)
+  H.ok(H.echo():match("lsp"), H.echo())
+  cub.config.lsp = true
+  write_file(dir .. "/.dir-locals.lua", "{ lsp = false }\n")
+  write_file(dir .. "/b.txt", "b\n")
+  local b = open(dir .. "/b.txt")
+  idle(100)
+  H.eq(#lsp.clients(b), 0)
+  H.eq(require("vars").get("lsp", b), false)
+  close_all()
+end)
+
 test("LSP can be turned off, for all or one buffer", function()
   local dir = project()
   local trace = dir .. "/trace"
