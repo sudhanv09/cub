@@ -11,6 +11,8 @@
 --       "{}" and json.array({}) "[]". Malformed UTF-8 becomes U+FFFD (one per byte).
 --       Integers up to 2^53 have no exponent or ".0". Raises on NaN, infinity, a
 --       function or other such value, mixed or sparse tables, and nesting past 512.
+--   json.valid_utf8(s, bad?) -> s with every byte of malformed UTF-8 replaced by
+--                    `bad` (default U+FFFD); s itself when there is none
 --   json.null        the value of null
 --   json.array(t)    marks t so that it encodes as "[]" when empty; returns t
 local ffi = require "ffi"
@@ -257,8 +259,8 @@ end
 -- Encoding
 ---------------------------------------------------------------------------
 
--- s with every byte of malformed UTF-8 replaced, from the first high byte at i.
-local function valid_utf8(str_, i)
+-- s with every byte of malformed UTF-8 replaced by `bad`, from the first high byte at i.
+local function replace_bad(str_, i, bad)
   local q, len = ffi.cast("const uint8_t*", str_), #str_
   local parts, run = nil, 0
   -- q[len] is NUL, which no continuation test accepts.
@@ -285,7 +287,7 @@ local function valid_utf8(str_, i)
     if size == 0 then
       parts = parts or {}
       parts[#parts + 1] = sub(str_, run + 1, i)
-      parts[#parts + 1] = REPLACEMENT
+      parts[#parts + 1] = bad
       i = i + 1
       run = i
     else
@@ -297,14 +299,19 @@ local function valid_utf8(str_, i)
   return concat(parts)
 end
 
+function M.valid_utf8(v, bad)
+  local high = v:find("[\128-\255]")
+  if high then return replace_bad(v, high - 1, bad or REPLACEMENT) end
+  return v
+end
+
 local QUOTED = { ['"'] = '\\"', ["\\"] = "\\\\", ["\b"] = "\\b", ["\f"] = "\\f", ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t" }
 for c = 0, 31 do
   QUOTED[char(c)] = QUOTED[char(c)] or format("\\u%04x", c)
 end
 
 local function quote(v)
-  local high = v:find("[\128-\255]")
-  if high then v = valid_utf8(v, high - 1) end
+  v = M.valid_utf8(v)
   if v:find('[%z\1-\31"\\]') then v = v:gsub('[%z\1-\31"\\]', QUOTED) end
   return '"' .. v .. '"'
 end
