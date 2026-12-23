@@ -88,8 +88,24 @@ void* g_compose_state;
 // Unified arrival-ordered event queue
 // ---------------------------------------------------------------------------
 
+fn bool platform_queue_item_is_resize(PlatformQueueItem* it)
+{
+  if (it.kind == CUB) return it.cub.kind == CUB_EV_RESIZE;
+  if (it.kind == GFX)
+  {
+    return it.gfx.type == WINDOW_RESIZED || it.gfx.type == WINDOW_MAXIMIZED || it.gfx.type == WINDOW_RESTORED;
+  }
+  return false;
+}
+
 fn void platform_queue_push(PlatformQueueItem item)
 {
+  if (g_ev_len > g_ev_head && platform_queue_item_is_resize(&item) && platform_queue_item_is_resize(&g_ev_buf[g_ev_len - 1]))
+  {
+    g_ev_buf[g_ev_len - 1] = item;
+    if (on_wayland()) wl::ctx.woken = true;
+    return;
+  }
   if (g_ev_len == g_ev_cap)
   {
     sz next_cap = g_ev_cap == 0 ? 64 : g_ev_cap * 2;

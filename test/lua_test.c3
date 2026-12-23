@@ -340,6 +340,15 @@ fn void test_platform_queue_burst_and_order() @test
   assert(platform_queue_pop(&it) && it.kind == GFX && it.gfx.type == WINDOW_FOCUS_OUT);
   assert(platform_queue_pop(&it) && it.kind == X11_KEY && it.x11_key.keycode == 64 && !it.x11_key.press);
   assert(!platform_queue_has_events());
+
+  // Consecutive resize events coalesce into one.
+  GfxEvent rz = { .type = WINDOW_RESIZED };
+  platform_on_gfx_event(&rz);
+  platform_push_resize_event();
+  GfxEvent mx = { .type = WINDOW_MAXIMIZED };
+  platform_on_gfx_event(&mx);
+  assert(platform_queue_pop(&it) && platform_queue_item_is_resize(&it));
+  assert(!platform_queue_has_events(), "consecutive resizes coalesced");
 }
 
 // Wayland repeat re-translates the held key when modifiers or layout group change,
