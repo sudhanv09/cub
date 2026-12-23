@@ -690,59 +690,27 @@ commands.define("delete_duplicate_lines", function()
   end
   local keep = {}
   local count = 0
-  if adjacent then
-    if not reverse then
-      local prev
-      for i = 1, #lines do
-        local line = lines[i]
-        if keep_blanks and line == "" then
-          keep[i] = true
-        elseif prev ~= nil and line == prev then
-          count = count + 1
-        else
-          keep[i] = true
-          prev = line
-        end
-      end
+  local seen = {}
+  local prev
+  local first_i, last_i, step = 1, #lines, 1
+  if reverse then first_i, last_i, step = #lines, 1, -1 end
+  for i = first_i, last_i, step do
+    local line = lines[i]
+    if keep_blanks and line == "" then
+      keep[i] = true
     else
-      local next_line
-      for i = #lines, 1, -1 do
-        local line = lines[i]
-        if keep_blanks and line == "" then
-          keep[i] = true
-        elseif next_line ~= nil and line == next_line then
-          count = count + 1
-        else
-          keep[i] = true
-          next_line = line
-        end
+      local dup
+      if adjacent then
+        dup = prev == line
+      else
+        dup = seen[line]
+        seen[line] = true
       end
-    end
-  else
-    local seen = {}
-    if not reverse then
-      for i = 1, #lines do
-        local line = lines[i]
-        if keep_blanks and line == "" then
-          keep[i] = true
-        elseif seen[line] then
-          count = count + 1
-        else
-          seen[line] = true
-          keep[i] = true
-        end
-      end
-    else
-      for i = #lines, 1, -1 do
-        local line = lines[i]
-        if keep_blanks and line == "" then
-          keep[i] = true
-        elseif seen[line] then
-          count = count + 1
-        else
-          seen[line] = true
-          keep[i] = true
-        end
+      if dup then
+        count = count + 1
+      else
+        keep[i] = true
+        prev = line
       end
     end
   end
