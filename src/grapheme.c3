@@ -259,6 +259,17 @@ fn bool ClusterIter.next(&self, Cluster* out)
       *out = { .start = start, .len = len, .cp = cp, .props = p, .cells = gb_width(p), .single_cp = true };
       return true;
     }
+    // Fast path: another printable ASCII byte already in the chunk means this
+    // character is a whole cluster; no peek, no pushback, no break state.
+    if (self.chars.back_len == 0 && self.chars.idx < self.chars.chunk.len)
+    {
+      uint nb = (uint)self.chars.chunk[self.chars.idx] & 0xFF;
+      if (nb >= 0x20 && nb <= 0x7E)
+      {
+        *out = { .start = start, .len = len, .cp = cp, .props = p, .cells = 1, .single_cp = true };
+        return true;
+      }
+    }
     // Printable ASCII is its own cluster unless combining marks follow it.
     uint c2;
     sz s2;
