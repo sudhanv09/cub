@@ -121,43 +121,8 @@ faces.define("dired_details", { inherit = "shadow" },
 -- Paths and names
 ---------------------------------------------------------------------------
 
-local function cwd()
-  local p = os.getenv("PWD")
-  if p and p ~= "" then return p end
-  local f = io.popen("pwd")
-  if not f then return "." end
-  local s = f:read("*l")
-  f:close()
-  return s or "."
-end
-
--- Splits `path` into segments, resolving "." and ".."; returns segments for an absolute path.
-local function split_abs(path)
-  local parts = {}
-  for seg in path:gmatch("[^/]+") do
-    if seg == ".." then
-      if #parts > 0 then parts[#parts] = nil end
-    elseif seg ~= "." then
-      parts[#parts + 1] = seg
-    end
-  end
-  return parts
-end
-
 function M.normalize(dir)
-  local path = dir == nil and "" or tostring(dir)
-  if path == "~" or path:sub(1, 2) == "~/" then
-    local home = os.getenv("HOME") or "~"
-    path = home .. path:sub(2)
-  end
-  if path == "" then path = cwd() end
-  if path:sub(1, 1) ~= "/" then
-    local base = cwd()
-    path = base == "/" and ("/" .. path) or (base .. "/" .. path)
-  end
-  local parts = split_abs(path)
-  if #parts == 0 then return "/" end
-  return "/" .. table.concat(parts, "/")
+  return buffer.normalize_path(dir == nil and "" or dir)
 end
 
 function M.join(dir, name)
@@ -330,6 +295,10 @@ end
 
 local function sort_by_name(a, b) return a.name < b.name end
 
+local function mark_face_for(mark)
+  if mark then return mark == "D" and "dired_flagged" or "dired_marked" end
+end
+
 M.columns = {
   mark = function(entry, ctx)
     local state = ctx.buf.dired
@@ -400,8 +369,7 @@ M.sorters = {
 
 M.filters = {
   hidden = function(entry, options)
-    if options.show_hidden then return true end
-    return not entry.hidden
+    return options.show_hidden or not entry.hidden
   end,
 }
 
@@ -409,21 +377,23 @@ M.filters = {
 -- Rendering
 ---------------------------------------------------------------------------
 
+local OPTION_KEYS = {
+  "columns", "hide_details", "sort", "dirs_first", "show_hidden", "size_format", "time_format",
+}
+
 local function read_options()
-  local cols = vars.get("dired_columns")
+  local options = {}
+  for i = 1, #OPTION_KEYS do
+    local key = OPTION_KEYS[i]
+    options[key] = vars.get("dired_" .. key)
+  end
+  local cols = options.columns
   local copy = {}
   if type(cols) == "table" then
     for i = 1, #cols do copy[i] = cols[i] end
   end
-  return {
-    columns = copy,
-    hide_details = vars.get("dired_hide_details"),
-    sort = vars.get("dired_sort"),
-    dirs_first = vars.get("dired_dirs_first"),
-    show_hidden = vars.get("dired_show_hidden"),
-    size_format = vars.get("dired_size_format"),
-    time_format = vars.get("dired_time_format"),
-  }
+  options.columns = copy
+  return options
 end
 
 local function is_dir_entry(entry)
@@ -454,13 +424,12 @@ local function display_entries(state)
   local sorter = M.sorters[options.sort] or M.sorters.name
   local dirs_first = options.dirs_first
   if sorter == sort_by_name then
-    table.sort(out, function(a, b) return a.name < b.name end)
+    table.sort(out, sort_by_name)
     if dirs_first then
       local dirs, rest = {}, {}
       for i = 1, #out do
         local e = out[i]
-        local t = e.type
-        if t == "dir" or (t == "symlink" and e.target_is_dir == true) then
+        if is_dir_entry(e) then
           dirs[#dirs + 1] = e
         else
           rest[#rest + 1] = e
@@ -475,8 +444,7 @@ local function display_entries(state)
     if dirs_first then
       for i = 1, #out do
         local e = out[i]
-        local t = e.type
-        dir_of[e] = t == "dir" or (t == "symlink" and e.target_is_dir == true)
+        dir_of[e] = is_dir_entry(e)
       end
     end
     table.sort(out, function(a, b)
@@ -547,14 +515,6 @@ local function display_width(s)
     end
   end
   return w
-end
-
-local function restore_line(state, old_name, old_line, max_line)
-  local target_line = old_name and state.line_by_name[old_name]
-  if not target_line then
-    target_line = math.min(old_line, max_line)
-  end
-  return target_line
 end
 
 -- Which columns to render for the current options.
@@ -640,10 +600,7 @@ local function render(buf)
     local line_start = offset
     local rel = 0
     local mark = marks[entry.name]
-    local mark_face
-    if mark then
-      mark_face = mark == "D" and "dired_flagged" or "dired_marked"
-    end
+    local mark_face = mark_face_for(mark)
     local meta = {}
     local detail_span
     for ci = 1, ncols do
@@ -727,7 +684,11 @@ local function render(buf)
 
   local max_line = math.max(0, buf:line_count() - 1)
   for _, t in ipairs(targets) do
-    local pos = buf:line_to_byte(restore_line(state, t.old_name, t.old_line, max_line))
+    local target_line = t.old_name and state.line_by_name[t.old_name]
+    if not target_line then
+      target_line = math.min(t.old_line, max_line)
+    end
+    local pos = buf:line_to_byte(target_line)
     if t.view then
       t.view:set_point(pos)
     else
@@ -892,10 +853,7 @@ function M.set_mark(buf, entry, char)
   local meta = line and state.line_meta and state.line_meta[line]
   if not meta then return end
 
-  local mark_face
-  if mark then
-    mark_face = mark == "D" and "dired_flagged" or "dired_marked"
-  end
+  local mark_face = mark_face_for(mark)
   local mark_base = meta.mark_face
   if meta.mark_start then
     local ctx = { buf = buf, now_ns = os.time() * 1e9, options = state.options }
@@ -962,18 +920,14 @@ function M.hide(buf, entry)
     local nr = state.name_ranges[l + 1]
     if nr then
       nr[1], nr[2] = nr[1] - removed, nr[2] - removed
-      state.name_ranges[l] = nr
-    else
-      state.name_ranges[l] = nil
     end
+    state.name_ranges[l] = nr
     local m = state.line_meta[l + 1]
     if m then
       if m.mark_start then m.mark_start = m.mark_start - removed end
       if m.name_start then m.name_start = m.name_start - removed end
-      state.line_meta[l] = m
-    else
-      state.line_meta[l] = nil
     end
+    state.line_meta[l] = m
   end
   state.lines[max_line], state.name_ranges[max_line], state.line_meta[max_line] = nil, nil, nil
   table.remove(state.entries, line - 1)
@@ -987,10 +941,8 @@ function M.hide(buf, entry)
   end
 end
 
-local SET_OPTION_KEYS = {
-  sort = true, dirs_first = true, show_hidden = true, hide_details = true, columns = true,
-  size_format = true, time_format = true,
-}
+local SET_OPTION_KEYS = {}
+for i = 1, #OPTION_KEYS do SET_OPTION_KEYS[OPTION_KEYS[i]] = true end
 
 function M.set_option(buf, key, value)
   local state = buf and buf.dired
