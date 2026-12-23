@@ -834,11 +834,14 @@ struct CubXMappingEvent
   int send_event;
   x11::XDisplay* display;
   x11::XWindow window;
-  char request;
+  int request;
   int first_keycode;
   int count;
-  int minor_code;
 }
+
+const int X11_MAPPING_MAX = 16;
+CubXMappingEvent[X11_MAPPING_MAX] g_x11_mappings;
+int g_x11_mappings_len;
 
 fn void x11_scan_layouts()
 {
@@ -1054,7 +1057,12 @@ fn int x11_mapping_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
   if (ok == 0) return ok;
   if (ev.type == 34)
   {
-    cub_x_refresh_keyboard_mapping(ev);
+    // Wire callbacks run with LockDisplay held (xInitThreads is active); defer
+    // XRefreshKeyboardMapping to platform_sync() to avoid a recursive-mutex deadlock.
+    if (g_x11_mappings_len < X11_MAPPING_MAX)
+    {
+      g_x11_mappings[g_x11_mappings_len++] = *(CubXMappingEvent*)ev;
+    }
     g_x11_map_dirty = true;
   }
   return ok;
@@ -1087,6 +1095,7 @@ fn void x11_open(GfxWindow* win)
   g_x11_xft_dirty = false;
   g_x11_state_dirty = false;
   g_x11_map_dirty = false;
+  g_x11_mappings_len = 0;
   g_x11_drop_dirty = false;
   g_x11_keys_head = 0;
   g_x11_keys_len = 0;
@@ -1186,6 +1195,12 @@ fn void platform_sync(GfxWindow* win)
   if (g_x11_map_dirty)
   {
     g_x11_map_dirty = false;
+    int n = g_x11_mappings_len;
+    g_x11_mappings_len = 0;
+    for (int i = 0; i < n; i++)
+    {
+      cub_x_refresh_keyboard_mapping(&g_x11_mappings[i]);
+    }
     x11_scan_layouts();
   }
   if (g_x11_state_dirty && win != null)

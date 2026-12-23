@@ -266,3 +266,13 @@ fn void test_event_altgr_is_not_alt() @test
   platform_modifier_release(4, 56);
   platform_focus_lost();
 }
+
+fn void test_x11_mapping_event_layout() @test
+{
+  // Matches XMappingEvent in <X11/Xlib.h>: request, first_keycode and count are int.
+  CubXMappingEvent ev;
+  uptr base = (uptr)&ev;
+  assert((uptr)&ev.request - base == (uptr)&ev.window - base + CULong::size);
+  assert((uptr)&ev.first_keycode - base == (uptr)&ev.request - base + int::size);
+  assert((uptr)&ev.count - base == (uptr)&ev.first_keycode - base + int::size);
+}
