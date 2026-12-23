@@ -235,3 +235,21 @@ if buf.treesit_lang then
   H.eq(last, 17997, "last fold starts at the last function")
 end
 
+-- 8. The screen driver completes pending parses before drawing and in dumps/shots
+modes.set_major(buf, "lua-mode")
+set_text(buf, "local x = 1\n")
+-- deliberately no core.ts.parse_now: S.step must run the pending parse
+S.step(16)
+H.ok(core.ts.status_info(buf.id):find("tree: ready", 1, true), "S.step completes pending parse")
+local step_dump = S.dump({ faces = true })
+H.ok(step_dump:find(":" .. tostring(kw_id), 1, true), "S.step picture has syntax faces")
+set_text(buf, "local y = 2\n")
+local dump_pending = S.dump({ faces = true })
+H.ok(core.ts.status_info(buf.id):find("tree: ready", 1, true), "S.dump completes pending parse")
+H.ok(dump_pending:find(":" .. tostring(kw_id), 1, true), "S.dump picture has final faces")
+local shot_path = os.tmpname()
+os.remove(shot_path)
+set_text(buf, "local z = 3\n")
+S.shot(shot_path, { x = 0, y = 0, w = 64, h = 32 })
+H.ok(core.ts.status_info(buf.id):find("tree: ready", 1, true), "S.shot completes pending parse")
+os.remove(shot_path)
