@@ -780,6 +780,50 @@ test("a server edit refuses a target modified or changed on disk without an open
   close_all()
 end)
 
+test("a server edit refuses a modified target the client does not hold", function()
+  local dir = project()
+  use(fake("fake"))
+  write_file(dir .. "/t.txt", "one\n")
+  local buf = open(dir .. "/t.txt")
+  local c = ready(buf)
+  c:detach(buf)
+  edit.insert(buf, 0, "x")
+  local applied, why = lsp.apply_workspace_edit({ changes = {
+    [lsp.uri(dir .. "/t.txt")] = { te(0, 0, 0, 0, "X") },
+  } }, { client = c, known = {} })
+  H.eq(applied, false)
+  H.ok(why:match("t%.txt"), why)
+  H.eq(buf:text(), "xone\n")
+  H.eq(c.docs[buf], nil, "not attached after the refusal")
+  close_all()
+end)
+
+test("a list with file operations edits the same buffer twice when it was clean", function()
+  local dir = project()
+  use(fake("fake"))
+  local vars = require "vars"
+  write_file(dir .. "/b.txt", "alpha\n")
+  write_file(dir .. "/gone.txt", "g\n")
+  local buf = open(dir .. "/b.txt")
+  local c = ready(buf)
+  assert(vars.set_local(buf, "lsp", false))
+  H.keys("left")
+  pump(function() return #lsp.clients(buf) == 0 end, "lsp off")
+  local u = lsp.uri(dir .. "/b.txt")
+  local result
+  local applied, why = lsp.apply_workspace_edit({ documentChanges = {
+    { kind = "delete", uri = lsp.uri(dir .. "/gone.txt") },
+    { textDocument = { uri = u, version = json.null }, edits = { te(0, 0, 0, 5, "beta") } },
+    { textDocument = { uri = u, version = json.null }, edits = { te(0, 5, 0, 5, "!") } },
+  } }, { client = c, done = function(ok) result = ok end })
+  H.eq(applied, nil)
+  H.type("y")
+  H.eq(result, true)
+  H.eq(buf:text(), "beta!\n")
+  H.eq(read_file(dir .. "/gone.txt"), nil)
+  close_all()
+end)
+
 ---------------------------------------------------------------------------
 -- Off, and leaving
 ---------------------------------------------------------------------------

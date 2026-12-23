@@ -812,8 +812,7 @@ local function describe(op)
   return ("%s %s"):format(op.kind, local_path(op.uri))
 end
 
--- The buffer a text edit goes to, opening the file without showing it and giving it
--- to the servers so that they see it before any later request.
+-- The buffer a text edit goes to, opening the file without showing it.
 local function edit_target(path, opened)
   local buf = buffer.find_by_path(path)
   if not buf then
@@ -827,7 +826,6 @@ local function edit_target(path, opened)
     opened[#opened + 1] = buf
   end
   if buf.read_only then error(buf.name .. " is read-only", 0) end
-  evaluate(buf)
   return buf
 end
 
@@ -839,17 +837,21 @@ local function adopt(c, buf)
   c:attach(buf, language)
 end
 
--- Refuses a target the client has no document for when applying the edit could lose
--- text the server did not see.
-local function check_open(c, buf)
+-- Refuses a target the client did not hold when the request was sent if applying the
+-- edit could lose text the server did not see; only then gives it to the servers.
+local function prepare(c, buf, known)
   local doc = c and c.docs[buf]
-  if doc and doc.open then return end
-  if buf:is_dirty() then
-    error(buf.name .. " is modified and the server does not hold it", 0)
+  local had = doc and doc.open and (not known or known[buf])
+  if not had then
+    if buf:is_dirty() then
+      error(buf.name .. " is modified and the server does not hold it", 0)
+    end
+    if buf:disk_state() ~= "same" then
+      error(buf.name .. " changed on disk and the server does not hold it", 0)
+    end
   end
-  if buf:disk_state() ~= "same" then
-    error(buf.name .. " changed on disk and the server does not hold it", 0)
-  end
+  evaluate(buf)
+  adopt(c, buf)
 end
 
 local function check_version(c, buf, version)
@@ -862,15 +864,20 @@ local function check_version(c, buf, version)
   end
 end
 
-local function run_operations(ops, c, encoding, has_file_ops)
+local function run_operations(ops, c, encoding, has_file_ops, known)
   local opened, marks = {}, {}
+  local checked = {}
+  local function check(buf)
+    if checked[buf] then return end
+    prepare(c, buf, known)
+    checked[buf] = true
+  end
   local ok, err = pcall(function()
     -- Without file operations everything is checked before anything is changed.
     if not has_file_ops then
       for _, op in ipairs(ops) do
         local buf = edit_target(local_path(op.uri), opened)
-        adopt(c, buf)
-        check_open(c, buf)
+        check(buf)
         check_version(c, buf, op.version)
         local list, message = plan(buf, op.edits, encoding)
         if not list then error(buf.name .. ": " .. message, 0) end
@@ -882,8 +889,7 @@ local function run_operations(ops, c, encoding, has_file_ops)
         do_file_op(op)
       else
         local buf = edit_target(local_path(op.uri), opened)
-        adopt(c, buf)
-        check_open(c, buf)
+        check(buf)
         -- Our own edits move the version on: only the first of a buffer compares.
         if not versions_checked[buf] then
           check_version(c, buf, op.version)
@@ -922,6 +928,7 @@ function M.apply_workspace_edit(workspace_edit, opts)
     return applied, message
   end
   local ops = operations(workspace_edit)
+  local known = opts.known
   if opts.server_request and c and command_guards[c] then
     local stale
     for _, op in ipairs(ops) do
@@ -944,6 +951,8 @@ function M.apply_workspace_edit(workspace_edit, opts)
       echo.show("Edit not applied: " .. reason)
       return finished(false, reason)
     end
+    local guards = command_guards[c]
+    known = guards[#guards].known
   end
   local file_ops = {}
   local ok, err = pcall(function()
@@ -952,13 +961,13 @@ function M.apply_workspace_edit(workspace_edit, opts)
     end
   end)
   if not ok then return finished(false, err) end
-  if #file_ops == 0 then return finished(run_operations(ops, c, encoding, false)) end
+  if #file_ops == 0 then return finished(run_operations(ops, c, encoding, false, known)) end
 
   local function ask()
     if not prompt.yes_no("Language server wants to " .. table.concat(file_ops, ", ") .. ". Apply") then
       return finished(false, "refused")
     end
-    return finished(run_operations(ops, c, encoding, true))
+    return finished(run_operations(ops, c, encoding, true, known))
   end
   if commands.running() then return ask() end
   if commands.busy() or prompt.active() then return finished(false, "the editor is busy") end
@@ -967,12 +976,20 @@ function M.apply_workspace_edit(workspace_edit, opts)
 end
 
 ---------------------------------------------------------------------------
+function M.open_docs(c)
+  local set = {}
+  for buf, doc in pairs(c.docs) do
+    if doc.open then set[buf] = true end
+  end
+  return set
+end
+
 function M.command_started(c, bufs)
   local gens = {}
   for _, b in ipairs(bufs or buffer.list()) do
     if b.alive and b.path then gens[b] = b.gen end
   end
-  local guard = { gens = gens }
+  local guard = { gens = gens, known = M.open_docs(c) }
   local list = command_guards[c]
   if not list then
     list = {}
