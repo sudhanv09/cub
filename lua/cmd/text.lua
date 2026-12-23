@@ -143,11 +143,6 @@ local function scan_ws_forward(buf, pos, include_newlines)
   return len
 end
 
-local function display_width(s, buf)
-  local tw = buf and vars.get("tab_width", buf) or vars.get("ui.tab_width") or 1
-  return core.text.width(s, tw)
-end
-
 local function tab_width_of(buf)
   return buf and vars.get("tab_width", buf) or vars.get("ui.tab_width") or 1
 end
@@ -731,25 +726,22 @@ end, "Delete duplicate whole lines touched by the region")
 -- Fill paragraph
 ---------------------------------------------------------------------------
 
+local PREFIX_MARKERS = { "--", "//", "#", ">" }
+
+local function prefix_marker(s)
+  for _, m in ipairs(PREFIX_MARKERS) do
+    if s:sub(1, #m) == m then return m end
+  end
+end
+
 -- The leading indentation and comment/quote marker prefix of a line (--, //, #, >).
 local function line_prefix(text)
   local indent = text:match("^[ \t]*")
   local after_indent = text:sub(#indent + 1)
-  local marker, marker_ws
-  for _, m in ipairs { "--", "//", "#", ">" } do
-    if after_indent:sub(1, #m) == m then
-      marker = m
-      local rest = after_indent:sub(#m + 1)
-      marker_ws = rest:match("^[ \t]*") or ""
-      break
-    end
-  end
-  local parts = { indent }
-  if marker then
-    parts[#parts + 1] = marker
-    if marker_ws ~= "" then parts[#parts + 1] = marker_ws end
-  end
-  return table.concat(parts), marker
+  local marker = prefix_marker(after_indent)
+  if not marker then return indent end
+  local marker_ws = after_indent:sub(#marker + 1):match("^[ \t]*") or ""
+  return indent .. marker .. marker_ws, marker
 end
 
 local function fill_paragraph_lines(buf, v, first, last)
@@ -779,7 +771,7 @@ local function fill_paragraph_lines(buf, v, first, last)
   for _, w in ipairs(words) do
     if cur == "" then
       cur = w
-    elseif display_width(prefix .. cur .. " " .. w, buf) <= fill_column then
+    elseif core.text.width(prefix .. cur .. " " .. w, tab_width_of(buf)) <= fill_column then
       cur = cur .. " " .. w
     else
       out[#out + 1] = prefix .. cur
@@ -868,10 +860,7 @@ local function full_line_prefix(buf, ls, le)
     if #after == 0 then
       need = pos < le
     else
-      local marker = nil
-      for _, m in ipairs { "--", "//", "#", ">" } do
-        if after:sub(1, #m) == m then marker = m; break end
-      end
+      local marker = prefix_marker(after)
       if marker then
         local rest = after:sub(#marker + 1)
         local mws = rest:match("^[ \t]*") or ""
@@ -931,14 +920,15 @@ local function auto_fill_line(buf, v, line, col, old_point, typed_space)
 end
 
 local function auto_fill_after_space(buf, v)
-  local col = v:column(v:point())
-  auto_fill_line(buf, v, buf:byte_to_line(v:point()), col, v:point(), true)
+  local pos = v:point()
+  auto_fill_line(buf, v, buf:byte_to_line(pos), v:column(pos), pos, true)
 end
 
 local function auto_fill_after_ret(info)
   local buf = info.buf
   if buf ~= buffer.current() then return end
-  auto_fill_line(buf, view.current(), info.line, info.col, view.current():point(), false)
+  local v = view.current()
+  auto_fill_line(buf, v, info.line, info.col, v:point(), false)
 end
 
 commands.define("auto_fill_mode", function()
@@ -1093,23 +1083,12 @@ local last_repeat_cmd, last_repeat_prefix
 local last_self_insert, self_insert_text
 local newline_before = nil
 
-local function pop_repeat_map()
-  if repeat_active then
+hooks.add("pre_command", function(name)
+  newline_before = nil
+  if repeat_active and name ~= "repeat" then
     keymap.pop(repeat_map)
     repeat_active = false
   end
-end
-
-local function push_repeat_map()
-  if not repeat_active then
-    keymap.push(repeat_map)
-    repeat_active = true
-  end
-end
-
-hooks.add("pre_command", function(name)
-  newline_before = nil
-  if repeat_active and name ~= "repeat" then pop_repeat_map() end
   if name == "self_insert" then
     self_insert_text = nil
   elseif name == "newline_and_indent" or name == "newline" then
@@ -1170,7 +1149,10 @@ commands.define("repeat", function()
     echo.show("No previous command to repeat")
     return
   end
-  push_repeat_map()
+  if not repeat_active then
+    keymap.push(repeat_map)
+    repeat_active = true
+  end
   local saved = commands.prefix_arg
   commands.prefix_arg = last_repeat_prefix
   local ok, err
