@@ -53,6 +53,7 @@ local function route(ev)
       or kind == EV.SCROLL or kind == EV.FOCUS then
     mouse.handle(ev)
   elseif kind == EV.RESIZE then
+    mouse.cancel()
     sync_display_scale()
     window_state.note()
     window.layout()

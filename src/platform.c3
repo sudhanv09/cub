@@ -452,7 +452,8 @@ fn void platform_focus_lost()
 fn GfxPoint platform_map_point(GfxWindow* win, GfxPoint p)
 {
   if (!on_wayland()) return p;
-  return { .x = scale_coord(p.x, g_display_scale), .y = scale_coord(p.y, g_display_scale) };
+  float s = g_ui.r.display_scale > 0.0f ? g_ui.r.display_scale : g_display_scale;
+  return { .x = scale_coord(p.x, s), .y = scale_coord(p.y, s) };
 }
 
 // ---------------------------------------------------------------------------
@@ -512,7 +513,7 @@ fn void platform_set_scale(float scale)
 {
   if (scale == g_display_scale) return;
   g_display_scale = scale;
-  if (g_win != null) ui_mark_resized();
+  if (g_win != null) platform_push_resize_event();
 }
 
 fn void wl_scale_global(void* data, wl::WlProxy* registry, uint id, ZString iface, uint version)
