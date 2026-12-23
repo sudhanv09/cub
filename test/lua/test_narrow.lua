@@ -680,3 +680,14 @@ do
   os.remove(avpath)
   window.set_buffer(window.current(), b); buffer.set_current(b)
 end
+
+-- Killing a buffer that a window shows moves the window off it without a hook error.
+do
+  local echo = require "echo"
+  local victim = buffer.new("victim")
+  window.set_buffer(window.current(), victim)
+  H.keys("C-f")
+  echo.show("")
+  buffer.kill(victim)
+  H.eq(echo.last, "", "kill of a shown buffer")
+end

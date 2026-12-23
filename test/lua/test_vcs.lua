@@ -112,6 +112,21 @@ end
 -- Driving the editor
 ---------------------------------------------------------------------------
 
+-- A hook that fails is only echoed, and the next message hides it.
+local hook_errors = {}
+local echo = require "echo"
+local echo_error = echo.error
+echo.error = function(text)
+  if text:find("^hook ") then hook_errors[#hook_errors + 1] = text end
+  return echo_error(text)
+end
+local title
+core.sys.set_title = function(text) title = text end
+
+local function no_hook_errors(where)
+  H.eq(table.concat(hook_errors, "\n"), "", where)
+end
+
 local function idle()
   H.ok(proc.wait(nil, 60000), "programs still running")
 end
@@ -375,6 +390,8 @@ do
   H.eq(buffer.get("*commit: main*"), nil)
   H.eq(buffer.get("*commit summary: main*"), nil)
   H.eq(H.buf(), status, "back in the status view")
+  no_hook_errors("after committing")
+  H.eq(title, "*vcs: main* - cub", "the title follows a commit that ends in the background")
   lacks(H.text(), "Staged changes")
 
   -- nothing staged: asked first
@@ -392,6 +409,7 @@ do
   press("C-c C-k")
   H.eq(H.buf(), status)
   H.eq(H.minibuffer(), nil)
+  no_hook_errors("after C-c C-k")
   H.keys("c")
   idle()
   press("y")
@@ -525,6 +543,10 @@ do
   H.keys("$")
   H.eq(H.buf().name, "*vcs-log: a*")
   H.keys("q")
+  H.ok(H.buf().vcs, "q leaves the log")
+  H.keys("q")
+  H.ok(not H.buf().vcs, "q leaves the view")
+  no_hook_errors("after $ and q")
 
   -- no askpass: ssh may not ask; the failure is shown
   local ssh = tmp .. "/ssh"
@@ -713,6 +735,7 @@ do
   buffer.kill(probe)
 end
 
+no_hook_errors("in all of it")
 local out, code = run({ "rm", "-rf", tmp })
 H.ok(code == 0, out)
 print("test_vcs OK")

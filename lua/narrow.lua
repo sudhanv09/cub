@@ -70,7 +70,7 @@ local function live_views_for(buf)
   return list
 end
 
-local function sync_view(v, force, push_first)
+local function sync_view(v, force)
   local buf = v.buf
   local active = M.active(buf)
   local lo, hi
@@ -84,7 +84,6 @@ local function sync_view(v, force, push_first)
     return
   end
   if active then
-    if push_first then v:push() end
     core.ui.set_narrow(v.id, lo, hi)
   else
     core.ui.set_narrow(v.id, 0, nil)
@@ -182,11 +181,11 @@ hooks.add("view_buffer_changed", function(v, buf, _old)
     local lo, hi = M.bounds(buf)
     local first_line, last_line = buf:byte_to_line(lo), buf:byte_to_line(hi)
     clamp_view(v, lo, hi, first_line, last_line)
-    -- Push before set_narrow so C3 validates bounds against the new buffer.
-    sync_view(v, true, true)
-  else
-    sync_view(v, true)
   end
+  -- C3 still has the old buffer, which may be gone (it was killed while shown), and
+  -- it validates the narrowing against the buffer it has.
+  v:push()
+  sync_view(v, true)
 end)
 
 hooks.add("view_destroyed", function(v)
