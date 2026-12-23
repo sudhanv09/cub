@@ -285,10 +285,3 @@ fn void test_atomic_save_preserves_mode_and_symlink() @test => @pool()
   assert((String)disk == "#!/bin/sh\necho new\n");
 }
 
-fn void test_parent_dir_of() @test
-{
-  assert(parent_dir_of("a.txt") == ".");
-  assert(parent_dir_of("/a.txt") == "/");
-  assert(parent_dir_of("d/a.txt") == "d");
-  assert(parent_dir_of("/x/y/a.txt") == "/x/y");
-}

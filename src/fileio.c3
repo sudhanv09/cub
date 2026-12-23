@@ -48,17 +48,6 @@ fn bool decode_crlf(char[]* bytes)
   return true;
 }
 
-fn void? write_all(File* f, char[] data)
-{
-  sz written = 0;
-  while (written < data.len)
-  {
-    sz n = f.write(data[written:data.len - written])!;
-    if (n == 0) return io::INCOMPLETE_WRITE~;
-    written += n;
-  }
-}
-
 // Atomically replaces the file at path with the text: temp file in the same directory,
 // fsync, rename, directory fsync. Symlinks are resolved. mode >= 0 sets the file mode;
 // mode < 0 keeps the existing file's mode (0644 for a new file). The '\n' of a CRLF text
@@ -79,7 +68,7 @@ fn void? write_text_atomic(TextBuf* text, String path, int mode = -1) => @pool()
   }
 
   CInt orig_mode = cub_get_file_mode(real_z);
-  String dir     = parent_dir_of(real_path);
+  String dir     = ((PathPosix)real_path).dirname();
   String tmpl_s  = dir == "/" ? "/.cub_tmp_XXXXXX" : string::tformat("%s/.cub_tmp_XXXXXX", dir);
 
   char[] tmpl_buf = mem::temp_array(char, tmpl_s.len + 1);
@@ -117,13 +106,13 @@ fn void? write_text_atomic(TextBuf* text, String path, int mode = -1) => @pool()
       foreach (i, c : chunk)
       {
         if (c != '\n') continue;
-        write_all(&f, chunk[from:i - from])!;
-        write_all(&f, "\r\n")!;
+        io::write_all(&f, chunk[from:i - from])!;
+        io::write_all(&f, "\r\n")!;
         from = i + 1;
       }
       chunk = chunk[from..];
     }
-    write_all(&f, chunk)!;
+    io::write_all(&f, chunk)!;
   }
 
   if (libc::fflush(f.file) != 0) return io::INCOMPLETE_WRITE~;
@@ -137,16 +126,3 @@ fn void? write_text_atomic(TextBuf* text, String path, int mode = -1) => @pool()
   (void)cub_fsync_path(dir.zstr_tcopy());
 }
 
-// Directory part of path ("/" for root-level files, "." when there is no slash).
-fn String parent_dir_of(String path)
-{
-  for (sz i = path.len; i > 0; i--)
-  {
-    if (path[i - 1] == '/')
-    {
-      if (i == 1) return "/";
-      return path[:i - 1];
-    }
-  }
-  return ".";
-}
