@@ -285,6 +285,46 @@ fn void test_ui_pos_at_round_trip() @test
   for (int row = 0; row < 4; row++) check_round_trip(view, buf, row);
 }
 
+fn void test_ui_pos_at_clusters_round_trip() @test
+{
+  long buf;
+  long view = open_test_view("ab\n\xE6\xB1\x89\xE5\xAD\x97 e\xCC\x81 \xF0\x9F\x98\x80\tx\nend", &buf);
+  defer close_test_view(buf);
+
+  CubUiConfig cfg = test_cub_config();
+  cfg.tab_width = 4;
+  assert(cub_ui_set_config(&cfg) == CUB_OK);
+
+  TextBuf* t = api_buf(buf);
+  sz len = t.len();
+  for (int row = 0; row < 3; row++)
+  {
+    sz pos = t.line_to_byte((sz)row);
+    while (true)
+    {
+      set_view(view, buf, pos);
+      int x = T_TEXT_X + cub_view_point_x(view);
+      assert(cub_view_pos_at(view, x, T_TEXT_Y + row * 20 + 5) == pos, "row %d pos %d x %d", row, pos, x);
+      char[1] c = { '\n' };
+      if (pos < len) t.read(pos, c[0:1]);
+      if (c[0] == '\n' || pos >= len) break;
+      pos = t.next_char_boundary(pos);
+    }
+  }
+
+  // Line 1: 汉字 (two cells each), space, e + combining mark (one cell), space, emoji (two cells), tab, x.
+  sz l1 = t.line_to_byte(1);
+  set_view(view, buf, l1);
+  int x0 = T_TEXT_X + cub_view_point_x(view);
+  int y = T_TEXT_Y + 20 + 5;
+  assert(cub_view_pos_at(view, x0 + 5, y) == l1, "left half of wide char");
+  assert(cub_view_pos_at(view, x0 + 15, y) == l1 + 3, "right half of wide char lands after it");
+  sz epos = l1 + 7; // 汉(3) 字(3) space(1)
+  assert(cub_view_pos_at(view, x0 + 52, y) == epos, "left half of base with mark");
+  assert(cub_view_pos_at(view, x0 + 58, y) == epos + 3, "right half skips base and mark");
+  assert(cub_view_pos_at(view, x0 + 65, y) == epos + 4, "right half of the following space");
+}
+
 fn void test_ui_pos_at_nearest_boundary() @test
 {
   long buf;

@@ -443,7 +443,8 @@ fn CubUiConfig visual_config()
 }
 
 // Opens a 640x400 offscreen UI using the system monospace font (returns basename to free).
-fn String open_real_visual(int w, int h, float font_px)
+// `fallbacks` is a NUL-separated list of fallback font files for the default family.
+fn String open_real_visual(int w, int h, float font_px, String fallbacks = "")
 {
   ui_close();
   ui_open_headless();
@@ -479,7 +480,7 @@ fn String open_real_visual(int w, int h, float font_px)
     .bold_italic = bi_id,
   };
   assert(cub_family_set(CUB_FAMILY_DEFAULT, &fam) == CUB_OK);
-  assert(cub_family_set_fallbacks(CUB_FAMILY_DEFAULT, "".ptr, 0) == CUB_OK);
+  assert(cub_family_set_fallbacks(CUB_FAMILY_DEFAULT, fallbacks.ptr, fallbacks.len) == CUB_OK);
   assert(cub_ui_set_font_size(font_px) == CUB_OK);
 
   return path_basename(reg_path).copy(mem);
@@ -932,6 +933,116 @@ fn void test_visual_folds_and_narrow() @test
     { half_w + 10, split_h - 10, VIS_MODE_INACT, "inactive mode line bg" },
   };
   assert_golden("folds_narrow", font_name, false, VIS_BG, checks[..]);
+}
+
+// Font trusted for the CJK golden: DroidSansFallbackFull is a plain TTF with Han
+// glyphs; the test is skipped when it is not installed or a sample glyph is absent.
+const String VIS_UNICODE_CJK_TTF = "/usr/share/fonts/google-droid-sans-fonts/DroidSansFallbackFull.ttf";
+
+fn String open_unicode_visual(int w, int h, float font_px)
+{
+  if (!file::exists(VIS_UNICODE_CJK_TTF)) return "";
+  char[512] fb;
+  sz n = VIS_UNICODE_CJK_TTF.len;
+  mem::copy(&fb[0], VIS_UNICODE_CJK_TTF.ptr, n);
+  fb[n] = 0;
+  return open_real_visual(w, h, font_px, (String)fb[:n + 1]);
+}
+
+fn bool unicode_glyphs_available()
+{
+  if (font_main_id() == 0) return false;
+  int cjk = font_source(CUB_FAMILY_DEFAULT, 0, 0x6C49);
+  int mark = font_source(CUB_FAMILY_DEFAULT, 0, 0x0301);
+  return font_draws(cjk, 0x6C49) && font_draws(cjk, 0x5B57) && font_draws(mark, 0x0301);
+}
+
+fn void test_visual_unicode_cjk() @test
+{
+  String font_name = open_unicode_visual(VISUAL_W, VISUAL_H, VISUAL_FONT_PX);
+  if (font_name.len == 0) return;
+  defer free(font_name);
+  if (!unicode_glyphs_available())
+  {
+    io::printfn("[visual] unicode_cjk skipped: CJK/combining glyphs not available");
+    ui_close();
+    return;
+  }
+
+  String text =
+    "ASCII 汉字 mixed 123\n"
+    "汉字 ASCII\n"
+    "\t汉字\tASCII\n"
+    "a汉b字c\n"
+    "宽字符：汉字与 ASCII 并排 0123\n";
+
+  long buf = api_buf_alloc();
+  assert(buf > 0);
+  defer close_test_view(buf);
+  api_buf(buf).insert(0, text);
+  long view = cub_view_new(buf);
+  assert(view > 0);
+
+  // Select "汉字" (four cells in six bytes); point after 字 so %c is 11.
+  long sel_start = find_byte(text, "汉字 mixed");
+  long point = sel_start + 6;
+  set_view(view, buf, point, sel_start, 1);
+
+  String ml_left = " unicode.c3  [UTF-8]";
+  String ml_right = "Ln %l, Col %c   %p ";
+  assert(cub_ui_set_mode_line(ml_left.ptr, ml_left.len, ml_right.ptr, ml_right.len) == CUB_OK);
+  String echo = "Unicode CJK next to ASCII";
+  assert(cub_ui_set_echo(echo.ptr, echo.len, 0) == CUB_OK);
+  ui_draw(null);
+
+  ChromeCheck[*] checks = {
+    { 10, VISUAL_H - 42, VIS_MODE_BG, "mode line bg" },
+    { 10, VISUAL_H - 10, VIS_ECHO_BG, "echo line bg" },
+  };
+  assert_golden("unicode_cjk", font_name, false, VIS_BG, checks[..]);
+}
+
+fn void test_visual_unicode_combining() @test
+{
+  String font_name = open_unicode_visual(VISUAL_W, VISUAL_H, VISUAL_FONT_PX);
+  if (font_name.len == 0) return;
+  defer free(font_name);
+  if (!unicode_glyphs_available())
+  {
+    io::printfn("[visual] unicode_combining skipped: combining marks not available");
+    ui_close();
+    return;
+  }
+
+  String text =
+    "e\xCC\x81 a\xCC\x88 o\xCC\x82 u\xCC\x88\n"
+    "Cafe\xCC\x81 na\xC3\xAFve\n"
+    "x\xCC\x81y\xCC\x82z\xCC\x83\n"
+    "ASCII e\xCC\x81 next\n";
+
+  long buf = api_buf_alloc();
+  assert(buf > 0);
+  defer close_test_view(buf);
+  api_buf(buf).insert(0, text);
+  long view = cub_view_new(buf);
+  assert(view > 0);
+
+  // Selection covers "e\u0301 a\u0308" (three cells in seven bytes); cursor stays
+  // on the first cluster so its width (one cell for base and mark) is visible.
+  set_view(view, buf, 0, 7, 1);
+
+  String ml_left = " combining.txt  [UTF-8]";
+  String ml_right = "Ln %l, Col %c   %p ";
+  assert(cub_ui_set_mode_line(ml_left.ptr, ml_left.len, ml_right.ptr, ml_right.len) == CUB_OK);
+  String echo = "Unicode combining marks over their base";
+  assert(cub_ui_set_echo(echo.ptr, echo.len, 0) == CUB_OK);
+  ui_draw(null);
+
+  ChromeCheck[*] checks = {
+    { 10, VISUAL_H - 42, VIS_MODE_BG, "mode line bg" },
+    { 10, VISUAL_H - 10, VIS_ECHO_BG, "echo line bg" },
+  };
+  assert_golden("unicode_combining", font_name, false, VIS_BG, checks[..]);
 }
 
 fn void test_visual_ruler_and_whitespace() @test

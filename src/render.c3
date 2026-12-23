@@ -721,6 +721,7 @@ fn bool cluster_cp_noglyph(uint cp, ushort props) @inline
 {
   if (gb_class(props) == GB_ZWJ) return true;
   if (cp >= 0x1F3FB && cp <= 0x1F3FF) return true; // emoji skin-tone modifiers
+  if (cp < 0xA0) return false; // controls are handled by the caller; ASCII draws
   return is_invisible((CInt)cp);
 }
 
