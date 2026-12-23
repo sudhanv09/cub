@@ -8,6 +8,7 @@ local window = require "window"
 local timer = require "timer"
 local vars = require "vars"
 local hooks = require "hooks"
+local commands = require "commands"
 
 local function index()
   for _ = 1, 10000 do
@@ -430,6 +431,56 @@ do
   core.file.remove(dir .. "/sub/recipe")
   core.file.rmdir(dir .. "/sub")
   core.file.rmdir(dir)
+end
+
+-- Narrowed to the middle of a line, x counts from where the visible part starts.
+do
+  fresh("hidden hidden shown ", 14)
+  H.view():set_mark(20, true)
+  commands.run("narrow_to_region")
+  H.view():set_point(20)
+  H.keys("f13")
+  H.type("alp")
+  local id = H.view().id
+  local first = core.ui.pos_rect(id, 14)
+  H.eq(core.ui.pos_rect(id, 20) - first, 6 * core.ui.metrics().char_w)
+  H.eq(popup.state().rect.x + core.ui.scale_px(6), core.ui.pos_rect(id, 20))
+  H.keys("escape")
+  commands.run("widen")
+end
+
+-- On a very long unwrapped line the word is found as cheaply as the cursor: not by measuring
+-- from the line start on every event.
+do
+  local line = new_buffer("long.c", "alpine " .. string.rep("ab\tcd ", 700000))
+  show(line)
+  H.view().wrap = false
+  H.view():set_point(line:len())
+  index()
+  H.keys("f13")
+  H.type(" alpi")
+  H.eq(rows(), "alpine")
+  local t = os.clock()
+  for _ = 1, 40 do H.keys("f13") end
+  H.ok(os.clock() - t < 0.15, "40 events took " .. (os.clock() - t))
+
+  -- And where the cursor would be, on either side of the point's checkpoints.
+  local view = H.view()
+  local id = view.id
+  local point = view:point()
+  local function check(pos)
+    local x = core.ui.pos_rect(id, pos)
+    local cursor_x = core.ui.pos_rect(id, point)
+    local want_cursor, want = core.ui.point_x(id), nil
+    view:set_point(pos) view:push()
+    want = core.ui.point_x(id)
+    view:set_point(point) view:push()
+    H.eq(cursor_x - x, want_cursor - want, "x of byte " .. pos)
+  end
+  for _, back in ipairs { 0, 3, 200, 300, 5000 } do check(point - back) end
+  H.keys("escape")
+  show(main)
+  buffer.kill(line)
 end
 
 print("test_completion_popup: ok")

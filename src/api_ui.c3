@@ -993,9 +993,24 @@ fn int cub_view_pos_rect(long view, long pos, CubPointRect* out) @export("cub_vi
   if ((sz)pos < f.nb.start_byte || (sz)pos > f.nb.end_byte) return 0;
   ensure_rows(u, v, text, &f.rect, &f.layout, &f.nb);
 
-  VisualRow* row;
-  int x = u.r.point_x_in_rows(v.rows[:v.rows_len], text, (sz)pos, &vcfg, 0, false, &row);
+  VisualRow* row = row_of(v.rows[:v.rows_len], text, (sz)pos, false);
   if (row == null || row.y_top >= f.layout.text_y1 || row.y_top + row.height <= f.layout.text_y) return 0;
+
+  // An unwrapped line may be megabytes long: measure it as the cursor is measured, from what
+  // the point's cache knows. A wrapped row, and the rest of a line narrowed away mid-line,
+  // are measured from their start.
+  int x;
+  sz point = clamp_sz(v.state.point, f.nb.start_byte, f.nb.end_byte);
+  if (v.state.wrap == 0 && point >= (sz)pos && text.byte_to_line(point) == row.line
+      && row.byte_start == text.line_to_byte(row.line))
+  {
+    u.r.point_x_cached(text, point, &vcfg, u.layout_gen, v.layout_gen, &v.point_x_cache);
+    x = u.r.point_x_peek(text, (sz)pos, row.byte_start, &vcfg, &v.point_x_cache);
+  }
+  else
+  {
+    x = u.r.point_x_in_row(text, row.byte_start, (sz)pos, &vcfg);
+  }
   int scroll_x = v.state.wrap != 0 || v.state.scroll_x < 0 ? 0 : v.state.scroll_x;
   *out = { .x = f.layout.text_x - scroll_x + x, .y = row.y_top, .h = row.height };
   return 1;

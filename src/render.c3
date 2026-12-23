@@ -995,6 +995,46 @@ fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ul
   return it.rx;
 }
 
+// The x of `pos` for a caller other than the cursor: walks on from the nearest state at or
+// before pos that `cache` holds for the line at `line_start` and leaves the cache as it is, so
+// that the cursor's own walk still resumes. The cache has to be current for that line
+// (point_x_cached for a later position of it).
+fn int Renderer.point_x_peek(&self, TextBuf* text, sz pos, sz line_start, UiConfig* cfg, PointXCache* cache)
+{
+  sz lo = 0;
+  sz hi = cache.cp_len;
+  while (lo < hi)
+  {
+    sz mid = lo + (hi - lo) / 2;
+    if (cache.checkpoints[mid].pos <= pos)
+    {
+      lo = mid + 1;
+    }
+    else
+    {
+      hi = mid;
+    }
+  }
+  PointXCheckpoint from = { .pos = line_start, .rx = 0, .prev = 0 };
+  if (lo > 0) from = cache.checkpoints[lo - 1];
+  if (cache.pos <= pos && cache.pos > from.pos) from = { .pos = cache.pos, .rx = cache.rx, .prev = cache.prev };
+
+  LineIter it;
+  if (from.pos == line_start)
+  {
+    it.init(self, text, line_start, cfg);
+  }
+  else
+  {
+    it.init_at(self, text, from.pos, from.rx, from.prev, cfg);
+  }
+  while (it.next())
+  {
+    if (it.start >= pos || pos < it.start + it.n) return it.cell_x;
+  }
+  return it.rx;
+}
+
 const Clip NO_CLIP = { int::min, int::min, int::max, int::max };
 
 fn Clip Renderer.bound(&self, Clip clip) @inline => clip.meet({ 0, 0, self.fb_w, self.fb_h });
@@ -2022,9 +2062,8 @@ fn int Renderer.point_x_in_row(&self, TextBuf* text, sz row_start, sz pos, UiCon
   return it.rx;
 }
 
-// Pixel x of `point` in the visual row containing it, offset by line_x; sets out_row.
-fn int Renderer.point_x_in_rows(&self, VisualRow[] rows, TextBuf* text, sz point, UiConfig* cfg,
-                                int line_x, bool include_folded, VisualRow** out_row)
+// The visual row `point` is drawn in, null when none of `rows` has it.
+fn VisualRow* row_of(VisualRow[] rows, TextBuf* text, sz point, bool include_folded)
 {
   sz line = include_folded ? text.byte_to_line(point) : 0;
   for (sz ri = 0; ri < rows.len; ri++)
@@ -2039,12 +2078,18 @@ fn int Renderer.point_x_in_rows(&self, VisualRow[] rows, TextBuf* text, sz point
     {
       on_row = point >= r.byte_start && (point < r.byte_end || (r.is_last && point == r.byte_end));
     }
-    if (!on_row) continue;
-    if (out_row != null) *out_row = r;
-    return line_x + self.point_x_in_row(text, r.byte_start, point, cfg);
+    if (on_row) return r;
   }
-  if (out_row != null) *out_row = null;
-  return 0;
+  return null;
+}
+
+// Pixel x of `point` in the visual row containing it, offset by line_x; sets out_row.
+fn int Renderer.point_x_in_rows(&self, VisualRow[] rows, TextBuf* text, sz point, UiConfig* cfg,
+                                int line_x, bool include_folded, VisualRow** out_row)
+{
+  VisualRow* r = row_of(rows, text, point, include_folded);
+  if (out_row != null) *out_row = r;
+  return r == null ? 0 : line_x + self.point_x_in_row(text, r.byte_start, point, cfg);
 }
 
 // Byte position nearest to x (pixels from row_start) within [row_start, row_end].
