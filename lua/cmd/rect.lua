@@ -75,7 +75,7 @@ local function extent(buf, line, left, right, tw)
   if e > finish then e = finish end
   local b = buf:column(e, tw)
   if b < right and e < finish then
-    e = buf:next_char(e)
+    e = math.min(buf:next_char(e), finish)
     b = buf:column(e, tw)
   end
   return s, e, a, b, finish
@@ -96,7 +96,7 @@ local function slice(buf, line, left, right, tw)
   local s = pos
   local head, inner, tail = {}, {}, {}
   while pos < finish and col < right do
-    local nxt = buf:next_char(pos)
+    local nxt = math.min(buf:next_char(pos), finish)
     local piece = buf:read(pos, nxt - pos)
     local w
     if piece == "\t" then

@@ -53,6 +53,14 @@ H.eq(H.text(), "  z\nop\n")
 H.keys("C-/")
 H.eq(H.text(), "a\tz\nmnop\n")
 
+-- Mixed line endings: stepping from '\r' in a CRLF cluster must not cross the line end.
+H.set_text("abc\r\ndefg\nghi\n", 0)
+H.view():set_mark(H.buf():at_column(0, 1, 4), true)
+H.view():set_point(H.buf():at_column(1, 4, 4))
+H.keys("C-x r d")
+H.eq(H.text(), "a\nd\nghi\n")
+H.eq(H.buf():line_count(), 4, "rectangle delete must not merge CRLF lines")
+
 -- open_rectangle leaves lines that end at or before its left edge alone.
 rect("abcd\nab\n\nx\ty", 0, 2, 3, 2)
 H.eq(H.view():column(at(3, 2)), 4)
