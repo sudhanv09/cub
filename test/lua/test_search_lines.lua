@@ -132,6 +132,23 @@ for _, change in ipairs({
   H.ok(H.view() == shown(), "current view is the window's")
 end
 
+-- The window's own buffer is killed while another one is previewed in its place.
+do
+  local doomed = buffer.new("doomed.txt")
+  local peeked = buffer.new("peeked.txt")
+  window.current().view:set_buffer(doomed)
+  window.select(window.current())
+  H.keys("C-x b")
+  H.type("peeked.txt")
+  H.eq(shown().buf, peeked, "previewing")
+  buffer.kill(doomed)
+  H.keys("C-g")
+  H.ok(shown().buf.alive, "no dead buffer in the window")
+  window.current().view:set_buffer(own)
+  window.select(window.current())
+  buffer.kill(peeked)
+end
+
 -- Empty buffer
 H.set_text("", 0)
 H.keys("M-s l")
