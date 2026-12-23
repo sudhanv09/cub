@@ -149,6 +149,16 @@ do
   buffer.kill(peeked)
 end
 
+-- Long runs of blank lines are passed once, not once per line.
+do
+  H.set_text("first\n" .. string.rep("\n", 40000) .. "last", 0)
+  local t = os.clock()
+  H.keys("M-s l")
+  H.ok(os.clock() - t < 0.5, "M-s l took " .. (os.clock() - t))
+  H.eq(H.completions(), "first\nlast")
+  H.keys("C-g")
+end
+
 -- Empty buffer
 H.set_text("", 0)
 H.keys("M-s l")
