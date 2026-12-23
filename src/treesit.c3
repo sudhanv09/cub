@@ -994,10 +994,10 @@ fn bool ts_progress_cb(TSParseState* state)
 }
 
 // One slice of a parse; null when it paused or (`over_budget`) used up `budget_us`.
-fn TSTree* ts_run_slice(TSParser* parser, TSTree* old_tree, TextBuf* text, ulong slice_us,
+fn TSTree* ts_run_slice(TSParser* parser, TSTree* old_tree, TsBuf* tb, ulong slice_us,
                         ulong prior_us, ulong budget_us, ulong* elapsed_us, bool* over_budget)
 {
-  TsRopeInput ri = { .text = text };
+  TsRopeInput ri = { .text = tb.text };
   TsProgressCtx ctx = {
     .start_us = ts_now_us(),
     .slice_us = slice_us,
@@ -1008,6 +1008,9 @@ fn TSTree* ts_run_slice(TSParser* parser, TSTree* old_tree, TextBuf* text, ulong
   TSTree* tree = ts_parser_parse_with_options(parser, old_tree, ts_make_rope_input(&ri), opts);
   *elapsed_us = ts_now_us() - ctx.start_us;
   *over_budget = ctx.hit_total_budget;
+  tb.last_slice_us = *elapsed_us;
+  if (*elapsed_us > tb.max_slice_us) tb.max_slice_us = *elapsed_us;
+  tb.slice_count += 1;
   return tree;
 }
 
@@ -1154,10 +1157,7 @@ fn void ts_parse_slice_injection(TsBuf* tb, TsInjection* inj, ulong slice_us)
   ulong budget = st.total_budget_us < TS_INJECTION_BUDGET_US ? st.total_budget_us : TS_INJECTION_BUDGET_US;
   ulong elapsed;
   bool over;
-  TSTree* tree = ts_run_slice(tb.inj_parser, inj.tree, tb.text, slice_us, inj.work_us, budget, &elapsed, &over);
-  tb.last_slice_us = elapsed;
-  if (elapsed > tb.max_slice_us) tb.max_slice_us = elapsed;
-  tb.slice_count += 1;
+  TSTree* tree = ts_run_slice(tb.inj_parser, inj.tree, tb, slice_us, inj.work_us, budget, &elapsed, &over);
   if (tree == null && !over)
   {
     tb.inj_parsing = inj;
@@ -1483,10 +1483,7 @@ fn bool ts_parse_slice_buf(TsBuf* tb, ulong slice_us)
 
   ulong elapsed;
   bool over;
-  TSTree* new_tree = ts_run_slice(tb.parser, tb.tree, text, slice_us, tb.work_us, st.total_budget_us, &elapsed, &over);
-  tb.last_slice_us = elapsed;
-  if (elapsed > tb.max_slice_us) tb.max_slice_us = elapsed;
-  tb.slice_count += 1;
+  TSTree* new_tree = ts_run_slice(tb.parser, tb.tree, tb, slice_us, tb.work_us, st.total_budget_us, &elapsed, &over);
 
   if (new_tree != null)
   {
@@ -2114,10 +2111,8 @@ fn void ts_collect_injections(TsBuf* tb, sz start_byte, sz end_byte,
   while (ts_query_cursor_next_match(cursor, &match))
   {
     if (!ts_predicates_pass(iq, (uint)match.pattern_index, &match, text)) continue;
-    bool has_content = false;
-    TSNode content_node;
-    bool has_lang = false;
-    TSNode lang_node;
+    TSNode content_node = {};
+    TSNode lang_node = {};
 
     for (ushort i = 0; i < match.capture_count; i++)
     {
@@ -2126,18 +2121,16 @@ fn void ts_collect_injections(TsBuf* tb, sz start_byte, sz end_byte,
       if (cname == "injection.content")
       {
         content_node = cap.node;
-        has_content = true;
       }
       else if (cname == "injection.language")
       {
         lang_node = cap.node;
-        has_lang = true;
       }
     }
-    if (!has_content) continue;
+    if (ts_node_is_null(content_node)) continue;
 
     String lang_name = "";
-    if (has_lang)
+    if (!ts_node_is_null(lang_node))
     {
       if (!ts_read_node_text(text, lang_node, lang_buf[..], &lang_name)) continue;
     }
@@ -2291,12 +2284,7 @@ fn int cub_ts_attach(long buf, char* lang_ptr, long lang_len) @export("cub_ts_at
   text.ts = tb;
   ts_list_add(tb);
 
-  if (ts_len_over_limit(st, text.len()))
-  {
-    tb.too_large = true;
-    tb.dirty = false;
-    if (st.max_bytes > 0) ts_set_msg(tb, TS_MSG_TOO_LARGE);
-  }
+  if (ts_len_over_limit(st, text.len())) ts_mark_too_large(tb);
   return CUB_OK;
 }
 
@@ -2481,16 +2469,7 @@ fn bool ts_nodes_equal(TSNode a, TSNode b)
   {
     return false;
   }
-  char* ta = ts_node_type(a);
-  char* tb = ts_node_type(b);
-  if (ta == null || tb == null)
-  {
-    if (ta != tb) return false;
-  }
-  else if (libc::strcmp((ZString)ta, (ZString)tb) != 0)
-  {
-    return false;
-  }
+  if (ts_node_type_string(a) != ts_node_type_string(b)) return false;
   if (ts_node_is_named(a) != ts_node_is_named(b)) return false;
   uint ca = ts_node_child_count(a);
   if (ca != ts_node_child_count(b)) return false;
@@ -2899,23 +2878,19 @@ fn int cub_ts_fold_ranges(long buf, long* out_starts, long* out_ends, int max_co
     TSPoint sp = ts_node_start_point(node);
     TSPoint ep = ts_node_end_point(node);
     bool multi = ep.row > sp.row;
-    if (multi && node.id != root.id && eb > sb && ts_node_is_named(node))
+    if (multi && node.id != root.id && eb > sb && ts_node_is_named(node)
+      && ts_is_foldable_type(ts_node_type_string(node)))
     {
-      String tname = ts_node_type_string(node);
-      if (ts_is_foldable_type(tname))
+      long start_row = (long)sp.row;
+      long end_row = (long)ep.row - (ep.column == 0 && ep.row > sp.row ? 1 : 0);
+      if (end_row > start_row)
       {
-        long start_row = (long)sp.row;
-        long end_row = (long)ep.row;
-        if (ep.column == 0 && end_row > start_row) end_row -= 1;
-        if (end_row > start_row)
+        if (count < max_count && out_starts != null && out_ends != null)
         {
-          if (count < max_count && out_starts != null && out_ends != null)
-          {
-            out_starts[count] = start_row;
-            out_ends[count] = end_row;
-          }
-          count += 1;
+          out_starts[count] = start_row;
+          out_ends[count] = end_row;
         }
+        count += 1;
       }
     }
     if (!ts_cursor_next(&cursor, multi)) break;
