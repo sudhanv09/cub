@@ -258,12 +258,31 @@ fn void test_treesit_budget_stops_and_idle_zero() @test
   char[256] msg;
   assert(cub_ts_take_message(buf, &msg[0], 256) > 0, "expected budget message");
   assert(cub_ts_take_message(buf, &msg[0], 256) == 0, "message must be one-shot");
+  assert(cub_ts_take_message(0, &msg[0], 256) == 0, "buffer message must not be queued globally");
 
   // Another edit while budget_exceeded waits for retry rather than spinning.
   String tail = "x";
   (void)cub_buf_insert(buf, 0, tail.ptr, 1);
   assert(cub_ts_needs_retry(buf) == 1);
   assert(cub_ts_has_pending() == 0);
+
+  // Retrying and hitting the budget again before a successful parse stays quiet.
+  assert(cub_ts_retry(buf) == CUB_OK);
+  (void)cub_ts_step(5);
+  assert(tb.budget_exceeded, "retry should fail at budget again");
+  assert(cub_ts_take_message(buf, &msg[0], 256) == 0, "budget message must not repeat");
+
+  // A successful parse re-arms the message.
+  cub_ts_set_budget_us((long)TS_SLICE_US_DEFAULT, (long)TS_TOTAL_BUDGET_US_DEFAULT);
+  TextBuf* text = api_buf(buf);
+  text.load_bytes("local ok = 1\n");
+  assert(cub_ts_parse_now(buf) == CUB_OK);
+  assert(tb.tree != null && !tb.budget_told);
+  cub_ts_set_budget_us(5, 10);
+  (void)cub_buf_insert(buf, 0, s.ptr, (long)s.len);
+  (void)cub_ts_step(5);
+  assert(tb.budget_exceeded, "expected budget_exceeded after success");
+  assert(cub_ts_take_message(buf, &msg[0], 256) > 0, "expected budget message after success");
 }
 
 fn void test_treesit_compile_skips_bad_patterns() @test

@@ -92,6 +92,7 @@ struct TsBuf
   bool parsing;            // true when parser holds a paused incremental parse
   bool too_large;          // true when text.len() > g_ts.max_bytes
   bool budget_exceeded;    // true when the last parse stopped at total budget
+  bool budget_told;        // true once the budget message was shown for this buffer
   bool retry_armed;        // true when Lua should wait for a typing pause before retry
   ulong work_us;           // cumulative parse time for current pending parse
   ulong last_slice_us;
@@ -182,6 +183,7 @@ fn void ts_set_msg(TsBuf* tb, String msg)
     if (tb.pending_msg.len > 0) free(tb.pending_msg);
     tb.pending_msg = msg.copy(mem);
     tb.has_msg = true;
+    return;
   }
   TsState* st = ts_state();
   if (st.last_msg.len > 0) free(st.last_msg);
@@ -1204,6 +1206,7 @@ fn bool ts_parse_slice_buf(TsBuf* tb, ulong slice_us)
     tb.dirty = false;
     tb.parsing = false;
     tb.budget_exceeded = false;
+    tb.budget_told = false;
     tb.retry_armed = false;
     tb.work_us = 0;
     tb.parse_count += 1;
@@ -1218,9 +1221,10 @@ fn bool ts_parse_slice_buf(TsBuf* tb, ulong slice_us)
     tb.dirty = false;
     tb.work_us = 0;
     tb.budget_drops += 1;
-    if (!tb.budget_exceeded)
+    tb.budget_exceeded = true;
+    if (!tb.budget_told)
     {
-      tb.budget_exceeded = true;
+      tb.budget_told = true;
       ts_set_msg(tb, "treesit: parse budget exceeded; keeping previous highlights");
     }
     return false;
