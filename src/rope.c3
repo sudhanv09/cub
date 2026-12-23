@@ -671,14 +671,14 @@ fn sz TextBuf.prev_char_boundary(&self, sz byte_pos)
   if (byte_pos > len) byte_pos = len;
   // ASCII fast path: the byte before is its own cluster unless it is LF of CR LF
   // or it follows a non-ASCII byte (which might be Prepend joining into it).
-  char[2] win;
-  sz lo = byte_pos > 1 ? byte_pos - 2 : 0;
-  sz got = self.read(lo, win[:byte_pos - lo]);
-  sz last = got - 1;
-  if (win[last] < 0x80)
+  char[8] win;
+  sz lo = byte_pos > win.len ? byte_pos - win.len : 0;
+  self.read(lo, win[:byte_pos - lo]);
+  sz last = byte_pos - 1 - lo;
+  if (((uint)win[last] & 0x80) == 0)
   {
     if (win[last] == '\n' && last > 0 && win[last - 1] == '\r') return byte_pos - 2;
-    if (last == 0 || win[last - 1] < 0x80) return byte_pos - 1;
+    if (last == 0 || ((uint)win[last - 1] & 0x80) == 0) return byte_pos - 1;
   }
   return self.cluster_start(byte_pos - 1);
 }
