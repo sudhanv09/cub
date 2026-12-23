@@ -22,9 +22,7 @@ const int HEADLESS_FB_H = 600;
 struct RowCacheKey
 {
   bool valid;
-  TextBuf* text;
-  ulong edits;
-  ulong layout_gen;
+  MeasureKey key;
   ulong folds_gen;
   ulong narrow_gen;
   ulong prompt_gen;
@@ -34,7 +32,6 @@ struct RowCacheKey
   int scroll_y_px;
   int scroll_x;
   int wrap;
-  int tab_width;
   CubViewRect rect;
   int fb_w;
   int fb_h;
@@ -315,7 +312,7 @@ fn bool next_row_cursor(UiState* u, UiView* v, TextBuf* text, NarrowBounds* nb, 
     wrap_segment_for(text, ls, le, rs, &seg_s, &seg_e);
     sz re = u.r.wrap_row_end(text, rs, seg_e, wrap_w, &vcfg);
     // Keep wrap cache warm when moving forward linearly.
-    v.wrap_cache.sync(text, text.edits, u.layout_gen, wrap_w, vcfg.tab_width, ls, le);
+    v.wrap_cache.sync(make_measure_key(text, u.layout_gen, v.layout_gen, &vcfg, wrap_w), ls, le);
     *cur = make_row_cursor(u, v, text, nb, cur.line, rs, re, wrap_w);
     return true;
   }
@@ -376,11 +373,12 @@ fn CubScrollAnchor cursor_to_anchor(TextBuf* text, NarrowBounds* nb, RowCursor* 
 
 fn RowCacheKey make_row_key(UiState* u, UiView* v, TextBuf* text, CubViewRect* rect)
 {
+  UiConfig cfg = u.cfg;
+  cfg.tab_width = view_tab_width(u, v);
+  cfg.family = v.state.family;
   return {
     .valid = true,
-    .text = text,
-    .edits = text.edits,
-    .layout_gen = u.layout_gen,
+    .key = make_measure_key(text, u.layout_gen, v.layout_gen, &cfg),
     .folds_gen = v.folds_gen,
     .narrow_gen = v.narrow_gen,
     .prompt_gen = v.prompt_gen,
@@ -390,7 +388,6 @@ fn RowCacheKey make_row_key(UiState* u, UiView* v, TextBuf* text, CubViewRect* r
     .scroll_y_px = v.state.scroll_y_px,
     .scroll_x = v.state.scroll_x,
     .wrap = v.state.wrap,
-    .tab_width = view_tab_width(u, v),
     .rect = *rect,
     .fb_w = u.r.fb_w,
     .fb_h = u.r.fb_h,
@@ -400,9 +397,7 @@ fn RowCacheKey make_row_key(UiState* u, UiView* v, TextBuf* text, CubViewRect* r
 fn bool row_key_eq(RowCacheKey* a, RowCacheKey* b)
 {
   return a.valid && b.valid
-    && a.text == b.text
-    && a.edits == b.edits
-    && a.layout_gen == b.layout_gen
+    && a.key.eq(&b.key)
     && a.folds_gen == b.folds_gen
     && a.narrow_gen == b.narrow_gen
     && a.prompt_gen == b.prompt_gen
@@ -412,7 +407,6 @@ fn bool row_key_eq(RowCacheKey* a, RowCacheKey* b)
     && a.scroll_y_px == b.scroll_y_px
     && a.scroll_x == b.scroll_x
     && a.wrap == b.wrap
-    && a.tab_width == b.tab_width
     && a.rect.x == b.rect.x
     && a.rect.y == b.rect.y
     && a.rect.w == b.rect.w
@@ -524,7 +518,7 @@ fn void ui_draw_view(UiState* u, UiView* v, CubViewRect* rect, String mode_left,
     NarrowBounds nb = compute_narrow_bounds(text, v.narrowed, v.narrow_start, v.narrow_end);
     UiLayout layout = u.r.view_layout(&vcfg, rect, nb.line_count, v.prompt);
     ensure_rows(u, v, text, rect, &layout, &nb);
-    u.r.draw_view(v.rows[:v.rows_len], &v.state, text, &v.spans, &nb, &v.folds, &vcfg, &layout, u.layout_gen, &v.scroll_x_cache);
+    u.r.draw_view(v.rows[:v.rows_len], &v.state, text, &v.spans, &nb, &v.folds, &vcfg, &layout, u.layout_gen, v.layout_gen, &v.scroll_x_cache);
     u.r.draw_prompt(v.prompt, v.prompt_face, &vcfg, &layout);
     u.r.draw_mode_line(mode_left, mode_right, text, v.state.point, v.state.scroll_line, &vcfg, &layout, &nb, &v.folds,
                        v.rows[:v.rows_len], v.state.wrap != 0, v.state.scroll_row_byte, v.state.scroll_y_px);
@@ -756,7 +750,7 @@ fn int cub_view_set(long view, CubViewState* state) @export("cub_view_set")
   if (state.wrap < 0 || state.wrap > 1 || state.fill_column < 0 || state.tab_width < 0) return CUB_E_INVALID;
   if (state.family < 0 || state.family >= MAX_FAMILIES) return CUB_E_INVALID;
 
-  if (v.state.buf != state.buf)
+  if (v.state.buf != state.buf || v.state.family != state.family)
   {
     v.point_x_cache.invalidate();
     v.scroll_x_cache.invalidate();
@@ -900,6 +894,7 @@ fn long cub_view_pos_at(long view, int x, int y) @export("cub_view_pos_at")
     (long)x - (long)layout.text_x + (long)scroll_x,
     &vcfg,
     u.layout_gen,
+    v.layout_gen,
     &v.scroll_x_cache,
     v.state.wrap == 0 && scroll_x > 0
   );
@@ -1091,6 +1086,7 @@ fn int cub_view_set_layout_spans(long view, CubSpan* spans, int count) @export("
   {
     v.point_x_cache.invalidate();
     v.scroll_x_cache.invalidate();
+    v.wrap_cache.invalidate();
     v.row_key.valid = false;
     v.layout_gen += 1;
     ui_state().redraw = true;
@@ -1554,7 +1550,7 @@ fn long cub_view_visual_move(long view, long pos, int delta_rows, int goal_x, in
     sz dst = u.r.pos_in_row(
       text, cur.row_start, cur.row_end, cur.is_last,
       (long)goal_col, &plain,
-      u.layout_gen, &v.scroll_x_cache, v.state.wrap == 0 && goal_col > 512
+      u.layout_gen, v.layout_gen, null, v.state.wrap == 0 && goal_col > 512
     );
     if (out_x != null) *out_x = goal_col;
     return (long)dst;
@@ -1584,6 +1580,7 @@ fn long cub_view_visual_move(long view, long pos, int delta_rows, int goal_x, in
     (long)eff_x,
     &vcfg,
     u.layout_gen,
+    v.layout_gen,
     &v.scroll_x_cache,
     v.state.wrap == 0 && eff_x > 512
   );

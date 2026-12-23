@@ -700,6 +700,38 @@ struct PointXCheckpoint
   CInt prev;
 }
 
+// Everything that changes how a byte range measures: text edits, global
+// layout generation (font size, family, face changes), the view's
+// layout-spans revision, base family, tab width, wrap width and font
+// size. Every measuring cache (PointXCache, WrapCache, RowCacheKey)
+// validates against this key, so the next attribute cannot be forgotten.
+struct MeasureKey
+{
+  TextBuf* text;
+  ulong edits;
+  ulong layout_gen;
+  ulong layout_rev;
+  int family;
+  int tab_width;
+  int wrap_w;
+  float font_px;
+}
+
+fn bool MeasureKey.eq(&self, MeasureKey* o) @inline
+{
+  return self.text == o.text && self.edits == o.edits && self.layout_gen == o.layout_gen
+    && self.layout_rev == o.layout_rev && self.family == o.family
+    && self.tab_width == o.tab_width && self.wrap_w == o.wrap_w && self.font_px == o.font_px;
+}
+
+fn MeasureKey make_measure_key(TextBuf* text, ulong layout_gen, ulong layout_rev, UiConfig* cfg, int wrap_w = 0)
+{
+  return {
+    .text = text, .edits = text.edits, .layout_gen = layout_gen, .layout_rev = layout_rev,
+    .family = cfg.family, .tab_width = cfg.tab_width, .wrap_w = wrap_w, .font_px = cfg.font_px,
+  };
+}
+
 // Walk state cached at byte `pos` on the line starting at `line_start`: the next
 // character starts at `pos`, with rx and kerning predecessor `prev`. Checkpoints
 // record the same state every 256 bytes of a long line so backward moves and
@@ -718,12 +750,7 @@ struct PointXCache
   CInt prev;
   PointXCheckpoint[] checkpoints; // len is capacity; cp_len entries are used
   sz cp_len;
-  TextBuf* cps_text;
-  ulong cps_edits;
-  ulong cps_layout_gen;
-  ulong cps_layout_rev;
-  int cps_tab_width;
-  int cps_family;
+  MeasureKey cps_key;
   sz cps_line_start;
 }
 
@@ -766,13 +793,14 @@ fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ul
   LineCol lc    = text.byte_to_line_col(point);
   sz line_start = point - lc.col;
 
-  if (cache.cps_text != text || cache.cps_layout_gen != layout_gen || cache.cps_layout_rev != layout_rev || cache.cps_tab_width != cfg.tab_width || cache.cps_family != cfg.family || cache.cps_line_start != line_start)
+  MeasureKey key = make_measure_key(text, layout_gen, layout_rev, cfg);
+  if (!key.eq(&cache.cps_key) || cache.cps_line_start != line_start)
   {
     cache.cp_len = 0;
   }
-  else if (cache.cps_edits != text.edits)
+  else if (cache.cps_key.edits != text.edits)
   {
-    if (cache.cps_edits < text.edits && text.edits - cache.cps_edits == 1)
+    if (cache.cps_key.edits < text.edits && text.edits - cache.cps_key.edits == 1)
     {
       while (cache.cp_len > 0 && cache.checkpoints[cache.cp_len - 1].pos > text.last_edit_pos)
       {
@@ -784,12 +812,7 @@ fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ul
       cache.cp_len = 0;
     }
   }
-  cache.cps_text = text;
-  cache.cps_edits = text.edits;
-  cache.cps_layout_gen = layout_gen;
-  cache.cps_layout_rev = layout_rev;
-  cache.cps_tab_width = cfg.tab_width;
-  cache.cps_family = cfg.family;
+  cache.cps_key = key;
   cache.cps_line_start = line_start;
 
   LineIter it;
@@ -1471,11 +1494,7 @@ fn sz FoldSet.hidden_count_in(&self, long lo, long hi, long min_line)
 // cursor moves, and scrolling on a 10 MB wrapped line stay O(bounded).
 struct WrapCache
 {
-  TextBuf* text;
-  ulong edits;
-  ulong layout_gen;
-  int wrap_w;
-  int tab_width;
+  MeasureKey key;
   sz line_start;
   sz line_end;
   sz[] row_starts;
@@ -1498,24 +1517,14 @@ fn void WrapCache.invalidate(&self)
   self.row_starts = store;
 }
 
-fn void WrapCache.sync(&self, TextBuf* text, ulong edits, ulong layout_gen, int wrap_w, int tab_width, sz line_start, sz line_end)
+fn void WrapCache.sync(&self, MeasureKey key, sz line_start, sz line_end)
 {
-  if (self.text != text
-    || self.edits != edits
-    || self.layout_gen != layout_gen
-    || self.wrap_w != wrap_w
-    || self.tab_width != tab_width
-    || self.line_start != line_start
-    || self.line_end != line_end)
+  if (!key.eq(&self.key) || self.line_start != line_start || self.line_end != line_end)
   {
     self.cp_len = 0;
     self.last_row_valid = false;
   }
-  self.text = text;
-  self.edits = edits;
-  self.layout_gen = layout_gen;
-  self.wrap_w = wrap_w;
-  self.tab_width = tab_width;
+  self.key = key;
   self.line_start = line_start;
   self.line_end = line_end;
 }
@@ -1717,7 +1726,7 @@ fn void Renderer.find_wrap_row_containing(&self, TextBuf* text, sz line_start, s
 
   if (cache != null)
   {
-    cache.sync(text, text.edits, layout_gen, wrap_w, cfg.tab_width, line_start, line_end);
+    cache.sync(make_measure_key(text, layout_gen, 0, cfg, wrap_w), line_start, line_end);
     if (cache.last_row_valid
       && pos >= cache.last_row_start
       && (pos < cache.last_row_end || (cache.last_row_end == line_end && pos == line_end)))
@@ -1769,7 +1778,7 @@ fn sz Renderer.wrap_prev_row_start(&self, TextBuf* text, sz line_start, sz line_
                                     int wrap_w, UiConfig* cfg, ulong layout_gen, WrapCache* cache)
 {
   if (cur_row_start <= line_start) return line_start;
-  if (cache != null) cache.sync(text, text.edits, layout_gen, wrap_w, cfg.tab_width, line_start, line_end);
+  if (cache != null) cache.sync(make_measure_key(text, layout_gen, 0, cfg, wrap_w), line_start, line_end);
 
   sz seg_start, seg_end;
   wrap_segment_for(text, line_start, line_end, cur_row_start - 1, &seg_start, &seg_end);
@@ -1801,7 +1810,7 @@ fn sz Renderer.wrap_prev_row_start(&self, TextBuf* text, sz line_start, sz line_
 // Skips off-left text on an unwrapped line using PointXCache checkpoints (binary search by rx).
 // Returns the byte offset of the first character whose rx > target_x (or line_end).
 fn sz Renderer.skip_to_scroll_x(&self, TextBuf* text, sz line_start, sz line_end, int target_x,
-                                UiConfig* cfg, ulong layout_gen, PointXCache* cache,
+                                UiConfig* cfg, ulong layout_gen, ulong layout_rev, PointXCache* cache,
                                 int* out_rx, CInt* out_prev)
 {
   if (target_x <= 0 || line_start >= line_end)
@@ -1817,13 +1826,14 @@ fn sz Renderer.skip_to_scroll_x(&self, TextBuf* text, sz line_start, sz line_end
 
   if (use_cache)
   {
-    if (cache.cps_text != text || cache.cps_layout_gen != layout_gen || cache.cps_tab_width != cfg.tab_width || cache.cps_line_start != line_start)
+    MeasureKey key = make_measure_key(text, layout_gen, layout_rev, cfg);
+    if (!key.eq(&cache.cps_key) || cache.cps_line_start != line_start)
     {
       cache.cp_len = 0;
     }
-    else if (cache.cps_edits != text.edits)
+    else if (cache.cps_key.edits != text.edits)
     {
-      if (cache.cps_edits < text.edits && text.edits - cache.cps_edits == 1)
+      if (cache.cps_key.edits < text.edits && text.edits - cache.cps_key.edits == 1)
       {
         while (cache.cp_len > 0 && cache.checkpoints[cache.cp_len - 1].pos > text.last_edit_pos)
         {
@@ -1835,10 +1845,7 @@ fn sz Renderer.skip_to_scroll_x(&self, TextBuf* text, sz line_start, sz line_end
         cache.cp_len = 0;
       }
     }
-    cache.cps_text = text;
-    cache.cps_edits = text.edits;
-    cache.cps_layout_gen = layout_gen;
-    cache.cps_tab_width = cfg.tab_width;
+    cache.cps_key = key;
     cache.cps_line_start = line_start;
 
     // Binary search checkpoints by rx <= target_x.
@@ -1927,7 +1934,7 @@ fn int Renderer.point_x_in_row(&self, TextBuf* text, sz row_start, sz pos, UiCon
 // Byte position nearest to x (pixels from row_start) within [row_start, row_end].
 // On a non-last wrapped row, clamps to prev_char_in_row so the position stays on that row.
 fn sz Renderer.pos_in_row(&self, TextBuf* text, sz row_start, sz row_end, bool is_last, long x, UiConfig* cfg,
-                          ulong layout_gen = 0, PointXCache* scroll_x_cache = null, bool skip_left = false)
+                          ulong layout_gen = 0, ulong layout_rev = 0, PointXCache* scroll_x_cache = null, bool skip_left = false)
 {
   if (row_start >= row_end) return row_start;
   if (x <= 0) return row_start;
@@ -1938,7 +1945,7 @@ fn sz Renderer.pos_in_row(&self, TextBuf* text, sz row_start, sz row_end, bool i
   {
     int rx0;
     CInt prev0;
-    sz start = self.skip_to_scroll_x(text, row_start, row_end, (int)x, cfg, layout_gen, scroll_x_cache, &rx0, &prev0);
+    sz start = self.skip_to_scroll_x(text, row_start, row_end, (int)x, cfg, layout_gen, layout_rev, scroll_x_cache, &rx0, &prev0);
     pos = start;
     it.init_at(self, text, start, rx0, prev0, cfg);
   }
@@ -1995,7 +2002,7 @@ fn sz find_trailing_ws_start(TextBuf* text, sz row_start, sz row_end)
 // iterates the cached VisualRow[] slice directly.
 fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* text, SpanSet* spans,
                            NarrowBounds* nb, FoldSet* folds, UiConfig* cfg, UiLayout* layout,
-                           ulong layout_gen, PointXCache* scroll_x_cache)
+                           ulong layout_gen, ulong layout_rev, PointXCache* scroll_x_cache)
 {
   self.ensure_glyph_cache(cfg.font_px);
 
@@ -2073,7 +2080,7 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
     {
       int rx0;
       CInt prev0;
-      iter_start = self.skip_to_scroll_x(text, row_start, row_end, scroll_x, cfg, layout_gen, scroll_x_cache, &rx0, &prev0);
+      iter_start = self.skip_to_scroll_x(text, row_start, row_end, scroll_x, cfg, layout_gen, layout_rev, scroll_x_cache, &rx0, &prev0);
       it.init_at(self, text, iter_start, rx0, prev0, cfg);
     }
     else

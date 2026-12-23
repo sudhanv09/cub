@@ -446,10 +446,10 @@ function M.push_layout_spans(view)
   local bst, vst = states[buf], states[view]
   local bgen, vgen = bst and bst.gen or 0, vst and vst.gen or 0
   local prop = view.family ~= 0
-  local key = { buf_id = buf.id, bgen = bgen, vgen = vgen, prop = prop }
+  local key = { buf_id = buf.id, bgen = bgen, vgen = vgen, prop = prop, fgen = faces.gen() }
   local last = view._layout_push
   if last and last.buf_id == key.buf_id and last.bgen == key.bgen
-    and last.vgen == key.vgen and last.prop == key.prop then
+    and last.vgen == key.vgen and last.prop == key.prop and last.fgen == key.fgen then
     return
   end
   local ncol2 = 0
