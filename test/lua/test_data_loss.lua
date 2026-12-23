@@ -255,6 +255,40 @@ local function run()
   H.type("n")
   H.eq(slurp("doomed"), "d\n")
   reset()
+
+  -- The autosave is never written through a link planted under its name.
+  spit("victim", "precious\n")
+  spit("doc", "d\n")
+  sh("ln -s victim '#doc#' && touch -d '2000-01-01' victim")
+  open("doc")
+  config.autosave_keystrokes = 1
+  H.type("!")
+  config.autosave_keystrokes = 0
+  H.eq(slurp("victim"), "precious\n", "autosave through a link")
+  H.eq(kind("#doc#"), "symlink")
+  reset()
+
+  -- A recovery that was declined stays until the file is saved.
+  local function visit(name)
+    commands.run(function() require("cmd.files").visit(dir .. "/" .. name) end)
+  end
+  spit("doc", "d\n")
+  spit("#doc#", "unsaved work\n")
+  sh("touch -d '2000-01-01' doc")
+  visit("doc")
+  H.type("n")
+  commands.run("revert")
+  H.eq(slurp("#doc#"), "unsaved work\n", "revert keeps the declined autosave")
+  reset()
+  spit("doc", "d\n")
+  spit("#doc#", "unsaved work\n")
+  sh("touch -d '2000-01-01' doc")
+  visit("doc")
+  H.type("n")
+  to_path("save_as", "elsewhere")
+  H.eq(slurp("#doc#"), "unsaved work\n", "saving under another name keeps it too")
+  reset()
+
 end
 
 local ok, err = xpcall(run, debug.traceback)

@@ -56,8 +56,10 @@
 -- $XDG_STATE_HOME/cub/autosave/ (~/.local/state/cub/autosave/; headless runs use it only
 -- with XDG_STATE_HOME set). The autosave file has mode 0600. Binary files are never
 -- autosaved. Declining "Recover autosave?" keeps the autosave and suspends autosave for that
--- buffer (echo hint) until the next save, revert or open. A successful save, save as,
--- revert and a confirmed discard delete the autosave files. A failed autosave echoes
+-- buffer (echo hint) until the next save; revert and saving under another name leave the
+-- declined autosave alone. A successful save, save as, revert and a confirmed discard
+-- otherwise delete the autosave files. An autosave name that is taken by something other
+-- than a regular file (a symlink) is not written. A failed autosave echoes
 -- "Autosave failed: <err>" (error).
 --
 -- Window title: core.sys.set_title("<name>[ *] - cub") (" *" when dirty), refreshed after every
@@ -223,20 +225,32 @@ local function stop_autosave_timer(st)
   end
 end
 
--- Forgets pending autosave work (after a save, load or revert).
+-- Forgets pending autosave work (after a save, load or revert). A declined autosave stays
+-- declined: only saving ends that.
 local function reset_autosave(buf)
   local st = autosave_state[buf]
   if st then
     st.edits = 0
-    st.suspended = nil
     stop_autosave_timer(st)
   end
+end
+
+local function declined(buf)
+  local st = autosave_state[buf]
+  return st ~= nil and st.suspended == true
 end
 
 local function autosave(buf)
   reset_autosave(buf)
   if not buf.path or buf.binary or not buf:is_dirty() then return end
-  local ok, err = core.file.write(buf.id, autosave_target(buf.path), tonumber("600", 8))
+  local target = autosave_target(buf.path)
+  -- A write follows links: one planted under this name would overwrite another file.
+  local there = core.file.lstat(target)
+  if there and there.type ~= "file" then
+    echo.error("Autosave failed: " .. target .. " is not a regular file")
+    return
+  end
+  local ok, err = core.file.write(buf.id, target, tonumber("600", 8))
   if not ok then echo.error("Autosave failed: " .. tostring(err)) end
 end
 
@@ -277,6 +291,7 @@ hooks.add("after_revert", function(buf)
 end)
 
 hooks.add("after_save", function(buf)
+  if autosave_state[buf] then autosave_state[buf].suspended = nil end
   reset_autosave(buf)
   remove_autosave(buf.path)
   update_title()
@@ -309,13 +324,13 @@ local function save_to(buf, path)
     echo.show("Save cancelled")
     return false
   end
-  local old = buf.path
+  local old, kept = buf.path, declined(buf)
   local ok, err = buf:save(path)
   if not ok then
     echo.error("Save failed: " .. tostring(err))
     return false
   end
-  if old and old ~= buf.path then remove_autosave(old) end
+  if old and old ~= buf.path and not kept then remove_autosave(old) end
   echo.show("Saved " .. buf.path)
   return true
 end
@@ -408,6 +423,7 @@ commands.define("recover_autosave", function()
     -- The file is not CRLF, so the autosave's "\r" belong to the text.
     text = text:gsub("\n", "\r\n")
   end
+  if autosave_state[buf] then autosave_state[buf].suspended = nil end
   local narrow = package.loaded.narrow
   if narrow and narrow.widen then narrow.widen(buf) end
   -- The user said yes: a read-only verdict on the file does not stand in the way.
@@ -585,7 +601,7 @@ commands.define("revert", function()
   end
   reset_view(buf)
   view.current():set_point(buf:cluster_start(math.min(pos, buf:len())))
-  remove_autosave(buf.path)
+  if not declined(buf) then remove_autosave(buf.path) end
   update_title()
   echo.show("Reverted " .. buf.path)
 end, "reload the file from disk")
