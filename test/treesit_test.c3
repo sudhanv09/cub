@@ -381,6 +381,53 @@ fn DString ts_test_broken_lua(sz lines)
   return ds;
 }
 
+fn void test_treesit_draw_keeps_cursor_visible_with_tall_rows() @test
+{
+  defer ts_reset_all();
+  ts_set_test_extra_dir();
+  long buf;
+  long view = ts_test_open_view(&buf);
+  defer ts_test_close_view(buf);
+
+  CubFace heading_face = { .scale = 1.6f };
+  assert(cub_ui_set_face(1, &heading_face) == CUB_OK);
+  assert(cub_ts_set_face_id("heading", 7, 1) == CUB_OK);
+
+  String md_lang = "markdown";
+  if (cub_ts_attach(buf, md_lang.ptr, (long)md_lang.len) != CUB_OK)
+  {
+    ts_test_skip("markdown", "grammar not found for tall row cursor test");
+    return;
+  }
+  DString ds;
+  ds.init(mem);
+  defer ds.free();
+  for (int i = 0; i < 80; i++) ds.append("# Heading line\n");
+  String src = ds.str_view();
+  api_buf(buf).insert(0, src);
+  assert(cub_ts_parse_now(buf) == CUB_OK);
+
+  sz point_line = 60;
+  sz point = api_buf(buf).line_to_byte(point_line);
+  long vis = cub_view_visible_lines(view);
+  long scroll = (long)point_line - (vis - 1);
+  if (scroll < 0) scroll = 0;
+  ts_test_view_set(view, buf, (long)point, 0, scroll);
+  ui_draw(null);
+
+  UiView* ui = ui_view(view);
+  assert(ui != null);
+  bool tall = false;
+  bool cursor_visible = false;
+  foreach (r : ui.rows[:ui.rows_len])
+  {
+    if (r.height > 20) tall = true;
+    if (point >= r.byte_start && (point < r.byte_end || (r.is_last && point == r.byte_end))) cursor_visible = true;
+  }
+  assert(tall, "heading rows should be taller after highlighting");
+  assert(cursor_visible, "cursor row must stay visible after rows become taller");
+}
+
 fn void test_treesit_step_visible_buffer_first() @test
 {
   defer ts_reset_all();

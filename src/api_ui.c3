@@ -535,6 +535,18 @@ fn void ui_draw_view(UiState* u, UiView* v, CubViewRect* rect, String mode_left,
         v.row_key.valid = false;
         vcfg = view_cfg(u, v);
         ensure_rows(u, v, text, rect, &layout, &nb);
+        CubScrollAnchor anchor;
+        if (view_ensure_visible_anchor(u, v, text, v.state.point, 0, 10000, &anchor) == CUB_OK
+          && (anchor.line != v.state.scroll_line
+            || anchor.row_byte != v.state.scroll_row_byte
+            || anchor.y_px != v.state.scroll_y_px))
+        {
+          v.state.scroll_line = anchor.line;
+          v.state.scroll_row_byte = anchor.row_byte;
+          v.state.scroll_y_px = anchor.y_px;
+          v.row_key.valid = false;
+          ensure_rows(u, v, text, rect, &layout, &nb);
+        }
       }
     }
     else if (!v.syntax_spans.is_empty() || !v.syntax_layout_spans.is_empty())
@@ -1319,9 +1331,14 @@ fn int cub_view_ensure_visible(long view, long pos, int margin_rows, int conserv
   TextBuf* text;
   UiView* v = ui_view_text(view, &text);
   if (v == null) return CUB_E_BAD_HANDLE;
+  return view_ensure_visible_anchor(ui_state(), v, text, pos, margin_rows, conservative, out);
+}
+
+fn int view_ensure_visible_anchor(UiState* u, UiView* v, TextBuf* text, long pos,
+                                  int margin_rows, int conservative, CubScrollAnchor* out)
+{
   if (out == null) return CUB_E_INVALID;
 
-  UiState* u       = ui_state();
   CubViewRect rect = ui_view_rect(u, v);
   NarrowBounds nb  = compute_narrow_bounds(text, v.narrowed, v.narrow_start, v.narrow_end);
   UiLayout layout  = u.r.view_layout(&u.cfg, &rect, nb.line_count, v.prompt);
