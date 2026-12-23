@@ -45,6 +45,7 @@ fn void desktop_sync(GfxWindow* win, int shape)
   if (!on_wayland())
   {
     x11_serve();
+    platform_sync(win);
     return;
   }
   wl_hook_input(); // the seat may have gained a pointer or keyboard

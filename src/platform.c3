@@ -795,6 +795,28 @@ x11::Atom g_x11_xdnd_selection;
 x11::Atom g_x11_resource_manager;
 x11::Atom g_x11_xa_atom = 4;
 
+bool g_x11_xft_dirty;
+bool g_x11_state_dirty;
+bool g_x11_map_dirty;
+bool g_x11_drop_dirty;
+x11::XWindow g_x11_drop_requestor;
+x11::Atom g_x11_drop_property;
+x11::Atom g_x11_drop_target;
+
+// X11 key events are recorded in the wire callback and translated after the event
+// loop (Xlib/XKB lookups must not run inside Xlib's event decoding).
+struct X11KeyRecord
+{
+  uint keycode;
+  uint state;
+  bool press;
+}
+
+const int X11_KEYS_MAX = 128;
+X11KeyRecord[X11_KEYS_MAX] g_x11_keys;
+int g_x11_keys_head;
+int g_x11_keys_len;
+
 X11WireFn g_x11_prev_press;
 X11WireFn g_x11_prev_release;
 X11WireFn g_x11_prev_property;
@@ -836,18 +858,27 @@ fn void x11_scan_layouts()
   }
 }
 
+// Reads the root RESOURCE_MANAGER property directly: XResourceManagerString caches the
+// first value and would miss a live Xft.dpi change.
 fn void x11_apply_xft_dpi()
 {
   x11::XDisplay* d = x11::ctx.display;
   if (d == null) return;
-  ZString rms = x11::xResourceManagerString(d);
-  if (rms == null)
+  x11::Atom actual_type;
+  int actual_format;
+  CULong nitems, bytes_after;
+  char* data = null;
+  int status = x11::xGetWindowProperty(d, x11::xDefaultRootWindow(d), g_x11_resource_manager,
+    0, 0x1fffffff, 0, 31 /* XA_STRING */, &actual_type, &actual_format, &nitems, &bytes_after, &data);
+  if (status != 0 || data == null || actual_format != 8 || nitems == 0)
   {
+    if (data != null) x11::xFree(data);
     platform_set_scale(DISPLAY_SCALE_DEFAULT);
     return;
   }
-  String res = rms.str_view();
-  platform_set_scale(display_scale_from_xft(res.ptr, (long)res.len));
+  float scale = display_scale_from_xft(data, (long)nitems);
+  x11::xFree(data);
+  platform_set_scale(scale);
 }
 
 fn int x11_current_state(GfxWindow* win)
@@ -916,15 +947,14 @@ fn void platform_x11_set_state(GfxWindow* win, int state)
   x11::xFlush(d);
 }
 
-fn void x11_key_event(x11::XEvent* ev, bool press)
+fn void x11_process_key(uint keycode, uint raw_state, bool press)
 {
-  GfxWindow* win = g_win;
-  if (win == null || ev.xkey.window != win.src.window) return;
   x11::XDisplay* d = x11::ctx.display;
-  x11::KeyCode kc = (x11::KeyCode)(char)ev.xkey.keycode;
-  x11::XkbStateRec st;
-  if (x11::xkbGetState(d, 0x0100 /* XkbUseCoreKbd */, &st) != 0) return;
-  uint group = ((uint)st.group) & 3;
+  x11::KeyCode kc = (x11::KeyCode)(char)keycode;
+  // ev.xkey.state already holds the effective core modifiers (including Mod5/AltGr)
+  // and the XKB group.
+  uint state = raw_state & 0xffff;
+  uint group = (state >> 13) & 3;
   CULong base_sym = x11::xkbKeycodeToKeysym(d, kc, (int)group, 0);
   int mod = modifier_bit((uint)base_sym);
   if (!press)
@@ -939,16 +969,17 @@ fn void x11_key_event(x11::XEvent* ev, bool press)
     platform_modifier_press(mod, (uint)kc);
     return;
   }
-  uint state = (((uint)st.lookup_mods) & 0xff) | ((group & 3) << 13);
   uint consumed_mods;
   CULong sym = 0;
   cub_xkb_lookup_keysym(d, kc, state, &consumed_mods, &sym);
+  if (sym == 0) sym = x11::xkbKeycodeToKeysym(d, kc, (int)group, (state & 1) != 0 ? 1 : 0);
   CULong latin_sym = 0;
   if (group < 4 && !g_x11_group_latin[group] && g_x11_latin_group >= 0 && g_x11_latin_group != (int)group)
   {
     uint lstate = (state & ~(uint)(3 << 13)) | (((uint)g_x11_latin_group & 3) << 13);
     uint lm;
     cub_xkb_lookup_keysym(d, kc, lstate, &lm, &latin_sym);
+    if (latin_sym == 0) latin_sym = x11::xkbKeycodeToKeysym(d, kc, g_x11_latin_group, (state & 1) != 0 ? 1 : 0);
   }
   bool consumed;
   uint composed = platform_compose_feed((uint)sym, &consumed);
@@ -968,7 +999,13 @@ fn int x11_key_press_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
   if (ok == 0) return ok;
   if (ev.type == 2)
   {
-    x11_key_event(ev, true);
+    if (g_win != null && ev.xkey.window == g_win.src.window && g_x11_keys_len < X11_KEYS_MAX)
+    {
+      g_x11_keys[(g_x11_keys_head + g_x11_keys_len) % X11_KEYS_MAX] = {
+        .keycode = (uint)ev.xkey.keycode, .state = (uint)ev.xkey.state, .press = true,
+      };
+      g_x11_keys_len++;
+    }
     x11_rewrite_ignored(ev);
   }
   return ok;
@@ -980,7 +1017,13 @@ fn int x11_key_release_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
   if (ok == 0) return ok;
   if (ev.type == 3)
   {
-    x11_key_event(ev, false);
+    if (g_win != null && ev.xkey.window == g_win.src.window && g_x11_keys_len < X11_KEYS_MAX)
+    {
+      g_x11_keys[(g_x11_keys_head + g_x11_keys_len) % X11_KEYS_MAX] = {
+        .keycode = (uint)ev.xkey.keycode, .state = (uint)ev.xkey.state, .press = false,
+      };
+      g_x11_keys_len++;
+    }
     x11_rewrite_ignored(ev);
   }
   return ok;
@@ -994,16 +1037,11 @@ fn int x11_property_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
   {
     if (ev.xproperty.window == x11::xDefaultRootWindow(d) && ev.xproperty.atom == g_x11_resource_manager)
     {
-      x11_apply_xft_dpi();
+      g_x11_xft_dirty = true;
     }
     else if (ev.xproperty.window == g_win.src.window && ev.xproperty.atom == x11::ctx.net_wm_state)
     {
-      int next = x11_current_state(g_win);
-      if (next != g_win_state)
-      {
-        g_win_state = next;
-        platform_push_resize_marker();
-      }
+      g_x11_state_dirty = true;
     }
   }
   return ok;
@@ -1016,7 +1054,7 @@ fn int x11_mapping_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
   if (ev.type == 34)
   {
     cub_x_refresh_keyboard_mapping(ev);
-    x11_scan_layouts();
+    g_x11_map_dirty = true;
   }
   return ok;
 }
@@ -1028,17 +1066,10 @@ fn int x11_selectnotify_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
   if (ev.type == 31 /* SelectionNotify */ && ev.xselection.selection == g_x11_xdnd_selection
     && ev.xselection.property != 0 && g_win != null && ev.xselection.requestor == g_win.src.window)
   {
-    x11::Atom actual_type;
-    int actual_format;
-    CULong result, bytes_after;
-    char* data = null;
-    x11::xGetWindowProperty(d, ev.xselection.requestor, ev.xselection.property, 0, 0x1fffffff, 0,
-      ev.xselection.target, &actual_type, &actual_format, &result, &bytes_after, &data);
-    if (data != null)
-    {
-      if (result > 0 && actual_format == 8) platform_store_drop(data, (long)result);
-      x11::xFree(data);
-    }
+    g_x11_drop_requestor = ev.xselection.requestor;
+    g_x11_drop_property = ev.xselection.property;
+    g_x11_drop_target = ev.xselection.target;
+    g_x11_drop_dirty = true;
   }
   return ok;
 }
@@ -1052,6 +1083,12 @@ fn void x11_open(GfxWindow* win)
 {
   platform_modifiers_clear();
   platform_repeat_clear();
+  g_x11_xft_dirty = false;
+  g_x11_state_dirty = false;
+  g_x11_map_dirty = false;
+  g_x11_drop_dirty = false;
+  g_x11_keys_head = 0;
+  g_x11_keys_len = 0;
   x11::XDisplay* d = x11::ctx.display;
   g_x11_xdnd_aware = x11::xInternAtom(d, "XdndAware", 0);
   g_x11_xdnd_selection = x11::xInternAtom(d, "XdndSelection", 0);
@@ -1129,6 +1166,51 @@ fn void platform_sync(GfxWindow* win)
   {
     wl_drop_hook();
     wl_window_hooks(win);
+    return;
+  }
+  x11::XDisplay* d = x11::ctx.display;
+  if (d == null) return;
+  while (g_x11_keys_len > 0)
+  {
+    X11KeyRecord rec = g_x11_keys[g_x11_keys_head];
+    g_x11_keys_head = (g_x11_keys_head + 1) % X11_KEYS_MAX;
+    g_x11_keys_len--;
+    x11_process_key(rec.keycode, rec.state, rec.press);
+  }
+  if (g_x11_xft_dirty)
+  {
+    g_x11_xft_dirty = false;
+    x11_apply_xft_dpi();
+  }
+  if (g_x11_map_dirty)
+  {
+    g_x11_map_dirty = false;
+    x11_scan_layouts();
+  }
+  if (g_x11_state_dirty && win != null)
+  {
+    g_x11_state_dirty = false;
+    int next = x11_current_state(win);
+    if (next != g_win_state)
+    {
+      g_win_state = next;
+      platform_push_resize_marker();
+    }
+  }
+  if (g_x11_drop_dirty)
+  {
+    g_x11_drop_dirty = false;
+    x11::Atom actual_type;
+    int actual_format;
+    CULong result, bytes_after;
+    char* data = null;
+    x11::xGetWindowProperty(d, g_x11_drop_requestor, g_x11_drop_property, 0, 0x1fffffff, 0,
+      g_x11_drop_target, &actual_type, &actual_format, &result, &bytes_after, &data);
+    if (data != null)
+    {
+      if (result > 0 && actual_format == 8) platform_store_drop(data, (long)result);
+      x11::xFree(data);
+    }
   }
 }
 

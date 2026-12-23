@@ -153,8 +153,10 @@ fn bool Renderer.sync_size(&self, GfxWindow* win)
   GfxPoint cur = win.get_size();
   if (cur.x <= 0 || cur.y <= 0) return false;
   float ds = g_display_scale;
-  int tw = scale_px(cur.x, ds);
-  int th = scale_px(cur.y, ds);
+  // Wayland surface coordinates are logical and the buffer is physical; X11 window
+  // pixels are already device pixels (Xft.dpi only scales text and pixel constants).
+  int tw = on_wayland() ? scale_px(cur.x, ds) : cur.x;
+  int th = on_wayland() ? scale_px(cur.y, ds) : cur.y;
   bool scale_changed = ds != self.display_scale;
   bool fb_changed = tw != self.fb_w || th != self.fb_h;
   bool logical_changed = cur.x != self.logical_w || cur.y != self.logical_h;
