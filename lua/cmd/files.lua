@@ -22,8 +22,8 @@
 --                    yes_no "Modified buffers exist; exit anyway?". C-g, a failed save or a
 --                    "no" keeps the editor running. Window close runs this command.
 --   open_file C-x C-f  prompt "open: " starting with the current file's directory, with file
---                    completion (directories end with '/'; ambiguous candidates are listed in
---                    *Completions*). The accepted path is expanded ("~/" -> $HOME; text before
+--                    completion (directories end with '/'; M-enter takes a new name as typed).
+--                    The accepted path is expanded ("~/" -> $HOME; text before
 --                    the last "//" or "/~/" is dropped) and visited. When the text around
 --                    point names an existing file (absolute, "~/" or relative to the buffer's
 --                    directory; current line only), M-n past the newest history entry inserts

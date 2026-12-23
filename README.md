@@ -120,7 +120,7 @@ as one character.
 | Font zoom in / out / reset | `C-x C-+` or `C-x C-=` / `C-x C--` / `C-x C-0` |
 | Prefix argument (`C-u`, `C-u 4`, `C-u -`; digits and `-` with Meta) | `C-u`, `M-0`..`M-9`, `M--` |
 | Expand word from open buffers / complete it in a prompt | `M-/` / `C-M-/` |
-| Execute named command (`Tab` completes) | `M-x` |
+| Execute named command | `M-x` |
 | Evaluate Lua: expression / before point or region | `M-:` / `C-x C-e` |
 | Describe key / command / variable / bindings / mode | `C-h k` / `C-h f` / `C-h v` / `C-h b` / `C-h m` |
 | Where-is / apropos / lossage / `*Messages*` | `C-h w` / `C-h a` / `C-h l` / `C-h e` |
@@ -146,19 +146,35 @@ Soft wrap (`M-x visual_line_mode`) breaks long lines at word boundaries, and `C-
 
 More modes, off by default: `M-x follow_mode` (windows on one buffer show consecutive parts), `scroll_all_mode` (all windows scroll together), `display_fill_column_indicator_mode` (line at `fill_column`), `whitespace_mode` (show tabs and trailing spaces), `subword_mode` (stop inside `camelCase`), `auto_fill_mode` (break long lines while typing), `view_mode` (read with `SPC` / `DEL`, leave with `q`). `M-x load_theme` switches [color themes](#themes).
 
-### Completion in prompts
-`M-x`, `C-h f/v/w`, `C-x b`, `C-x C-f`, `C-x C-w` and the Dired prompts complete with the same keys. A name can be typed by the starts of its parts: `e_c` finds `execute_extended_command`, `l/c/d.l` finds `lua/cmd/dired.lua`.
+### Choosing from a list
+`M-x`, `C-h f/v/w`, `C-x b`, `C-x C-f`, `C-x C-w`, the Dired prompts and every other prompt that knows the possible answers show them above the prompt and filter them while you type. Notes beside them show key bindings and descriptions of commands, values of variables, sizes and dates of files.
 
 | Key | Action |
 | :--- | :--- |
-| `Tab` | Complete as far as possible; when stuck, list the candidates; then step through them |
-| `M-Down` / `M-Up` (`S-Tab`) | Next / previous candidate, put into the prompt |
-| `M-Enter` | Take the highlighted candidate and accept (a directory stays open for more) |
-| `C-v` / `M-v` | Page through the list |
-| `SPC` / `?` | Command and variable names only: complete one word / show or hide the list |
+| `Up` / `Down` (`C-p` / `C-n`) | Select; above the first candidate is the text you typed |
+| `Enter` | Take the selected candidate |
+| `M-Enter` | Take the text as typed, for example a new file whose name is part of an existing one |
+| `Tab` | Put the selected candidate into the prompt and go on typing: enters a directory |
+| `C-v` / `M-v` (`PageDown` / `PageUp`), `M-<` / `M->` | Page through the list; first / last candidate |
+| `M-p` / `M-n` | History of the prompt |
 | `M-Backspace` | File names only: delete back to the previous `/` |
 
-In file names `~/` is your home directory, and typing `//` or `/~/` starts over from there. Names ending in `cub.config.completion_ignored_extensions` are hidden while other files match.
+The first match is selected as soon as you type. Prompts that name something to write (save as, rename, copy, new directory) take the typed text unless you select a candidate.
+
+Type words in any order: `buf sw` finds `switch_to_buffer`. Upper case is ignored unless you type some. The first character of a word can change how it matches:
+
+| Word | Finds |
+| :--- | :--- |
+| `buf` | names containing `buf` |
+| `^buf` | names starting with `buf` |
+| `!buf` | names without `buf` |
+| `,stb` | words starting with these letters: `switch_to_buffer` |
+| `~swbf` | these letters in this order, with gaps |
+| `=!x` | the text `!x` itself |
+
+`\ ` is a space inside a word. When nothing matches this way, names can be typed by the starts of their parts: `e_c` finds `execute_extended_command`, `l/c/d.l` finds `lua/cmd/dired.lua`.
+
+In file names `~/` is your home directory, and typing `//` or `/~/` starts over from there. Names ending in `cub.config.completion_ignored_extensions` are hidden while other files match. `cub.config.completion_count` sets the number of rows (10), `cub.config.completion_annotations = false` turns the notes off.
 
 ### Dired & wdired (`dired-mode`)
 Opening a directory via `C-x d`, `C-x C-j`, `C-x 4 d`, `C-x C-f`, or `./build/cub DIR` opens a customizable Dired buffer (built directly via C3 `lstat`, no `ls` subprocess):
@@ -167,7 +183,7 @@ Opening a directory via `C-x d`, `C-x C-j`, `C-x 4 d`, `C-x C-f`, or `./build/cu
 - **Operate & view:** `x` (delete flagged), `D` (delete marked/point), `C` (copy), `R` (rename/move — defaults to other Dired window if open), `% R` (pattern rename), `% u`/`% l` (upcase/downcase), `+` (mkdir), `M` (chmod), `S` (symlink), `T` (touch), `w`/`C-u w` (copy names/paths), `k` (hide lines), `y` (file type), `s` (cycle sort), `(` (hide details), `.` (toggle hidden), `M-x dired_create_empty_file`.
 - **wdired (`C-x C-q`):** edit filenames (and symlink targets) directly in the buffer while metadata stays read-only via protected ranges; `C-c C-c` / `C-x C-s` / `C-x C-q` validates conflicts, previews the plan in `*Dired Plan*`, applies cycle-safe renames, and updates open buffer paths; `C-c C-k` aborts.
 
-Prompts run in a real editable minibuffer (motion, kill/yank, undo, `Up`/`Down` or `M-p`/`M-n` per-prompt history, `Tab` completion) and can nest. In `*Help*`, `Tab`/`S-Tab` cycle links, `Enter` follows them (including jumping to Lua source files), and `q` closes the help window. Mode-line strings accept C3-expanded format tokens: `%l` (1-based line), `%c` (column, tabs expanded), `%L` (line count), `%p` (`Top`, `Bot`, `All` or `NN%`), `%%` (literal `%`). Modules add their own parts with `cub.modes.define_segment(name, side, order, fn)`.
+Prompts run in a real editable minibuffer (motion, kill/yank, undo, `M-p`/`M-n` per-prompt history, also `Up`/`Down` where there is no list) and can nest. In `*Help*`, `Tab`/`S-Tab` cycle links, `Enter` follows them (including jumping to Lua source files), and `q` closes the help window. Mode-line strings accept C3-expanded format tokens: `%l` (1-based line), `%c` (column, tabs expanded), `%L` (line count), `%p` (`Top`, `Bot`, `All` or `NN%`), `%%` (literal `%`). Modules add their own parts with `cub.modes.define_segment(name, side, order, fn)`.
 
 ### Macros, registers and rectangles
 
@@ -187,7 +203,7 @@ Prompts run in a real editable minibuffer (motion, kill/yank, undo, `Up`/`Down` 
 `C-u N` before running a macro repeats it, `C-u 0` until an error or a failing search. After `C-x o`, `C-x u`, `C-x Right` / `Left` or `C-x C-=` the last key alone repeats the command (`repeat_mode`).
 
 ## Themes
-`M-x load_theme` previews each theme as you move through the list (`M-Down` / `M-Up` / `Tab`) or type its name; `C-g` goes back. Built in: `dark` (default), `light`, `high-contrast`, `gruber-darker`, `doom-one`, `doom-one-light`, `catppuccin-latte` / `-frappe` / `-macchiato` / `-mocha`, `gruvbox-dark` / `-light` (each also `-hard` and `-soft`). The choice lasts for the session; to keep it, put `cub.config.theme = "gruvbox-dark"` in `init.lua`.
+`M-x load_theme` previews each theme as you type or move through the list; `C-g` goes back. Built in: `dark` (default), `light`, `high-contrast`, `gruber-darker`, `doom-one`, `doom-one-light`, `catppuccin-latte` / `-frappe` / `-macchiato` / `-mocha`, `gruvbox-dark` / `-light` (each also `-hard` and `-soft`). The choice lasts for the session; to keep it, put `cub.config.theme = "gruvbox-dark"` in `init.lua`.
 
 ### Writing a theme
 A theme file goes in `~/.config/cub/themes/`, with any name ending in `.lua`, and returns a table of themes by name. This is a complete one, `~/.config/cub/themes/midnight.lua`:
@@ -238,7 +254,7 @@ A palette value is `0xRRGGBB` or the name of another palette entry (`bg_dim = "b
 ```
 
 - `syntax` names: `comment`, `doc_comment`, `keyword`, `string`, `escape`, `number`, `constant`, `function`, `builtin`, `type`, `variable`, `parameter`, `property`, `operator`, `punctuation`, `module`, `attribute`, `tag`, `label`. Each is the face `syntax_<name>`; code is not colored by them until syntax highlighting arrives.
-- `faces` names (`M-x list_faces` shows them all): `default`, `mode_line`, `mode_line_inactive`, `minibuffer_prompt`, `match`, `isearch`, `link`, `heading`, `error`, `warning`, `code`, `shadow`, `completions_highlight`, `rectangle`, `escape`, `show_paren_match`, `show_paren_mismatch`, `hi_lock_1` to `hi_lock_4`, `header_line`, `tab_bar`, `tab_bar_tab`, `dired_header`, `dired_directory`, `dired_symlink`, `dired_broken_symlink`, `dired_executable`, `dired_hidden`, `dired_marked`, `dired_flagged`, `dired_details`, `wdired_edited`.
+- `faces` names (`M-x list_faces` shows them all): `default`, `mode_line`, `mode_line_inactive`, `minibuffer_prompt`, `match`, `isearch`, `link`, `heading`, `error`, `warning`, `code`, `shadow`, `completions_highlight`, `completion_match`, `completion_annotation`, `completion_key`, `rectangle`, `escape`, `show_paren_match`, `show_paren_mismatch`, `hi_lock_1` to `hi_lock_4`, `header_line`, `tab_bar`, `tab_bar_tab`, `dired_header`, `dired_directory`, `dired_symlink`, `dired_broken_symlink`, `dired_executable`, `dired_hidden`, `dired_marked`, `dired_flagged`, `dired_details`, `wdired_edited`.
 - `colors` names: `bg`, `fg`, `cursor`, `selection`, `current_line_bg`, `gutter_fg`, `gutter_active_fg`, `mode_line_bg`, `mode_line_fg`, `mode_line_border`, `echo_bg`, `echo_fg`, `echo_error_fg`, `scrollbar_fg`, `match_bg`.
 
 A color you state is used exactly as written. Text colors that cub derives for you read at a contrast of at least 3:1 against their background (except faces meant to be dim), also when you give a face only a background. `M-x check_theme` lists the faces of the current theme that read below 3:1, dim ones marked, in a `*Theme Check*` window (`q` closes it); when there are none it only says so.
@@ -378,4 +394,4 @@ All variables are registered in `cub.vars` and inspectable with `C-h v` (includi
 - `.editorconfig` sets `indent_style`, `indent_size`, `tab_width`, `trim_trailing_whitespace`, `insert_final_newline` and `end_of_line` per file. `.dir-locals.lua`, a table such as `{ indent_width = 4 }`, sets buffer-local variables for the files below it; it is read as data and never run.
 
 ## Limitations in `0.4`
-No Vertico/Orderless/Consult completion UI, async subprocesses, LSP, syntax highlighting, or regular expressions (Lua patterns instead) yet.
+No completion while typing, search preview, async subprocesses, LSP, syntax highlighting, or regular expressions (Lua patterns instead) yet.

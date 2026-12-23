@@ -2,8 +2,8 @@
 --
 -- Three layers, replaceable separately:
 --   sources (lua/completion_sources.lua)  what can be completed
---   styles + step (this file)             what matches, what TAB inserts
---   list UI (lua/completion_list.lua)     the *Completions* window
+--   styles + step (this file)             what matches, in which order
+--   list UI (lua/completion_list.lua)     the candidate list above the prompt
 --
 -- Frozen interface (0.5.1 contract)
 --   source: a table, passed as prompt.read(label, { source = src })
@@ -37,7 +37,7 @@
 --     What of cand.text matched, 0-based bytes, finish exclusive; called for visible rows only.
 --   completion.full(result, cand) -> string        the whole input with cand inserted
 --   completion.step(src, input) -> new_input, result
---     TAB. One item: completion.full. Several: the longest common prefix, but only when all items
+--     Extends the input. One item: completion.full. Several: the longest common prefix, but only when all items
 --     share one prefix and the longer text still matches the field in the winning style (typed
 --     text is never lost). Otherwise new_input == input. Never splits a UTF-8 character.
 local orderless = require "orderless"

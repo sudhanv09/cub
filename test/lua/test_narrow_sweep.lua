@@ -233,7 +233,7 @@ for _, name in ipairs(names) do
   end
 end
 
--- Clean up any leftover special buffers (e.g. *Completions*).
+-- Clean up any leftover prompt.
 abort_mini()
 narrow.widen(buf)
 H.ok(#names >= 50, "expected >= 50 commands swept, got " .. #names)

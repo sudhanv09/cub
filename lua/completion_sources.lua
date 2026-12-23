@@ -52,7 +52,7 @@ local function live_buffer_names()
   local names = {}
   for _, b in ipairs(buffer.list()) do
     local name = b.name
-    if name:sub(1, 1) ~= " " and name ~= "*Completions*" then
+    if name:sub(1, 1) ~= " " then
       names[#names + 1] = name
     end
   end
@@ -68,7 +68,6 @@ function M.buffers()
     category = "buffer",
     sort = "none",
     preselect = "first",
-    styles = { "basic", "partial", "substring" },
     candidates = function()
       return from_names(live_buffer_names())
     end,
