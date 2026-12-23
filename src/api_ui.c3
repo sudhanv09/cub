@@ -912,14 +912,9 @@ fn int cub_view_point_x(long view) @export("cub_view_point_x")
     UiLayout layout = u.r.view_layout(&vcfg, &rect, nb.line_count, v.prompt);
     ensure_rows(u, v, text, &rect, &layout, &nb);
     // Check cached viewport rows first.
-    for (sz i = 0; i < v.rows_len; i++)
-    {
-      VisualRow* row = &v.rows[i];
-      if (point >= row.byte_start && (point < row.byte_end || (row.is_last && point == row.byte_end)))
-      {
-        return u.r.point_x_in_row(text, row.byte_start, point, &vcfg);
-      }
-    }
+    VisualRow* row;
+    int x = u.r.point_x_in_rows(v.rows[:v.rows_len], text, point, &vcfg, 0, false, &row);
+    if (row != null) return x;
     int wrap_w = u.r.wrap_width(&layout);
     RowCursor rc = row_cursor_for_pos(u, v, text, &nb, wrap_w, (long)point);
     return u.r.point_x_in_row(text, rc.row_start, point, &vcfg);

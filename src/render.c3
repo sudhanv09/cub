@@ -2022,6 +2022,31 @@ fn int Renderer.point_x_in_row(&self, TextBuf* text, sz row_start, sz pos, UiCon
   return it.rx;
 }
 
+// Pixel x of `point` in the visual row containing it, offset by line_x; sets out_row.
+fn int Renderer.point_x_in_rows(&self, VisualRow[] rows, TextBuf* text, sz point, UiConfig* cfg,
+                                int line_x, bool include_folded, VisualRow** out_row)
+{
+  sz line = include_folded ? text.byte_to_line(point) : 0;
+  for (sz ri = 0; ri < rows.len; ri++)
+  {
+    VisualRow* r = &rows[ri];
+    bool on_row;
+    if (include_folded && r.is_folded)
+    {
+      on_row = line == r.line && point >= r.byte_start && point <= r.byte_end;
+    }
+    else
+    {
+      on_row = point >= r.byte_start && (point < r.byte_end || (r.is_last && point == r.byte_end));
+    }
+    if (!on_row) continue;
+    if (out_row != null) *out_row = r;
+    return line_x + self.point_x_in_row(text, r.byte_start, point, cfg);
+  }
+  if (out_row != null) *out_row = null;
+  return 0;
+}
+
 // Byte position nearest to x (pixels from row_start) within [row_start, row_end].
 // On a non-last wrapped row, clamps to prev_char_in_row so the position stays on that row.
 fn sz Renderer.pos_in_row(&self, TextBuf* text, sz row_start, sz row_end, bool is_last, long x, UiConfig* cfg,
@@ -2698,6 +2723,18 @@ fn String expand_mode_line(char[] out, String tmpl, TextBuf* text, long point, i
   return (String)out[:w];
 }
 
+// Expands the left and right mode-line templates for a view.
+fn void Renderer.mode_line_strings(&self, char[] left_buf, char[] right_buf, String left, String right,
+                                   TextBuf* text, long point, int tab_width, long scroll_line, UiLayout* layout,
+                                   NarrowBounds* nb, FoldSet* folds, VisualRow[] rows, bool wrapped,
+                                   long scroll_row_byte, int scroll_y_px, String* out_left, String* out_right)
+{
+  *out_left = expand_mode_line(left_buf, left, text, point, tab_width, scroll_line, layout.visible_lines,
+                               nb, folds, rows, layout.text_y, layout.text_y1, wrapped, scroll_row_byte, scroll_y_px);
+  *out_right = expand_mode_line(right_buf, right, text, point, tab_width, scroll_line, layout.visible_lines,
+                                nb, folds, rows, layout.text_y, layout.text_y1, wrapped, scroll_row_byte, scroll_y_px);
+}
+
 // Mode line at the bottom of the view. Colors come from face CUB_FACE_MODE_LINE (active)
 // or CUB_FACE_MODE_LINE_INACTIVE; unset attributes fall back to the CubUiConfig mode-line
 // colors (inactive: bg and gutter_fg). left/right are format templates expanded with
@@ -2711,10 +2748,8 @@ fn void Renderer.draw_mode_line(&self, String left, String right, TextBuf* text,
 
   char[MODE_LINE_MAX] left_buf;
   char[MODE_LINE_MAX] right_buf;
-  left = expand_mode_line(left_buf[..], left, text, point, cfg.tab_width, scroll_line, layout.visible_lines,
-                          nb, folds, rows, layout.text_y, layout.text_y1, wrapped, scroll_row_byte, scroll_y_px);
-  right = expand_mode_line(right_buf[..], right, text, point, cfg.tab_width, scroll_line, layout.visible_lines,
-                           nb, folds, rows, layout.text_y, layout.text_y1, wrapped, scroll_row_byte, scroll_y_px);
+  self.mode_line_strings(left_buf[..], right_buf[..], left, right, text, point, cfg.tab_width, scroll_line,
+    layout, nb, folds, rows, wrapped, scroll_row_byte, scroll_y_px, &left, &right);
 
   char[3] bg = cfg.mode_line_bg;
   char[3] fg = cfg.mode_line_fg;

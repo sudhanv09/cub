@@ -40,16 +40,6 @@ fn void cub_screen_clock_set(double ms) @export("cub_screen_clock_set")
   }
 }
 
-fn double cub_screen_clock_advance(double delta_ms) @export("cub_screen_clock_advance")
-{
-  if (g_fake_clock)
-  {
-    g_fake_now_ms += delta_ms;
-    return g_fake_now_ms;
-  }
-  return cub_sys_now_ms();
-}
-
 fn double cub_screen_timer_due_ms() @export("cub_screen_timer_due_ms")
 {
   return g_timer_at_ms;
@@ -535,27 +525,14 @@ fn void dump_one_view(DString* ds, UiState* u, int slot, CubViewRect* rc,
       sz cur_line = text.byte_to_line(pt);
       sz cur_col = pt - text.line_to_byte(cur_line);
       bool found = false;
-      for (sz ri = 0; ri < v.rows_len; ri++)
+      VisualRow* row;
+      int line_x = layout.text_x - (v.state.wrap != 0 ? 0 : v.state.scroll_x);
+      int abs_x = u.r.point_x_in_rows(v.rows[:v.rows_len], text, pt, &vcfg, line_x, true, &row);
+      if (row != null)
       {
-        VisualRow* r = &v.rows[ri];
-        bool on_row = false;
-        if (r.is_folded)
-        {
-          on_row = cur_line == r.line && pt >= r.byte_start && pt <= r.byte_end;
-        }
-        else if (pt >= r.byte_start && (pt < r.byte_end || (r.is_last && pt == r.byte_end)))
-        {
-          on_row = true;
-        }
-        if (on_row)
-        {
-          int rel_x = u.r.point_x_in_row(text, r.byte_start, pt, &vcfg);
-          int abs_x = layout.text_x - (v.state.wrap != 0 ? 0 : v.state.scroll_x) + rel_x;
-          ds.appendf("  cursor pos=%d line=%d col=%d x=%d y=%d h=%d\n",
-            (long)pt, (long)cur_line + 1, (long)cur_col + 1, abs_x, r.y_top, r.height);
-          found = true;
-          break;
-        }
+        ds.appendf("  cursor pos=%d line=%d col=%d x=%d y=%d h=%d\n",
+          (long)pt, (long)cur_line + 1, (long)cur_col + 1, abs_x, row.y_top, row.height);
+        found = true;
       }
       if (!found)
       {
@@ -637,14 +614,10 @@ fn void dump_one_view(DString* ds, UiState* u, int slot, CubViewRect* rc,
   {
     char[512] lbuf;
     char[512] rbuf;
-    String l_exp = expand_mode_line(lbuf[..], mode_left, text, v.state.point, vcfg.tab_width,
-      v.state.scroll_line, layout.visible_lines, text != null ? &nb : null, &v.folds,
-      v.rows[:v.rows_len], layout.text_y, layout.text_y1, v.state.wrap != 0,
-      v.state.scroll_row_byte, v.state.scroll_y_px);
-    String r_exp = expand_mode_line(rbuf[..], mode_right, text, v.state.point, vcfg.tab_width,
-      v.state.scroll_line, layout.visible_lines, text != null ? &nb : null, &v.folds,
-      v.rows[:v.rows_len], layout.text_y, layout.text_y1, v.state.wrap != 0,
-      v.state.scroll_row_byte, v.state.scroll_y_px);
+    String l_exp, r_exp;
+    u.r.mode_line_strings(lbuf[..], rbuf[..], mode_left, mode_right, text, v.state.point, vcfg.tab_width,
+      v.state.scroll_line, &layout, text != null ? &nb : null, &v.folds, v.rows[:v.rows_len],
+      v.state.wrap != 0, v.state.scroll_row_byte, v.state.scroll_y_px, &l_exp, &r_exp);
     ds.append("  mode_line left=");
     dump_escaped(ds, l_exp);
     ds.append(" right=");

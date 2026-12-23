@@ -34,7 +34,6 @@ typedef struct {
 } CubScreenDiff;
 
 void    cub_screen_clock_set(double ms);
-double  cub_screen_clock_advance(double delta_ms);
 double  cub_screen_timer_due_ms(void);
 int     cub_screen_timer_take_due(void);
 int     cub_screen_set_scale(float scale);
