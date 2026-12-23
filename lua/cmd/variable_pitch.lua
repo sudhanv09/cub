@@ -24,7 +24,7 @@ end
 -- from the mode. Returns true when the view's family may have changed.
 local function sync_buffer(buf)
   if is_chrome_buf(buf) then return false end
-  local on = vars.info("variable_pitch") and vars.get("variable_pitch", buf) or false
+  local on = vars.get("variable_pitch", buf) or false
   local enabled = modes.is_minor_enabled(buf, "variable_pitch_mode")
   if on and not enabled then
     modes.enable_minor(buf, "variable_pitch_mode")

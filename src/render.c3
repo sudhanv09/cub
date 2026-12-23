@@ -366,6 +366,18 @@ struct RunFont
   int height;    // line height at this size, before line_spacing
 }
 
+// The ascent, descent and line gap of a font in font units (descent is
+// negative), scaled by `scale_px`. The one place run metrics come from:
+// every branch of run_font goes through it, so a sign cannot differ
+// between copies.
+fn void scaled_vmetrics(StbttFontInfo* info, float scale_px, int* ascent, int* height)
+{
+  CInt a, d, gap;
+  stbtt_get_font_vmetrics(info, &a, &d, &gap);
+  *ascent = (int)((float)a * scale_px);
+  *height = (int)((float)(a - d + gap) * scale_px);
+}
+
 // Metrics of a run's font at its scaled size, or the base font's when the
 // family is not loaded (headless). Ascent and height are the font's own;
 // the ascent is the baseline, the height the line height before line_spacing.
@@ -385,10 +397,11 @@ fn RunFont Renderer.run_font(&self, int family, uint style, float scale)
       };
     }
     int h = self.cached_px > 0.0f ? (int)((float)self.line_h * scale) : self.line_h;
+    if (h < 1) h = 1;
     return {
       .family = family, .style = style, .scale = scale, .slot = -1,
       .size = size, .scale_px = 0.0f, .natural = false, .headless = true,
-      .ascent = (int)((float)self.ascent_px * scale),
+      .ascent = (int)((float)self.ascent_px * scale) + ((int)((float)self.ascent_px * scale) < 1 ? 1 : 0),
       .height = h,
     };
   }
@@ -402,23 +415,29 @@ fn RunFont Renderer.run_font(&self, int family, uint style, float scale)
         .ascent = self.ascent_px, .height = self.line_h,
       };
     }
+    int ascent, height;
+    scaled_vmetrics(&g_fonts[self.main - 1].font.info, self.scale * scale, &ascent, &height);
+    if (ascent < 1) ascent = 1;
+    if (height < 1) height = 1;
     return {
       .family = family, .style = style, .scale = scale, .slot = self.main - 1,
       .size = size, .scale_px = self.scale * scale, .natural = false, .headless = false,
-      .ascent = (int)((float)self.base_ascent * self.scale * scale),
-      .height = (int)((float)(self.base_ascent + self.base_descent + self.base_line_gap) * self.scale * scale) + self.line_spacing,
+      .ascent = ascent,
+      .height = height + self.line_spacing,
     };
   }
   int slot = font_source(family, style, 32);
   StbttFontInfo* info = &g_fonts[slot].font.info;
   float scale_px = stbtt_scale_for_mapping_em_to_pixels(info, self.em_px * scale);
-  CInt ascent, descent, line_gap;
-  stbtt_get_font_vmetrics(info, &ascent, &descent, &line_gap);
+  int ascent, height;
+  scaled_vmetrics(info, scale_px, &ascent, &height);
+  if (ascent < 1) ascent = 1;
+  if (height < 1) height = 1;
   return {
     .family = family, .style = style, .scale = scale, .slot = slot,
     .size = size, .scale_px = scale_px, .natural = true, .headless = false,
-    .ascent = (int)((float)ascent * scale_px),
-    .height = (int)((float)(ascent - descent + line_gap) * scale_px) + self.line_spacing,
+    .ascent = ascent,
+    .height = height + self.line_spacing,
   };
 }
 
@@ -670,6 +689,9 @@ fn void LineIter.init_at(&self, Renderer* r, TextBuf* text, sz pos, int rx, CInt
   {
     self.sc.init(cfg.layout_spans, (long)pos);
     self.run_start = pos;
+    // Resolve the run at the resume position, so a checkpoint inside a
+    // scaled/bold run keeps its kerning predecessor instead of dropping it.
+    self.use_run(r.run_for(self.sc.at((long)pos), cfg.family));
   }
 }
 
@@ -726,13 +748,6 @@ fn bool LineIter.next(&self)
     self.prev = -1;
     return true;
   }
-  if (is_control(cp))
-  {
-    self.cell_x = self.rx;
-    self.rx += self.r.control_width_in(&self.run, cp);
-    self.prev = -1;
-    return true;
-  }
   if (self.has_run)
   {
     Composed* c = self.sc.at((long)self.start);
@@ -742,6 +757,14 @@ fn bool LineIter.next(&self)
       self.use_run(run);
       self.prev = -1;
     }
+  }
+  if (is_control(cp))
+  {
+    self.cell_x = self.rx;
+    self.base_w = self.r.control_width_in(&self.run, cp);
+    self.rx += self.base_w;
+    self.prev = -1;
+    return true;
   }
   if (self.run.natural)
   {
@@ -796,30 +819,53 @@ struct PointXCheckpoint
   CInt prev;
 }
 
-// Walk state cached at byte `pos` on the line starting at `line_start`: the next
+// Everything that changes how a byte range measures: text edits, global
+// layout generation (font size, family, face changes), the view's
+// layout-spans revision, base family, tab width, wrap width and font
+// size. Every measuring cache (PointXCache, WrapCache, RowCacheKey)
+// validates against this key, so the next attribute cannot be forgotten.
+struct MeasureKey
+{
+  TextBuf* text;
+  ulong edits;
+  ulong layout_gen;
+  ulong layout_rev;
+  int family;
+  int tab_width;
+  int wrap_w;
+  float font_px;
+}
+
+// Equal in everything but the edit counter.
+fn bool MeasureKey.same_layout(&self, MeasureKey* o) @inline
+{
+  return self.text == o.text && self.layout_gen == o.layout_gen
+    && self.layout_rev == o.layout_rev && self.family == o.family
+    && self.tab_width == o.tab_width && self.wrap_w == o.wrap_w && self.font_px == o.font_px;
+}
+
+fn bool MeasureKey.eq(&self, MeasureKey* o) @inline => self.edits == o.edits && self.same_layout(o);
+
+fn MeasureKey make_measure_key(TextBuf* text, ulong layout_gen, ulong layout_rev, UiConfig* cfg, int wrap_w = 0)
+{
+  return {
+    .text = text, .edits = text.edits, .layout_gen = layout_gen, .layout_rev = layout_rev,
+    .family = cfg.family, .tab_width = cfg.tab_width, .wrap_w = wrap_w, .font_px = cfg.font_px,
+  };
+}
+
+// Walk state cached at byte `pos` on the line `cps_line_start`: the next
 // character starts at `pos`, with rx and kerning predecessor `prev`. Checkpoints
 // record the same state every 256 bytes of a long line so backward moves and
 // edits at the point can resume near the point instead of at the line start.
 struct PointXCache
 {
-  TextBuf* text;
-  ulong edits;
-  ulong layout_gen;
-  ulong layout_rev; // the view's layout-spans generation
-  int tab_width;
-  int family;
-  sz line_start;
   sz pos;
   int rx;
   CInt prev;
   PointXCheckpoint[] checkpoints; // len is capacity; cp_len entries are used
   sz cp_len;
-  TextBuf* cps_text;
-  ulong cps_edits;
-  ulong cps_layout_gen;
-  ulong cps_layout_rev;
-  int cps_tab_width;
-  int cps_family;
+  MeasureKey cps_key;
   sz cps_line_start;
 }
 
@@ -852,6 +898,31 @@ fn void PointXCache.push(&self, sz pos, int rx, CInt prev)
   self.cp_len += 1;
 }
 
+// Validates the cached state for `key` on the line at `line_start`. After one edit what lies
+// before the edit stays, except where the edit joined the cluster at a stored position (a
+// combining mark, ZWJ or regional indicator inserted next to it); any other change drops
+// everything. Returns whether `pos` is still good.
+fn bool PointXCache.sync(&self, MeasureKey key, sz line_start)
+{
+  TextBuf* text = key.text;
+  bool same = key.same_layout(&self.cps_key) && self.cps_line_start == line_start;
+  bool edited = same && self.cps_key.edits != key.edits;
+  if (edited && !(self.cps_key.edits < key.edits && key.edits - self.cps_key.edits == 1)) same = false;
+  if (!same)
+  {
+    self.cp_len = 0;
+  }
+  else if (edited)
+  {
+    while (self.cp_len > 0 && self.checkpoints[self.cp_len - 1].pos > text.last_edit_pos) self.cp_len -= 1;
+    while (self.cp_len > 0 && !text.is_cluster_boundary(self.checkpoints[self.cp_len - 1].pos)) self.cp_len -= 1;
+    same = text.last_edit_pos >= self.pos && text.is_cluster_boundary(self.pos);
+  }
+  self.cps_key = key;
+  self.cps_line_start = line_start;
+  return same;
+}
+
 // Incremental point_x. Resumes from the cached walk state when it is usable, else
 // from the last valid checkpoint at or before `point`, else from the line start.
 // Checkpoints stay valid for the same text, layout and line; after one edit only
@@ -862,49 +933,8 @@ fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ul
   LineCol lc    = text.byte_to_line_col(point);
   sz line_start = point - lc.col;
 
-  if (cache.cps_text != text || cache.cps_layout_gen != layout_gen || cache.cps_layout_rev != layout_rev || cache.cps_tab_width != cfg.tab_width || cache.cps_family != cfg.family || cache.cps_line_start != line_start)
-  {
-    cache.cp_len = 0;
-  }
-  else if (cache.cps_edits != text.edits)
-  {
-    if (cache.cps_edits < text.edits && text.edits - cache.cps_edits == 1)
-    {
-      while (cache.cp_len > 0 && cache.checkpoints[cache.cp_len - 1].pos > text.last_edit_pos)
-      {
-        cache.cp_len -= 1;
-      }
-      // An edit at or before the last checkpoint may have merged its cluster
-      // (a combining mark, ZWJ or regional indicator inserted next to it).
-      while (cache.cp_len > 0 && !text.is_cluster_boundary(cache.checkpoints[cache.cp_len - 1].pos))
-      {
-        cache.cp_len -= 1;
-      }
-    }
-    else
-    {
-      cache.cp_len = 0;
-    }
-  }
-  cache.cps_text = text;
-  cache.cps_edits = text.edits;
-  cache.cps_layout_gen = layout_gen;
-  cache.cps_layout_rev = layout_rev;
-  cache.cps_tab_width = cfg.tab_width;
-  cache.cps_family = cfg.family;
-  cache.cps_line_start = line_start;
-
+  bool reuse = cache.sync(make_measure_key(text, layout_gen, layout_rev, cfg), line_start) && point >= cache.pos;
   LineIter it;
-  bool reuse = cache.text == text
-    && cache.layout_gen == layout_gen
-    && cache.layout_rev == layout_rev
-    && cache.tab_width == cfg.tab_width
-    && cache.family == cfg.family
-    && cache.line_start == line_start
-    && point >= cache.pos
-    && (cache.edits == text.edits
-      || (cache.edits < text.edits && text.edits - cache.edits == 1 && text.last_edit_pos >= cache.pos))
-    && text.is_cluster_boundary(cache.pos);
 
   sz resume_pos;
   if (reuse)
@@ -961,13 +991,6 @@ fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ul
     }
     if (it.start >= point || point < it.start + it.n)
     {
-      cache.text = text;
-      cache.edits = text.edits;
-      cache.layout_gen = layout_gen;
-      cache.layout_rev = layout_rev;
-      cache.tab_width = cfg.tab_width;
-      cache.family = cfg.family;
-      cache.line_start = line_start;
       cache.pos = it.start;
       cache.rx = rx_before;
       cache.prev = prev_before;
@@ -976,13 +999,6 @@ fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ul
     pos = it.start + it.n;
   }
 
-  cache.text = text;
-  cache.edits = text.edits;
-  cache.layout_gen = layout_gen;
-  cache.layout_rev = layout_rev;
-  cache.tab_width = cfg.tab_width;
-  cache.family = cfg.family;
-  cache.line_start = line_start;
   cache.pos = pos;
   cache.rx = it.rx;
   cache.prev = it.prev;
@@ -1337,21 +1353,28 @@ fn void Renderer.draw_text_rect(&self, int x, int y, int w, char[3] rgb, UiLayou
 // A block or bar, or a hollow box for either style while the window lacks focus.
 // `run` is the font of the character under the cursor (its own height when
 // given, else the row's); `baseline` is the row baseline.
-fn void Renderer.draw_cursor(&self, int x, int y_top, int cell_w, UiConfig* cfg, UiLayout* layout, int h, int baseline, int min_cell_w)
+fn void Renderer.draw_cursor(&self, int x, int y_top, int cell_w, UiConfig* cfg, UiLayout* layout, int h, int baseline, int min_cell_w, int run_ascent = -1)
 {
   int edge = scale_px(1, g_display_scale);
   int bar = scale_px(2, g_display_scale);
   int cell = cell_w > bar ? cell_w : min_cell_w;
   int box_h = h > 0 ? h : self.line_h;
+  // Place the box on the shared baseline: its top is the run's ascent
+  // above the baseline, clamped into the row.
+  int cy = run_ascent >= 0 ? baseline - run_ascent : y_top;
+  int row_bottom = baseline + (h > 0 ? h : self.line_h) - (run_ascent >= 0 ? run_ascent : 0);
+  if (cy < y_top) cy = y_top;
+  if (cy + box_h > row_bottom) cy = row_bottom - box_h;
+  if (cy < y_top) cy = y_top;
   if (self.unfocused)
   {
-    self.draw_rect(x, y_top, cell, edge, cfg.cursor, layout.clip_text);
-    self.draw_rect(x, y_top + box_h - edge, cell, edge, cfg.cursor, layout.clip_text);
-    self.draw_text_rect_h(x, y_top, edge, box_h, cfg.cursor, layout);
-    self.draw_text_rect_h(x + cell - edge, y_top, edge, box_h, cfg.cursor, layout);
+    self.draw_rect(x, cy, cell, edge, cfg.cursor, layout.clip_text);
+    self.draw_rect(x, cy + box_h - edge, cell, edge, cfg.cursor, layout.clip_text);
+    self.draw_text_rect_h(x, cy, edge, box_h, cfg.cursor, layout);
+    self.draw_text_rect_h(x + cell - edge, cy, edge, box_h, cfg.cursor, layout);
     return;
   }
-  self.draw_text_rect_h(x, y_top, cfg.cursor_style == BLOCK ? cell : bar, box_h, cfg.cursor, layout);
+  self.draw_text_rect_h(x, cy, cfg.cursor_style == BLOCK ? cell : bar, box_h, cfg.cursor, layout);
 }
 
 // Underline under one cell, kept inside the row. In logical pixels: LINE is a
@@ -1699,11 +1722,7 @@ fn sz FoldSet.hidden_count_in(&self, long lo, long hi, long min_line)
 // cursor moves, and scrolling on a 10 MB wrapped line stay O(bounded).
 struct WrapCache
 {
-  TextBuf* text;
-  ulong edits;
-  ulong layout_gen;
-  int wrap_w;
-  int tab_width;
+  MeasureKey key;
   sz line_start;
   sz line_end;
   sz[] row_starts;
@@ -1726,24 +1745,14 @@ fn void WrapCache.invalidate(&self)
   self.row_starts = store;
 }
 
-fn void WrapCache.sync(&self, TextBuf* text, ulong edits, ulong layout_gen, int wrap_w, int tab_width, sz line_start, sz line_end)
+fn void WrapCache.sync(&self, MeasureKey key, sz line_start, sz line_end)
 {
-  if (self.text != text
-    || self.edits != edits
-    || self.layout_gen != layout_gen
-    || self.wrap_w != wrap_w
-    || self.tab_width != tab_width
-    || self.line_start != line_start
-    || self.line_end != line_end)
+  if (!key.eq(&self.key) || self.line_start != line_start || self.line_end != line_end)
   {
     self.cp_len = 0;
     self.last_row_valid = false;
   }
-  self.text = text;
-  self.edits = edits;
-  self.layout_gen = layout_gen;
-  self.wrap_w = wrap_w;
-  self.tab_width = tab_width;
+  self.key = key;
   self.line_start = line_start;
   self.line_end = line_end;
 }
@@ -1935,7 +1944,7 @@ fn void Renderer.find_wrap_row_containing(&self, TextBuf* text, sz line_start, s
 
   if (cache != null)
   {
-    cache.sync(text, text.edits, layout_gen, wrap_w, cfg.tab_width, line_start, line_end);
+    cache.sync(make_measure_key(text, layout_gen, 0, cfg, wrap_w), line_start, line_end);
     if (cache.last_row_valid
       && pos >= cache.last_row_start
       && (pos < cache.last_row_end || (cache.last_row_end == line_end && pos == line_end)))
@@ -1987,7 +1996,7 @@ fn sz Renderer.wrap_prev_row_start(&self, TextBuf* text, sz line_start, sz line_
                                     int wrap_w, UiConfig* cfg, ulong layout_gen, WrapCache* cache)
 {
   if (cur_row_start <= line_start) return line_start;
-  if (cache != null) cache.sync(text, text.edits, layout_gen, wrap_w, cfg.tab_width, line_start, line_end);
+  if (cache != null) cache.sync(make_measure_key(text, layout_gen, 0, cfg, wrap_w), line_start, line_end);
 
   sz seg_start, seg_end;
   wrap_segment_for(text, line_start, line_end, cur_row_start - 1, &seg_start, &seg_end);
@@ -2019,7 +2028,7 @@ fn sz Renderer.wrap_prev_row_start(&self, TextBuf* text, sz line_start, sz line_
 // Skips off-left text on an unwrapped line using PointXCache checkpoints (binary search by rx).
 // Returns the byte offset of the first character whose rx > target_x (or line_end).
 fn sz Renderer.skip_to_scroll_x(&self, TextBuf* text, sz line_start, sz line_end, int target_x,
-                                UiConfig* cfg, ulong layout_gen, PointXCache* cache,
+                                UiConfig* cfg, ulong layout_gen, ulong layout_rev, PointXCache* cache,
                                 int* out_rx, CInt* out_prev)
 {
   if (target_x <= 0 || line_start >= line_end)
@@ -2035,33 +2044,7 @@ fn sz Renderer.skip_to_scroll_x(&self, TextBuf* text, sz line_start, sz line_end
 
   if (use_cache)
   {
-    if (cache.cps_text != text || cache.cps_layout_gen != layout_gen || cache.cps_tab_width != cfg.tab_width || cache.cps_line_start != line_start)
-    {
-      cache.cp_len = 0;
-    }
-    else if (cache.cps_edits != text.edits)
-    {
-      if (cache.cps_edits < text.edits && text.edits - cache.cps_edits == 1)
-      {
-        while (cache.cp_len > 0 && cache.checkpoints[cache.cp_len - 1].pos > text.last_edit_pos)
-        {
-          cache.cp_len -= 1;
-        }
-        while (cache.cp_len > 0 && !text.is_cluster_boundary(cache.checkpoints[cache.cp_len - 1].pos))
-        {
-          cache.cp_len -= 1;
-        }
-      }
-      else
-      {
-        cache.cp_len = 0;
-      }
-    }
-    cache.cps_text = text;
-    cache.cps_edits = text.edits;
-    cache.cps_layout_gen = layout_gen;
-    cache.cps_tab_width = cfg.tab_width;
-    cache.cps_line_start = line_start;
+    cache.sync(make_measure_key(text, layout_gen, layout_rev, cfg), line_start);
 
     // Binary search checkpoints by rx <= target_x.
     sz lo = 0;
@@ -2150,7 +2133,7 @@ fn int Renderer.point_x_in_row(&self, TextBuf* text, sz row_start, sz pos, UiCon
 // Byte position nearest to x (pixels from row_start) within [row_start, row_end].
 // On a non-last wrapped row, clamps to prev_char_in_row so the position stays on that row.
 fn sz Renderer.pos_in_row(&self, TextBuf* text, sz row_start, sz row_end, bool is_last, long x, UiConfig* cfg,
-                          ulong layout_gen = 0, PointXCache* scroll_x_cache = null, bool skip_left = false)
+                          ulong layout_gen = 0, ulong layout_rev = 0, PointXCache* scroll_x_cache = null, bool skip_left = false)
 {
   if (row_start >= row_end) return row_start;
   if (x <= 0) return row_start;
@@ -2161,7 +2144,7 @@ fn sz Renderer.pos_in_row(&self, TextBuf* text, sz row_start, sz row_end, bool i
   {
     int rx0;
     CInt prev0;
-    sz start = self.skip_to_scroll_x(text, row_start, row_end, (int)x, cfg, layout_gen, scroll_x_cache, &rx0, &prev0);
+    sz start = self.skip_to_scroll_x(text, row_start, row_end, (int)x, cfg, layout_gen, layout_rev, scroll_x_cache, &rx0, &prev0);
     pos = start;
     it.init_at(self, text, start, rx0, prev0, cfg);
   }
@@ -2214,11 +2197,55 @@ fn sz find_trailing_ws_start(TextBuf* text, sz row_start, sz row_end)
   return last_non_ws;
 }
 
+// The scrollbar thumb of a view showing `rows`, from logical unfolded lines within the
+// narrowed range (O(1), independent of wrapping). False when there is none: all is on screen.
+fn bool scrollbar_thumb(VisualRow[] rows, NarrowBounds* nb, FoldSet* folds, UiLayout* layout, int* thumb_y, int* thumb_h)
+{
+  if (layout.scrollbar_w <= 0 || layout.viewport_h <= 0 || rows.len == 0) return false;
+  bool at_top;
+  bool at_bot;
+  rows_reach(rows, nb.start_line, nb.start_byte, nb.end_line, nb.end_byte, folds, layout.text_y, layout.text_y1,
+             &at_top, &at_bot);
+  if (at_top && at_bot) return false;
+
+  sz hidden = folds != null ? folds.hidden_count_in((long)nb.start_line, (long)nb.end_line, (long)nb.start_line) : 0;
+  sz vis_total = nb.line_count > hidden ? nb.line_count - hidden : 1;
+  sz page = layout.visible_lines;
+  if (vis_total <= page)
+  {
+    // Tall or wrapped rows overflow: the page is the lines that end on screen.
+    sz shown = 0;
+    foreach (&row : rows)
+    {
+      if (row.is_last && row.y_top >= layout.text_y && row.y_top + row.height <= layout.text_y1) shown++;
+    }
+    page = shown < 1 ? 1 : (shown >= vis_total && vis_total > 1 ? vis_total - 1 : shown);
+  }
+
+  sz top_line = rows[0].line;
+  sz hidden_above = folds != null ? folds.hidden_count_in((long)nb.start_line, (long)top_line, (long)nb.start_line) : 0;
+  sz rel_top = top_line >= nb.start_line ? (top_line - nb.start_line) : 0;
+  if (rel_top >= hidden_above) { rel_top -= hidden_above; } else { rel_top = 0; }
+
+  int h = (int)((sz)layout.viewport_h * page / vis_total);
+  int min_h = scale_px(20, g_display_scale);
+  if (h < min_h) h = min_h;
+  if (h > layout.viewport_h) h = layout.viewport_h;
+
+  // Short rows show more than a page of lines, so the ends come from the rows.
+  sz max_scroll = vis_total - page;
+  sz scrolled = at_top ? 0 : (at_bot || rel_top > max_scroll ? max_scroll : rel_top);
+  int travel = layout.viewport_h - h;
+  *thumb_h = h;
+  *thumb_y = layout.y0 + (at_bot && !at_top ? travel : (max_scroll > 0 ? (int)((sz)travel * scrolled / max_scroll) : 0));
+  return true;
+}
+
 // Draws the visible rows of a view inside its layout. Single source of truth:
 // iterates the cached VisualRow[] slice directly.
 fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* text, SpanSet* spans,
                            NarrowBounds* nb, FoldSet* folds, UiConfig* cfg, UiLayout* layout,
-                           ulong layout_gen, PointXCache* scroll_x_cache)
+                           ulong layout_gen, ulong layout_rev, PointXCache* scroll_x_cache)
 {
   self.ensure_glyph_cache(cfg.font_px);
 
@@ -2282,7 +2309,7 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
     // Gutter line number only on the first visual row of a logical line.
     if (row.is_first)
     {
-      self.draw_gutter_number(row.line, cur_line, y_top, cfg, layout);
+      self.draw_gutter_number(row.line, cur_line, row_baseline - self.ascent_px, cfg, layout);
     }
 
     sz row_start = row.byte_start;
@@ -2296,7 +2323,7 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
     {
       int rx0;
       CInt prev0;
-      iter_start = self.skip_to_scroll_x(text, row_start, row_end, scroll_x, cfg, layout_gen, scroll_x_cache, &rx0, &prev0);
+      iter_start = self.skip_to_scroll_x(text, row_start, row_end, scroll_x, cfg, layout_gen, layout_rev, scroll_x_cache, &rx0, &prev0);
       it.init_at(self, text, iter_start, rx0, prev0, cfg);
     }
     else
@@ -2377,7 +2404,7 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
       }
       if (is_cursor)
       {
-        self.draw_cursor(cell_x, y_top, self.space_adv_px, cfg, layout, cursor_h, row_baseline, self.space_adv_px);
+        self.draw_cursor(cell_x, y_top, self.space_adv_px, cfg, layout, cursor_h, row_baseline, self.space_adv_px, run_ptr.ascent);
         cursor_drawn = true;
       }
     }
@@ -2385,7 +2412,7 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
     {
       int first_w = control ? self.run_advance(&it.run, '^') : w;
       bool solid = is_cursor && cfg.cursor_style == BLOCK && !self.unfocused;
-      if (solid) self.draw_cursor(cell_x, y_top, first_w, cfg, layout, cursor_h, row_baseline, self.space_adv_px);
+      if (solid) self.draw_cursor(cell_x, y_top, first_w, cfg, layout, cursor_h, row_baseline, self.space_adv_px, run_ptr.ascent);
       if (glyphs)
       {
         // Draw with the same run LineIter measured with, plus the paint
@@ -2448,7 +2475,7 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
         int ds = scale_px((trailing_ws && start >= trail_start) ? 3 : 2, g_display_scale);
         self.draw_rect(dx, dy, ds, ds, ws_fg, layout.clip_text);
       }
-      if (is_cursor && !solid) self.draw_cursor(cell_x, y_top, first_w, cfg, layout, cursor_h, row_baseline, self.space_adv_px);
+      if (is_cursor && !solid) self.draw_cursor(cell_x, y_top, first_w, cfg, layout, cursor_h, row_baseline, self.space_adv_px, run_ptr.ascent);
       if (is_cursor) cursor_drawn = true;
     }
 
@@ -2476,7 +2503,7 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
       if (cursor_on && !cursor_drawn && point == row_end)
       {
         int eh = it.run.height > 0 ? it.run.height : row_h;
-        self.draw_cursor(eol_x, y_top, self.space_adv_px, cfg, layout, eh, row_baseline, self.space_adv_px);
+        self.draw_cursor(eol_x, y_top, self.space_adv_px, cfg, layout, eh, row_baseline, self.space_adv_px, it.run.ascent);
         cursor_drawn = true;
       }
       if (row.is_folded)
@@ -2502,25 +2529,10 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
     self.draw_cursor(layout.text_x, layout.text_y, self.space_adv_px, cfg, layout, self.line_h, layout.text_y + self.ascent_px, self.space_adv_px);
   }
 
-  // O(1) scrollbar from logical unfolded lines within the narrowed range.
-  sz hidden = folds != null ? folds.hidden_count_in((long)nb.start_line, (long)nb.end_line, (long)nb.start_line) : 0;
-  sz vis_total = nb.line_count > hidden ? nb.line_count - hidden : 1;
-  if (layout.scrollbar_w > 0 && vis_total > layout.visible_lines && layout.viewport_h > 0)
+  int thumb_y;
+  int thumb_h;
+  if (scrollbar_thumb(rows, nb, folds, layout, &thumb_y, &thumb_h))
   {
-    sz top_line = rows.len > 0 ? rows[0].line : nb.start_line;
-    sz hidden_above = folds != null ? folds.hidden_count_in((long)nb.start_line, (long)top_line, (long)nb.start_line) : 0;
-    sz rel_top = top_line >= nb.start_line ? (top_line - nb.start_line) : 0;
-    if (rel_top >= hidden_above) { rel_top -= hidden_above; } else { rel_top = 0; }
-
-    int thumb_h = (int)((sz)layout.viewport_h * layout.visible_lines / vis_total);
-    int min_thumb = scale_px(20, g_display_scale);
-    if (thumb_h < min_thumb) thumb_h = min_thumb;
-    if (thumb_h > layout.viewport_h) thumb_h = layout.viewport_h;
-
-    sz max_scroll = vis_total - layout.visible_lines;
-    sz clamped    = rel_top > max_scroll ? max_scroll : rel_top;
-    int thumb_y   = layout.y0 + (max_scroll > 0 ? (int)((sz)(layout.viewport_h - thumb_h) * clamped / max_scroll) : 0);
-
     self.draw_rect(layout.scrollbar_x, thumb_y, layout.scrollbar_w, thumb_h, cfg.scrollbar_fg, layout.clip_scrollbar);
   }
 }
@@ -2580,6 +2592,27 @@ fn sz display_column(TextBuf* text, sz line_start, sz pos, sz tab_width)
   return text.display_column(line_start, pos, tab_width);
 }
 
+// Whether `rows` (non-empty) show the start and the end of the range [start, end] in full,
+// from the row geometry: tall or wrapped rows can overflow even when the lines would fit.
+fn void rows_reach(VisualRow[] rows, sz start_line, sz start_byte, sz end_line, sz end_byte,
+                   FoldSet* folds, int text_y, int text_y1, bool* at_top, bool* at_bot)
+{
+  *at_top = rows[0].line == start_line && rows[0].byte_start == start_byte && rows[0].y_top >= text_y;
+  sz last_vis_line = folds != null ? (sz)folds.visible_header((long)end_line, (long)start_line) : end_line;
+  *at_bot = false;
+  for (sz i = rows.len; i > 0; i--)
+  {
+    VisualRow* row = &rows[i - 1];
+    if (text_y1 > text_y && row.y_top + row.height > text_y1) continue;
+    if (row.line > last_vis_line
+      || (row.line == last_vis_line && (row.is_last || row.byte_end >= end_byte)))
+    {
+      *at_bot = true;
+    }
+    break;
+  }
+}
+
 // %p: where a view showing `visible_lines` lines from line `scroll_line` sits in the text:
 // "All", "Top", "Bot", or the share of the bytes above the view ("1%".."99%", rounded up).
 // When `rows` is supplied and the view is wrapped or sub-row scrolled, top/bottom fit is
@@ -2605,22 +2638,11 @@ fn bool append_mode_position(char[] out, sz* w, TextBuf* text, long scroll_line,
 
   bool at_top = top == 0 && scroll_row_byte == 0 && scroll_y_px == 0;
   bool at_bot = top + visible_lines >= total;
-  if (rows.len > 0 && text != null && (wrapped || scroll_row_byte > 0 || scroll_y_px > 0))
+  if (rows.len > 0 && text != null)
   {
-    at_top = rows[0].line == start_line && rows[0].byte_start == start_byte && rows[0].y_top >= text_y;
-    sz last_vis_line = folds != null ? (sz)folds.visible_header((long)end_line, (long)start_line) : end_line;
-    at_bot = false;
-    for (sz i = rows.len; i > 0; i--)
-    {
-      VisualRow* row = &rows[i - 1];
-      if (text_y1 > text_y && row.y_top + row.height > text_y1) continue;
-      if (row.line > last_vis_line
-        || (row.line == last_vis_line && (row.is_last || row.byte_end >= end_byte)))
-      {
-        at_bot = true;
-      }
-      break;
-    }
+    // Tall rows can overflow the viewport even in an unwrapped view:
+    // trust the actual row geometry over the line count.
+    rows_reach(rows, start_line, start_byte, end_line, end_byte, folds, text_y, text_y1, &at_top, &at_bot);
   }
 
   if (at_top || at_bot)
@@ -2640,7 +2662,7 @@ fn bool append_mode_position(char[] out, sz* w, TextBuf* text, long scroll_line,
     *w += word.len;
     return true;
   }
-  sz top_byte = (rows.len > 0 && (wrapped || scroll_row_byte > 0))
+  sz top_byte = rows.len > 0
     ? rows[0].byte_start
     : text.line_to_byte(clamped_line);
   if (top_byte < start_byte) top_byte = start_byte;

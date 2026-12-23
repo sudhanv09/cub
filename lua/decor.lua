@@ -48,12 +48,29 @@ local faces = require "faces"
 -- in a proportional view. Bold and italic change advances only when the
 -- view's family is proportional (in a monospace view they stay on cells),
 -- so in a monospace view they are not layout-affecting.
+-- Memoized per face generation: faces.get_by_id allocates a fresh table
+-- per call, so a 10k-span push would allocate 10k tables.
+local layout_face_cache = {}
+local layout_face_gen = -1
 local function is_layout_face(id, proportional)
+  local fgen = faces.gen()
+  if fgen ~= layout_face_gen then
+    layout_face_cache = {}
+    layout_face_gen = fgen
+  end
+  local cached = layout_face_cache[id]
+  if cached ~= nil then
+    return proportional and cached.prop or cached.mono
+  end
   local rec = faces.get_by_id(id)
-  if not rec then return false end
-  local spec = rec.spec
-  if spec.scale ~= nil or spec.family ~= nil then return true end
-  return proportional and (spec.bold == true or spec.italic == true)
+  local mono, prop = false, false
+  if rec then
+    local spec = rec.spec
+    mono = spec.scale ~= nil or spec.family ~= nil
+    prop = mono or spec.bold == true or spec.italic == true
+  end
+  layout_face_cache[id] = { mono = mono, prop = prop }
+  return proportional and prop or mono
 end
 
 local M = {}
@@ -219,6 +236,12 @@ function M.clear(target, ns)
     if st.names[i] == ns then table.remove(st.names, i); break end
   end
   st.gen = bump()
+end
+
+-- The generations of a view's buffer and view spans; they change with every span change.
+function M.generation(view)
+  local bst, vst = states[view.buf], states[view]
+  return bst and bst.gen or 0, vst and vst.gen or 0
 end
 
 function M.forget(target)
@@ -438,6 +461,60 @@ local function cap(max)
   end
 end
 
+-- Scratch of push_layout_spans, reused between pushes.
+local layout_src = {} -- namespaces holding a layout span
+local layout_line = {} -- the layout spans starting on one line
+local layout_wide = {} -- layout spans over several lines
+local act_at, act_end, act_pri = {}, {}, {} -- spans in arr covering the current start
+
+local function start_before(a, b) return a.start < b.start or (a.start == b.start and a.seq < b.seq) end
+
+local function has_layout_span(n, prop)
+  for _, b in pairs(n.lines) do
+    for i = 1, #b do
+      if is_layout_face(b[i].face, prop) then return true end
+    end
+  end
+  for i = 1, #n.multi do
+    if is_layout_face(n.multi[i].face, prop) then return true end
+  end
+  return false
+end
+
+-- Writes s as arr[count]. Where more than MAX_SPAN_OVERLAP spans cover one byte the lowest
+-- (priority, order) one gets face 0, which core drops, so SpanSet.set cannot reject the push.
+-- Returns count + 1 and the new number of covering spans.
+local function emit(s, count, nact)
+  if count == arr_cap then
+    local grown = ffi.new("CubSpan[?]", arr_cap * 2)
+    ffi.copy(grown, arr, ffi.sizeof("CubSpan") * count)
+    arr, arr_cap = grown, arr_cap * 2
+  end
+  local start, pri = s.start, s.priority or 0
+  local a = arr[count]
+  a.start, a["end"], a.face, a.priority = start, s.finish, s.face, pri
+
+  local j = 0
+  for i = 1, nact do
+    if act_end[i] > start then
+      j = j + 1
+      act_at[j], act_end[j], act_pri[j] = act_at[i], act_end[i], act_pri[i]
+    end
+  end
+  nact = j + 1
+  act_at[nact], act_end[nact], act_pri[nact] = count, s.finish, pri
+  if nact > core.ui.MAX_SPAN_OVERLAP then
+    local low = 1
+    for i = 2, nact do
+      if act_pri[i] < act_pri[low] or (act_pri[i] == act_pri[low] and act_at[i] < act_at[low]) then low = i end
+    end
+    arr[act_at[low]].face = 0
+    act_at[low], act_end[low], act_pri[low] = act_at[nact], act_end[nact], act_pri[nact]
+    nact = nact - 1
+  end
+  return count + 1, nact
+end
+
 -- Pushes the layout spans (scaled faces) over the whole buffer, so row
 -- heights and point_x see the same geometry as drawing. Memoized on the
 -- decor generations: a view with no layout span pushes nothing.
@@ -446,42 +523,75 @@ function M.push_layout_spans(view)
   local bst, vst = states[buf], states[view]
   local bgen, vgen = bst and bst.gen or 0, vst and vst.gen or 0
   local prop = view.family ~= 0
-  local key = { buf_id = buf.id, bgen = bgen, vgen = vgen, prop = prop }
+  local fgen = faces.gen()
   local last = view._layout_push
-  if last and last.buf_id == key.buf_id and last.bgen == key.bgen
-    and last.vgen == key.vgen and last.prop == key.prop then
+  if last and last.buf_id == buf.id and last.bgen == bgen
+    and last.vgen == vgen and last.prop == prop and last.fgen == fgen then
     return
   end
-  local ncol2 = 0
-  local out = {}
-  local function take(n)
-    for _, b in pairs(n.lines) do
-      for _, s in ipairs(b) do
-        if is_layout_face(s.face, prop) then out[#out + 1] = s end
+
+  local nsrc, nwide = 0, 0
+  local function take(st)
+    for i = 1, #st.names do
+      local n = st.by_name[st.names[i]]
+      if has_layout_span(n, prop) then
+        nsrc = nsrc + 1
+        layout_src[nsrc] = n
+        for k = 1, #n.multi do
+          local s = n.multi[k]
+          if is_layout_face(s.face, prop) then
+            nwide = nwide + 1
+            layout_wide[nwide] = s
+          end
+        end
       end
     end
-    for _, s in ipairs(n.multi) do
-      if is_layout_face(s.face, prop) then out[#out + 1] = s end
+  end
+  if bst then take(bst) end
+  if vst then take(vst) end
+  for i = #layout_wide, nwide + 1, -1 do layout_wide[i] = nil end
+  table.sort(layout_wide, start_before)
+
+  -- Spans go out in (start, seq) order. A line's bucket holds only spans starting on it,
+  -- so walking the lines needs no sort over the whole buffer.
+  local count, nact, w = 0, 0, 1
+  for line = 0, nsrc > 0 and buf:line_count() - 1 or -1 do
+    local k = 0
+    for i = 1, nsrc do
+      local b = layout_src[i].lines[line]
+      if b then
+        for j = 1, #b do
+          local s = b[j]
+          if is_layout_face(s.face, prop) then
+            local m = k
+            while m > 0 and start_before(s, layout_line[m]) do
+              layout_line[m + 1] = layout_line[m]
+              m = m - 1
+            end
+            layout_line[m + 1] = s
+            k = k + 1
+          end
+        end
+      end
+    end
+    for i = 1, k do
+      local s = layout_line[i]
+      while w <= nwide and start_before(layout_wide[w], s) do
+        count, nact = emit(layout_wide[w], count, nact)
+        w = w + 1
+      end
+      count, nact = emit(s, count, nact)
     end
   end
-  if bst then for _, name in ipairs(bst.names) do take(bst.by_name[name]) end end
-  if vst then for _, name in ipairs(vst.names) do take(vst.by_name[name]) end end
-  table.sort(out, function(a, b)
-    if a.start ~= b.start then return a.start < b.start end
-    return a.seq < b.seq
-  end)
-  if #out > arr_cap then
-    while arr_cap < #out do arr_cap = arr_cap * 2 end
-    arr = ffi.new("CubSpan[?]", arr_cap)
+  for i = w, nwide do count, nact = emit(layout_wide[i], count, nact) end
+  for i = 1, nsrc do layout_src[i] = nil end
+
+  if not last then
+    last = {}
+    view._layout_push = last
   end
-  local n = 0
-  for _, s in ipairs(out) do
-    local a = arr[n]
-    a.start, a["end"], a.face, a.priority = s.start, s.finish, s.face, s.priority or 0
-    n = n + 1
-  end
-  view._layout_push = key
-  core.ui.set_layout_spans(view.id, arr, n)
+  last.buf_id, last.bgen, last.vgen, last.prop, last.fgen = buf.id, bgen, vgen, prop, fgen
+  core.ui.set_layout_spans(view.id, arr, count)
 end
 
 function M.slice_and_push(view)

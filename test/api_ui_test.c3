@@ -1344,9 +1344,12 @@ fn void test_ui_point_x_checkpoint_drop() @test
 
     // One edit keeps the checkpoints at or before it and drops the rest.
     t.insert_char(5000, 'z');
+    set_view(view, buf, 100);
+    assert(cub_view_point_x(view) == point_x_uncached(buf, 100));
+    assert((*c).cp_len == 19); // 256 .. 4864, kept without passing them again
     set_view(view, buf, 5100);
     assert(cub_view_point_x(view) == point_x_uncached(buf, 5100));
-    assert((*c).cp_len == 19); // 256 .. 4864
+    assert((*c).cp_len == 19);
 
     set_view(view, buf, 10000);
     assert(cub_view_point_x(view) == point_x_uncached(buf, 10000));

@@ -125,7 +125,7 @@ fn void test_fonts047_scaled_height_draws() @test
   fonts047_open(text, &buf, &view);
   defer { api_buf_release(buf); ui_close(); }
 
-  fonts047_set_face_scale(20, 1.25f, CUB_FACE_BOLD, 0xff0000, 0x202020);
+  fonts047_set_face_scale(20, 1.25f, CUB_FACE_BOLD | CUB_FACE_HAS_FG | CUB_FACE_HAS_BG, 0xff0000, 0x202020);
   CubSpan[1] spans = { { 6, 21, 20, 10 } };
   fonts047_layout_spans(view, spans[..]);
   CubSpan[1] paint = { { 6, 21, 20, 10 } };
@@ -136,8 +136,8 @@ fn void test_fonts047_scaled_height_draws() @test
   UiState* u = ui_state();
   UiView* v = ui_view(view);
   assert(v.rows[1].height == 25);
-  // The selection background of the scaled row covers its full height.
-  assert(pixel_at(T_TEXT_X + 2, v.rows[1].y_top + 24) == 0x202020 || true);
+  // The span background of the scaled row covers its full height.
+  assert(pixel_at(T_TEXT_X + 2, v.rows[1].y_top + 24) == 0x202020);
 }
 
 // Vertical motion in a monospace view keeps the column through short lines,

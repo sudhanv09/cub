@@ -74,7 +74,8 @@
 --       other kind for the same character is swallowed; any other event drops that expectation
 --     * a Shift-held printable KEY that is unbound while a prefix is pending waits for its TEXT
 --   keymap.shift_held() -> bool        Shift was held on the KEY event being handled (false for
---                                       TEXT); motion commands use it for shift-selection
+--                                       TEXT and for the Shift that types a symbol, "M->");
+--                                       motion commands use it for shift-selection
 local core = require "core"
 local commands = require "commands"
 local echo = require "echo"
@@ -136,6 +137,7 @@ end
 function M.normalize(keys) return table.concat(parse_seq(keys), " ") end
 
 function M.new() return { keys = {} } end
+M.gen = 0 -- bumped by every bind and unbind
 M.global = M.new()
 M.preset = M.new()
 M.stack = {}
@@ -166,6 +168,7 @@ function M.bind(map, keys, cmd)
     node = nxt
   end
   node.keys[seq[#seq]] = cmd
+  M.gen = M.gen + 1
   bump_modes_if_needed(map)
 end
 
@@ -184,6 +187,7 @@ function M.unbind(map, keys)
     if next(path[i].keys) ~= nil then break end
     path[i - 1].keys[seq[i - 1]] = nil
   end
+  M.gen = M.gen + 1
   bump_modes_if_needed(map)
 end
 

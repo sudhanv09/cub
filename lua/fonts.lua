@@ -44,8 +44,11 @@ local by_name = {
 }
 local by_id = { by_name.mono }
 local applied = false
-local prose_id = 2 -- the id `prose` takes when first loaded
-local prose_loaded = false
+-- Reserve the prose id at module load, so a custom family can never take
+-- it: the first M.define allocates #by_id + 1 = 3.
+by_name.prose = { name = "prose", id = 2, spec = { family = "sans" },
+  doc = "The proportional family for variable-pitch views." }
+by_id[2] = by_name.prose
 local queries = {} -- fontconfig command -> output, so zooming spawns nothing
 
 local function output(command)
@@ -205,25 +208,22 @@ function M.get(name)
   return rec and { name = rec.name, id = rec.id, spec = rec.spec, doc = rec.doc }
 end
 
--- The prose family (a proportional one), loaded lazily on first use: id 2,
--- named by prose_font_family. Falls back to mono when it cannot load.
-function M.prose()
-  if prose_loaded then return by_name.prose end
-  local spec = { family = vars.get("prose_font_family") or "sans" }
+-- Loads the prose family as prose_font_family names it now. -> ok, problems
+local function register_prose()
   local rec = by_name.prose
-  if not rec then
-    rec = { name = "prose", id = prose_id, spec = spec, doc = "The proportional family for variable-pitch views." }
-    by_name.prose = rec
-    by_id[prose_id] = rec
-    prose_id = prose_id + 1
-  end
-  rec.spec = spec
-  if not rec.loaded then
-    local ok = register(rec)
-    if not ok then return nil end
-    rec.loaded = true
-  end
-  prose_loaded = true
+  rec.spec = { family = vars.get("prose_font_family") or "sans" }
+  local ok, problems = register(rec)
+  -- A family that failed is not tried again until the setting changes or fonts.apply runs.
+  rec.failed = not ok and rec.spec.family or nil
+  return ok, problems
+end
+
+-- The prose family (a proportional one), loaded lazily on first use,
+-- named by prose_font_family. nil (the caller falls back to mono) when it cannot load.
+function M.prose()
+  local rec = by_name.prose
+  if rec.ids then return rec end
+  if rec.failed == (vars.get("prose_font_family") or "sans") or not register_prose() then return nil end
   return rec
 end
 
@@ -246,9 +246,17 @@ function M.apply()
     bold = vars.get("font_bold"), italic = vars.get("font_italic"),
   }
   local problems = {}
+  local prose = by_name.prose
   for i = 1, #by_id do
     local rec = by_id[i]
-    local ok, failed = register(rec)
+    local ok, failed = true, {}
+    if rec ~= prose then
+      ok, failed = register(rec)
+    elseif rec.ids and rec.spec.family == (vars.get("prose_font_family") or "sans") then
+      core.ui.family_fallbacks(rec.id, vars.get("fallback_fonts"))
+    elseif rec.ids or rec.failed then -- in use: follow the setting
+      ok, failed = register_prose()
+    end
     for _, message in ipairs(failed) do
       problems[#problems + 1] = i == 1 and message or rec.name .. ": " .. message
     end

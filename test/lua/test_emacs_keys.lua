@@ -40,6 +40,10 @@ H.keys("M->")
 H.eq(H.point(), #H.text(), "M-S-. (M->) jumps to buffer end")
 H.keys("M-<")
 H.eq(H.point(), 0, "M-S-, (M-<) jumps to buffer start")
+H.keys("C-S-end")
+H.eq(H.view().mark_active, "shift", "C-S-end still selects")
+H.keys("C-home")
+H.eq(H.view().mark_active, false, "a plain motion drops the shift selection")
 
 -- Page motion: C-v / M-v.
 do

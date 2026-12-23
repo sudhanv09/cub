@@ -26,41 +26,39 @@
 local M = {}
 local lists = {}
 
+-- A list is replaced, never changed, so hooks may add and remove hooks while
+-- it runs and running one allocates nothing.
 function M.add(name, fn)
-  local list = lists[name]
-  if not list then
-    list = {}
-    lists[name] = list
-  end
+  local list = { unpack(lists[name] or {}) }
   list[#list + 1] = fn
+  lists[name] = list
   return fn
 end
 
 function M.remove(name, fn)
-  local list = lists[name]
-  if not list then return end
-  for i = #list, 1, -1 do
-    if list[i] == fn then table.remove(list, i) end
+  local old = lists[name]
+  if not old then return end
+  local list = {}
+  for i = 1, #old do
+    if old[i] ~= fn then list[#list + 1] = old[i] end
   end
+  lists[name] = list
 end
 
 function M.run(name, ...)
   local list = lists[name]
-  if not list or #list == 0 then return end
-  -- Copy so hooks may add/remove hooks while running.
-  local copy = { unpack(list) }
-  for i = 1, #copy do
-    local ok, err = pcall(copy[i], ...)
+  if not list then return end
+  for i = 1, #list do
+    local ok, err = pcall(list[i], ...)
     if not ok then require("echo").error("hook " .. name .. ": " .. tostring(err)) end
   end
 end
 
 function M.run_filter(name, value, ...)
   local list = lists[name]
-  if not list or #list == 0 then return value end
-  local copy = { unpack(list) }
-  for i = 1, #copy do
-    local ok, res = pcall(copy[i], value, ...)
+  if not list then return value end
+  for i = 1, #list do
+    local ok, res = pcall(list[i], value, ...)
     if not ok then
       require("echo").error("hook " .. name .. ": " .. tostring(res))
     elseif res == false then

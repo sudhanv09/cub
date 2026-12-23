@@ -20,6 +20,27 @@ H.eq(faces.get("code").spec.family, "mono", "code uses the mono family")
 H.ok(faces.get("code").spec.bg ~= nil, "code has a background")
 H.eq(vars.get("prose_font_family"), "sans", "prose family default")
 
+-- The prose family loads on first use and reloads only when its setting changed.
+do
+  local fonts = require "fonts"
+  local family_set, loads = core.ui.family_set, 0
+  core.ui.family_set = function(id, ids)
+    if id == fonts.id("prose") then loads = loads + 1 end
+    return family_set(id, ids)
+  end
+  H.ok(fonts.apply(), "fonts apply")
+  H.eq(loads, 0, "apply leaves an unused prose family alone")
+  H.ok(fonts.prose(), "prose loads")
+  H.ok(fonts.apply(), "fonts apply")
+  H.eq(loads, 1, "an unchanged prose family is not reloaded")
+  vars.set("prose_font_family", "serif")
+  H.ok(fonts.apply(), "fonts apply")
+  H.eq(loads, 2, "a changed prose_font_family reloads")
+  vars.set("prose_font_family", "sans")
+  H.ok(fonts.apply(), "fonts apply")
+  core.ui.family_set = family_set
+end
+
 -- variable_pitch_mode toggles the buffer-local variable and the view family.
 H.set_text("Hello prose\nSecond line\nThird line\n", 0)
 local buf, v = buffer.current(), view.current()
