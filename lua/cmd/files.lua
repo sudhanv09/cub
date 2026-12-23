@@ -197,6 +197,8 @@ local function update_title()
 end
 
 hooks.add("post_command", update_title)
+-- What ends in the background (a commit) changes the buffer outside any command.
+hooks.add("post_event", update_title)
 
 ---------------------------------------------------------------------------
 -- Autosave
