@@ -26,11 +26,9 @@
 -- loaded into a hidden buffer (no buffer list, recent files or saved place changes) and
 -- dropped when the prompt closes; files above 2 MB and binary files are not previewed.
 -- Enter goes to the match (the mark stays at the old place); C-g restores everything.
--- find_file_in_project runs `fd --type f --strip-cwd-prefix --print0 --color never` (or
--- fdfind) in the background and filters its names with the ordinary matcher.
---
--- The project root is found locally below until lua/project.lua provides it: walk up to
--- .jj or .git, else the current buffer's directory.
+-- find_file_in_project (also C-x p f) uses project.file_source: `fd --type f
+-- --strip-cwd-prefix --print0 --color never` (or fdfind) when it can be started, else the
+-- timer-sliced walk, filtered with the ordinary matcher.
 local buffer = require "buffer"
 local commands = require "commands"
 local completion = require "completion"
@@ -39,12 +37,14 @@ local decor = require "decor"
 local echo = require "echo"
 local edit = require "edit"
 local hooks = require "hooks"
+local json = require "json"
 local keymap = require "keymap"
 local minibuffer = require "minibuffer"
 local modes = require "modes"
 local orderless = require "orderless"
 local preview = require "preview"
 local proc = require "proc"
+local project = require "project"
 local prompt = require "prompt"
 local sources = require "completion_sources"
 local timer = require "timer"
@@ -61,30 +61,14 @@ local MIN_CHARS = 2
 local GREP_BUF_NAME = "*Grep*"
 
 ---------------------------------------------------------------------------
--- Project root (placeholder until lua/project.lua lands)
+-- Paths
 ---------------------------------------------------------------------------
 
-local function project_root(buf)
-  local dir
+local function buffer_dir(buf)
   if buf and buf.path then
-    dir = buf.path:match("^(.*)/[^/]*$") or "/"
-  else
-    dir = os.getenv("PWD") or "."
+    return buf.path:match("^(.*)/[^/]*$") or "/"
   end
-  dir = buffer.normalize_path(dir)
-  if dir == "" then dir = "/" end
-  local cur = dir
-  while true do
-    if core.file.stat(cur == "/" and "/.jj" or (cur .. "/.jj"))
-        or core.file.stat(cur == "/" and "/.git" or (cur .. "/.git")) then
-      return cur
-    end
-    local parent = cur:match("^(.*)/[^/]*$")
-    if not parent or parent == "" then parent = "/" end
-    if parent == cur then break end
-    cur = parent
-  end
-  return dir
+  return buffer.normalize_path(os.getenv("PWD") or ".")
 end
 
 local function join(dir, rel)
@@ -122,14 +106,39 @@ local function candidate_spans(cand)
 end
 
 local function make_candidate(path, line, col, text, pattern, id)
-  local note = path .. ":" .. tostring(line)
+  local prefix = path .. ":" .. tostring(line)
   return {
     id = id,
     text = text,
-    note = note,
-    match_text = note .. " " .. text,
+    match_text = prefix .. " " .. text,
     data = { path = path, line = line, col = col, text = text, pattern = pattern },
   }
+end
+
+local B64 = {}
+do
+  local chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  for i = 1, #chars do B64[chars:byte(i)] = i - 1 end
+end
+
+local function b64decode(s)
+  local out, bits, n = {}, 0, 0
+  for i = 1, #s do
+    local b = s:byte(i)
+    if b == 61 then break end
+    local v = B64[b]
+    if v then
+      bits = bits * 64 + v
+      n = n + 6
+      if n >= 8 then
+        n = n - 8
+        local div = 2 ^ n
+        out[#out + 1] = string.char(math.floor(bits / div) % 256)
+        bits = bits % div
+      end
+    end
+  end
+  return table.concat(out)
 end
 
 local function clean_stderr(parts)
@@ -143,22 +152,67 @@ end
 
 local function rg_argv(pattern)
   return {
-    "rg", "--null", "--line-number", "--column", "--no-heading", "--color=never",
-    "--smart-case", "--max-columns", tostring(MAX_COLUMNS), "--max-columns-preview",
-    "--", pattern,
+    "rg", "--json", "--smart-case", "--max-columns", tostring(MAX_COLUMNS),
+    "--max-columns-preview", "--", pattern,
   }
 end
 
--- Runs rg in dir; on_batch(items) gets parsed results as they are complete, on_done(message?)
--- runs once when the search ends (message: rg error or the result limit). Returns a job with
--- cancel(); cancel does not call on_done.
+-- Parsing rg output is bounded per event; the rest is picked up by a timer event,
+-- so a burst of results never holds up typing. Both `--json` (exact submatch spans)
+-- and the older NUL-separated line format are understood.
+local EVENT_BUDGET_MS = 0.5
+local EVENT_MAX_RECORDS = 50
+local rg_event_start = core.sys.now()
+
+hooks.add("pre_event", function()
+  rg_event_start = core.sys.now()
+end)
+
+local function json_line_candidate(line, pattern)
+  local obj = json.decode(line)
+  if type(obj) ~= "table" or obj.type ~= "match" then return nil end
+  local d = obj.data
+  if type(d) ~= "table" then return nil end
+  local pdat = d.path or {}
+  local path = pdat.text or (type(pdat.bytes) == "string" and b64decode(pdat.bytes)) or ""
+  local ldat = d.lines or {}
+  local text = ldat.text or (type(ldat.bytes) == "string" and b64decode(ldat.bytes)) or ""
+  text = text:gsub("\r\n$", ""):gsub("\n$", "")
+  if #text > MAX_COLUMNS then
+    local cut = MAX_COLUMNS
+    while cut > 0 do
+      local b = text:byte(cut + 1)
+      if not b or b < 0x80 or b >= 0xC0 then break end
+      cut = cut - 1
+    end
+    text = text:sub(1, cut)
+  end
+  local spans = {}
+  for _, sm in ipairs(d.submatches or {}) do
+    local a, b = tonumber(sm.start), tonumber(sm["end"])
+    if a and b then
+      a = math.max(0, math.min(a, #text))
+      b = math.max(0, math.min(b, #text))
+      if b > a then spans[#spans + 1] = { a, b } end
+    end
+  end
+  local line_no = tonumber(d.line_number) or 1
+  local col = spans[1] and (spans[1][1] + 1) or 1
+  local cand = make_candidate(path, line_no, col, text, pattern, 0)
+  if #spans > 0 then cand.spans = spans end
+  return cand
+end
+
 local function start_rg(dir, pattern, on_batch, on_done)
   local job = {
     canceled = false, finished = false, raw = "", stderr = {}, count = 0,
+    timer = nil, proc = nil, format = nil, exit_code = nil, exit_done = false,
   }
+  local parse_step, finish_exit, schedule_drain
   local function finish(message)
     if job.finished then return end
     job.finished = true
+    if job.timer then timer.cancel(job.timer); job.timer = nil end
     if not job.canceled then on_done(message) end
   end
   function job.cancel()
@@ -166,44 +220,114 @@ local function start_rg(dir, pattern, on_batch, on_done)
     job.canceled = true
     job.finished = true
     job.raw = ""
+    if job.timer then timer.cancel(job.timer); job.timer = nil end
     if job.proc then
       job.proc:kill()
       job.proc = nil
     end
   end
 
-  local function parse(data)
-    job.raw = job.raw .. data
-    local raw = job.raw
-    local pos, batch, truncated = 1, {}, false
-    while true do
-      local z = raw:find("\0", pos, true)
-      if not z then break end
-      local nl = raw:find("\n", z + 1, true)
-      if not nl then break end
-      local path = raw:sub(pos, z - 1)
-      local meta = raw:sub(z + 1, nl - 1)
-      local line, col, text = meta:match("^(%d+):(%d+):(.*)$")
-      if line then
-        job.count = job.count + 1
-        batch[#batch + 1] = make_candidate(path, tonumber(line), tonumber(col), text, pattern, job.count)
-        if job.count >= MAX_RESULTS then
-          pos = nl + 1
-          truncated = true
+  schedule_drain = function()
+    if job.timer or job.finished or job.canceled then return end
+    job.timer = timer.after(0, function()
+      job.timer = nil
+      if job.canceled or job.finished then return end
+      rg_event_start = core.sys.now()
+      parse_step(false)
+    end)
+  end
+
+  finish_exit = function()
+    if job.finished or job.canceled or job.exit_done or job.exit_code == nil then return end
+    job.exit_done = true
+    local code = job.exit_code
+    if code == 2 or code >= 128 then
+      local msg = clean_stderr(job.stderr)
+      if msg == "" then msg = "rg: exited with status " .. tostring(code) end
+      finish(msg)
+    elseif code == 0 or code == 1 then
+      finish(nil)
+    else
+      local msg = clean_stderr(job.stderr)
+      finish(msg ~= "" and msg or ("rg: exited with status " .. tostring(code)))
+    end
+  end
+
+  local function has_more()
+    if job.format == "json" then
+      return job.raw:find("\n", 1, true) ~= nil
+    end
+    local z = job.raw:find("\0", 1, true)
+    return z ~= nil and job.raw:find("\n", z + 1, true) ~= nil
+  end
+
+  parse_step = function(force_all)
+    if job.finished or job.canceled then return end
+    local started = rg_event_start
+    local budget = force_all and math.huge or EVENT_BUDGET_MS
+    local maxrec = force_all and math.huge or EVENT_MAX_RECORDS
+    local batch, parsed = {}, 0
+    local truncated = false
+    if job.format == "json" then
+      local raw = job.raw
+      local pos = 1
+      while true do
+        local nl = raw:find("\n", pos, true)
+        if not nl then break end
+        local line = raw:sub(pos, nl - 1)
+        pos = nl + 1
+        if line:sub(1, 1) == "{" then
+          local cand = json_line_candidate(line, pattern)
+          if cand then
+            job.count = job.count + 1
+            cand.id = job.count
+            batch[#batch + 1] = cand
+            parsed = parsed + 1
+            if job.count >= MAX_RESULTS then truncated = true; break end
+          end
+        end
+        if not force_all and (parsed >= maxrec
+            or (parsed % 8 == 0 and core.sys.now() - started >= budget)) then
           break
         end
       end
-      pos = nl + 1
-    end
-    job.raw = truncated and "" or raw:sub(pos)
-    if truncated then
-      -- Drop anything past the limit before delivering the batch.
-      while #batch > MAX_RESULTS do batch[#batch] = nil end
+      job.raw = raw:sub(pos)
+    else
+      local raw = job.raw
+      local pos = 1
+      while true do
+        local z = raw:find("\0", pos, true)
+        if not z then break end
+        local nl = raw:find("\n", z + 1, true)
+        if not nl then break end
+        local path = raw:sub(pos, z - 1)
+        local meta = raw:sub(z + 1, nl - 1)
+        local line, col, text = meta:match("^(%d+):(%d+):(.*)$")
+        pos = nl + 1
+        if line then
+          job.count = job.count + 1
+          batch[#batch + 1] = make_candidate(path, tonumber(line), tonumber(col), text, pattern, job.count)
+          parsed = parsed + 1
+          if job.count >= MAX_RESULTS then truncated = true; break end
+        end
+        if not force_all and (parsed >= maxrec
+            or (parsed % 8 == 0 and core.sys.now() - started >= budget)) then
+          break
+        end
+      end
+      job.raw = raw:sub(pos)
     end
     if #batch > 0 then on_batch(batch) end
     if truncated then
+      job.raw = ""
       finish("Search stopped at 10,000 results")
-      if job.proc then job.proc:kill() end
+      if job.proc then job.proc:kill(); job.proc = nil end
+      return
+    end
+    if has_more() then
+      schedule_drain()
+    elseif job.exit_code ~= nil then
+      finish_exit()
     end
   end
 
@@ -211,22 +335,26 @@ local function start_rg(dir, pattern, on_batch, on_done)
     cmd = rg_argv(pattern),
     cwd = dir,
     on_stdout = function(data)
-      if not job.finished and not job.canceled then parse(data) end
+      if job.finished or job.canceled then return end
+      job.raw = job.raw .. data
+      if job.format == nil and #job.raw > 0 then
+        job.format = job.raw:sub(1, 1) == "{" and "json" or "legacy"
+      end
+      if not job.timer then parse_step(false) end
     end,
     on_stderr = function(data)
       if not job.canceled then job.stderr[#job.stderr + 1] = data end
     end,
     on_exit = function(code, signal)
       if job.finished or job.canceled then return end
-      if code == 2 or code >= 128 then
-        local msg = clean_stderr(job.stderr)
-        if msg == "" then msg = "rg: exited with status " .. tostring(code) end
-        finish(msg)
-      elseif code == 0 or code == 1 then
-        finish(nil)
+      job.proc = nil
+      job.exit_code = code
+      if job.timer then return end
+      if has_more() then
+        parse_step(false)
       else
-        local msg = clean_stderr(job.stderr)
-        finish(msg ~= "" and msg or ("rg: exited with status " .. tostring(code)))
+        -- Any remaining complete legacy record without a newline is not a record.
+        finish_exit()
       end
     end,
   }
@@ -297,90 +425,6 @@ local function grep_source(dir)
     annotate = function(cand)
       return { { text = candidate_note(cand), face = "completion_annotation" } }
     end,
-  }
-  return src
-end
-
----------------------------------------------------------------------------
--- fd
----------------------------------------------------------------------------
-
-local FD_ARGS = { "--type", "f", "--strip-cwd-prefix", "--print0", "--color", "never" }
-
-local function find_file_source(dir)
-  local src = {
-    category = "file",
-    styles = { "orderless", "partial" },
-    preselect = "first",
-    -- fd lists the whole project; typing only filters the names received.
-    query = function() return "" end,
-    start = function(_input, sink)
-      local job = { canceled = false, proc = nil, raw = "", stderr = {} }
-      function job.cancel()
-        if job.canceled then return end
-        job.canceled = true
-        job.raw = ""
-        if job.proc then job.proc:kill(); job.proc = nil end
-      end
-      local function emit_paths(data)
-        job.raw = job.raw .. data
-        local raw = job.raw
-        local batch = {}
-        local from = 1
-        while true do
-          local z = raw:find("\0", from, true)
-          if not z then break end
-          local path = raw:sub(from, z - 1)
-          if path ~= "" then
-            batch[#batch + 1] = {
-              text = path,
-              data = { path = path, abs = join(dir, path) },
-            }
-          end
-          from = z + 1
-        end
-        job.raw = raw:sub(from)
-        if #batch > 0 then sink.add(batch) end
-      end
-      local function launch(name, fallback)
-        if job.canceled then return end
-        local cmd = { name, FD_ARGS[1], FD_ARGS[2], FD_ARGS[3], FD_ARGS[4], FD_ARGS[5], FD_ARGS[6] }
-        local p, message = proc.start {
-          cmd = cmd,
-          cwd = dir,
-          on_stdout = function(data)
-            if not job.canceled then emit_paths(data) end
-          end,
-          on_stderr = function(data)
-            if not job.canceled then job.stderr[#job.stderr + 1] = data end
-          end,
-          on_exit = function(code, signal)
-            if job.canceled then return end
-            if job.raw ~= "" then
-              local rest = job.raw
-              job.raw = ""
-              emit_paths(rest .. "\0")
-            end
-            job.proc = nil
-            if code ~= 0 and code < 128 then
-              local msg = clean_stderr(job.stderr)
-              sink.done(msg ~= "" and msg or (name .. ": exited with status " .. tostring(code)))
-            else
-              sink.done()
-            end
-          end,
-        }
-        if not p then
-          if fallback then return launch(fallback, nil) end
-          sink.done(message or "fd: not found")
-          return
-        end
-        job.proc = p
-      end
-      launch("fd", "fdfind")
-      return job
-    end,
-    annotate = function() return nil end,
   }
   return src
 end
@@ -654,7 +698,7 @@ end
 commands.define("search_files", function()
   local ask_dir = commands.prefix_arg ~= nil
   local buf = buffer.current()
-  local dir = project_root(buf)
+  local dir = project.root(buf) or buffer_dir(buf)
   if ask_dir then
     dir = prompt_directory(dir)
     if not dir then return end
@@ -740,15 +784,15 @@ commands.define("search_files", function()
   end
 end, "Search the files of the project with rg, with preview (C-u: choose directory)")
 
-commands.define("find_file_in_project", function()
+local function find_file_in_project()
   local ask_dir = commands.prefix_arg ~= nil
   local buf = buffer.current()
-  local dir = project_root(buf)
-  if ask_dir then
-    dir = prompt_directory(dir)
+  local dir = project.root(buf)
+  if ask_dir or not dir then
+    dir = prompt_directory(dir or buffer_dir(buf))
     if not dir then return end
   end
-  local src = find_file_source(dir)
+  local src, stop = project.file_source(dir)
   local p = preview.start()
   local state
   local function show_candidate(cand)
@@ -756,15 +800,16 @@ commands.define("find_file_in_project", function()
       p.reset()
       return
     end
-    local path = cand.data.abs
+    local e = cand.data
+    local path = e.abs
     local open = buffer.find_by_path(path)
     if open then
       p.show(open, 0)
     else
-      if not p.show_file(path, 0, nil, cand.data.path) then p.reset() end
+      if not p.show_file(path, 0, nil, e.path) then p.reset() end
     end
   end
-  local answer = prompt.read("find file", {
+  local answer = prompt.read("find file in project", {
     source = src,
     on_select = function(_, st, cand)
       state = st
@@ -772,21 +817,31 @@ commands.define("find_file_in_project", function()
     end,
     on_done = function()
       p.finish()
+      if stop then stop() end
     end,
   })
+  if stop then stop() end
   if answer == nil then return end
   local cand = state and state.choice
-  if not cand then
+  local abs
+  if cand then
+    abs = cand.data.abs
+  elseif answer ~= "" then
+    abs = answer
+    if abs:sub(1, 1) ~= "/" then
+      abs = dir == "/" and ("/" .. abs) or (dir .. "/" .. abs)
+    end
+    abs = buffer.normalize_path(sources.expand(abs))
+  else
     echo.show("No file selected")
     return
   end
-  local e = cand.data
-  local open = buffer.find_by_path(e.abs)
+  local open = buffer.find_by_path(abs)
   if open then
     p.go(open, 0)
   else
     local files = require "cmd.files"
-    local target = files.visit(e.abs, false)
+    local target = files.visit(abs, false)
     if target then
       local v = view.current()
       if v.buf == target then
@@ -795,6 +850,10 @@ commands.define("find_file_in_project", function()
       end
     end
   end
-end, "Find a file in the project with fd, with preview (C-u: choose directory)")
+end
+
+commands.define("find_file_in_project", find_file_in_project,
+  "Find a file in the project (fd, built-in listing fallback), with preview (C-u: choose directory)")
+M.find_file = find_file_in_project
 
 return M

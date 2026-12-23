@@ -182,7 +182,7 @@ function M.apply(map)
   bind("C-x p b", "project_buffer")
   bind("C-x p d", "project_dired")
   bind("C-x p k", "project_kill_buffers")
-  bind("C-x p f", "project_find_file")
+  bind("C-x p f", "find_file_in_project")
 
   -- Saving several files.
   bind("C-x s", "save_some_buffers")

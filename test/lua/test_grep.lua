@@ -62,7 +62,7 @@ local ok_run, err_run = pcall(function()
   write_file(proj .. "/target.txt", "first\n\t\195\169 needle here\n")
   write_file(proj .. "/preview_target.txt", "pv one\npv needle two\n")
   write_file(proj .. "/binary.bin", "needle\0binary data\n")
-  write_file(proj .. "/large.txt", string.rep("large needle line\n", 120000)) -- > 2 MB
+  write_file(proj .. "/large.txt", string.rep("large line of text\n", 120000)) -- > 2 MB
 
   -- Fake rg: output is chosen by the pattern (the argument after --).
   write_file(fakebin .. "/rg", [[#!/bin/sh
@@ -120,13 +120,17 @@ case "$last" in
     exit 0;;
   flood)
     i=0
-    while [ $i -lt 6 ]; do
+    while [ $i -lt 20 ]; do
       s=$((i*500+1)); e=$((i*500+500))
       awk -v s=$s -v e=$e 'BEGIN { for (j=s;j<=e;j++) printf "flood.txt\0%d:1:line %d foo\n", j, j }'
       sleep 0.02
       i=$((i+1))
     done
     sleep 5
+    exit 0;;
+  jsonmatch)
+    printf '%s\n' '{"type":"match","data":{"path":{"text":"alpha.txt"},"lines":{"text":"alpha needle needle\n"},"line_number":2,"submatches":[{"match":{"text":"needle"},"start":6,"end":12},{"start":13,"end":19}]}}'
+    printf '%s\n' '{"type":"end","data":{}}'
     exit 0;;
   export)
     printf 'alpha.txt\0002:1:needle alpha\n'
@@ -167,21 +171,34 @@ esac
     return s and prompts[s.view.id]
   end
 
+  local function dispatch_ev(kind)
+    local t0 = core.sys.now()
+    local ev = ffi.new("CubEvent")
+    ev.kind = kind
+    ev.time_ms = t0
+    H.dispatch(ev)
+    local dt = core.sys.now() - t0
+    return dt
+  end
   local function pump_one(timeout)
-    if core.proc.wait(timeout or 10) then
-      local ev = ffi.new("CubEvent")
-      ev.kind = core.EV.PROC
-      ev.time_ms = core.sys.now()
-      H.dispatch(ev)
-      return true
+    local max_dt = nil
+    local wait_ms = timeout or 10
+    if timer.pending() > 0 and wait_ms > 1 then wait_ms = 1 end
+    if core.proc.wait(wait_ms) then
+      max_dt = dispatch_ev(core.EV.PROC)
     end
-    return false
+    if timer.pending() > 0 then
+      local dt = dispatch_ev(core.EV.TIMER)
+      if not max_dt or dt > max_dt then max_dt = dt end
+    end
+    return max_dt
   end
   local function pump_until(pred, timeout)
     local deadline = core.sys.now() + (timeout or 3000)
     while not pred() do
       if core.sys.now() > deadline then return false end
-      if not pump_one(5) then ffi.C.usleep(1000) end
+      local dt = pump_one(5)
+      if not dt then ffi.C.usleep(1000) end
     end
     return true
   end
@@ -325,11 +342,24 @@ esac
   for _, c in ipairs(results()) do got[c.data.path] = c end
   H.ok(got["colon: name.txt"], "colon in file name")
   H.eq(got["colon: name.txt"].data.line, 1)
-  H.eq(got["colon: name.txt"].note, "colon: name.txt:1")
+  H.eq(got["colon: name.txt"].data.path .. ":" .. got["colon: name.txt"].data.line, "colon: name.txt:1")
   H.ok(got["space name.txt"], "space in file name")
   H.ok(got["new\nline.txt"], "newline in file name")
-  H.eq(got["new\nline.txt"].note, "new\nline.txt:1")
+  H.eq(got["new\nline.txt"].data.path .. ":" .. got["new\nline.txt"].data.line, "new\nline.txt:1")
   H.eq(proj .. "/" .. got["new\nline.txt"].data.path, proj .. "/new\nline.txt", "path keeps newline")
+  H.keys("C-g")
+
+  -- JSON submatches give exact highlight spans for a regex (two matches on one line).
+  H.keys("M-s r")
+  H.type("jsonmatch")
+  fire_pause()
+  H.ok(pump_until(function() return #results() == 1 end, 3000), "json result")
+  local jc = results()[1]
+  H.eq(jc.data.line, 2)
+  H.eq(jc.data.col, 7)
+  H.eq(#jc.spans, 2, "two exact submatch spans")
+  H.eq(jc.spans[1][1], 6); H.eq(jc.spans[1][2], 12)
+  H.eq(jc.spans[2][1], 13); H.eq(jc.spans[2][2], 19)
   H.keys("C-g")
 
   os.remove(fakebin .. "/rg.count")
@@ -611,8 +641,8 @@ esac
   fire_pause()
   local max_ms, max_kind = 0, ""
   local max_key, max_proc = 0, 0
-  local function mark(t0, kind)
-    local dt = (core.sys.now() - t0)
+  local function mark_dt(dt, kind)
+    if not dt then return end
     if kind == "key" then max_key = math.max(max_key, dt) else max_proc = math.max(max_proc, dt) end
     if dt > max_ms then max_ms, max_kind = dt, kind end
   end
@@ -629,44 +659,45 @@ esac
     -- one mark per typed key is enough; time each key separately in the loop below
     return t0
   end
+  collectgarbage("collect")
   -- Start receiving chunks and type filter words while they arrive.
   local letters = "line foo line foo line"
   for i = 1, #letters do
-    local t0 = core.sys.now()
-    local got = pump_one(5)
-    if got then mark(t0, "proc") end
+    local pdt = pump_one(5)
+    mark_dt(pdt, "proc")
     local ch = letters:sub(i, i)
     local ev = ffi.new("CubEvent")
     ev.kind = core.EV.TEXT
     ev.text_len = 1
     ffi.copy(ev.text, ch, 1)
     ev.time_ms = core.sys.now()
-    t0 = core.sys.now()
+    local kt0 = core.sys.now()
     H.dispatch(ev)
-    mark(t0, "key")
+    mark_dt(core.sys.now() - kt0, "key")
   end
   -- Finish the flood while typing continues.
   local deadline = core.sys.now() + 3000
   local k = 0
-  while #results() < 3000 and core.sys.now() < deadline do
-    local t0 = core.sys.now()
-    local got = pump_one(20)
-    if got then mark(t0, "proc") end
+  local deadline = core.sys.now() + 5000
+  while #results() < 10000 and core.sys.now() < deadline do
+    local pdt = pump_one(20)
+    mark_dt(pdt, "proc")
     if k % 3 == 0 then
       local ev = ffi.new("CubEvent")
       ev.kind = core.EV.TEXT
       ev.text_len = 1
       ffi.copy(ev.text, " ", 1)
       ev.time_ms = core.sys.now()
-      t0 = core.sys.now()
+      local kt0 = core.sys.now()
       H.dispatch(ev)
-      mark(t0, "key")
+      mark_dt(core.sys.now() - kt0, "key")
     end
     k = k + 1
   end
   print(string.format("flood: longest event %.2f ms (%s); key %.2f ms, proc %.2f ms; %d results",
     max_ms, max_kind, max_key, max_proc, #results()))
   H.ok(max_key < 8, string.format("longest typing event %.2f ms", max_key))
+  H.ok(max_ms < 8, string.format("longest event %.2f ms", max_ms))
   H.ok(#results() > 0, "results arrived during the flood")
   H.keys("C-g")
   echo.clear()

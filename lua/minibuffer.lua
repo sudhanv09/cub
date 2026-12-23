@@ -95,6 +95,7 @@ local undo = require "undo"
 local echo = require "echo"
 local faces = require "faces"
 local completion = require "completion"
+local orderless = require "orderless"
 local completion_list = require "completion_list"
 local vars = require "vars"
 local state = require "state"
@@ -102,6 +103,7 @@ local state = require "state"
 local M = {}
 
 local sessions = {} -- innermost last
+local dispatching = false -- inside cub_dispatch (proc/timer callbacks defer to post_event)
 local by_buf = {}   -- minibuffer buffer -> session
 local history = {}
 local history_linked = {} -- label -> true when history[label] is the state table's array
@@ -214,6 +216,7 @@ local function drop_message()
 end
 
 hooks.add("pre_event", function(ev)
+  dispatching = true
   local kind = ev.kind
   if kind == core.EV.KEY or kind == core.EV.MOUSE_DOWN then drop_message() end
 end)
@@ -266,6 +269,7 @@ local function make_sink(s)
     for i = 1, #items do raw[#raw + 1] = items[i] end
     if #items > 0 then s.async_got_new = true end
     s.async_pending = true
+    if not dispatching then flush_async(s) end
   end
   function sink.reset()
     if sink.canceled or s.done then return end
@@ -393,6 +397,49 @@ local function start_async(s, text)
   flush_async(s)
 end
 
+-- When the field only grows, the new matches are a subset of the old ones: filter
+-- the existing result in place (no new table, little GC) and keep the old style.
+local function filter_in_place(s, text)
+  local result = s.result
+  if not result or not result.style or type(result.field) ~= "string" then return false end
+  local style_name = result.style
+  local n = s.source.boundary and s.source.boundary(text) or 0
+  local field = text:sub(n + 1)
+  local items = result.items
+  local j = 0
+  if style_name == "orderless" then
+    local matcher = orderless.compile(field)
+    for i = 1, #items do
+      local c = items[i]
+      if matcher:match(c.match_text or c.text) then j = j + 1; items[j] = c end
+    end
+  elseif style_name == "basic" then
+    local nf = #field
+    for i = 1, #items do
+      local c = items[i]
+      local hay = c.match_text or c.text
+      if hay:sub(1, nf) == field then j = j + 1; items[j] = c end
+    end
+  elseif style_name == "substring" then
+    for i = 1, #items do
+      local c = items[i]
+      local hay = c.match_text or c.text
+      if hay:find(field, 1, true) ~= nil then j = j + 1; items[j] = c end
+    end
+  elseif style_name == "partial" then
+    for i = 1, #items do
+      local c = items[i]
+      if completion.styles.partial(field, c.match_text or c.text) then j = j + 1; items[j] = c end
+    end
+  end
+  for i = j + 1, #items do items[i] = nil end
+  result.input = text
+  result.field = field
+  result.matcher = style_name == "orderless" and orderless.compile(field) or nil
+  s.result = result
+  return true, result
+end
+
 async_changed = function(s, text)
   local qkey = s.source.query and s.source.query(text) or text
   if s.async_started and qkey == s.query_key then
@@ -406,8 +453,16 @@ async_changed = function(s, text)
       end
       return
     end
-    local result = completion.stream_matches(s.source, text, s.async_raw, s.rank)
-    s.result = result
+    local result
+    if s.result and s.result.style and s.async_input and #text > #s.async_input
+        and text:sub(1, #s.async_input) == s.async_input then
+      local ok, filtered = filter_in_place(s, text)
+      if ok then result = filtered end
+    end
+    if not result then
+      result = completion.stream_matches(s.source, text, s.async_raw, s.rank)
+      s.result = result
+    end
     s.index = preselect(s, result)
     s.async_matched = #s.async_raw
     s.async_pending = false
@@ -476,6 +531,10 @@ hooks.add("post_event", function()
     local s = sessions[i]
     if s.async_mode and s.async_pending and not s.done then flush_async(s) end
   end
+end)
+
+hooks.add("post_event", function()
+  dispatching = false
 end)
 
 -- Replaces the input with `text` (point at the end) as one undo step of its own.

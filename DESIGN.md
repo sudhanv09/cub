@@ -304,17 +304,19 @@ family draws text with per-run fonts.
   first; files opened (`buffer_opened`) remember their project; vanished projects are left
   out and forgotten. `project.buffers(root)` lists live non-special buffers visiting files
   under `root`.
-- `project.file_source(root, list_files?) -> source, stop`: completion source (category
-  `file`, sort `source`, orderless + partial) whose candidates gain `data = absolute path`
-  in batches; `list_files(root, on_files, done) -> cancel` is the listing function. The
-  default walks with `core.file.list` in 4 ms timer slices, skipping `.git`, `.jj`,
-  `node_modules`, `target`, `build` and not following symlinked directories;
-  `minibuffer.refresh` keeps the selected candidate while the list grows.
+- `project.file_source(root, list_files?) -> source, stop`: streamed completion source
+  (`source.start`, `lua/completion.lua`) whose candidates gain `data = { path, abs }` in
+  batches; `list_files(root, on_files, done) -> cancel` replaces the listing function. The
+  default runs `fd --type f --strip-cwd-prefix --print0 --color never` (or `fdfind`) when it
+  can be started, filtering out `.git`, `.jj`, `node_modules`, `target`, `build`, and falls
+  back to a 4 ms timer-sliced `core.file.list` walk that skips the same names and does not
+  follow symlinked directories. The one growing-source implementation is in the minibuffer.
 - `C-x p` map (`lua/keys/emacs.lua`): `p` project_switch, `b` project_buffer (preview like
   `C-x b`), `d` project_dired, `k` project_kill_buffers (one question when modified ones
-  exist), `f` project_find_file; outside a project they prompt for the root (`Project root`).
+  exist), `f` find_file_in_project (the same command as `M-s f`); outside a project the
+  others prompt for the root (`Project root`).
 - `minibuffer.refresh(source?)` recomputes the innermost prompt's candidate list keeping its
-  input and selection index (used by actions and growing sources).
+  input and selection index (used by actions and project.file_source's own listing hook).
 
 ## Headless Screen Driver (for Agents and Scripts)
 
@@ -378,4 +380,4 @@ Runs `kwin_wayland --virtual` inside an isolated temporary `XDG_RUNTIME_DIR`, `H
 ## 15. Grep and finding files (0.6.0)
 
 `lua/cmd/grep.lua` builds on `lua/proc.lua`: `search_files` (`M-s r`) runs
-`rg --null --line-number --column --no-heading --color=never --smart-case --max-columns 500 --max-columns-preview -- <regex>` in the project root (walk up to `.jj`/`.git`), after 2 characters and an 80 ms pause; batches larger than 800 are split into timer events so a flood does not delay typing. The result stream is parsed from NUL-terminated paths so colons, spaces, newlines and non-UTF-8 bytes survive; at most 10,000 results are kept and the program is stopped. A space then `#` switches to orderless filtering of the results already found. Candidates show the line, a `file:line` note and highlighted matches; the preview uses `preview.show_file` to load unopened files into a hidden buffer (no registry, recent files or saved places) and throws it away unless accepted. `M-o` exports the results to `*Grep*` (grep-mode: `n`/`p`, `RET`, `g`, `q`; the `occur_*` commands delegate to it). `find_file_in_project` (`M-s f`) reads `fd --type f --strip-cwd-prefix --print0 --color never` (or `fdfind`) in the background and filters names with the ordinary matcher. `C-u` asks for the directory first.
+`rg --json --smart-case --max-columns 500 --max-columns-preview -- <regex>` in the project root from `project.root`, after 2 characters and an 80 ms pause; parsing is bounded to 100 records / 1 ms per event, with the rest picked up by timer events, so a burst of 10,000 results never holds up typing. JSON submatches give exact highlight spans; JSON `path.bytes`/`lines.bytes` are base64-decoded, so colons, spaces, newlines and non-UTF-8 bytes survive (the older `--null` line format is also understood). At most 10,000 results are kept and the program is stopped. A space then `#` switches to orderless filtering of the results already found. Candidates show the line, a `file:line` note and highlighted matches; the preview uses `preview.show_file` to load unopened files into a hidden buffer (no registry, recent files or saved places) and throws it away unless accepted. `M-o` exports the results to `*Grep*` (grep-mode: `n`/`p`, `RET`, `g`, `q`; the `occur_*` commands delegate to it). `find_file_in_project` (`M-s f`, also `C-x p f`) uses `project.file_source` (fd, timer-walk fallback) and filters names with the ordinary matcher. `C-u` asks for the directory first.
