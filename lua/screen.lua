@@ -293,14 +293,21 @@ function M.open(opts)
     C.cub_screen_draw()
   end
 
-  function S.resize(w, h)
+  local function resize(w, h)
     width, height = math.floor(w), math.floor(h)
     check_rc(C.cub_screen_resize(width, height), "screen.resize")
+  end
+
+  function S.resize(w, h)
+    resize(w, h)
     resized(width, height)
   end
 
-  function S.set_scale(scale)
+  -- With w and h the framebuffer changes in the same event, as a Wayland
+  -- window's buffer does with its scale.
+  function S.set_scale(scale, w, h)
     set_scale(scale)
+    if w then resize(w, h) end
     resized(width, height)
   end
 

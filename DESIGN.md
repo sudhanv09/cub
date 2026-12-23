@@ -266,7 +266,7 @@ Run with `./build/cub --batch script.lua`.
 - `S.drag(x0, y0, x1, y1, opts?)`: presses, interpolates `steps` (6) motion events with optional `delay_ms` (0) clock advances, and releases (`button`, `mods`).
 - `S.wheel(x, y, dy, dx?, mods?)`: dispatches `SCROLL` (positive `dy` = up, negative = down).
 - `S.resize(w, h)`: reallocates the framebuffer and dispatches `RESIZE`.
-- `S.set_scale(s)`: changes the display scale as a compositor would (same framebuffer, `RESIZE`, config re-applied).
+- `S.set_scale(s, w?, h?)`: changes the display scale as a compositor would, with the new framebuffer size if given, in one `RESIZE` (config re-applied, pixel scroll offsets rescaled).
 - `S.step(ms)`: advances the virtual clock by `ms`, firing every due timer at its exact scheduled timestamp via `EV.TIMER`, then redraws. No timers or animations run outside `step`.
 - `S.shot(path, opts?)`: renders via `ui_draw` and writes a PNG (zero external dependencies). Options: `x`, `y`, `w`, `h` (crop region), `zoom` (integer pixel scale 1..16).
 - `S.dump(opts?)`: returns a compact, deterministic text representation read directly from the rendered `UiView.rows`, layout rects, cursor, selection, scrollbar, expanded mode line, and echo area (respects variable row heights). Option: `faces = true` appends per-row face span ranges.

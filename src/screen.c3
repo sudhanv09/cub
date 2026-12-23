@@ -582,7 +582,8 @@ fn void dump_one_view(DString* ds, UiState* u, int slot, CubViewRect* rc,
       sz rel_top = top_line >= nb.start_line ? (top_line - nb.start_line) : 0;
       if (rel_top >= hidden_above) { rel_top -= hidden_above; } else { rel_top = 0; }
       int thumb_h = (int)((sz)layout.viewport_h * layout.visible_lines / vis_total);
-      if (thumb_h < 20) thumb_h = 20;
+      int min_thumb = scale_px(20, g_display_scale);
+      if (thumb_h < min_thumb) thumb_h = min_thumb;
       if (thumb_h > layout.viewport_h) thumb_h = layout.viewport_h;
       sz max_scroll = vis_total - layout.visible_lines;
       sz scrolled = rel_top > max_scroll ? max_scroll : rel_top;

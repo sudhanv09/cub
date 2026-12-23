@@ -40,6 +40,7 @@ local applied_scale = core.ui.display_scale()
 local function sync_display_scale()
   local s = core.ui.display_scale()
   if s == applied_scale then return end
+  view.rescale(s / applied_scale)
   applied_scale = s
   local ok, err = pcall(config.apply)
   if not ok then echo.error(tostring(err)) end
