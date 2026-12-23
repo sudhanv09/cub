@@ -428,6 +428,7 @@ commands.define("dabbrev_completion", function()
   local source = {
     category = "name",
     styles = { STYLE },
+    sort = "alpha",
     candidates = function() return cands end,
   }
   local completed, result = completion.step(source, prefix)

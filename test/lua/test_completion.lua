@@ -34,6 +34,12 @@ local function texts(result)
   return table.concat(out, ",")
 end
 
+local function span_str(spans)
+  local out = {}
+  for i, s in ipairs(spans) do out[i] = s[1] .. ":" .. s[2] end
+  return table.concat(out, ",")
+end
+
 ---------------------------------------------------------------------------
 -- styles
 ---------------------------------------------------------------------------
@@ -127,6 +133,90 @@ H.eq(word({ "exit", "exec" }, "ex"), "ex")
 H.eq(word({ "a-b-c" }, "a"), "a-")
 H.eq(word({ "init.lua" }, "in"), "init.")
 H.eq(word(one, "nothing"), "nothing")
+
+---------------------------------------------------------------------------
+-- orderless default style
+---------------------------------------------------------------------------
+
+local orderless_src = source({ "beta alpha", "alpha beta", "alpha only" })
+local orr = completion.matches(orderless_src, "alpha beta")
+H.eq(orr.style, "orderless", "default style is orderless")
+H.eq(texts(orr), "alpha beta,beta alpha", "words match in any order")
+H.ok(completion.styles.orderless("foo bar", "bar_foo"), "orderless words in any order")
+H.ok(not completion.styles.orderless("foo bar", "foo_baz"), "orderless needs every word")
+H.ok(completion.styles.orderless("foo", "FOO"), "lowercase field ignores case")
+H.ok(not completion.styles.orderless("Foo", "foo"), "uppercase field is case-sensitive")
+H.ok(completion.styles.orderless("Foo", "aFoo"), "uppercase field matches same case")
+
+---------------------------------------------------------------------------
+-- ordering: exact, rank, starts with, sort
+---------------------------------------------------------------------------
+
+local exact_src = source({ "foobar", "foo/" , "foo.txt" })
+local exact_r = completion.matches(exact_src, "foo")
+H.eq(texts(exact_r), "foo/,foobar,foo.txt", "exact foo/ comes first, then length order")
+local ranked_r = completion.matches(exact_src, "foo", { ["foo.txt"] = 10, ["foobar"] = 5 })
+H.eq(texts(ranked_r), "foo/,foo.txt,foobar", "exact first, then rank, then length")
+H.eq(texts(completion.matches(exact_src, "foo")), "foo/,foobar,foo.txt", "rank may be nil")
+
+local key_src = source({ "foobar", "foo" })
+H.eq(texts(completion.matches(key_src, "foo", { foobar = 10 })), "foo,foobar",
+  "exact field match wins over rank")
+
+local prefixed_src = {
+  category = "file",
+  boundary = function(input) return #(input:match("^.*/") or "") end,
+  candidates = function()
+    return {
+      { text = "init.lua", prefix = "lua/" },
+      { text = "main.lua", prefix = "lib/" },
+    }
+  end,
+}
+H.eq(texts(completion.matches(prefixed_src, "l/in")), "lua/init.lua,lib/main.lua",
+  "starts-with field beats full-text order across prefixes")
+H.eq(texts(completion.matches(prefixed_src, "l/in", { ["lib/main.lua"] = 5 })),
+  "lib/main.lua,lua/init.lua", "rank keys are full candidate texts")
+local pref_r = completion.matches(prefixed_src, "l/in", { ["lib/main.lua"] = 5 })
+H.eq(span_str(completion.spans(pref_r, pref_r.items[2])), "0:2", "spans are offsets into cand.text")
+
+local sort_names = { "bbb", "a", "cc" }
+H.eq(texts(completion.matches(source(sort_names), "")), "a,cc,bbb", "default sort is length")
+H.eq(texts(completion.matches(source(sort_names, { sort = "alpha" }), "")), "a,bbb,cc", "alpha sort")
+H.eq(texts(completion.matches(source(sort_names, { sort = "none" }), "")), "bbb,a,cc", "none sort")
+H.eq(texts(completion.matches(source(sort_names, { sort = "none" }), "", { cc = 99 })),
+  "bbb,a,cc", "rank is ignored for sort none")
+H.eq(texts(completion.matches(source(sort_names, { sort = "alpha" }), "", { cc = 2, a = 1 })),
+  "cc,a,bbb", "rank beats alpha order")
+local dup = completion.matches(source({ { text = "bb", data = 1 }, { text = "aa" }, { text = "bb", data = 3 } }), "")
+H.eq(texts(dup), "aa,bb,bb", "duplicate candidates stay")
+H.eq(dup.items[2].data, 1, "duplicate candidates keep source order (first)")
+H.eq(dup.items[3].data, 3, "duplicate candidates keep source order (second)")
+
+---------------------------------------------------------------------------
+-- spans
+---------------------------------------------------------------------------
+
+local function span_test(style, field, text, expected, label)
+  local src = source({ text }, { styles = { style } })
+  local r = completion.matches(src, field)
+  H.eq(#r.items, 1, label .. ": matched")
+  H.eq(span_str(completion.spans(r, r.items[1])), expected, label)
+end
+
+span_test("basic", "pre", "prefix", "0:3", "basic span")
+span_test("substring", "fix", "prefix", "3:6", "substring span")
+span_test("orderless", "foo oo", "foo", "0:3", "overlapping spans merge")
+span_test("orderless", "ab cd", "abcd", "0:4", "adjacent spans merge")
+span_test("orderless", "a c", "abc", "0:1,2:3", "gaps stay apart")
+span_test("orderless", "foo", "XFOO", "1:4", "spans keep original offsets in lower-case text")
+span_test("orderless", "~fé", "café", "2:5", "UTF-8 spans")
+span_test("orderless", "foo !bar", "foo baz", "0:3", "excluded words give no spans")
+span_test("partial", "e_c", "execute_command", "0:1,7:9", "partial spans its pieces")
+span_test("partial", "d.l", "dired.lua", "0:1,5:7", "partial spans abbreviated pieces")
+local empty_src = source({ "anything" }, { styles = { "orderless" } })
+local empty_r = completion.matches(empty_src, "")
+H.eq(#completion.spans(empty_r, empty_r.items[1]), 0, "empty field has no spans")
 
 ---------------------------------------------------------------------------
 -- minibuffer
