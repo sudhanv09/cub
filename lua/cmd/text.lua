@@ -152,14 +152,21 @@ local function is_blank_line(buf, line)
   return not buf:read(s, e - s):find("%S")
 end
 
--- First and last lines touched by a selection; a selection ending at the start of a line does
--- not touch that line. Returns nil without a selection.
+-- First and last lines touched by a selection, clipped to the narrow bounds; a selection
+-- ending at the start of a line does not touch that line. Says so and returns nil without a
+-- selection.
 local function touched_lines(buf, v)
   local s, e = v:selection()
-  if not s then return nil end
+  if not s then
+    echo.show("No active region")
+    return nil
+  end
   local first = buf:byte_to_line(s)
   local last = buf:byte_to_line(e)
   if last > first and e == buf:line_to_byte(last) then last = last - 1 end
+  local lo, hi = narrow_bounds(buf)
+  if buf:line_to_byte(first) < lo then first = first + 1 end
+  if select(2, buf:line_bounds(last)) > hi then last = last - 1 end
   return first, last
 end
 
@@ -641,13 +648,7 @@ end, "Lower-case the active region")
 commands.define("sort_lines", function()
   local buf, v = buffer.current(), view.current()
   local first, last = touched_lines(buf, v)
-  if not first then
-    echo.show("No active region")
-    return
-  end
-  local lo, hi = narrow_bounds(buf)
-  if buf:line_to_byte(first) < lo then first = first + 1 end
-  if select(2, buf:line_bounds(last)) > hi then last = last - 1 end
+  if not first then return end
   if last <= first then return end
   local lines = {}
   for line = first, last do lines[#lines + 1] = buf:line_text(line) end
@@ -665,13 +666,7 @@ end, "Sort the whole lines touched by the region")
 commands.define("delete_duplicate_lines", function()
   local buf, v = buffer.current(), view.current()
   local first, last = touched_lines(buf, v)
-  if not first then
-    echo.show("No active region")
-    return
-  end
-  local lo, hi = narrow_bounds(buf)
-  if buf:line_to_byte(first) < lo then first = first + 1 end
-  if select(2, buf:line_bounds(last)) > hi then last = last - 1 end
+  if not first then return end
   if last < first then return end
   local lines = {}
   for line = first, last do lines[#lines + 1] = buf:line_text(line) end
@@ -1180,10 +1175,7 @@ commands.define("align_regexp", function()
   local buf, v = buffer.current(), view.current()
   local lo, hi = narrow_bounds(buf)
   local first, last = touched_lines(buf, v)
-  if not first then
-    echo.show("No active region")
-    return
-  end
+  if not first then return end
   local matches = {}
   local max_col = 0
   for line = first, last do
