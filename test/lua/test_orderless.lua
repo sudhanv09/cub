@@ -147,10 +147,6 @@ H.eq(span_str("bar foo", "foo_bar"), "0:3,4:7", "spans are sorted across words")
 H.eq(span_str("foo !bar", "foo baz"), "0:3", "excluded words give no spans")
 H.eq(span_str("^foo", "foobar"), "0:3", "anchored word span")
 H.eq(span_str("=oo", "foo"), "1:3", "= word span")
-H.eq(span_str("foo", "nothing"), "", "no occurrences give no spans")
-H.eq(span_str("^foo", "xfoo"), "", "unmatched prefix gives no spans")
-H.eq(span_str("~abc", "acb"), "", "unmatched subsequence gives no spans")
-H.eq(span_str(",abc", "abc"), "", "unmatched initialism gives no spans")
 H.eq(span_str("foo\\ bar", "foo bar"), "0:7", "literal space span")
 
 ---------------------------------------------------------------------------

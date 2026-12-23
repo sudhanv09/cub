@@ -5,7 +5,7 @@
 --   sources.names(fn) -> source           fn() -> array of strings (Dired "j")
 --   sources.files(opts?) -> source        opts.dirs_only: directories only
 --                                         opts.preselect: passed through as source.preselect
---                                         sort "alpha"; styles { "basic", "partial", "orderless" };
+--                                         sort "alpha", default styles { "orderless", "partial" };
 --                                         lists each directory and checks each symlink for being
 --                                         a directory at most once per source (per prompt).
 --   sources.buffers()                     sort "none", preselect "first": most recently used
@@ -33,7 +33,6 @@ end
 function M.commands()
   return {
     category = "command",
-    words = true,
     candidates = function()
       return from_names(commands.list())
     end,
@@ -43,7 +42,6 @@ end
 function M.variables()
   return {
     category = "variable",
-    words = true,
     candidates = function()
       return from_names(vars.list())
     end,
@@ -51,23 +49,14 @@ function M.variables()
 end
 
 local function live_buffer_names()
-  local current = buffer.current()
-  local names, current_name = {}, nil
+  local names = {}
   for _, b in ipairs(buffer.list()) do
     local name = b.name
     if name:sub(1, 1) ~= " " and name ~= "*Completions*" then
-      if b == current then
-        current_name = name
-      else
-        names[#names + 1] = name
-      end
+      names[#names + 1] = name
     end
   end
-  if current_name then
-    names[#names + 1] = current_name
-  elseif current and #names > 0 then
-    -- buffer.current() is a hidden minibuffer while a prompt is open; the MRU list then
-    -- starts with the buffer the prompt was opened from, which belongs last.
+  if #names > 1 then
     local first = table.remove(names, 1)
     names[#names + 1] = first
   end
@@ -309,7 +298,6 @@ function M.files(opts)
     category = "file",
     sort = "alpha",
     preselect = opts.preselect,
-    styles = { "basic", "partial", "orderless" },
     boundary = file_boundary,
     candidates = candidates,
   }

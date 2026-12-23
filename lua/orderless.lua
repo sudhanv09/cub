@@ -94,7 +94,7 @@ local function is_word_start(s, p)
   return p == 1 or DELIMITER[s:byte(p - 1)] == true
 end
 
-local function match_initialism(word, s)
+local function match_initialism(word, s, out)
   local p, slen = 1, #s
   local wi, wlen = 1, #word
   while wi <= wlen do
@@ -104,6 +104,7 @@ local function match_initialism(word, s)
       if is_word_start(s, p) then
         local sc, snext = char_at(s, p)
         if sc == wc then
+          if out then out[#out + 1] = { p - 1, snext - 1 } end
           found = true
           p = snext
           break
@@ -117,7 +118,7 @@ local function match_initialism(word, s)
   return true
 end
 
-local function match_subsequence(word, s)
+local function match_subsequence(word, s, out)
   local p, slen = 1, #s
   local wi, wlen = 1, #word
   while wi <= wlen do
@@ -126,52 +127,7 @@ local function match_subsequence(word, s)
     while p <= slen do
       local sc, snext = char_at(s, p)
       if sc == wc then
-        found = true
-        p = snext
-        break
-      end
-      p = snext
-    end
-    if not found then return false end
-    wi = wnext
-  end
-  return true
-end
-
-local function spans_initialism(word, s, out)
-  local p, slen = 1, #s
-  local wi, wlen = 1, #word
-  while wi <= wlen do
-    local wc, wnext = char_at(word, wi)
-    local found = false
-    while p <= slen do
-      if is_word_start(s, p) then
-        local sc, snext = char_at(s, p)
-        if sc == wc then
-          out[#out + 1] = { p - 1, snext - 1 }
-          found = true
-          p = snext
-          break
-        end
-      end
-      p = p + 1
-    end
-    if not found then return false end
-    wi = wnext
-  end
-  return true
-end
-
-local function spans_subsequence(word, s, out)
-  local p, slen = 1, #s
-  local wi, wlen = 1, #word
-  while wi <= wlen do
-    local wc, wnext = char_at(word, wi)
-    local found = false
-    while p <= slen do
-      local sc, snext = char_at(s, p)
-      if sc == wc then
-        out[#out + 1] = { p - 1, snext - 1 }
+        if out then out[#out + 1] = { p - 1, snext - 1 } end
         found = true
         p = snext
         break
@@ -214,12 +170,6 @@ function Matcher:spans(text)
   local words = self.words
   if #words == 0 then return {} end
   local s = self.sensitive and text or text:lower()
-  for i = 1, #words do
-    local w = words[i]
-    local ok = word_matches(w, s)
-    if w.neg then ok = not ok end
-    if not ok then return {} end
-  end
   local out = {}
   for i = 1, #words do
     local w = words[i]
@@ -231,9 +181,9 @@ function Matcher:spans(text)
       elseif kind == "prefix" then
         out[#out + 1] = { 0, #w.text }
       elseif kind == "initialism" then
-        spans_initialism(w.text, s, out)
+        match_initialism(w.text, s, out)
       else
-        spans_subsequence(w.text, s, out)
+        match_subsequence(w.text, s, out)
       end
     end
   end

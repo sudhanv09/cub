@@ -115,14 +115,12 @@ end
 do
   local src = sources.commands()
   H.eq(src.category, "command")
-  H.eq(src.words, true)
   local r = completion.matches(src, "open_fil")
   H.ok(candidate(r, "open_file") ~= nil, "commands() completes command names")
   H.eq(completion.step(src, "open_fil"), "open_file")
 
   local vsrc = sources.variables()
   H.eq(vsrc.category, "variable")
-  H.eq(vsrc.words, true)
   local vr = completion.matches(vsrc, "completion_ignore")
   H.ok(candidate(vr, "completion_ignored_extensions") ~= nil, "variables() completes variable names")
   local info = vars.info("completion_ignored_extensions")
@@ -198,10 +196,7 @@ local dirs = sources.files({ dirs_only = true })
 
 H.eq(files.sort, "alpha", "files sort alphabetically")
 H.eq(files.preselect, nil, "files default preselect")
-H.eq(#files.styles, 3, "files styles count")
-H.eq(files.styles[1], "basic")
-H.eq(files.styles[2], "partial")
-H.eq(files.styles[3], "orderless")
+H.eq(files.styles, nil, "files use the default styles")
 H.eq(sources.files({ preselect = "prompt" }).preselect, "prompt", "opts.preselect is passed through")
 
 ---------------------------------------------------------------------------
@@ -231,12 +226,13 @@ do
   H.eq(completion.step(files, "/a/~/homef"), "~/homefile.txt", "shadowed home completes to ~/")
 
   -- shadowed absolute path carries the substituted prefix
-  local shadow = "/a//" .. abs_root .. "/fi"
+  spit(root .. "/shadow_unique.txt", "shadow\n")
+  local shadow = "/a//" .. abs_root .. "/shadow"
   local shr = completion.matches(files, shadow)
-  local shc = candidate(shr, "file.txt")
+  local shc = candidate(shr, "shadow_unique.txt")
   H.ok(shc ~= nil, "shadowed absolute path lists entries")
   H.eq(shc.prefix, abs_root .. "/", "shadowed candidates carry the substituted prefix")
-  H.eq(completion.step(files, shadow), abs_root .. "/file.txt")
+  H.eq(completion.step(files, shadow), abs_root .. "/shadow_unique.txt")
 
   -- "//" and root "/" list the root directory
   local rr = completion.matches(files, "//")
@@ -298,7 +294,7 @@ do
   -- the fake partial style matches abbreviated directory components
   local input = root .. "/walk/l/c/d.l"
   local r = completion.matches(files, input)
-  H.eq(r.style, "partial", "component walk uses the partial style")
+  H.eq(r.style, "orderless", "component walk uses the default orderless style")
   local walked = candidate(r, "dired.lua")
   H.ok(walked ~= nil, "component walk finds dired.lua")
   H.eq(walked.prefix, root .. "/walk/lua/cmd/")
@@ -366,7 +362,7 @@ do
   vars.set("completion_ignored_extensions", old_ignored)
 
   -- names with spaces and UTF-8 bytes
-  H.eq(completion.step(files, root .. "/with"), root .. "/with space.txt", "name with space completes")
+  H.eq(completion.step(files, root .. "/with space.t"), root .. "/with space.txt", "name with space completes")
   H.eq(completion.step(files, root .. "/caf\xc3\xa9"), root .. "/caf\xc3\xa9.txt", "UTF-8 name completes")
   H.eq(completion.step(files, root .. "/na\xc3\xafve"), root .. "/na\xc3\xafve file.txt", "UTF-8 name with space completes")
 end
@@ -384,6 +380,16 @@ do
     { [root .. "/exact/foo.txt"] = 10 })
   H.eq(ranked.items[1].text, "foo/", "foo/ stays first although foo.txt ranks higher")
   H.eq(ranked.items[2].text, "foo.txt", "ranked candidate follows the exact one")
+
+  mkdirp(root .. "/case")
+  spit(root .. "/case/README", "readme\n")
+  spit(root .. "/case/reader.lua", "-- reader\n")
+  spit(root .. "/case/area.txt", "area\n")
+  local cr = completion.matches(sources.files(), root .. "/case/rea")
+  H.eq(#cr.items, 3, "files default styles list all matches")
+  H.eq(cr.items[1].text, "README", "README starts with rea ignoring case")
+  H.eq(cr.items[2].text, "reader.lua", "reader.lua starts with rea")
+  H.eq(cr.items[3].text, "area.txt", "area.txt comes after the starts-with matches")
 end
 
 do

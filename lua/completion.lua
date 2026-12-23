@@ -13,7 +13,6 @@
 --     candidates(prefix, field, match) -> array of candidates, unfiltered or prefiltered
 --         match(field, text) -> bool is the style being tried: a source that must match earlier
 --         components itself (file names: "l/c/" -> "lua/cmd/") uses it.
---     words         true: identifiers without spaces; SPC completes a word, "?" lists
 --     styles        optional array of style names, default { "orderless", "partial" }
 --     sort          "length" (default): shorter first, then bytewise by full text
 --                   "alpha": bytewise by full text
@@ -32,8 +31,8 @@
 --     The first style with a match wins. result = { input, prefix, field, style = name | nil,
 --     items = candidates }. Items are ordered: exact field or field .. "/" first; then ranked
 --     candidates, highest first (not for sort = "none"); then candidates whose text starts
---     with the field (non-empty field); then src.sort. The order is strict (source order
---     breaks ties).
+--     with the field (non-empty field; case as in orderless); then src.sort. The order is
+--     strict (source order breaks ties).
 --   completion.spans(result, cand) -> { { start, finish }, ... }
 --     What of cand.text matched, 0-based bytes, finish exclusive; called for visible rows only.
 --   completion.full(result, cand) -> string        the whole input with cand inserted
@@ -41,9 +40,6 @@
 --     TAB. One item: completion.full. Several: the longest common prefix, but only when all items
 --     share one prefix and the longer text still matches the field in the winning style (typed
 --     text is never lost). Otherwise new_input == input. Never splits a UTF-8 character.
---   completion.word_step(src, input) -> new_input, result
---     SPC of `words` sources: like step, but extends the field by at most one word (through the
---     next "_", "-" or "."); when nothing can be added, tries input .. "_".
 local orderless = require "orderless"
 
 local M = {}
@@ -98,14 +94,99 @@ function M.full(result, cand)
   return prefix .. cand.text
 end
 
+local function has_upper_ascii(s)
+  for i = 1, #s do
+    local b = s:byte(i)
+    if b >= 65 and b <= 90 then return true end
+  end
+  return false
+end
+
+-- Prefix comparison only, folded like orderless when the field has no upper-case ASCII letter.
+local function starts_with(text, field, len, fold)
+  if #text < len then return false end
+  if not fold then return text:sub(1, len) == field end
+  for i = 1, len do
+    local b = text:byte(i)
+    if b >= 65 and b <= 90 then b = b + 32 end
+    if b ~= field:byte(i) then return false end
+  end
+  return true
+end
+
+-- Sort keys: tier, inverted rank (only with rank), length (only "length"), full text (not
+-- "none"), "\0", index. Sorting the key strings yields the contract order; the trailing index
+-- keeps equal items in source order and gives the item back.
+local function order_items(items, field, prefix, rank, sort)
+  local n = #items
+  local field_len = #field
+  local field_slash = field .. "/"
+  local fold = not has_upper_ascii(field)
+  local use_rank = rank ~= nil and sort ~= "none"
+  local by_length = sort == "length"
+  local use_full = sort ~= "none"
+  local keys, sorted = {}, {}
+  local floor = math.floor
+  for i = 1, n do
+    local c = items[i]
+    local text = c.text
+    local full = text
+    if use_full then
+      local p = c.prefix or prefix
+      if p ~= "" then full = p .. text end
+    end
+    local t, inv = 4, 0
+    if text == field or text == field_slash then
+      t = 1
+    elseif use_rank and rank[full] ~= nil then
+      t = 2
+      inv = 4294967295 - floor(rank[full])
+    elseif field_len > 0 and starts_with(text, field, field_len, fold) then
+      t = 3
+    end
+    local header
+    if by_length then
+      local len = #full
+      if use_rank then
+        header = string.char(t,
+          floor(inv / 16777216) % 256, floor(inv / 65536) % 256,
+          floor(inv / 256) % 256, inv % 256,
+          floor(len / 16777216) % 256, floor(len / 65536) % 256,
+          floor(len / 256) % 256, len % 256)
+      else
+        header = string.char(t,
+          floor(len / 16777216) % 256, floor(len / 65536) % 256,
+          floor(len / 256) % 256, len % 256)
+      end
+    elseif use_rank then
+      header = string.char(t,
+        floor(inv / 16777216) % 256, floor(inv / 65536) % 256,
+        floor(inv / 256) % 256, inv % 256)
+    else
+      header = string.char(t)
+    end
+    local suffix = string.char(0,
+      floor(i / 16777216) % 256, floor(i / 65536) % 256,
+      floor(i / 256) % 256, i % 256)
+    if use_full then
+      keys[i] = header .. full .. suffix
+    else
+      keys[i] = header .. suffix
+    end
+  end
+  table.sort(keys)
+  for i = 1, n do
+    local k1, k2, k3, k4 = keys[i]:byte(-4, -1)
+    sorted[i] = items[k1 * 16777216 + k2 * 65536 + k3 * 256 + k4]
+  end
+  return sorted
+end
+
 function M.matches(src, input, rank)
   local n = src.boundary and src.boundary(input) or 0
   local result = { input = input, prefix = input:sub(1, n), field = input:sub(n + 1), items = {} }
   local field = result.field
-  local field_slash = field .. "/"
-  local field_len = #field
   local sort = src.sort or "length"
-  local use_rank = rank ~= nil and sort ~= "none"
   for _, name in ipairs(src.styles or DEFAULT_STYLES) do
     local style = M.styles[name]
     if style then
@@ -135,105 +216,8 @@ function M.matches(src, input, rank)
         for i = j + 1, #items do items[i] = nil end
       end
       if #items > 0 then
-        local alpha = sort == "alpha"
-        local by_length = sort == "length"
-        local need_full = alpha or by_length or use_rank
-        local n = #items
-        local full, tier, rnk = {}, {}, {}
-        for i = 1, n do
-          local c = items[i]
-          local f = c.text
-          if need_full then
-            local prefix = c.prefix or result.prefix
-            if prefix ~= "" then f = prefix .. c.text end
-            full[i] = f
-          end
-          local t = 4
-          if c.text == field or c.text == field_slash then
-            t = 1
-          elseif use_rank and rank[f] ~= nil then
-            t = 2
-            rnk[i] = rank[f]
-          elseif field_len > 0 and c.text:find(field, 1, true) == 1 then
-            t = 3
-          end
-          tier[i] = t
-        end
-        local sorted = {}
-        if not use_rank and sort == "none" then
-          local k = 0
-          for pass = 1, 3 do
-            local want = pass == 1 and 1 or (pass == 2 and 3 or 4)
-            for i = 1, n do
-              if tier[i] == want then
-                k = k + 1
-                sorted[k] = items[i]
-              end
-            end
-          end
-        elseif not use_rank then
-          -- Sort key strings: Lua's string sort is faster than a Lua comparator, and the
-          -- mapping restores the candidates (and source order for duplicate keys).
-          local keys, by_key = {}, {}
-          for i = 1, n do
-            local f = full[i]
-            local key
-            if by_length then
-              local len = #f
-              key = string.char(tier[i], math.floor(len / 16777216) % 256,
-                math.floor(len / 65536) % 256, math.floor(len / 256) % 256, len % 256) .. f
-            else
-              key = string.char(tier[i]) .. f
-            end
-            keys[i] = key
-            local v = by_key[key]
-            if v == nil then
-              by_key[key] = i
-            elseif type(v) == "number" then
-              by_key[key] = { [0] = 1, v, i }
-            else
-              v[#v + 1] = i
-            end
-          end
-          table.sort(keys)
-          for i = 1, n do
-            local key = keys[i]
-            local v = by_key[key]
-            if type(v) == "number" then
-              sorted[i] = items[v]
-              by_key[key] = nil
-            else
-              local p = v[0]
-              sorted[i] = items[v[p]]
-              v[0] = p + 1
-            end
-          end
-        else
-          local order, lens = {}, by_length and {} or nil
-          for i = 1, n do
-            order[i] = i
-            if lens then lens[i] = #full[i] end
-          end
-          table.sort(order, function(a, b)
-            local ta, tb = tier[a], tier[b]
-            if ta ~= tb then return ta < tb end
-            if ta == 2 then
-              local ra, rb = rnk[a], rnk[b]
-              if ra ~= rb then return ra > rb end
-            end
-            if lens then
-              local la, lb = lens[a], lens[b]
-              if la ~= lb then return la < lb end
-            end
-            if alpha or by_length then
-              local fa, fb = full[a], full[b]
-              if fa ~= fb then return fa < fb end
-            end
-            return a < b
-          end)
-          for i = 1, n do sorted[i] = items[order[i]] end
-        end
-        result.items, result.style = sorted, name
+        result.items = order_items(items, field, result.prefix, rank, sort)
+        result.style = name
         result.matcher = matcher
         break
       end
@@ -246,8 +230,7 @@ function M.spans(result, cand)
   if not result.style or result.field == "" then return {} end
   local style = result.style
   if style == "orderless" then
-    local matcher = result.matcher or orderless.compile(result.field)
-    return matcher:spans(cand.text)
+    return result.matcher:spans(cand.text)
   elseif style == "basic" then
     return { { 0, #result.field } }
   elseif style == "substring" then
@@ -284,48 +267,15 @@ function M.step(src, input)
   local items = result.items
   if #items == 0 then return input, result end
   if #items == 1 then return M.full(result, items[1]), result end
-  local prefix = items[1].prefix or result.prefix
+  local prefix = result.items[1].prefix or result.prefix
   for i = 2, #items do
-    if (items[i].prefix or result.prefix) ~= prefix then return input, result end
+    if (result.items[i].prefix or result.prefix) ~= prefix then return input, result end
   end
   local common = common_prefix(items)
   if #common < #result.field or not M.styles[result.style](result.field, common) then
     return input, result
   end
   return prefix .. common, result
-end
-
--- Where the match of `field` ends inside `text`, a field completed from it.
-local function match_end(style, field, text)
-  if style == "partial" then return partial_end(field, text) end
-  if style == "substring" then
-    local _, e = text:find(field, 1, true)
-    return e
-  end
-  if style == "orderless" then
-    local spans = orderless.compile(field):spans(text)
-    local finish = 0
-    for i = 1, #spans do
-      if spans[i][2] > finish then finish = spans[i][2] end
-    end
-    return finish
-  end
-  return #field
-end
-
-function M.word_step(src, input)
-  local completed, result = M.step(src, input)
-  if #result.items == 0 then return input, result end
-  if completed == input then
-    local extended = input .. "_"
-    if #M.matches(src, extended).items > 0 then return extended, result end
-    return input, result
-  end
-  local prefix = result.items[1].prefix or result.prefix
-  local field = completed:sub(#prefix + 1)
-  local delim = field:find("[_%-%.]", match_end(result.style, result.field, field) + 1)
-  if delim then completed = prefix .. field:sub(1, delim) end
-  return completed, result
 end
 
 return M

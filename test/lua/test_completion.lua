@@ -1,4 +1,4 @@
--- completion: styles, step, word_step, the minibuffer keys and the *Completions* window.
+-- completion: styles, step, the minibuffer keys and the *Completions* window.
 jit.off()
 local H = dofile("test/lua/helpers.lua")
 local core = require "core"
@@ -114,27 +114,6 @@ H.eq(out, "l/in", "differing prefixes leave the input alone")
 H.eq(texts(res), "lib/init.lua,lua/init.lua", "sorted by the full text")
 
 ---------------------------------------------------------------------------
--- word_step
----------------------------------------------------------------------------
-
-local function word(names, input) return (completion.word_step(source(names), input)) end
-
-local one = { "execute_extended_command" }
-H.eq(word(one, "execute"), "execute_")
-H.eq(word(one, "execute_ext"), "execute_extended_")
-H.eq(word(one, "execute_extended_"), "execute_extended_command")
-H.eq(word(one, "execute_extended_command"), "execute_extended_command")
-H.eq(word(one, "e_e"), "execute_extended_", "partial input completes at most one more word")
-H.eq(word(one, "e_c"), "execute_extended_command", "typed words are all completed")
-H.eq(word(cmds, "exec"), "execute_")
-H.eq(word(cmds, "execute"), "execute_")
-H.eq(word({ "exit", "execute_x" }, "ex"), "ex_", "tries a delimiter when nothing can be added")
-H.eq(word({ "exit", "exec" }, "ex"), "ex")
-H.eq(word({ "a-b-c" }, "a"), "a-")
-H.eq(word({ "init.lua" }, "in"), "init.")
-H.eq(word(one, "nothing"), "nothing")
-
----------------------------------------------------------------------------
 -- orderless default style
 ---------------------------------------------------------------------------
 
@@ -188,6 +167,12 @@ H.eq(texts(completion.matches(source(sort_names, { sort = "none" }), "", { cc = 
   "bbb,a,cc", "rank is ignored for sort none")
 H.eq(texts(completion.matches(source(sort_names, { sort = "alpha" }), "", { cc = 2, a = 1 })),
   "cc,a,bbb", "rank beats alpha order")
+
+local case_src = source({ "area.txt", "README", "reader.lua" })
+H.eq(texts(completion.matches(case_src, "rea")), "README,reader.lua,area.txt",
+  "starts-with tier folds case when the field has no uppercase")
+H.eq(texts(completion.matches(source({ "Foo", "foo" }), "foo")), "foo,Foo",
+  "exact tier stays case-sensitive")
 local dup = completion.matches(source({ { text = "bb", data = 1 }, { text = "aa" }, { text = "bb", data = 3 } }), "")
 H.eq(texts(dup), "aa,bb,bb", "duplicate candidates stay")
 H.eq(dup.items[2].data, 1, "duplicate candidates keep source order (first)")
