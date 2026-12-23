@@ -1494,12 +1494,25 @@ fn int cub_view_recenter_anchor(long view, long pos, int where, CubScrollAnchor*
 
   int vis_rows = (int)layout.visible_lines;
   if (vis_rows < 1) vis_rows = 1;
-  int step_back = where == 1 ? 0 : (where == 0 ? vis_rows / 2 : vis_rows - 1);
-
+  // Step back by pixel height, not row count: the anchor's distance
+  // above the target is (avail - target.height) / 2 for center and
+  // avail - target.height for bottom. With equal rows this is
+  // vis_rows / 2 and vis_rows - 1 rows, as before.
+  int avail = vis_rows * u.r.line_h;
+  if (avail < 1) avail = 1;
   RowCursor anchor = row_cursor_for_pos(u, v, text, &nb, wrap_w, pos);
-  for (int i = 0; i < step_back; i++)
+  if (where != 1 && anchor.height <= avail)
   {
-    if (!prev_row_cursor(u, v, text, &nb, wrap_w, &anchor)) break;
+    int budget = where == 0 ? (avail - anchor.height) / 2 : avail - anchor.height;
+    int above_h = 0;
+    while (above_h < budget)
+    {
+      RowCursor prev = anchor;
+      if (!prev_row_cursor(u, v, text, &nb, wrap_w, &prev)) break;
+      if (above_h + prev.height > budget) break;
+      above_h += prev.height;
+      anchor = prev;
+    }
   }
   *out = cursor_to_anchor(text, &nb, &anchor, 0);
   return CUB_OK;
