@@ -32,7 +32,7 @@ family's real variants, and glyphs the font lacks come from fallback fonts. Face
 the main font. Control characters show as `^L`, `^?` in the `escape` face.
 
 ## Keybindings
-`C-` is Ctrl, `M-` is Alt (left Alt; AltGr types characters), `S-` is Shift. Emacs bindings are the default; set `cub.config.keys = "cua"` in `init.lua` to use the `0.2` CUA bindings instead. Arrow keys and Shift-selection work in both schemes.
+`C-` is Ctrl, `M-` is Alt (left Alt; AltGr types characters), `S-` is Shift. Emacs bindings are the default; set `cub.config.keys = "cua"` in `init.lua` to use the `0.2` CUA bindings instead. Arrow keys and Shift-selection work in both schemes. Characters, shifted symbols, AltGr, dead keys and Compose come from the active XKB layout on Wayland and X11; switching layout while running takes effect immediately. On a non-Latin layout, `C-` and `M-` chords still resolve to the Latin key in the same position, so `C-/`, `M-<` or `C-x (` work on German, French and Russian layouts.
 
 | Action | Emacs Key |
 | :--- | :--- |
@@ -97,6 +97,7 @@ the main font. Control characters show as `^L`, `^?` in the `escape` face.
 | Describe key / command / variable / bindings / mode | `C-h k` / `C-h f` / `C-h v` / `C-h b` / `C-h m` |
 | Where-is / apropos / lossage / `*Messages*` | `C-h w` / `C-h a` / `C-h l` / `C-h e` |
 | Save modified buffers, asking about each | `C-x s` |
+| Toggle fullscreen (leaving restores the previous size) | `F11` |
 | Quit (asks about each modified buffer) | `C-x C-c` or window close |
 | Focus window, place point, drag select, shift-click, wheel scroll | Mouse left click / drag / Shift+click / wheel |
 | Select word / line (drag extends by it) | Double / triple click |
@@ -294,7 +295,7 @@ cub.hook("after_save", function(buf) cub.echo.show("wrote " .. buf.path) end)
 | :--- | :--- | :--- |
 | `keys` | `"emacs"` | Keybinding preset (`"emacs"` or `"cua"`) |
 | `source_dir` | `nil` | Optional root directory to resolve built-in Lua source links in `*Help*` |
-| `font_family` / `font_px` | `"monospace"` / `20` | Font family and pixel size (float allowed) |
+| `font_family` / `font_px` | `"monospace"` / `20` | Font family and logical pixel size (float allowed); scale `font_px` with `display_scale` only for physical pixels |
 | `font_path`, `font_bold`, `font_italic` | `nil` | Explicit regular / bold / italic font files |
 | `fallback_fonts` | `nil` (`fc-match` candidates) | Font files tried for missing glyphs |
 | `ui.line_spacing` | `0` | Extra pixels below every line |
@@ -323,7 +324,10 @@ cub.hook("after_save", function(buf) cub.echo.show("wrote " .. buf.path) end)
 
 All variables are registered in `cub.vars` and inspectable with `C-h v` (including Dired vars `dired_columns`, `dired_hide_details`, `dired_sort`, `dired_dirs_first`, `dired_show_hidden`, `dired_size_format`, `dired_time_format`, `dired_confirm_renames`, `dired_recursive_delete`, `dired_kill_on_open`). Hooks: `before_change`, `after_change`, `pre_command`, `post_command`, `before_save`, `after_save`, `buffer_opened`, `buffer_killed`, `theme_changed`, `dired_after_readin`, `dired_before_apply`, `dired_after_apply`, `<major-mode>_hook`. The full Lua API is documented at the top of each file in [`lua/`](lua).
 
-## Files and autosave
+## Window, display scale and drops
+- The window remembers its normal size and maximized or fullscreen state across runs in the state files (`lua/state.lua`); a size larger than the screen is limited to the screen, and `--batch` runs never read or write this state. Wayland does not let clients place windows, so position is not saved.
+- On Wayland, `display_scale` follows `wp_fractional_scale_v1` with `wp_viewporter` (1.25, 1.5, 2, ...) or the output's integer scale; on X11 it follows `Xft.dpi` (96 dpi = 1x). Moving to another display or changing the scale while running rescales fonts, padding, scrollbar, dividers and mouse coordinates live. At 1x nothing changes. Lua pixel constants use `core.ui.scale_px` / `core.ui.scale_coord`.
+- Dropping files on the window opens them through the same path as the command line (including the large-file question); a directory opens in Dired, and several files open at once. During a prompt the drop is queued until the prompt finishes.
 - Saving writes a temp file, syncs it and renames it over the original: a crash never leaves a half-written file. Symlinks and file permissions are kept.
 - If the file changed on disk since it was opened or saved, saving asks before overwriting.
 - Files whose lines all end in `\r\n` are edited with `\n` and written back as CRLF (the mode line says `CRLF`); files with mixed endings stay byte-exact.
