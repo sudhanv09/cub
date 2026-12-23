@@ -46,6 +46,29 @@ const TsEmbeddedQuery[*] TS_INJECTION_QUERIES = {
   { "markdown",        $embed("../queries/markdown/injections.scm") },
 };
 
+struct TsLangAlias
+{
+  String name;
+  String lang;
+}
+
+const TsLangAlias[*] TS_LANG_ALIASES = {
+  { "py",      "python" },
+  { "python3", "python" },
+  { "rs",      "rust" },
+  { "md",      "markdown" },
+  { "yml",     "yaml" },
+};
+
+fn String ts_canonical_lang(String name)
+{
+  foreach (a : TS_LANG_ALIASES)
+  {
+    if (a.name == name) return a.lang;
+  }
+  return name;
+}
+
 struct TsBadPattern
 {
   uint line;
@@ -637,6 +660,56 @@ fn bool ts_try_open_grammar(String dir, String file_name, String sym_name,
   return false;
 }
 
+fn bool ts_grammar_file_exists(String name)
+{
+  String alt_name = "";
+  @pool()
+  {
+    bool has_us = false;
+    foreach (c : name) if (c == '_') { has_us = true; break; }
+    if (has_us)
+    {
+      char[] buf = mem::temp_array(char, name.len);
+      foreach (i, c : name) buf[i] = c == '_' ? '-' : c;
+      alt_name = (String)buf;
+    }
+
+    String[4] dirs;
+    int nd = 0;
+    TsState* st = ts_state();
+    if (st.extra_path.len > 0) dirs[nd++] = st.extra_path;
+    ZString xdg = libc::getenv("XDG_DATA_HOME");
+    if (xdg != null && xdg.str_view().len > 0)
+    {
+      dirs[nd++] = string::tformat("%s/cub/grammars", xdg.str_view());
+    }
+    ZString home = libc::getenv("HOME");
+    if (home != null && home.str_view().len > 0)
+    {
+      dirs[nd++] = string::tformat("%s/.local/share/cub/grammars", home.str_view());
+    }
+    dirs[nd++] = "/usr/lib64";
+
+    String[6] suffixes = { "", ".15", ".14", ".16", ".13", ".0" };
+    foreach (dir : dirs[:nd])
+    {
+      foreach (suffix : suffixes)
+      {
+        String path = string::tformat("%s/libtree-sitter-%s.so%s", dir, name, suffix);
+        CInt is_dir, mode;
+        long size, mtime;
+        if (cub_fs_stat(path.zstr_tcopy(), &is_dir, &mode, &size, &mtime) == 0) return true;
+        if (alt_name.len > 0)
+        {
+          String alt_path = string::tformat("%s/libtree-sitter-%s.so%s", dir, alt_name, suffix);
+          if (cub_fs_stat(alt_path.zstr_tcopy(), &is_dir, &mode, &size, &mtime) == 0) return true;
+        }
+      }
+    }
+  };
+  return false;
+}
+
 fn TsGrammar* ts_find_grammar_cached(String name)
 {
   TsState* st = ts_state();
@@ -676,9 +749,10 @@ fn void ts_grammar_free(TsGrammar* g)
 //   1. treesit_extra_load_path (g_ts.extra_path)
 //   2. $XDG_DATA_HOME/cub/grammars (or $HOME/.local/share/cub/grammars)
 //   3. /usr/lib64
-fn TsGrammar* ts_load_grammar(String name)
+fn TsGrammar* ts_load_grammar_impl(String raw_name, bool fence)
 {
-  if (name.len == 0) return null;
+  if (raw_name.len == 0) return null;
+  String name = ts_canonical_lang(raw_name);
   TsState* st = ts_state();
   TsGrammar* existing = ts_find_grammar_cached(name);
   if (existing != null)
@@ -699,6 +773,7 @@ fn TsGrammar* ts_load_grammar(String name)
     ts_grammar_free(existing);
   }
 
+  if (fence && ts_find_embedded_query(name, false).len == 0 && !ts_grammar_file_exists(name)) return null;
   if (st.grammar_count >= TS_MAX_GRAMMARS) return null;
 
   TsGrammar* g = mem::new(TsGrammar);
@@ -751,6 +826,12 @@ fn TsGrammar* ts_load_grammar(String name)
 
     if (!ok)
     {
+      if (fence)
+      {
+        // Fence names must not fill the grammar table with failures.
+        ts_grammar_free(g);
+        return null;
+      }
       g.failed = true;
       g.fail_reason = fail_reason;
       g.path = found_path;
@@ -794,6 +875,10 @@ fn TsGrammar* ts_load_grammar(String name)
   st.grammars[st.grammar_count++] = g;
   return g;
 }
+
+fn TsGrammar* ts_load_grammar(String name) => ts_load_grammar_impl(name, false);
+
+fn TsGrammar* ts_load_grammar_for_fence(String name) => ts_load_grammar_impl(name, true);
 
 fn void ts_reset_all()
 {
@@ -1757,7 +1842,7 @@ fn void ts_collect_injections(TextBuf* text, TsGrammar* parent_g, TSTree* parent
     lang_name = ts_normalize_inj_lang(lang_name);
     if (lang_name.len == 0 || lang_name == parent_g.name) continue;
 
-    TsGrammar* inj_g = ts_load_grammar(lang_name);
+    TsGrammar* inj_g = ts_load_grammar_for_fence(lang_name);
     if (inj_g == null || inj_g.failed || inj_g.hl_query == null) continue;
 
     uint rs = ts_node_start_byte(content_node);

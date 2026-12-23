@@ -373,6 +373,36 @@ fn void test_treesit_budget_stops_and_idle_zero() @test
   assert(cub_ts_has_pending() == 0);
 }
 
+fn void test_treesit_unknown_fence_names_keep_slots() @test
+{
+  defer ts_reset_all();
+  ts_set_test_extra_dir();
+  TsState* st = ts_state();
+  sz before = st.grammar_count;
+  @pool()
+  {
+    for (int i = 0; i < 200; i++)
+    {
+      String name = string::tformat("unknown_fence_%d", i);
+      assert(ts_load_grammar_for_fence(name) == null);
+    }
+  };
+  assert(st.grammar_count == before, "unknown fence names must not take grammar slots");
+
+  TsGrammar* py = ts_load_grammar_for_fence("py");
+  if (py == null)
+  {
+    ts_test_skip("python", "python grammar not found for fence slot test");
+    return;
+  }
+  assert(!py.failed);
+  assert(ts_load_grammar("python") == py, "alias must resolve to the cached python grammar");
+  long buf = cub_buf_new();
+  defer (void)cub_buf_free(buf);
+  String python = "python";
+  assert(cub_ts_attach(buf, python.ptr, (long)python.len) == CUB_OK, "python must load after 200 unknown fence names");
+}
+
 fn void test_treesit_compile_skips_bad_patterns() @test
 {
   defer ts_reset_all();
