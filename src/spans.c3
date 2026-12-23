@@ -116,8 +116,12 @@ fn int cub_ui_set_face(int id, CubFace* face) @export("cub_ui_set_face")
 {
   if (id <= 0 || id >= MAX_FACES || face == null || face.family_id < 0 || face.family_id >= MAX_FAMILIES) return CUB_E_INVALID;
   if (!(face.scale >= 0.0f && face.scale <= 16.0f)) return CUB_E_INVALID;
+  Face* old = &g_faces[id];
+  bool layout_changed = old.set && (old.scale != face.scale || old.family != face.family_id
+    || (old.flags & (CUB_FACE_BOLD | CUB_FACE_ITALIC)) != (face.flags & (CUB_FACE_BOLD | CUB_FACE_ITALIC)));
   g_faces[id] = { .set = true, .fg = face.fg, .bg = face.bg, .ul_color = face.ul_color, .flags = face.flags, .family = face.family_id, .scale = face.scale };
   ui_state().redraw = true;
+  if (layout_changed) ui_state().layout_gen += 1;
   return CUB_OK;
 }
 
@@ -145,7 +149,21 @@ fn int SpanSet.set(&self, CubSpan* spans, int count)
     if (s.end == s.start || s.face == 0) continue;
     out[n++] = { .start = s.start, .end = s.end, .face = s.face, .priority = s.priority, .order = i };
   }
-  sort::quicksort(out, fn int(Span a, Span b) => a.start != b.start ? (a.start < b.start ? -1 : 1) : (a.order < b.order ? -1 : (a.order > b.order ? 1 : 0)));
+  // Already-sorted input is the common case (decor pushes in start order);
+  // sorting it again with quicksort degrades to O(N^2). Heapsort otherwise.
+  bool already_sorted = true;
+  for (sz i = 1; i < out.len; i++)
+  {
+    if (out[i].start < out[i - 1].start || (out[i].start == out[i - 1].start && out[i].order < out[i - 1].order))
+    {
+      already_sorted = false;
+      break;
+    }
+  }
+  if (!already_sorted)
+  {
+    span_heapsort(out);
+  }
   // Sweep: ends of spans covering the current start; more than MAX_SPAN_OVERLAP is invalid.
   long[MAX_SPAN_OVERLAP] ends;
   int live = 0;
@@ -164,6 +182,39 @@ fn int SpanSet.set(&self, CubSpan* spans, int count)
   self.free();
   self.spans = out;
   return CUB_OK;
+}
+
+fn int span_less(Span a, Span b) @inline => a.start != b.start ? (a.start < b.start ? -1 : 1) : (a.order < b.order ? -1 : (a.order > b.order ? 1 : 0));
+
+fn void span_sift_down(Span[] arr, sz root, sz end)
+{
+  while (true)
+  {
+    sz child = root * 2 + 1;
+    if (child >= end) return;
+    if (child + 1 < end && span_less(arr[child], arr[child + 1]) < 0) child += 1;
+    if (span_less(arr[root], arr[child]) >= 0) return;
+    Span swap = arr[root];
+    arr[root] = arr[child];
+    arr[child] = swap;
+    root = child;
+  }
+}
+
+fn void span_heapsort(Span[] arr)
+{
+  if (arr.len < 2) return;
+  for (sz i = arr.len / 2; i > 0; i--)
+  {
+    span_sift_down(arr, i - 1, arr.len);
+  }
+  for (sz end = arr.len; end > 1; end--)
+  {
+    Span swap = arr[0];
+    arr[0] = arr[end - 1];
+    arr[end - 1] = swap;
+    span_sift_down(arr, 0, end - 1);
+  }
 }
 
 fn void SpanSet.free(&self)

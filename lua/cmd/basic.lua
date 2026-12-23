@@ -226,32 +226,17 @@ define("backward_char", function()
 end, "Move one character left")
 define("next_line", function() vertical(commands.numeric_prefix()) end, "Move to the next line")
 define("previous_line", function() vertical(-commands.numeric_prefix()) end, "Move to the previous line")
-define("page_down", function()
+-- Moves by the prefix's number of pages; a negative prefix pages the other way.
+local function page(dir)
   local v = view.current()
-  if v.family and v.family ~= 0 then
-    v:push()
-    local goal = v.goal_x
-    local dst, out_x = core.ui.visual_move(v.id, v:point(), v:page_rows(1), goal or -1)
-    local lo, hi = narrow_bounds(v.buf)
-    move(math.max(lo, math.min(dst, hi)), { keep_goal = true })
-    v.goal_x = goal or out_x
-    return
-  end
-  vertical(commands.numeric_prefix() * math.max(1, v:visible_lines()))
-end, "Move one page down")
-define("page_up", function()
-  local v = view.current()
-  if v.family and v.family ~= 0 then
-    v:push()
-    local goal = v.goal_x
-    local dst, out_x = core.ui.visual_move(v.id, v:point(), -v:page_rows(-1), goal or -1)
-    local lo, hi = narrow_bounds(v.buf)
-    move(math.max(lo, math.min(dst, hi)), { keep_goal = true })
-    v.goal_x = goal or out_x
-    return
-  end
-  vertical(-commands.numeric_prefix() * math.max(1, v:visible_lines()))
-end, "Move one page up")
+  local n = dir * commands.numeric_prefix()
+  if n == 0 then return end
+  v:push()
+  vertical(n * v:page_rows(n > 0 and 1 or -1))
+end
+
+define("page_down", function() page(1) end, "Move one page down")
+define("page_up", function() page(-1) end, "Move one page up")
 
 define("line_start", function()
   local buf = buffer.current()

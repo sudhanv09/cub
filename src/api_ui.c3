@@ -22,9 +22,7 @@ const int HEADLESS_FB_H = 600;
 struct RowCacheKey
 {
   bool valid;
-  TextBuf* text;
-  ulong edits;
-  ulong layout_gen;
+  MeasureKey key;
   ulong folds_gen;
   ulong narrow_gen;
   ulong prompt_gen;
@@ -34,7 +32,6 @@ struct RowCacheKey
   int scroll_y_px;
   int scroll_x;
   int wrap;
-  int tab_width;
   CubViewRect rect;
   int fb_w;
   int fb_h;
@@ -315,7 +312,7 @@ fn bool next_row_cursor(UiState* u, UiView* v, TextBuf* text, NarrowBounds* nb, 
     wrap_segment_for(text, ls, le, rs, &seg_s, &seg_e);
     sz re = u.r.wrap_row_end(text, rs, seg_e, wrap_w, &vcfg);
     // Keep wrap cache warm when moving forward linearly.
-    v.wrap_cache.sync(text, text.edits, u.layout_gen, wrap_w, vcfg.tab_width, ls, le);
+    v.wrap_cache.sync(make_measure_key(text, u.layout_gen, v.layout_gen, &vcfg, wrap_w), ls, le);
     *cur = make_row_cursor(u, v, text, nb, cur.line, rs, re, wrap_w);
     return true;
   }
@@ -376,11 +373,12 @@ fn CubScrollAnchor cursor_to_anchor(TextBuf* text, NarrowBounds* nb, RowCursor* 
 
 fn RowCacheKey make_row_key(UiState* u, UiView* v, TextBuf* text, CubViewRect* rect)
 {
+  UiConfig cfg = u.cfg;
+  cfg.tab_width = view_tab_width(u, v);
+  cfg.family = v.state.family;
   return {
     .valid = true,
-    .text = text,
-    .edits = text.edits,
-    .layout_gen = u.layout_gen,
+    .key = make_measure_key(text, u.layout_gen, v.layout_gen, &cfg),
     .folds_gen = v.folds_gen,
     .narrow_gen = v.narrow_gen,
     .prompt_gen = v.prompt_gen,
@@ -390,7 +388,6 @@ fn RowCacheKey make_row_key(UiState* u, UiView* v, TextBuf* text, CubViewRect* r
     .scroll_y_px = v.state.scroll_y_px,
     .scroll_x = v.state.scroll_x,
     .wrap = v.state.wrap,
-    .tab_width = view_tab_width(u, v),
     .rect = *rect,
     .fb_w = u.r.fb_w,
     .fb_h = u.r.fb_h,
@@ -400,9 +397,7 @@ fn RowCacheKey make_row_key(UiState* u, UiView* v, TextBuf* text, CubViewRect* r
 fn bool row_key_eq(RowCacheKey* a, RowCacheKey* b)
 {
   return a.valid && b.valid
-    && a.text == b.text
-    && a.edits == b.edits
-    && a.layout_gen == b.layout_gen
+    && a.key.eq(&b.key)
     && a.folds_gen == b.folds_gen
     && a.narrow_gen == b.narrow_gen
     && a.prompt_gen == b.prompt_gen
@@ -412,7 +407,6 @@ fn bool row_key_eq(RowCacheKey* a, RowCacheKey* b)
     && a.scroll_y_px == b.scroll_y_px
     && a.scroll_x == b.scroll_x
     && a.wrap == b.wrap
-    && a.tab_width == b.tab_width
     && a.rect.x == b.rect.x
     && a.rect.y == b.rect.y
     && a.rect.w == b.rect.w
@@ -525,7 +519,7 @@ fn void ui_draw_view(UiState* u, UiView* v, CubViewRect* rect, String mode_left,
     NarrowBounds nb = compute_narrow_bounds(text, v.narrowed, v.narrow_start, v.narrow_end);
     UiLayout layout = u.r.view_layout(&vcfg, rect, nb.line_count, v.prompt);
     ensure_rows(u, v, text, rect, &layout, &nb);
-    u.r.draw_view(v.rows[:v.rows_len], &v.state, text, &v.spans, &nb, &v.folds, &vcfg, &layout, u.layout_gen, &v.scroll_x_cache);
+    u.r.draw_view(v.rows[:v.rows_len], &v.state, text, &v.spans, &nb, &v.folds, &vcfg, &layout, u.layout_gen, v.layout_gen, &v.scroll_x_cache);
     u.r.draw_prompt(v.prompt, v.prompt_face, &vcfg, &layout);
     u.r.draw_mode_line(mode_left, mode_right, text, v.state.point, v.state.scroll_line, &vcfg, &layout, &nb, &v.folds,
                        v.rows[:v.rows_len], v.state.wrap != 0, v.state.scroll_row_byte, v.state.scroll_y_px);
@@ -759,7 +753,7 @@ fn int cub_view_set(long view, CubViewState* state) @export("cub_view_set")
   if (state.wrap < 0 || state.wrap > 1 || state.fill_column < 0 || state.tab_width < 0) return CUB_E_INVALID;
   if (state.family < 0 || state.family >= MAX_FAMILIES) return CUB_E_INVALID;
 
-  if (v.state.buf != state.buf)
+  if (v.state.buf != state.buf || v.state.family != state.family)
   {
     v.point_x_cache.invalidate();
     v.scroll_x_cache.invalidate();
@@ -903,6 +897,7 @@ fn long cub_view_pos_at(long view, int x, int y) @export("cub_view_pos_at")
     (long)x - (long)layout.text_x + (long)scroll_x,
     &vcfg,
     u.layout_gen,
+    v.layout_gen,
     &v.scroll_x_cache,
     v.state.wrap == 0 && scroll_x > 0
   );
@@ -1049,26 +1044,15 @@ fn int cub_view_scrollbar(long view, int* out) @export("cub_view_scrollbar")
   UiLayout layout = u.r.view_layout(&u.cfg, &rect, nb.line_count, v.prompt);
   ensure_rows(u, v, text, &rect, &layout, &nb);
 
-  sz hidden = v.folds.hidden_count_in((long)nb.start_line, (long)nb.end_line, (long)nb.start_line);
-  sz vis_total = nb.line_count > hidden ? nb.line_count - hidden : 1;
-  if (layout.scrollbar_w <= 0 || vis_total <= layout.visible_lines || layout.viewport_h <= 0) return 0;
-
-  sz top_line = v.rows_len > 0 ? v.rows[0].line : nb.start_line;
-  sz hidden_above = v.folds.hidden_count_in((long)nb.start_line, (long)top_line, (long)nb.start_line);
-  sz rel_top = top_line >= nb.start_line ? (top_line - nb.start_line) : 0;
-  if (rel_top >= hidden_above) { rel_top -= hidden_above; } else { rel_top = 0; }
-
-  int thumb_h = (int)((sz)layout.viewport_h * layout.visible_lines / vis_total);
-  if (thumb_h < 20) thumb_h = 20;
-  if (thumb_h > layout.viewport_h) thumb_h = layout.viewport_h;
-  sz max_scroll = vis_total - layout.visible_lines;
-  sz scrolled = rel_top > max_scroll ? max_scroll : rel_top;
+  int thumb_y;
+  int thumb_h;
+  if (!scrollbar_thumb(v.rows[:v.rows_len], &nb, &v.folds, &layout, &thumb_y, &thumb_h)) return 0;
 
   out[0] = layout.scrollbar_x;
   out[1] = layout.scrollbar_w;
   out[2] = layout.y0;
   out[3] = layout.viewport_h;
-  out[4] = layout.y0 + (max_scroll > 0 ? (int)((sz)(layout.viewport_h - thumb_h) * scrolled / max_scroll) : 0);
+  out[4] = thumb_y;
   out[5] = thumb_h;
   return 1;
 }
@@ -1094,6 +1078,7 @@ fn int cub_view_set_layout_spans(long view, CubSpan* spans, int count) @export("
   {
     v.point_x_cache.invalidate();
     v.scroll_x_cache.invalidate();
+    v.wrap_cache.invalidate();
     v.row_key.valid = false;
     v.layout_gen += 1;
     ui_state().redraw = true;
@@ -1339,24 +1324,28 @@ fn int cub_view_ensure_visible(long view, long pos, int margin_rows, int conserv
     bot_safe = vis_rows - 1;
   }
 
-  // Capacity in pixels: vis_rows rows of the base height. With equal row
-  // heights every check below reduces to the 0.4.6 row-count version.
+  // Capacity in pixels: vis_rows rows of the base height, so a uniform
+  // view behaves exactly as the row-count version did. Tall rows consume
+  // more of it; short rows fit more of them.
   int avail = vis_rows * u.r.line_h;
   if (avail < 1) avail = 1;
 
-  // Check if target is already inside the viewport (bounded walk of <= vis_rows steps).
+  // Check if target is already inside the viewport. rel_top_px is the
+  // target's top offset from the text area top (subtracting the sub-row
+  // scroll offset); it grows by each row's height before advancing.
   RowCursor probe = cur;
   int rel = -1;
-  int rel_top_px = 0; // height of the rows before the target, from the top row
-  for (int i = 0; i < vis_rows; i++)
+  int rel_top_px = -cur_y_px;
+  for (int i = 0; i < 10000; i++)
   {
     if (same_row_cursor(&probe, &target))
     {
       rel = i;
       break;
     }
-    if (!next_row_cursor(u, v, text, &nb, wrap_w, &probe)) break;
     rel_top_px += probe.height;
+    if (rel_top_px >= avail) break;
+    if (!next_row_cursor(u, v, text, &nb, wrap_w, &probe)) break;
   }
   if (rel >= 0 && !shrink)
   {
@@ -1497,12 +1486,28 @@ fn int cub_view_recenter_anchor(long view, long pos, int where, CubScrollAnchor*
 
   int vis_rows = (int)layout.visible_lines;
   if (vis_rows < 1) vis_rows = 1;
-  int step_back = where == 1 ? 0 : (where == 0 ? vis_rows / 2 : vis_rows - 1);
-
+  // Step back by pixel height, not row count: the anchor's distance
+  // above the target is (avail - target.height) / 2 for center and
+  // avail - target.height for bottom. With equal rows this is
+  // vis_rows / 2 and vis_rows - 1 rows, as before.
+  int avail = vis_rows * u.r.line_h;
+  if (avail < 1) avail = 1;
   RowCursor anchor = row_cursor_for_pos(u, v, text, &nb, wrap_w, pos);
-  for (int i = 0; i < step_back; i++)
+  if (where != 1 && anchor.height <= avail)
   {
-    if (!prev_row_cursor(u, v, text, &nb, wrap_w, &anchor)) break;
+    // Center: half the viewport above the target; bottom: the whole
+    // viewport above it. With equal rows these are vis_rows / 2 and
+    // vis_rows - 1 rows, as before.
+    int budget = where == 0 ? (vis_rows / 2) * u.r.line_h : avail - anchor.height;
+    int above_h = 0;
+    while (above_h < budget)
+    {
+      RowCursor prev = anchor;
+      if (!prev_row_cursor(u, v, text, &nb, wrap_w, &prev)) break;
+      if (above_h + prev.height > budget) break;
+      above_h += prev.height;
+      anchor = prev;
+    }
   }
   *out = cursor_to_anchor(text, &nb, &anchor, 0);
   return CUB_OK;
@@ -1553,7 +1558,7 @@ fn long cub_view_visual_move(long view, long pos, int delta_rows, int goal_x, in
     sz dst = u.r.pos_in_row(
       text, cur.row_start, cur.row_end, cur.is_last,
       (long)goal_col, &plain,
-      u.layout_gen, &v.scroll_x_cache, v.state.wrap == 0 && goal_col > 512
+      u.layout_gen, v.layout_gen, null, v.state.wrap == 0 && goal_col > 512
     );
     if (out_x != null) *out_x = goal_col;
     return (long)dst;
@@ -1583,6 +1588,7 @@ fn long cub_view_visual_move(long view, long pos, int delta_rows, int goal_x, in
     (long)eff_x,
     &vcfg,
     u.layout_gen,
+    v.layout_gen,
     &v.scroll_x_cache,
     v.state.wrap == 0 && eff_x > 512
   );

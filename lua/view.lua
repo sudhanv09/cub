@@ -51,6 +51,7 @@ local edit = require "edit"
 local decor = require "decor"
 local modes = require "modes"
 local vars = require "vars"
+local faces = require "faces"
 
 local View = {}
 View.__index = View
@@ -196,9 +197,9 @@ end
 local CHUNK = 4096
 
 local function effective_tab_width(buf)
-  local tw = buf and vars.info("tab_width") and vars.get("tab_width", buf)
+  local tw = buf and vars.get("tab_width", buf)
   if tw then return tw end
-  return (vars.info("ui.tab_width") and vars.get("ui.tab_width")) or 2
+  return vars.get("ui.tab_width") or 2
 end
 
 function View:column(pos)
@@ -273,7 +274,7 @@ function View:push()
     wrap = self.wrap,
     fill_column = self.fill_column,
     show_whitespace = self.show_whitespace,
-    tab_width = (vars.info("tab_width") and vars.get("tab_width", self.buf)) or 0,
+    tab_width = vars.get("tab_width", self.buf) or 0,
     family = self:resolve_family(),
   })
 end
@@ -287,7 +288,7 @@ function View:resolve_family()
     self.family = 0
     return 0
   end
-  local on = vars.info("variable_pitch") and vars.get("variable_pitch", buf)
+  local on = vars.get("variable_pitch", buf)
   if not on then
     self.family = 0
     return 0
@@ -302,8 +303,8 @@ end
 -- true when the pushed state is current.
 function View:ensure_visible(_line)
   self:push()
-  local margin = vars.info("scroll_margin") and vars.get("scroll_margin") or 0
-  local conservative = vars.info("scroll_conservatively") and vars.get("scroll_conservatively") or 10000
+  local margin = vars.get("scroll_margin") or 0
+  local conservative = vars.get("scroll_conservatively") or 10000
   local a = core.ui.ensure_visible(self.id, self._point.pos, margin, conservative)
   self:set_anchor(a)
   self:push()
@@ -338,7 +339,7 @@ end
 local function same_as_last(self, dirty)
   local s = self._synced
   local buf = self.buf
-  return s ~= nil and s.gen == buf.gen and s.point == self._point.pos and s.mark == self._mark.pos
+  local same = s ~= nil and s.gen == buf.gen and s.point == self._point.pos and s.mark == self._mark.pos
     and s.mark_active == self.mark_active and s.scroll_line == self.scroll_line
     and s.scroll_row_byte == self.scroll_row_byte and s.scroll_y_px == self.scroll_y_px
     and s.scroll_x == self.scroll_x and s.wrap == self.wrap
@@ -346,6 +347,10 @@ local function same_as_last(self, dirty)
     and s.tab_width == effective_tab_width(buf)
     and s.follow == self.follow and s.name == buf.name
     and s.dirty == dirty and s.read_only == buf.read_only and s.mode_gen == modes.gen
+    and s.face_gen == faces.gen()
+  if not same then return false end
+  local bgen, vgen = decor.generation(self)
+  return s.decor_gen == bgen and s.view_decor_gen == vgen
 end
 
 function View:sync()
@@ -353,9 +358,11 @@ function View:sync()
   local buf = self.buf
   local dirty = buf:is_dirty()
   if same_as_last(self, dirty) then
-    if buf.rectangle_mark or self.rectangle_painted then M.paint_rectangle(self) end
-    decor.push_layout_spans(self)
-    decor.slice_and_push(self)
+    -- The rectangle also depends on state outside the memo, such as goal_col.
+    if buf.rectangle_mark or self.rectangle_painted then
+      M.paint_rectangle(self)
+      decor.slice_and_push(self)
+    end
     return
   end
   local mode_gen = modes.gen
@@ -363,10 +370,12 @@ function View:sync()
   self.mode_left, self.mode_right = left, right
 
   local pos = self._point.pos
-  local pushed = self.follow and self:ensure_visible()
-  if not pushed then self:push() end
-  if buf.rectangle_mark or self.rectangle_painted then M.paint_rectangle(self) end
+  -- Row heights and widths come from the layout spans, so core needs the current
+  -- ones before it can scroll to point.
+  self:push()
   decor.push_layout_spans(self)
+  if self.follow and not self:ensure_visible() then self:push() end
+  if buf.rectangle_mark or self.rectangle_painted then M.paint_rectangle(self) end
   decor.slice_and_push(self)
   if self._pushed_left ~= left or self._pushed_right ~= right then
     self._pushed_left, self._pushed_right = left, right
@@ -380,6 +389,8 @@ function View:sync()
   s.tab_width = effective_tab_width(buf)
   s.follow = self.follow
   s.name, s.dirty, s.read_only, s.mode_gen = buf.name, dirty, buf.read_only, mode_gen
+  s.face_gen = faces.gen()
+  s.decor_gen, s.view_decor_gen = decor.generation(self)
   self._synced = s
 end
 

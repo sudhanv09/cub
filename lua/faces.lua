@@ -45,6 +45,8 @@ local M = {}
 -- user_file, user_line }: base, theme and user are specs
 local by_name = {}
 local by_id = {}   -- id -> record
+local gen = 0      -- bumped on every define/reset/set_theme; decor's memo key
+M.gen = function() return gen end
 local theme_name, theme_file, theme_line
 local face_out = { fg = 0, bg = 0, ul_color = 0, flags = 0, family_id = 0 }
 
@@ -133,6 +135,7 @@ local function push(rec)
   if attr(spec, "italic") then flags = flags + FACE.ITALIC end
   local family = attr(spec, "family")
   face_out.fg, face_out.bg, face_out.ul_color, face_out.flags = fg or 0, bg or 0, ul or 0, flags
+  if family == "prose" then fonts.prose() end -- loaded on first use
   face_out.family_id = family and fonts.id(family) or 0
   face_out.scale = attr(spec, "scale") or 0
   core.ui.set_face(rec.id, face_out)
@@ -171,6 +174,7 @@ function M.define(name, spec, doc)
   end
   push(rec)
   push_heirs(name)
+  gen = gen + 1
   return rec.id
 end
 
@@ -207,12 +211,14 @@ function M.reset(name)
   rec.user, rec.user_doc, rec.user_file, rec.user_line = nil, nil, nil, nil
   push(rec)
   push_heirs(name)
+  gen = gen + 1
 end
 
 function M.set_theme(theme, specs, file, line)
   theme_name, theme_file, theme_line = theme, file, line
   for id = 1, #by_id do by_id[id].theme = specs[by_id[id].name] end
   for id = 1, #by_id do push(by_id[id]) end
+  gen = gen + 1
 end
 
 function M.id(name)

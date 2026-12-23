@@ -572,22 +572,10 @@ fn void dump_one_view(DString* ds, UiState* u, int slot, CubViewRect* rc,
       ds.appendf("  selection %d..%d\n", sa, sb);
     }
 
-    // Scrollbar (exact formula from cub_view_scrollbar)
-    sz hidden = v.folds.hidden_count_in((long)nb.start_line, (long)nb.end_line, (long)nb.start_line);
-    sz vis_total = nb.line_count > hidden ? nb.line_count - hidden : 1;
-    if (layout.scrollbar_w > 0 && vis_total > layout.visible_lines && layout.viewport_h > 0)
+    int thumb_y;
+    int thumb_h;
+    if (scrollbar_thumb(v.rows[:v.rows_len], &nb, &v.folds, &layout, &thumb_y, &thumb_h))
     {
-      sz top_line = v.rows_len > 0 ? v.rows[0].line : nb.start_line;
-      sz hidden_above = v.folds.hidden_count_in((long)nb.start_line, (long)top_line, (long)nb.start_line);
-      sz rel_top = top_line >= nb.start_line ? (top_line - nb.start_line) : 0;
-      if (rel_top >= hidden_above) { rel_top -= hidden_above; } else { rel_top = 0; }
-      int thumb_h = (int)((sz)layout.viewport_h * layout.visible_lines / vis_total);
-      int min_thumb = scale_px(20, g_display_scale);
-      if (thumb_h < min_thumb) thumb_h = min_thumb;
-      if (thumb_h > layout.viewport_h) thumb_h = layout.viewport_h;
-      sz max_scroll = vis_total - layout.visible_lines;
-      sz scrolled = rel_top > max_scroll ? max_scroll : rel_top;
-      int thumb_y = layout.y0 + (max_scroll > 0 ? (int)((sz)(layout.viewport_h - thumb_h) * scrolled / max_scroll) : 0);
       ds.appendf("  scrollbar x=%d w=%d track=%d+%d thumb=%d+%d\n",
         layout.scrollbar_x, layout.scrollbar_w, layout.y0, layout.viewport_h, thumb_y, thumb_h);
     }
