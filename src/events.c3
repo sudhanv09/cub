@@ -93,6 +93,7 @@ fn bool EventNorm.convert(&self, GfxEvent* e, GfxPoint mouse, double time_ms, Cu
       out.button = e.type == WINDOW_FOCUS_IN ? 1 : 0;
       return true;
     case WINDOW_CLOSE:
+      platform_repeat_clear();
       out.kind = CUB_EV_CLOSE;
       return true;
     default:

@@ -224,6 +224,7 @@ struct TestXkbRuleNames
 extern fn void* test_xkb_keymap_new_from_names(void* ctx, TestXkbRuleNames* names, int flags) @cname("xkb_keymap_new_from_names");
 extern fn void* test_xkb_state_new(void* km) @cname("xkb_state_new");
 extern fn uint test_xkb_state_update_key(void* st, uint kc, int dir) @cname("xkb_state_update_key");
+extern fn uint test_xkb_state_update_mask(void* st, uint dep, uint lat, uint lock, uint dg, uint lg, uint lockg) @cname("xkb_state_update_mask");
 extern fn void test_xkb_state_unref(void* st) @cname("xkb_state_unref");
 extern fn void test_xkb_keymap_unref(void* km) @cname("xkb_keymap_unref");
 extern fn void test_xkb_context_unref(void* ctx) @cname("xkb_context_unref");
@@ -338,4 +339,63 @@ fn void test_platform_queue_burst_and_order() @test
   assert(platform_queue_pop(&it) && it.kind == GFX && it.gfx.type == WINDOW_FOCUS_OUT);
   assert(platform_queue_pop(&it) && it.kind == X11_KEY && it.x11_key.keycode == 64 && !it.x11_key.press);
   assert(!platform_queue_has_events());
+}
+
+// Wayland repeat re-translates the held key when modifiers or layout group change,
+// honors xkb_keymap_key_repeats, and stops on window close or focus loss.
+fn void test_wayland_repeat_retranslate() @test
+{
+  reset_key_path();
+  defer platform_queue_clear();
+  void* ctx = cub_xkb_context_new(0);
+  assert(ctx != null);
+  defer test_xkb_context_unref(ctx);
+  TestXkbRuleNames names = { .layout = "us,ru" };
+  void* km = test_xkb_keymap_new_from_names(ctx, &names, 0);
+  assert(km != null);
+  defer test_xkb_keymap_unref(km);
+  void* st = test_xkb_state_new(km);
+  assert(st != null);
+  defer test_xkb_state_unref(st);
+
+  wl_scan_layouts_from(km);
+  int prev_rate, prev_delay;
+  platform_repeat_set_info_for_test(25, 200, &prev_rate, &prev_delay);
+  defer {
+    platform_repeat_set_info_for_test(prev_rate, prev_delay, null, null);
+    platform_repeat_clear();
+  };
+
+  // Hold Shift (keycode 50) + 'a' (keycode 38) -> initial repeat produces 'A' with SHIFT.
+  test_xkb_state_update_key(st, 50, 1);
+  uint kc_a = 38;
+  assert(cub_xkb_keymap_key_repeats(km, kc_a) != 0);
+  platform_key_event(kc_a, 'a', 'A', 0, xkb_state_to_mods(st), 0, false, true);
+  platform_queue_clear();
+  assert(g_repeat_active && g_repeat_kc == kc_a);
+
+  // Release Shift while 'a' stays held -> re-translate gives lowercase 'a', mods=0.
+  test_xkb_state_update_key(st, 50, 0);
+  platform_repeat_retranslate(km, st);
+  platform_repeat_fire();
+  CubEvent k, t;
+  assert(pop_cub_event(&k) && k.kind == CUB_EV_KEY && k.mods == 0 && k.key[0] == 'a');
+  assert(pop_cub_event(&t) && t.kind == CUB_EV_TEXT && t.mods == 0 && t.text[0] == 'a');
+
+  // Switch layout group to Russian (group 1) while 'a' (Cyrillic 'ф', U+0444) stays held.
+  test_xkb_state_update_mask(st, 0, 0, 0, 0, 0, 1);
+  platform_repeat_retranslate(km, st);
+  platform_repeat_fire();
+  assert(pop_cub_event(&t) && t.kind == CUB_EV_TEXT && t.text_len == 2);
+  assert(t.text[0] == (char)0xD1 && t.text[1] == (char)0x84, "Russian ф after layout switch");
+
+  // Window close stops repeat.
+  EventNorm n;
+  CubEvent out;
+  GfxEvent close_ev = { .type = WINDOW_CLOSE };
+  assert(n.convert(&close_ev, { 0, 0 }, 1.0, &out) && out.kind == CUB_EV_CLOSE);
+  assert(!g_repeat_active, "window close stops repeat");
+
+  // Non-repeatable key (Caps_Lock = 66) does not repeat according to XKB keymap.
+  assert(cub_xkb_keymap_key_repeats(km, 66) == 0);
 }

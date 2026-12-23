@@ -14,6 +14,7 @@ extern fn uint cub_xkb_state_key_get_level(void* state, uint key, uint layout) @
 extern fn int cub_xkb_state_mod_name_is_active(void* state, ZString name, uint type) @cname("xkb_state_mod_name_is_active");
 extern fn int cub_xkb_keymap_num_levels_for_key(void* keymap, uint key, uint layout) @cname("xkb_keymap_num_levels_for_key");
 extern fn int cub_xkb_keymap_num_layouts(void* keymap) @cname("xkb_keymap_num_layouts");
+extern fn int cub_xkb_keymap_key_repeats(void* keymap, uint key) @cname("xkb_keymap_key_repeats");
 extern fn void* cub_xkb_compose_state_new(void* table, int flags) @cname("xkb_compose_state_new");
 extern fn void cub_xkb_compose_state_reset(void* state) @cname("xkb_compose_state_reset");
 extern fn void* cub_xkb_context_new(int flags) @cname("xkb_context_new");
@@ -219,6 +220,15 @@ fn void platform_wl_modifiers_refresh()
   g_server_mods = xkb_state_to_mods(wl::ctx.xkb_state);
 }
 
+fn void platform_wl_modifiers_changed()
+{
+  platform_wl_modifiers_refresh();
+  if (g_repeat_active && g_repeat_kc != 0)
+  {
+    platform_repeat_retranslate(wl::ctx.keymap, wl::ctx.xkb_state);
+  }
+}
+
 fn void platform_x11_modifiers_refresh()
 {
   if (x11::ctx.display == null) return;
@@ -249,21 +259,22 @@ fn void platform_push_key_record(CubEvent* key, bool has_key, CubEvent* text, bo
   if (has_text) platform_queue_push_cub(*text);
 }
 
+fn void platform_key_fill_events(CubKeyResult* res, CubEvent* key, bool* has_key, CubEvent* text, bool* has_text)
+{
+  *key = { .kind = CUB_EV_KEY, .mods = res.mods, .key_len = res.key_len };
+  if (res.key_len > 0) mem::copy(&key.key, &res.key, (usz)res.key_len);
+  *text = { .kind = CUB_EV_TEXT, .mods = res.mods, .text_len = res.text_len };
+  if (res.text_len > 0) mem::copy(&text.text, &res.text, (usz)res.text_len);
+  *has_key = res.emit_key != 0 && res.key_len > 0;
+  *has_text = res.text_len > 0;
+}
+
 fn void platform_key_emit(CubKeyResult* res, uint repeat_kc, bool can_repeat)
 {
   if (res.key_len == 0 && res.text_len == 0) return;
-  CubEvent key;
-  key.kind = CUB_EV_KEY;
-  key.mods = res.mods;
-  key.key_len = res.key_len;
-  if (res.key_len > 0) mem::copy(&key.key, &res.key, (usz)res.key_len);
-  CubEvent text;
-  text.kind = CUB_EV_TEXT;
-  text.mods = res.mods;
-  text.text_len = res.text_len;
-  if (res.text_len > 0) mem::copy(&text.text, &res.text, (usz)res.text_len);
-  bool has_key = res.emit_key != 0 && res.key_len > 0;
-  bool has_text = res.text_len > 0;
+  CubEvent key, text;
+  bool has_key, has_text;
+  platform_key_fill_events(res, &key, &has_key, &text, &has_text);
   platform_push_key_record(&key, has_key, &text, has_text);
   if (!has_key && !has_text) return;
 
@@ -285,9 +296,64 @@ fn void platform_key_emit(CubKeyResult* res, uint repeat_kc, bool can_repeat)
   }
 }
 
+fn void platform_repeat_set_info_for_test(int rate, int delay, int* prev_rate, int* prev_delay)
+{
+  if (prev_rate != null) *prev_rate = wl::ctx.wl_repeat_info_rate;
+  if (prev_delay != null) *prev_delay = wl::ctx.wl_repeat_info_delay;
+  wl::ctx.wl_repeat_info_rate = rate;
+  wl::ctx.wl_repeat_info_delay = delay;
+}
+
 fn void platform_repeat_clear()
 {
   g_repeat_active = false;
+  g_repeat_kc = 0;
+}
+
+// Re-translates the currently held repeat key against an updated XKB state (e.g.
+// after Shift/Ctrl release or a layout group switch). Stops repeat if the key now
+// maps to nothing or to a modifier/dead key.
+fn void platform_repeat_retranslate(void* km, void* st)
+{
+  if (!g_repeat_active || g_repeat_kc == 0 || km == null || st == null) return;
+  if (cub_xkb_keymap_key_repeats(km, g_repeat_kc) == 0)
+  {
+    platform_repeat_clear();
+    return;
+  }
+  uint group = (uint)wl::xkb_state_key_get_layout(st, g_repeat_kc);
+  uint base = wl_level_sym(km, g_repeat_kc, group, 0);
+  if (is_modifier_sym(base))
+  {
+    platform_repeat_clear();
+    return;
+  }
+  uint mods = xkb_state_to_mods(st);
+  uint sym = (uint)wl::xkb_state_key_get_one_sym(st, g_repeat_kc);
+  uint latin = 0;
+  if (group < 8 && !g_wl_group_latin[group] && g_wl_latin_group >= 0 && g_wl_latin_group != (int)group)
+  {
+    uint level = cub_xkb_state_key_get_level(st, g_repeat_kc, group);
+    latin = wl_level_sym(km, g_repeat_kc, (uint)g_wl_latin_group, level);
+  }
+  CubKeyResult res;
+  if (key_translate(sym, base, latin, mods, 0, &res) == 0)
+  {
+    platform_repeat_clear();
+    return;
+  }
+  CubEvent key, text;
+  bool has_key, has_text;
+  platform_key_fill_events(&res, &key, &has_key, &text, &has_text);
+  if (!has_key && !has_text)
+  {
+    platform_repeat_clear();
+    return;
+  }
+  g_repeat_key = key;
+  g_repeat_text = text;
+  g_repeat_has_key = has_key;
+  g_repeat_has_text = has_text;
 }
 
 fn double platform_repeat_wait_ms()
@@ -633,11 +699,10 @@ fn uint wl_level_sym(void* keymap, uint kc, uint group, uint level)
   return 0;
 }
 
-fn void wl_scan_layouts()
+fn void wl_scan_layouts_from(void* km)
 {
   g_wl_group_latin = {};
   g_wl_latin_group = -1;
-  void* km = wl::ctx.keymap;
   if (km == null) return;
   int groups = cub_xkb_keymap_num_layouts(km);
   if (groups > 8) groups = 8;
@@ -652,6 +717,11 @@ fn void wl_scan_layouts()
     g_wl_group_latin[g] = latin;
     if (latin && g_wl_latin_group < 0) g_wl_latin_group = g;
   }
+}
+
+fn void wl_scan_layouts()
+{
+  wl_scan_layouts_from(wl::ctx.keymap);
 }
 
 fn void platform_wl_key(void* data, wl::WlProxy* keyboard, uint serial, uint key, uint state)
@@ -686,7 +756,8 @@ fn void platform_wl_key(void* data, wl::WlProxy* keyboard, uint serial, uint key
   }
   bool consumed;
   uint composed = platform_compose_feed(sym, &consumed);
-  platform_key_event(kc, base, sym, latin, mods, composed, consumed, true);
+  bool can_repeat = cub_xkb_keymap_key_repeats(km, kc) != 0;
+  platform_key_event(kc, base, sym, latin, mods, composed, consumed, can_repeat);
 }
 
 // ---------------------------------------------------------------------------
