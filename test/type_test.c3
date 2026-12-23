@@ -339,7 +339,8 @@ fn void test_type_gamma_correct_blending() @test
   {
     r.raw_blend = raw;
     r.clear({ 0, 0, 0, 255 });
-    r.blit_glyph('a', 100, 100, { 255, 255, 255 });
+    RunFont run = r.run_font(CUB_FAMILY_DEFAULT, 0, 1.0f);
+    r.blit_glyph_run('a', 100, 100, { 255, 255, 255 }, NO_CLIP, &run);
     edge[i] = pixel_at(102, 95) & 255;
     inside[i] = pixel_at(105, 95);
   }

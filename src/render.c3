@@ -1006,46 +1006,6 @@ const Clip NO_CLIP = { int::min, int::min, int::max, int::max };
 
 fn Clip Renderer.bound(&self, Clip clip) @inline => clip.meet({ 0, 0, self.fb_w, self.fb_h });
 
-// Needs a font (use_font). `family` 0 is the default family.
-fn void Renderer.blit_glyph(&self, CInt cp, int cursor_x, int baseline, char[3] fg_rgb, Clip clip = NO_CLIP, int family = 0, uint style = 0)
-{
-  cp = clamp_cp(cp);
-  CachedGlyph* g = self.get_glyph(font_source(family, style, cp), cp, self.cached_px, false);
-  if (g.w <= 0 || g.h <= 0) return;
-
-  int gx0 = cursor_x + g.x0;
-  int gy0 = baseline + g.y0;
-  Clip c  = self.bound(clip).meet({ gx0, gy0, gx0 + g.w, gy0 + g.h });
-
-  uint fg         = 0xFF000000 | ((uint)fg_rgb[0] << 16) | ((uint)fg_rgb[1] << 8) | (uint)fg_rgb[2];
-  bool raw        = self.raw_blend;
-  BlendMemo* memo = blend_memo(fg, raw);
-  int width       = c.x1 - c.x0;
-
-  for (int dy = c.y0; dy < c.y1; dy++)
-  {
-    char* cover = g.bitmap.ptr + ((dy - gy0) * g.w + c.x0 - gx0);
-    uint* out   = (uint*)self.pixels.ptr + ((sz)dy * self.fb_w + c.x0);
-    for (int dx = 0; dx < width; dx++)
-    {
-      uint alpha = cover[dx];
-      if (alpha == 0) continue;
-      if (alpha == 255)
-      {
-        out[dx] = fg;
-        continue;
-      }
-      uint under = out[dx];
-      if (memo.under[alpha] != under)
-      {
-        memo.under[alpha] = under;
-        memo.over[alpha] = blend_pixel(fg, under, alpha, raw);
-      }
-      out[dx] = memo.over[alpha];
-    }
-  }
-}
-
 // Needs a font (use_font). Draws cp in `run`'s font at its scaled size, on
 // the shared row baseline. A natural run takes its own advance.
 fn void Renderer.blit_glyph_run(&self, CInt cp, int cursor_x, int baseline, char[3] fg_rgb, Clip clip = NO_CLIP, RunFont* run)
