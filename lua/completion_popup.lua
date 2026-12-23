@@ -398,7 +398,7 @@ hooks.add("post_event", function()
   local win = window.current()
   if win ~= s.win or win.view ~= s.view or s.view.buf ~= s.buf or view.current() ~= s.view then
     close()
-  elseif s.buf.gen ~= s.gen then
+  elseif s.buf.gen ~= s.gen or not allowed(s.buf) then -- recording, read-only, rectangle mark
     close()
   else
     local point = s.view:point()

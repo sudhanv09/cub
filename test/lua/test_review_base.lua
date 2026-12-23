@@ -35,7 +35,7 @@ end
 
 -- S7: recording many small inserts in one command is linear
 do
-  local b = buffer.new("perf")
+  local b = buffer.new("perf", { special = true }) -- special: without the word index of completion_words
   local t0 = os.clock()
   for i = 0, 49999 do edit.insert(b, i, "x") end
   undo.command_done(b, "other")

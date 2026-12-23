@@ -1374,8 +1374,11 @@ fn void x11_on_repaint_cb(GfxWindow* win, GfxRect bounds)
 
 fn int x11_mods_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
 {
-  X11WireFn prev = ev.type == 4 ? g_x11_prev_button_press
-                 : ev.type == 5 ? g_x11_prev_button_release : g_x11_prev_motion;
+  // ev is filled by the converter chosen here: the type is that of the wire event, without
+  // the send_event bit.
+  int type = *(char*)wire & 0x7f;
+  X11WireFn prev = type == 4 ? g_x11_prev_button_press
+                 : type == 5 ? g_x11_prev_button_release : g_x11_prev_motion;
   int ok = prev != null ? prev(d, ev, wire) : 1;
   if (ok != 0 && g_win != null)
   {

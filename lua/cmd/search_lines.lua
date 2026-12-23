@@ -20,9 +20,10 @@ local function add_lines(out, buf)
   local lo, hi = narrow.bounds(buf)
   local text = buf:read(lo, hi - lo)
   local line, start, len = buf:byte_to_line(lo), 1, #text
+  local first = 0 -- the next byte that is no space, searched once per run of blank lines
   while start <= len do
     local stop = text:find("\n", start, true) or len + 1
-    local first = text:find("%S", start)
+    if start > first then first = text:find("%S", start) end
     if not first then break end
     if first < stop then
       local n = #out + 1

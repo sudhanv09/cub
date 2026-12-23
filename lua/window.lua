@@ -1011,6 +1011,7 @@ end)
 
 hooks.add("buffer_killed", function(buf)
   if not frame.root then return end -- startup, before init
+  will_change() -- a preview in a window's place would hide the view that shows buf
   local replacement = nil
   for _, w in ipairs(M.all()) do
     if w.view.buf == buf then
