@@ -11,6 +11,9 @@ local config = require "config"
 local vars = require "vars"
 local window = require "window"
 
+-- These tests pin the old "ask" overwrite prompt; merging is in test_diff.
+vars.set("revert_conflict", "ask")
+
 ffi.cdef "int setenv(const char*, const char*, int); int unsetenv(const char*); unsigned int getuid(void);"
 local root = ffi.C.getuid() == 0
 

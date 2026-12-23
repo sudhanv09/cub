@@ -288,11 +288,39 @@ end)
 local function save_to(buf, path)
   path = path or buf.path
   local subject = buf == buffer.current() and "File" or "File " .. path
+  if path == buf.path then
+    while buf:disk_state() == "changed" do
+      local mode = vars.get("revert_conflict")
+      if mode == "ask" then
+        if not prompt.yes_no(subject .. " changed on disk; overwrite?") then
+          echo.show("Save cancelled")
+          return false
+        end
+        break
+      end
+      local merged, err = autorevert.merge_file(buf, { mode = mode, saving = true })
+      if not merged then
+        if err == "unavailable" then
+          if not prompt.yes_no(subject .. " changed on disk; overwrite?") then
+            echo.show("Save cancelled")
+            return false
+          end
+          break
+        elseif err == "cancelled" then
+          echo.show("Save cancelled: file on disk differs")
+          return false
+        elseif err == "deleted" or err == "no_path" then
+          break
+        else
+          echo.error("Merge failed: " .. tostring(err))
+          return false
+        end
+      end
+    end
+  end
   local st = core.file.stat(path)
-  if (path == buf.path and buf:disk_state() == "changed"
-        and not prompt.yes_no(subject .. " changed on disk; overwrite?"))
-      or (st and not st.is_dir and not core.file.writable(path)
-        and not prompt.yes_no("File " .. path .. " is write-protected; try to save anyway?")) then
+  if st and not st.is_dir and not core.file.writable(path)
+      and not prompt.yes_no("File " .. path .. " is write-protected; try to save anyway?") then
     echo.show("Save cancelled")
     return false
   end

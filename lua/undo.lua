@@ -702,6 +702,7 @@ end
 
 function M.reset(buf)
   states[buf] = nil
+  buf.base_text = nil
 end
 
 return M
