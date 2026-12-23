@@ -44,8 +44,12 @@ local by_name = {
 }
 local by_id = { by_name.mono }
 local applied = false
-local prose_id = 2 -- the id `prose` takes when first loaded
 local prose_loaded = false
+-- Reserve the prose id at module load, so a custom family can never take
+-- it: the first M.define allocates #by_id + 1 = 3.
+by_name.prose = { name = "prose", id = 2, spec = { family = "sans" },
+  doc = "The proportional family for variable-pitch views." }
+by_id[2] = by_name.prose
 local queries = {} -- fontconfig command -> output, so zooming spawns nothing
 
 local function output(command)
@@ -205,19 +209,12 @@ function M.get(name)
   return rec and { name = rec.name, id = rec.id, spec = rec.spec, doc = rec.doc }
 end
 
--- The prose family (a proportional one), loaded lazily on first use: id 2,
+-- The prose family (a proportional one), loaded lazily on first use,
 -- named by prose_font_family. Falls back to mono when it cannot load.
 function M.prose()
   if prose_loaded then return by_name.prose end
-  local spec = { family = vars.get("prose_font_family") or "sans" }
   local rec = by_name.prose
-  if not rec then
-    rec = { name = "prose", id = prose_id, spec = spec, doc = "The proportional family for variable-pitch views." }
-    by_name.prose = rec
-    by_id[prose_id] = rec
-    prose_id = prose_id + 1
-  end
-  rec.spec = spec
+  rec.spec = { family = vars.get("prose_font_family") or "sans" }
   if not rec.loaded then
     local ok = register(rec)
     if not ok then return nil end
