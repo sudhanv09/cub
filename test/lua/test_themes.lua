@@ -139,6 +139,10 @@ for _, name in ipairs(names) do
     local d = distance(p[2], p[3])
     H.ok(d >= 8, string.format("%s: %s differ by only %.1f", name, p[1], d))
   end
+  for _, face in ipairs { "completion_match", "completion_annotation", "completion_key" } do
+    local c = contrast(drawn(face, "fg"), drawn("completions_highlight", "bg"))
+    H.ok(c >= 3.0, string.format("%s: %s on the selected row has contrast %.2f", name, face, c))
+  end
 end
 print("colors the themes state below 3:1:\n" .. table.concat(stated_low, "\n"))
 H.eq(errors(), "", "the built-in themes are free of mistakes")
@@ -151,6 +155,11 @@ for _, name in ipairs(names) do
       local c = contrast(drawn(f.name, "fg"), drawn(f.name, "bg"))
       H.ok(c >= 3.0, string.format("derived from %s: %s has contrast %.2f", name, f.name, c))
     end
+  end
+  for _, face in ipairs { "completion_match", "completion_annotation", "completion_key" } do
+    local c = contrast(drawn(face, "fg"), drawn("completions_highlight", "bg"))
+    H.ok(c >= 3.0, string.format("derived from %s: %s on the selected row has contrast %.2f",
+      name, face, c))
   end
   for _, p in ipairs { { "mode_line_fg", "mode_line_bg" }, { "echo_fg", "echo_bg" },
                        { "echo_error_fg", "echo_bg" }, { "gutter_active_fg", "bg" } } do

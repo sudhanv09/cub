@@ -43,7 +43,7 @@ local known_faces = {}
 for _, name in ipairs({
   "mode_line", "mode_line_inactive", "escape", "default", "minibuffer_prompt",
   "match", "isearch", "link", "heading", "error", "warning", "code", "shadow",
-  "completions_highlight",
+  "completions_highlight", "completion_match", "completion_annotation", "completion_key",
   "dired_directory", "dired_symlink", "dired_broken_symlink", "dired_executable",
   "dired_hidden", "dired_marked", "dired_flagged", "dired_header", "dired_details",
   "show_paren_match", "show_paren_mismatch",

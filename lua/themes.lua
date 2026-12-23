@@ -96,6 +96,25 @@ local function readable(color, bg, toward, least)
   return color
 end
 
+-- `color` as text on every background in `bgs`, moved toward `toward`, then black or white.
+local function readable_on(color, bgs, toward, least)
+  least = least or TEXT_CONTRAST
+  local function fits(c)
+    for i = 1, #bgs do
+      if contrast(c, bgs[i]) < least then return false end
+    end
+    return true
+  end
+  local dark = luminance(bgs[1]) > 0.18
+  for _, target in ipairs { toward, dark and 0 or 0xffffff, dark and 0xffffff or 0 } do
+    for step = 0, 10 do
+      local c = mix(color, target, step / 10)
+      if fits(c) then return c end
+    end
+  end
+  return color
+end
+
 -- A background tinted with `color` on which `fg` stays easy to read.
 local function tint(color, bg, fg)
   for step = 9, 2, -1 do
@@ -168,6 +187,10 @@ local function derive_faces(c, p)
   local function tinted(color) return { bg = tint(color, c.bg, c.fg) } end
   local red, blue, cyan, green = text(p.red), text(p.blue), text(p.cyan), text(p.green)
   local yellow, orange, magenta = text(p.yellow), text(p.orange), text(p.magenta)
+  -- Notes and matches also show on the selected row, whose background is match_bg.
+  local on_rows = { c.bg, c.match_bg }
+  local annotation = readable_on(c.gutter_fg, on_rows, c.fg)
+  local prompt_color = readable_on(c.cursor, on_rows, c.fg)
   return {
     mode_line = { fg = c.mode_line_fg, bg = c.mode_line_bg },
     mode_line_inactive = { fg = c.gutter_fg, bg = c.current_line_bg },
@@ -186,6 +209,9 @@ local function derive_faces(c, p)
     code = { bg = c.current_line_bg, family = "mono" },
     shadow = { fg = dim },
     completions_highlight = { bg = c.match_bg },
+    completion_match = { fg = prompt_color, bold = true },
+    completion_annotation = { fg = annotation },
+    completion_key = { fg = prompt_color },
     rectangle = { bg = c.selection },
     header_line = { inherit = "mode_line", extend = true },
     tab_bar = { inherit = "mode_line_inactive", extend = true },
@@ -737,10 +763,13 @@ local DIM = {
 local SHOWS = {
   fg = { default = "fg" },
   bg = { default = "bg", isearch = "fg" },
-  cursor = { isearch = "bg", minibuffer_prompt = "fg" },
+  cursor = {
+    isearch = "bg", minibuffer_prompt = "fg",
+    completion_match = "fg", completion_key = "fg",
+  },
   selection = { rectangle = "bg" },
   current_line_bg = { code = "bg", mode_line_inactive = "bg" },
-  gutter_fg = { shadow = "fg", mode_line_inactive = "fg" },
+  gutter_fg = { shadow = "fg", mode_line_inactive = "fg", completion_annotation = "fg" },
   gutter_active_fg = { heading = "fg" },
   mode_line_fg = { mode_line = "fg" },
   mode_line_bg = { mode_line = "bg" },
