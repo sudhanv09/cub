@@ -793,6 +793,21 @@ local function fill_paragraph_lines(buf, v, first, last)
   replace_preserving(buf, v, start, finish, table.concat(out, "\n"))
 end
 
+-- Paragraph bounds around line or the next nonblank paragraph at/after it.
+local function paragraph_after(buf, line)
+  local first_line, last_line = narrow_line_bounds(buf)
+  local l = math.max(line, first_line)
+  if l > last_line then return nil end
+  if is_blank_line(buf, l) then
+    while l <= last_line and is_blank_line(buf, l) do l = l + 1 end
+    if l > last_line then return nil end
+  end
+  local first, last = l, l
+  while first > first_line and not is_blank_line(buf, first - 1) do first = first - 1 end
+  while last + 1 <= last_line and not is_blank_line(buf, last + 1) do last = last + 1 end
+  return first, last
+end
+
 commands.define("fill_paragraph", function()
   local buf, v = buffer.current(), view.current()
   local nfirst, nlast = narrow_line_bounds(buf)
@@ -805,31 +820,18 @@ commands.define("fill_paragraph", function()
     local groups = {}
     local line = first
     while line <= last do
-      if not is_blank_line(buf, line) then
-        local ps, pe = line, line
-        while ps > nfirst and not is_blank_line(buf, ps - 1) do ps = ps - 1 end
-        while pe + 1 <= nlast and not is_blank_line(buf, pe + 1) do pe = pe + 1 end
-        groups[#groups + 1] = { ps, pe }
-        line = pe + 1
-      else
-        line = line + 1
-      end
+      local ps, pe = paragraph_after(buf, line)
+      if not ps or ps > last then break end
+      groups[#groups + 1] = { ps, pe }
+      line = pe + 1
     end
     for i = #groups, 1, -1 do
       fill_paragraph_lines(buf, v, groups[i][1], groups[i][2])
     end
     return
   end
-  local line = buf:byte_to_line(v:point())
-  if is_blank_line(buf, line) then
-    local l = line + 1
-    while l <= nlast and is_blank_line(buf, l) do l = l + 1 end
-    if l > nlast then return end
-    line = l
-  end
-  local first, last = line, line
-  while first > nfirst and not is_blank_line(buf, first - 1) do first = first - 1 end
-  while last + 1 <= nlast and not is_blank_line(buf, last + 1) do last = last + 1 end
+  local first, last = paragraph_after(buf, buf:byte_to_line(v:point()))
+  if not first then return end
   fill_paragraph_lines(buf, v, first, last)
 end, "Wrap the paragraph at or after point to fill_column characters")
 
@@ -988,21 +990,6 @@ commands.define("mark_word", function()
     echo.show("Mark set")
   end
 end, "Set the mark at the end of the next word or extend the region")
-
--- Paragraph bounds around line or the next nonblank paragraph at/after it.
-local function paragraph_after(buf, line)
-  local first_line, last_line = narrow_line_bounds(buf)
-  local l = math.max(line, first_line)
-  if l > last_line then return nil end
-  if is_blank_line(buf, l) then
-    while l <= last_line and is_blank_line(buf, l) do l = l + 1 end
-    if l > last_line then return nil end
-  end
-  local first, last = l, l
-  while first > first_line and not is_blank_line(buf, first - 1) do first = first - 1 end
-  while last + 1 <= last_line and not is_blank_line(buf, last + 1) do last = last + 1 end
-  return first, last
-end
 
 local function paragraph_end_after(buf, pos, count)
   local lo, hi = narrow_bounds(buf)
