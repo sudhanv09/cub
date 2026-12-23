@@ -463,13 +463,16 @@ local function backup_path(to)
   return base .. "." .. n
 end
 
-commands.define("rename_file_and_buffer", function()
-  local buf = buffer.current()
-  if not buf.path then
+commands.define("rename_file_and_buffer", function(path)
+  if path == nil then
+    local buf = buffer.current()
+    path = buf and buf.path
+  end
+  if not path then
     echo.error("Buffer is not visiting a file")
     return
   end
-  local from = buf.path
+  local from = path
   local text = prompt.read("Rename file", {
     initial = from,
     source = sources.files({ preselect = "prompt" }),
@@ -506,28 +509,38 @@ commands.define("rename_file_and_buffer", function()
   echo.show("Renamed " .. from .. " to " .. to)
 end, "Rename the current buffer's file on disk and update the buffer")
 
-commands.define("delete_file_and_buffer", function()
-  local buf = buffer.current()
-  if not buf.path then
+commands.define("delete_file_and_buffer", function(path)
+  local buf
+  if path == nil then
+    buf = buffer.current()
+    path = buf and buf.path
+  end
+  if not path then
     echo.error("Buffer is not visiting a file")
     return
   end
-  local path = buf.path
+  local target = path
   if not prompt.yes_no("Delete file and buffer?") then
     echo.show("Delete cancelled")
     return
   end
-  local ok, err = fileops.delete(path)
+  local ok, err = fileops.delete(target)
   if not ok then
     echo.error("Delete failed: " .. tostring(err))
     return
   end
-  if buf.alive then buffer.kill(buf) end
-  echo.show("Deleted " .. path)
+  if buf then
+    if buf.alive then buffer.kill(buf) end
+  else
+    for _, b in ipairs(fileops.visiting(target)) do
+      if b.alive then buffer.kill(b) end
+    end
+  end
+  echo.show("Deleted " .. target)
 end, "Delete the current buffer's file and kill the buffer")
 
-commands.define("copy_buffer_path", function()
-  local buf = buffer.current()
+commands.define("copy_buffer_path", function(buf)
+  buf = buf or buffer.current()
   if not buf.path then
     echo.error("Buffer is not visiting a file")
     return

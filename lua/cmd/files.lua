@@ -312,8 +312,8 @@ local function prefill(path)
   return (path:gsub("//+", "/"))
 end
 
-commands.define("save_as", function()
-  local buf = buffer.current()
+commands.define("save_as", function(buf)
+  buf = buf or buffer.current()
   local path = prompt.read("save as", {
     initial = prefill(buf.path or ""),
     source = sources.files({ preselect = "prompt" }),
@@ -325,9 +325,9 @@ commands.define("save_as", function()
   save_to(buf, sources.expand(path))
 end, "save the buffer under a new path")
 
-commands.define("save", function()
-  local buf = buffer.current()
-  if not buf.path then return commands.run("save_as") end
+commands.define("save", function(buf)
+  buf = buf or buffer.current()
+  if not buf.path then return commands.run("save_as", buf) end
   save_to(buf)
 end, "save the buffer")
 

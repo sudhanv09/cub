@@ -26,6 +26,11 @@
 --   minibuffer.abort()                                 cancels the innermost session (C-g)
 --   minibuffer.choose(cand, result)                    accepts a completion candidate as
 --                                                      Enter does (a click in the list)
+--   minibuffer.refresh(source?)                        recomputes the candidates of the innermost
+--                                                      session (when source is given, only when it
+--                                                      is its source) keeping the input and the
+--                                                      selection index; used when a source grows
+--                                                      in the background and by actions (C-.)
 --
 -- Session: { label, buf, view, state }. Each read creates a hidden special buffer
 -- " *Minibuf-N*" and a view on it; while the session is open they are view.current() /
@@ -405,6 +410,10 @@ local function bind_completion(s, bind)
     if listed() then completion_list.last() end
   end)
 
+  bind("C-.", function()
+    require("actions").prompt_actions(s)
+  end)
+
   if source.category == "file" then
     local function delete_component()
       local buf, point = s.buf, s.view:point()
@@ -562,11 +571,32 @@ function M.read(label, opts)
   return coroutine.yield()
 end
 
-function M.choose(cand, result)
-  local s = sessions[#sessions]
-  if not s then return end
-  accept_value(s, completion.full(result, cand), cand)
-end
+ function M.choose(cand, result)
+   local s = sessions[#sessions]
+   if not s then return end
+   accept_value(s, completion.full(result, cand), cand)
+ end
+
+ function M.refresh(source)
+   local s = sessions[#sessions]
+   if not s or s.done or not s.source then return end
+   if source ~= nil and s.source ~= source then return end
+   local index = s.index
+   local result = completion.matches(s.source, s.buf:text(), s.rank)
+   s.result = result
+   if index > 0 then
+     s.index = math.max(0, math.min(index, #result.items))
+   else
+     s.index = 0
+   end
+   if #result.items > 0 then
+     completion_list.show(s, result)
+   else
+     completion_list.hide()
+   end
+   draw(s)
+   notify_select(s)
+ end
 
 function M.active() return sessions[#sessions] end
 function M.depth() return #sessions end

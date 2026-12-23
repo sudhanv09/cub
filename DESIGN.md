@@ -113,6 +113,8 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | `modes`, `keymap`, `commands`, `minibuffer`, `prompt`, `hooks`, `timer`, `echo` | Major/minor modes, layered keymaps & introspection, coroutine command loop & `C-u` prefix arg, real nestable minibuffer, hooks (`run` + `run_filter`), timers, echo + `*Messages*` |
 | `bindings`, `keys/{emacs,cua}` | Swappable Emacs (default) and CUA (opt-in) keymap presets |
 | `json`, `lsp/text` | Pure-LuaJIT JSON; LSP positions and records of edits (§11) |
+| `actions` | Actions on a completion candidate and on the thing at point (§12) |
+| `project`, `cmd/project` | Project roots, remembered projects, background file source; `C-x p` commands (§13) |
 | `cmd/*` | Commands: `basic`, `indent`, `kill`, `word`, `line`, `search`, `nav`, `files`, `buffers`, `windows`, `help`, `dired`, `wdired`, `wrap`, `scroll_modes` |
 
 ---
@@ -246,6 +248,54 @@ family draws text with per-run fonts.
 
 ---
 
+## 12. Actions on a Candidate (0.6.0)
+
+`lua/actions.lua`:
+
+- `actions.define(category, key, name, fn, opts?)`: `fn(value, cand)`; categories are the
+  completion source categories (`command`, `buffer`, `file`, `variable`, `line`, `url`, ...;
+  `"*"` applies to all). `opts.keep = true` keeps the prompt open and calls
+  `minibuffer.refresh()` after the action (killing several buffers in a row); otherwise the
+  prompt is cancelled and the action runs through the ordinary command loop
+  (`actions_run`), so undo, `C-x z` repeat and error display work as for commands.
+- `actions.list(category)` returns the universal actions first, then the category's.
+- In any prompt with a candidate list, `C-.` opens a sticky `which_key.show_list` menu of
+  single keys and names for the selected (else first) candidate; Escape / `C-g` only closes
+  the menu, leaving the prompt's input and selection untouched.
+- Outside prompts, `C-.` (`actions_at_point`) acts on the selected region, the URL or file
+  name at point (resolved against the buffer's directory), the symbol at point, the Dired
+  entry of the line, or the `*Buffer List*` entry of the line.
+- Built-ins reuse existing commands (`describe_function`, `where_is`, `set_variable`,
+  `kill_buffer`, `save`, `rename_buffer`, `copy_buffer_path`, `rename_file_and_buffer`,
+  `delete_file_and_buffer`, `dired`, ...), passing the target buffer or path where the
+  command normally uses the current buffer; destructive actions keep those commands' own
+  questions.
+
+## 13. Projects (0.6.0)
+
+`lua/project.lua` and `lua/cmd/project.lua`:
+
+- `project.root(path_or_buf?) -> dir | nil`: nearest parent with `.jj`, `.git`, `.hg` or a
+  name in `project_markers`; symlinks and paths canonical; does not look into the parent of
+  `$HOME`; results are cached per starting directory and recomputed when the cached root's
+  marker vanished.
+- `project.list() -> { dir, ... }`: known projects from state table `projects`, most recent
+  first; files opened (`buffer_opened`) remember their project; vanished projects are left
+  out and forgotten. `project.buffers(root)` lists live non-special buffers visiting files
+  under `root`.
+- `project.file_source(root, list_files?) -> source, stop`: completion source (category
+  `file`, sort `source`, orderless + partial) whose candidates gain `data = absolute path`
+  in batches; `list_files(root, on_files, done) -> cancel` is the listing function. The
+  default walks with `core.file.list` in 4 ms timer slices, skipping `.git`, `.jj`,
+  `node_modules`, `target`, `build` and not following symlinked directories;
+  `minibuffer.refresh` keeps the selected candidate while the list grows.
+- `C-x p` map (`lua/keys/emacs.lua`): `p` project_switch, `b` project_buffer (preview like
+  `C-x b`), `d` project_dired, `k` project_kill_buffers (one question when modified ones
+  exist), `f` project_find_file; outside a project they prompt for the root (`Project root`).
+- `minibuffer.refresh(source?)` recomputes the innermost prompt's candidate list keeping its
+  input and selection index (used by actions and growing sources).
+
+## Headless Screen Driver (for Agents and Scripts)
 ## Headless Screen Driver (for Agents and Scripts)
 
 `require("screen")` drives `cub` headlessly through the real event path (`cub_dispatch`), the real software renderer (`ui_draw`), and a real font, under a deterministic script-controlled clock. Nothing in normal windowed runs executes it or pays per-frame cost.
