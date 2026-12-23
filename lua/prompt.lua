@@ -5,19 +5,24 @@
 --                                          raises outside a command); = minibuffer.read
 --     opts.initial                 starting text
 --     opts.complete(text) -> text  Tab completion (nil or the same text changes nothing)
---     opts.source                  completion source (lua/completion.lua): TAB, the
---                                  *Completions* list and its keys (lua/minibuffer.lua)
+--     opts.source                  completion source (lua/completion.lua): the live
+--                                  candidate list under the prompt and its keys
+--                                  (lua/minibuffer.lua)
 --     opts.on_change(text, state)  after every edit of the text (incremental search); it may set
 --                                  state.error = true to show the prompt in the error face
 --                                  (reset to false before each call)
+--     opts.on_select(text, state)  once when the prompt opens and whenever what Enter would
+--                                  take changes: the selected candidate completed, or the
+--                                  typed text when the typed text is selected (preview)
 --     opts.keys = { [key] = function(state) }   extra bindings (key notation, may override the
---                                  defaults); state = { text, error, label, accept(), cancel() }.
+--                                  defaults); state = { text, error, label, accept(), cancel(),
+--                                  older(), newer() }.
 --                                  Assigning state.text replaces the text (on_change runs);
 --                                  state.label changes the displayed label only.
 --     opts.exclusive = true        single-key mode: no text editing, unbound keys ignored
 --     The text is edited in the minibuffer with the ordinary editing commands. Enter accepts,
 --     Escape / C-g cancel (nil), Up / Down (M-p / M-n) cycle through the history of this
---     label; accepted non-empty text is added to it. The prompt "label: " is drawn before the
+--     label (state.older()/newer()); accepted non-empty text is added to it. The prompt "label: " is drawn before the
 --     text and redrawn after every on_change call and opts.keys handler.
 --   prompt.yes_no(label) -> bool          prompt "label (y/n): "; single answer y / n (either
 --                                          case); Escape and C-g answer false; other keys are

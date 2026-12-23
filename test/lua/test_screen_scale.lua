@@ -81,7 +81,7 @@ commands.run("variable_pitch_mode")
 commands.run("visual_line_mode")
 decor.set(prose, "scale", { { start = 0, finish = #heading, face = "heading" } })
 S.keys("M-x")
-S.type("tab")
+S.type("tabzz") -- no matching command, so the list does not cover the panes
 local mini = view.current()
 
 local function scale_to(s)

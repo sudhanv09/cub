@@ -15,7 +15,7 @@
 --
 -- A tab is a window frame (window.new_frame) plus a label, so tabs that are not on screen
 -- keep their windows, points and scroll and are never synced or drawn. Before the tab on
--- screen changes, an open minibuffer is cancelled and *Completions* and which-key close.
+-- screen changes, an open minibuffer is cancelled and which-key closes.
 --
 -- The bar is one line above the windows, shown with two or more tabs while the global minor
 -- mode tab_bar_mode is on. It is a view of its own on a hidden buffer: never current and not
@@ -23,7 +23,6 @@
 -- the current one shows, with < and > where tabs are left out.
 local buffer = require "buffer"
 local commands = require "commands"
-local completion_list = require "completion_list"
 local core = require "core"
 local decor = require "decor"
 local echo = require "echo"
@@ -215,7 +214,6 @@ local function close_transients()
     if not minibuffer.active() then break end
     minibuffer.abort()
   end
-  completion_list.hide()
 end
 
 local function show(i)

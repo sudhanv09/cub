@@ -1,8 +1,8 @@
 -- cmd.themes: choosing a color theme.
 --
 -- Commands
---   load_theme   reads a theme name with completion, showing each theme as soon as the input
---                names one (M-down / M-up / TAB move through them); C-g brings back the one
+--   load_theme   reads a theme name with completion, previewing the name Enter would take
+--                (Up / Down / typing / Tab move through them); C-g brings back the one
 --                before. The user's theme files are reread first. The choice lasts for the
 --                session; the theme setting in init.lua keeps it.
 --   check_theme  lists the faces of the current theme that read below 3:1, dim ones marked,
@@ -32,10 +32,15 @@ commands.define("load_theme", function()
 
   local name = prompt.read("Load theme", {
     source = sources.names(function() return names end),
-    on_change = function(input)
-      if input ~= shown and known[input] then
-        shown = input
-        vars.set("theme", input)
+    on_select = function(text)
+      if known[text] then
+        if text ~= shown then
+          shown = text
+          vars.set("theme", text)
+        end
+      elseif shown ~= before then
+        shown = before
+        vars.set("theme", before)
       end
     end,
   })

@@ -393,6 +393,7 @@ const uint CUB_VIEW_ACTIVE         = 1 << 4; // draws the cursor; mode line uses
 const uint CUB_VIEW_DIVIDER_LEFT   = 1 << 5; // 1 px line on the rect's left edge
 const uint CUB_VIEW_DIVIDER_TOP    = 1 << 6; // 1 px line on the rect's top edge
 const uint CUB_VIEW_HIDE_CURSOR    = 1 << 7; // no cursor even when ACTIVE (full-line highlight UIs)
+const uint CUB_VIEW_OPAQUE         = 1 << 8; // fills the rect with the default background first, for views drawn over others
 
 struct CubViewRect
 {

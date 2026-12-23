@@ -512,10 +512,15 @@ fn void ensure_rows(UiState* u, UiView* v, TextBuf* text, CubViewRect* rect, UiL
 // Draws one view (text, prompt, mode line, dividers) inside `rect`.
 fn void ui_draw_view(UiState* u, UiView* v, CubViewRect* rect, String mode_left, String mode_right)
 {
+  UiConfig vcfg = view_cfg(u, v);
+  if ((rect.flags & CUB_VIEW_OPAQUE) != 0)
+  {
+    char[3] bg = { vcfg.bg[0], vcfg.bg[1], vcfg.bg[2] };
+    u.r.draw_rect(rect.x, rect.y, rect.w, rect.h, bg);
+  }
   TextBuf* text = api_buf(v.state.buf);
   if (text != null)
   {
-    UiConfig vcfg = view_cfg(u, v);
     NarrowBounds nb = compute_narrow_bounds(text, v.narrowed, v.narrow_start, v.narrow_end);
     UiLayout layout = u.r.view_layout(&vcfg, rect, nb.line_count, v.prompt);
     ensure_rows(u, v, text, rect, &layout, &nb);
@@ -527,7 +532,6 @@ fn void ui_draw_view(UiState* u, UiView* v, CubViewRect* rect, String mode_left,
   }
   else
   {
-    UiConfig vcfg = view_cfg(u, v);
     UiLayout layout = u.r.view_layout(&vcfg, rect, 1, v.prompt);
     u.r.draw_mode_line(mode_left, mode_right, null, 0, 0, &vcfg, &layout);
     u.r.draw_dividers(&vcfg, &layout);

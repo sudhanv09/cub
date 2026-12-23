@@ -9,11 +9,10 @@
 -- ratios and buffers; points, scroll and the selected window are saved with it but moving
 -- them makes no entry. Changes are looked for after every event, so one command (or one
 -- mouse drag) makes at most one entry. Nothing is recorded while a minibuffer is open or
--- *Completions* or which-key is shown, so those leave no trace. Windows of killed buffers
+-- which-key is shown, so those leave no trace. Windows of killed buffers
 -- are dropped from a layout, and a layout with none left is skipped.
 local buffer = require "buffer"
 local commands = require "commands"
-local completion_list = require "completion_list"
 local core = require "core"
 local echo = require "echo"
 local hooks = require "hooks"
@@ -44,7 +43,7 @@ local function push(ring, snap)
 end
 
 local function transient()
-  return minibuffer.active() or buffer.get("*Completions*") or buffer.get("*which-key*")
+  return minibuffer.active() or buffer.get("*which-key*")
 end
 
 -- Notes the layout on screen. Allocates only when it changed.
@@ -69,7 +68,6 @@ end
 
 local function ready()
   if not modes.is_minor_enabled(nil, "winner_mode") then error("winner_mode is disabled", 0) end
-  completion_list.hide()
   record()
   return state_of(window.frame())
 end

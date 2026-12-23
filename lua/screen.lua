@@ -18,6 +18,7 @@ local vars = require "vars"
 local config = require "config"
 local fonts = require "fonts"
 local window = require "window"
+local completion_list = require "completion_list"
 
 ffi.cdef [[
 typedef struct {
@@ -364,7 +365,21 @@ function M.open(opts)
     if len == 0 then return "" end
     local buf = ffi.new("char[?]", len)
     check_rc(tonumber(C.cub_screen_dump(inc_faces, buf, len)), "screen.dump")
-    return ffi.string(buf, len)
+    local dump = ffi.string(buf, len)
+    local st = completion_list.state()
+    if st and st.rect then
+      local r = st.rect
+      local out = {
+        string.format("completions rect=%d,%d,%d,%d selected=%d count=%d first=%d\n",
+          r.x, r.y, r.w, r.h, st.index, st.count, st.first),
+      }
+      for i, row in ipairs(st.rows) do
+        local sel = st.index == st.first + i - 1 and " selected" or ""
+        out[#out + 1] = string.format("  row %d %q%s\n", i, row, sel)
+      end
+      dump = dump .. table.concat(out)
+    end
+    return dump
   end
 
   S.diff = M.diff

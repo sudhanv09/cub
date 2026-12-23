@@ -29,8 +29,9 @@
 --   the line with its newline, a fourth starts over; a drag then extends by that unit.
 --   Shift+press extends the region from point. A drag sets the mark once the pointer leaves
 --   the anchor and moves point in the same view, clamped to its text when outside it.
---   A click (release without having moved) on a link in *Help* follows it, and on a line of
---   *Completions* inserts that candidate as M-enter does (which does not select the window).
+--   A click (release without having moved) on a link in *Help* follows it, and on a row of
+--   the completion list accepts that candidate as Enter does (which does not select the
+--   window); the list takes every event over its rectangle, never the window under it.
 --   On a scrollbar, the thumb is dragged by the point it was grabbed at; a press beside it
 --   scrolls a page toward the pointer. None of this changes the selected window.
 --   A lost release (the next press, a hover move or focus out) ends the drag without
@@ -43,11 +44,13 @@
 --
 -- SCROLL scrolls the window under the pointer (the selected one when there is none) by
 -- mouse_wheel_scroll_lines per step, rounded away from zero: dy lines (positive is up), dx
--- columns (positive is left); Shift turns a vertical step into a horizontal one. Keymap
--- state is left untouched.
+-- columns (positive is left); Shift turns a vertical step into a horizontal one. Over the
+-- completion list it scrolls the candidate rows instead and the selection stays visible.
+-- Keymap state is left untouched.
 --
--- Pointer shape: a hand over tabs and *Help* links, resize arrows over dividers, a text beam
--- over text and the minibuffer, else an arrow. It keeps its shape during a drag.
+-- Pointer shape: a hand over tabs, *Help* links and completion rows, resize arrows over
+-- dividers, a text beam over text and the minibuffer, else an arrow. It keeps its shape
+-- during a drag.
 local core = require "core"
 local window = require "window"
 local view = require "view"
@@ -128,6 +131,10 @@ local function hit(x, y)
   if index then return "tab", index end
   local target, part = M.window_at(x, y)
   if target == "minibuffer" then return "minibuffer" end
+  if completion_list.contains(x, y) then
+    local cand, result = completion_list.row_at(x, y)
+    return "completions", cand, result
+  end
   local near_bar = false
   if target then
     local bar_x, _, top, height = core.ui.scrollbar(target.view.id)
@@ -152,20 +159,8 @@ end
 local function link_at(win, x, y)
   local v = win.view
   local buf = v.buf
-  local prompting = minibuffer.active() ~= nil
-  if not prompting and not buf._help_links then return nil end
+  if minibuffer.active() or not buf._help_links then return nil end
   local pos = char_pos(v, x, y)
-  if prompting then
-    -- pos_at clamps to the last line: the row below it must not count as that line.
-    local line = buf:byte_to_line(pos)
-    if line > v.scroll_line
-        and buf:byte_to_line(core.ui.pos_at(v.id, x, y - core.ui.metrics().line_h)) == line then
-      return nil
-    end
-    local cand, result = completion_list.at(buf, pos)
-    if cand then return "choose", cand, result end
-    return nil
-  end
   for _, link in ipairs(buf._help_links) do
     if pos >= link.start and pos < link.finish then return "follow", pos end
   end
@@ -188,6 +183,7 @@ local function shape_at(x, y)
   local kind, a, b = hit(x, y)
   if kind == "tab" then return POINTER.HAND end
   if kind == "minibuffer" then return POINTER.TEXT end
+  if kind == "completions" then return a and POINTER.HAND or POINTER.ARROW end
   if kind == "divider" then return b == "right" and POINTER.RESIZE_H or POINTER.RESIZE_V end
   if kind == "text" then
     if not minibuffer.active() and link_at(a, x, y) then return POINTER.HAND end
@@ -341,6 +337,10 @@ local function press_left(ev)
     require("tabs").select(a)
   elseif kind == "minibuffer" then
     press_text(window.minibuffer_view(), nil, ev)
+  elseif kind == "completions" then
+    if a then
+      drag = { kind = "click", link = { "choose", a, b }, x = ev.x, y = ev.y }
+    end
   elseif kind == "scrollbar" then
     press_scrollbar(a, ev)
   elseif kind == "divider" then
@@ -369,6 +369,9 @@ local function press_middle(ev)
   local v
   if kind == "minibuffer" then
     v = window.minibuffer_view()
+  elseif kind == "completions" then
+    if a then activate({ "choose", a, b }) end
+    return
   elseif kind == "text" then
     local action, first, second = link_at(a, ev.x, ev.y)
     if action then return activate({ action, first, second, win = a }) end
@@ -534,6 +537,11 @@ local function scroll_steps(delta, per_step)
 end
 
 local function scroll(ev)
+  if completion_list.contains(ev.x, ev.y) then
+    local steps = scroll_steps(ev.dy, vars.get("mouse_wheel_scroll_lines"))
+    if steps ~= 0 then completion_list.scroll(steps) end
+    return
+  end
   local target = M.window_at(ev.x, ev.y)
   local v
   if target and target ~= "minibuffer" then
