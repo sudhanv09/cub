@@ -131,6 +131,10 @@ function M.init(v)
   leaves = nil
 end
 
+-- Runs before windows are split, deleted, exchanged, given another buffer or hidden with
+-- their frame: a preview (lua/preview.lua) puts the window's own view back.
+local function will_change() hooks.run("windows_will_change") end
+
 function M.current() return frame.selected end
 
 local function collect(node, out)
@@ -190,6 +194,7 @@ local function header_stale(win)
 end
 
 local function raw_set_buffer(win, buf)
+  will_change()
   local old = win.view.buf
   win.view:set_buffer(buf)
   if win == frame.selected and not minibuffer_view then buffer.set_current(buf) end
@@ -242,6 +247,7 @@ local function clone_view(old)
 end
 
 function M.split(dir, win)
+  will_change()
   win = win or frame.selected
   if dir ~= "below" and dir ~= "right" then error("window.split: bad direction " .. tostring(dir), 2) end
   if dirty then M.layout() end
@@ -292,6 +298,7 @@ local function drop(win)
 end
 
 function M.delete(win)
+  will_change()
   win = win or frame.selected
   local p = win.parent
   if not p then error("Attempt to delete minibuffer or sole ordinary window", 0) end
@@ -308,6 +315,7 @@ function M.delete(win)
 end
 
 function M.delete_others(win)
+  will_change()
   win = win or frame.selected
   if not win or win.deleted then error("window: not a live window", 2) end
   index_of(M.list(), win)
@@ -577,6 +585,7 @@ local function apply_view_state(v, st)
 end
 
 function M.swap(win1, win2)
+  will_change()
   win1 = live_win(win1)
   win2 = win2 or M.next(win1)
   if win2 == win1 then error("There is no other window", 0) end
@@ -604,6 +613,7 @@ local function transpose_node(node)
 end
 
 function M.transpose()
+  will_change()
   if not frame.root then return end
   transpose_node(frame.root)
   dirty = true
@@ -827,6 +837,7 @@ end
 function M.frame() return frame end
 
 function M.new_frame()
+  will_change()
   local l = leaf(clone_view(frame.selected.view))
   local f = { root = l, selected = l }
   hidden_frames[#hidden_frames + 1] = f
@@ -841,6 +852,7 @@ local function take_hidden(f)
 end
 
 function M.show_frame(f)
+  will_change()
   if f == frame then return end
   take_hidden(f)
   local list = leaf_list()
@@ -852,6 +864,7 @@ function M.show_frame(f)
 end
 
 function M.delete_frame(f)
+  will_change()
   take_hidden(f)
   local list = collect(f.root, {})
   local bufs = {}
@@ -927,6 +940,7 @@ local function snapshot_leaves(s, out)
 end
 
 function M.restore(s)
+  will_change()
   local free = M.list()
   local wanted = snapshot_leaves(s, {})
   local wins, hidden = {}, {}

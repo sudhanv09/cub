@@ -216,7 +216,8 @@ function M.matches(src, input, rank)
         for i = j + 1, #items do items[i] = nil end
       end
       if #items > 0 then
-        result.items = order_items(items, field, result.prefix, rank, sort)
+        -- "source": exactly the order of the source, whatever was typed.
+        result.items = sort == "source" and items or order_items(items, field, result.prefix, rank, sort)
         result.style = name
         result.matcher = matcher
         break

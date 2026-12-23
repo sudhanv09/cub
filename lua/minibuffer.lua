@@ -221,22 +221,25 @@ local function refresh_source(s, text)
   end
 end
 
+local function selected(s)
+  return s.source and s.result and s.index > 0 and s.result.items[s.index] or nil
+end
+
 -- What Enter would take now: the selected candidate completed, or the typed text.
 local function answer_of(s)
-  if s.source and s.index > 0 and s.result then
-    local cand = s.result.items[s.index]
-    if cand then return completion.full(s.result, cand) end
-  end
-  return s.buf:text()
+  local cand = selected(s)
+  return cand and completion.full(s.result, cand) or s.buf:text()
 end
 
 local function notify_select(s)
   if not s.on_select or s.done or s.in_select then return end
   local text = answer_of(s)
-  if s.has_selected and s.selected_text == text then return end
-  s.has_selected, s.selected_text = true, text
+  local cand = selected(s)
+  local id = cand and cand.id
+  if s.has_selected and s.selected_text == text and s.selected_id == id then return end
+  s.has_selected, s.selected_text, s.selected_id = true, text, id
   s.in_select = true
-  local ok, err = pcall(s.on_select, text, s.state)
+  local ok, err = pcall(s.on_select, text, s.state, cand)
   s.in_select = false
   if not ok then error(err, 0) end
 end
@@ -303,6 +306,7 @@ function finish(s, value)
   if s.done then return end
   while sessions[#sessions] ~= s do finish(sessions[#sessions], nil) end
   s.done = true
+  if s.on_done then s.on_done(s.state) end
   completion_list.hide()
   sessions[#sessions] = nil
   by_buf[s.buf] = nil
@@ -343,8 +347,10 @@ function finish(s, value)
 end
 
 -- Accepts value as Enter does: remembers it in the history and ends the session.
-local function accept_value(s, value)
-  remember(s.history_label, value, s.persist_history)
+-- cand: the candidate it comes from, nil for the typed text.
+local function accept_value(s, value, cand)
+  remember(s.history_label, s.remember_input and s.buf:text() or value, s.persist_history)
+  s.state.choice = cand
   finish(s, value)
 end
 
@@ -363,8 +369,7 @@ local function bind_completion(s, bind)
   bind("C-n", function() move(1) end)
 
   bind("enter", function()
-    local cand = s.index > 0 and s.result.items[s.index] or nil
-    accept_value(s, cand and completion.full(s.result, cand) or state.text)
+    accept_value(s, answer_of(s), selected(s))
   end)
 
   bind("M-enter", function()
@@ -467,6 +472,8 @@ function M.read(label, opts)
     source = not opts.exclusive and opts.source or nil,
     on_change = opts.on_change,
     on_select = opts.on_select,
+    on_done = opts.on_done,
+    remember_input = opts.remember_input,
     error = false,
     prev_view = view.current(),
     prev_buf = prev_buf,
@@ -558,7 +565,7 @@ end
 function M.choose(cand, result)
   local s = sessions[#sessions]
   if not s then return end
-  accept_value(s, completion.full(result, cand))
+  accept_value(s, completion.full(result, cand), cand)
 end
 
 function M.active() return sessions[#sessions] end

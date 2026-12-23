@@ -13,7 +13,13 @@
 --                                  (reset to false before each call)
 --     opts.on_select(text, state)  once when the prompt opens and whenever what Enter would
 --                                  take changes: the selected candidate completed, or the
---                                  typed text when the typed text is selected (preview)
+--                                  typed text when the typed text is selected (preview).
+--                                  Third argument: the selected candidate or nil. Candidates
+--                                  with the same text need different `id` fields to be told apart
+--     opts.on_done(state)          when the prompt ends, accepted or not, before the window gets
+--                                  the focus back; afterwards state.choice is the accepted
+--                                  candidate, nil for typed text
+--     opts.remember_input = true   the history keeps what was typed, not the candidate taken
 --     opts.keys = { [key] = function(state) }   extra bindings (key notation, may override the
 --                                  defaults); state = { text, error, label, accept(), cancel(),
 --                                  older(), newer() }.

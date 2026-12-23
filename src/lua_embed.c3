@@ -83,6 +83,8 @@ const LuaModule[*] LUA_MODULES = {
   { "cmd.scroll_modes", $embed("../lua/cmd/scroll_modes.lua") },
   { "cmd.sexp", $embed("../lua/cmd/sexp.lua") },
   { "cmd.occur", $embed("../lua/cmd/occur.lua") },
+  { "preview", $embed("../lua/preview.lua") },
+  { "cmd.search_lines", $embed("../lua/cmd/search_lines.lua") },
   { "cmd.macro", $embed("../lua/cmd/macro.lua") },
   { "cmd.register", $embed("../lua/cmd/register.lua") },
   { "cmd.rect", $embed("../lua/cmd/rect.lua") },

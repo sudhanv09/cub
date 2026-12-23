@@ -1,0 +1,140 @@
+-- preview: shows other places in the selected window while a prompt is open.
+--
+-- API
+--   preview.start() -> p         for the selected window; does nothing when the current view is
+--                                not a window's (a prompt opened from a prompt)
+--   p.show(buf, pos?, spans?)    shows buf with point at pos, in the middle when it would be off
+--                                screen or under the candidate list; without pos where the window
+--                                last showed buf. spans: decorations { start, finish, face, priority? }
+--   p.reset()                    shows the window's own view again
+--   p.finish()                   reset, and remembers where the preview was scrolled to. Has to run
+--                                before the prompt closes: pass it as opts.on_done
+--   p.settle()                   after the jump: scrolls the window as the preview was
+--   p.go(buf, pos)               after finish: goes to pos in buf, leaving the mark at the old point
+--
+-- The preview is a view of its own that takes the window's place, so point, mark, folds, scroll
+-- and the order of the buffers are never touched and need no restoring. It ends for the rest of
+-- the prompt when the window layout changes.
+local buffer = require "buffer"
+local core = require "core"
+local completion_list = require "completion_list"
+local decor = require "decor"
+local fold = require "fold"
+local hooks = require "hooks"
+local view = require "view"
+local window = require "window"
+
+local M = {}
+
+local NS = "preview"
+local open -- the preview on screen
+
+hooks.add("windows_will_change", function()
+  if open then open.stop() end
+end)
+
+-- Text lines of win that the candidate list leaves visible.
+local function free_lines(win, v)
+  local lines = v:visible_lines()
+  local list, rect = completion_list.rect(), win.rect
+  if list and rect then
+    local covered = rect.y + rect.h - list.y
+    if covered > 0 then lines = lines - math.ceil(covered / core.ui.metrics().line_h) end
+  end
+  return math.max(1, lines)
+end
+
+local function open_view(own, buf)
+  local v = view.new(buf)
+  hooks.run("view_buffer_changed", v, buf, nil)
+  if buf == own.buf then
+    for _, r in ipairs(fold.ranges(own)) do fold.close(v, r[1], r[2]) end
+    v:set_point(own:point())
+    v:set_anchor({ line = own.scroll_line, row_byte = own.scroll_row_byte, y_px = own.scroll_y_px })
+    v.scroll_x, v.follow = own.scroll_x, own.follow
+    return v
+  end
+  v:set_point(buf.saved_point or 0)
+  local kept = own._scroll[buf]
+  if kept then
+    v:set_anchor({ line = math.min(kept.line, buf:line_count() - 1), row_byte = kept.row_byte, y_px = kept.y_px })
+    v.scroll_x, v.follow = kept.x, kept.follow
+  end
+  return v
+end
+
+function M.start()
+  local win = window.current()
+  local own = win and win.view
+  local active = own ~= nil and own == view.current()
+  local shown, scrolled
+  local p = {}
+
+  function p.reset()
+    if not shown then return end
+    open = nil
+    win.view = own
+    window.select(win)
+    shown:destroy()
+    shown = nil
+    own:invalidate()
+  end
+
+  function p.stop()
+    active = false
+    p.reset()
+  end
+
+  function p.show(buf, pos, spans)
+    if not active then return end
+    if shown and shown.buf ~= buf then p.reset() end
+    if not shown then
+      shown = open_view(own, buf)
+      open = p
+      win.view = shown
+      window.select(win)
+    end
+    if pos then
+      shown:set_point(pos)
+      local line, lines = buf:byte_to_line(pos), free_lines(win, own)
+      if line < shown.scroll_line or line >= shown.scroll_line + lines then
+        shown:set_anchor({ line = math.max(0, line - math.floor(lines / 2)) })
+      end
+    end
+    decor.set(shown, NS, spans or {})
+  end
+
+  function p.finish()
+    if shown then
+      scrolled = {
+        buf = shown.buf, line = shown.scroll_line, row_byte = shown.scroll_row_byte,
+        y_px = shown.scroll_y_px, x = shown.scroll_x,
+      }
+    end
+    p.reset()
+  end
+
+  function p.settle()
+    local v = view.current()
+    if scrolled and scrolled.buf == v.buf then
+      v:set_anchor(scrolled)
+      v.scroll_x = scrolled.x
+    end
+  end
+
+  function p.go(buf, pos)
+    local v = view.current()
+    if v.buf ~= buf then
+      v:set_buffer(buf)
+      buffer.set_current(buf)
+    end
+    v:set_mark(v:point())
+    v:deactivate_mark()
+    v:set_point(pos)
+    p.settle()
+  end
+
+  return p
+end
+
+return M

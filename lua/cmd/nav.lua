@@ -64,20 +64,42 @@ local function narrow_line_bounds(buf)
   return 0, buf:line_count() - 1
 end
 
-commands.define("goto_line", function()
-  local text = prompt.read("goto line")
-  if text == nil or text == "" then return end
+-- Where the typed line number leads: the position kept inside the narrowed part, and the
+-- start of the line itself. nil when text is not a number.
+local function line_target(buf, text)
   local n = text:match("^%s*([+-]?%d+)%s*$")
-  if not n then
-    echo.error("Not a line number")
-    return
-  end
-  local buf, v = buffer.current(), view.current()
+  if not n then return nil end
   local first_line, last_line = narrow_line_bounds(buf)
   local lo, hi = narrow_bounds(buf)
   local line = math.max(1, math.min(tonumber(n), last_line - first_line + 1))
   local raw = buf:line_to_byte(first_line + line - 1)
-  v:set_point(math.max(lo, math.min(raw, hi)))
+  return math.max(lo, math.min(raw, hi)), raw
+end
+
+commands.define("goto_line", function()
+  local buf = view.current().buf
+  local p = require("preview").start()
+  local text = prompt.read("goto line", {
+    on_select = function(input)
+      local pos = line_target(buf, input)
+      if not pos then
+        p.reset()
+        return
+      end
+      local start, finish = buf:line_bounds(buf:byte_to_line(pos))
+      p.show(buf, pos, { { start = start, finish = finish, face = "completions_highlight" } })
+    end,
+    on_done = p.finish,
+  })
+  if text == nil or text == "" then return end
+  local pos, raw = line_target(buf, text)
+  if not pos then
+    echo.error("Not a line number")
+    return
+  end
+  local lo, hi = narrow_bounds(buf)
+  view.current():set_point(pos)
+  p.settle()
   local nmod = package.loaded.narrow
   if nmod and nmod.active and nmod.active(buf) and (raw < lo or raw > hi) then
     echo.show("Position is outside the narrowed part")

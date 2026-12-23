@@ -27,6 +27,7 @@ local MODULES = {
   "cmd.scroll_modes", -- scroll policy, follow/scroll-all, ruler, whitespace
   "cmd.sexp",
   "cmd.occur",
+  "cmd.search_lines",
   "cmd.macro",
   "cmd.register",
   "cmd.rect",

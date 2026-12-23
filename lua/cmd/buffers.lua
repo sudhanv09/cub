@@ -33,6 +33,8 @@ local modes = require "modes"
 
 local M = {}
 
+local preview = require "preview"
+
 local function switch_current(target)
   view.current():set_buffer(target)
   buffer.set_current(target)
@@ -41,7 +43,16 @@ end
 local function do_switch_to_buffer(other_window)
   local list = buffer.list()
   local default_buf = list[2] or list[1]
-  local text = prompt.read("switch to buffer", { source = sources.buffers() })
+  local p = not other_window and preview.start()
+  local own = view.current().buf
+  local text = prompt.read("switch to buffer", {
+    source = sources.buffers(),
+    on_select = p and function(name)
+      local buf = buffer.get(name)
+      if buf and buf ~= own then p.show(buf) else p.reset() end
+    end or nil,
+    on_done = p and p.finish or nil,
+  })
   if text == nil then return end
   local target
   if text == "" then
