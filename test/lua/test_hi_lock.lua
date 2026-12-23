@@ -153,7 +153,6 @@ H.eq(#spans(), 3)
 
 H.keys("M-s h u")
 H.eq(H.minibuffer(), "Remove highlight: ")
-H.keys("tab")
 local comp = H.completions()
 H.ok(comp ~= nil, "completion list shown over active highlights")
 H.ok(comp:find("one", 1, true) and comp:find("two", 1, true) and comp:find("three", 1, true),

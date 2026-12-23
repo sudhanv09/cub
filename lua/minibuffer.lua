@@ -10,14 +10,16 @@
 --           source = src      a completion source (lua/completion.lua); replaces `complete`
 --     state: { text (assignable: replaces the input), error (assignable: prompt drawn with
 --             the "error" face), label (assignable: display label only; history stays keyed
---             by the read() label), accept(), cancel() }
+--             by the read() label), accept(), cancel(), older(), newer() }
+--     older() and newer() walk the history of the label (Up/Down and M-p/M-n without a
+--     source; M-p/M-n always).
 --     The prompt (label .. ": ", minibuffer_prompt or error face) is pushed again after every
 --     on_change call and after every opts.keys handler, even when the text did not change.
 --   minibuffer.active() -> session | nil              innermost session
 --   minibuffer.depth() -> n
 --   minibuffer.abort()                                 cancels the innermost session (C-g)
---   minibuffer.choose(cand, result)                    inserts a completion candidate as
---                                                      M-enter does (a click in the list)
+--   minibuffer.choose(cand, result)                    accepts a completion candidate as
+--                                                      Enter does (a click in the list)
 --
 -- Session: { label, buf, view, state }. Each read creates a hidden special buffer
 -- " *Minibuf-N*" and a view on it; while the session is open they are view.current() /
@@ -39,19 +41,30 @@
 -- when a session opens and when it ends. A message echoed during a session shows after the
 -- input and is cleared by the next key, button press or edit of the input.
 --
--- Completion (opts.source; the list is *Completions*, lua/completion_list.lua):
---   tab             completion.step; when that changes nothing: lists the candidates, or
---                   moves to the next one when they are listed
---   M-down          lists the candidates, or moves to the next one and inserts it
---   M-up / S-tab    the same, backwards
---   M-enter         inserts the highlighted (else first) candidate and accepts; a directory
---                   (ending in "/") keeps the prompt open
---   M-v / C-v       page the list while it is shown, else their ordinary commands
---   space / ?       `words` sources only: completion.word_step / show or hide the list
+-- Completion (opts.source; the list is the panel of lua/completion_list.lua):
+--   A session with a source computes completion.matches when it opens and after every
+--   change of the text, and shows the candidate list without Tab. `rank` maps candidate
+--   text to its position in the history of the label (newest highest), built once per
+--   session. The selection follows source.preselect (nil: first candidate once the
+--   completed field is not empty, else the typed text; "first": always first; "prompt":
+--   always the typed text); after an edit it returns to the preselection. The prompt
+--   shows selected/count before its label ("3/120 M-x: ", "-/120" for the typed text,
+--   "0/0" when nothing matches); the drawn label changes only, not state.label or history.
+--   up / down / C-p / C-n   select (wraps; above the first candidate is the typed text)
+--   enter             accepts the selected candidate, else the typed text; a directory is
+--                     accepted like any other candidate
+--   tab               puts the selected (else first) candidate into the input and keeps
+--                     the prompt open; does nothing when the text is already that
+--   M-enter           accepts the typed text as it is
+--   M-v / C-v, PageUp / PageDown   a page of candidates while the list is shown, else
+--                     their ordinary commands
+--   M-< / M->         first, last candidate
+--   M-p / M-n         history
 --   M-backspace / C-backspace   category "file" only: delete back to the previous "/"
--- A shown list follows every edit of the input (hidden when nothing matches) except the
--- moves through it. A session has at most one list, closed when it ends or another opens.
--- "[No match]" and "[Sole completion]" are echoed.
+-- Nothing matching shows no list and no message. A session has at most one list, closed
+-- when it ends or another opens. Nested prompts: the inner prompt hides the outer list,
+-- and closing it brings the outer list back with its selection. Exclusive prompts have no
+-- list. Prompts with opts.complete keep their Tab.
 local core = require "core"
 local hooks = require "hooks"
 local keymap = require "keymap"
@@ -155,7 +168,20 @@ end
 
 local function draw(s)
   local face = faces.id(s.error and "error" or "minibuffer_prompt")
-  core.ui.set_prompt(s.view.id, s.label .. ": ", face)
+  local label = s.label
+  if s.source and not s.exclusive then
+    local count = s.result and #s.result.items or 0
+    local left
+    if count == 0 then
+      left = "0"
+    elseif s.index == 0 then
+      left = "-"
+    else
+      left = tostring(s.index)
+    end
+    label = left .. "/" .. count .. " " .. label
+  end
+  core.ui.set_prompt(s.view.id, label .. ": ", face)
   s.drawn_error = s.error
 end
 
@@ -169,9 +195,24 @@ hooks.add("pre_event", function(ev)
   if kind == core.EV.KEY or kind == core.EV.MOUSE_DOWN then drop_message() end
 end)
 
-local function show_list(s, result)
-  s.result, s.navigated = result, nil
-  completion_list.show(s, result)
+local function preselect(s, result)
+  local count = #result.items
+  local p = s.source.preselect
+  if p == "prompt" then return 0 end
+  if p == "first" then return count > 0 and 1 or 0 end
+  if result.field ~= "" and count > 0 then return 1 end
+  return 0
+end
+
+local function refresh_source(s, text)
+  local result = completion.matches(s.source, text, s.rank)
+  s.result = result
+  s.index = preselect(s, result)
+  if #result.items > 0 then
+    completion_list.show(s, result)
+  else
+    completion_list.hide()
+  end
 end
 
 local function changed(s)
@@ -180,15 +221,11 @@ local function changed(s)
   if text == s.notified then return end
   s.notified = text
   drop_message()
-  -- A move through the list sets `navigated` to the text it inserts: the list stays.
-  if text ~= s.navigated then
-    s.navigated = nil
-    if completion_list.owner() == s then
-      local result = completion.matches(s.source, text)
-      if #result.items == 0 then completion_list.hide() else show_list(s, result) end
-    end
+  if s.source and not s.exclusive then refresh_source(s, text) end
+  if not s.on_change or s.in_change then
+    if not s.in_change then draw(s) end
+    return
   end
-  if not s.on_change or s.in_change then return end
   s.in_change = true
   s.error = false
   local ok, err = pcall(s.on_change, text, s.state)
@@ -247,6 +284,9 @@ function finish(s, value)
   if outer then
     view.set_current(outer.view)
     if outer.buf.alive then buffer.set_current(outer.buf) end
+    if outer.source and not outer.exclusive and outer.result and #outer.result.items > 0 then
+      completion_list.show(outer, outer.result)
+    end
   else
     local prev_win = nil
     if s.prev_view then
@@ -272,12 +312,10 @@ function finish(s, value)
   commands.resume(s.co, value)
 end
 
--- Puts the candidate into the input and accepts; a directory keeps the prompt open.
-local function insert_candidate(s, result, cand)
-  local text = completion.full(result, cand)
-  completion_list.hide()
-  set_text(s, text)
-  if text:sub(-1) ~= "/" then s.state.accept() end
+-- Accepts value as Enter does: remembers it in the history and ends the session.
+local function accept_value(s, value)
+  remember(s.history_label, value, s.persist_history)
+  finish(s, value)
 end
 
 -- The keys of a session with a completion source.
@@ -286,52 +324,28 @@ local function bind_completion(s, bind)
 
   local function listed() return completion_list.owner() == s end
 
-  local function list_matches()
-    local result = completion.matches(source, state.text)
-    if #result.items == 0 then echo.show("[No match]") else show_list(s, result) end
-  end
-
   local function move(delta)
-    if not listed() then return list_matches() end
-    local text = completion.full(s.result, completion_list.move(delta))
-    s.navigated = text
-    set_text(s, text)
+    if listed() then completion_list.move(delta) end
   end
+  bind("up", function() move(-1) end)
+  bind("down", function() move(1) end)
+  bind("C-p", function() move(-1) end)
+  bind("C-n", function() move(1) end)
 
-  -- A step left the input alone: says why, or lists the choices. True when already listed.
-  local function stuck(result)
-    if #result.items == 0 then
-      echo.show("[No match]")
-    elseif #result.items == 1 then
-      echo.show("[Sole completion]")
-    elseif listed() then
-      return true
-    else
-      show_list(s, result)
-    end
-  end
-
-  bind("tab", function()
-    local text = state.text
-    if listed() and text == s.navigated then return move(1) end
-    local completed, result = completion.step(source, text)
-    if completed ~= text then
-      if #result.items == 1 then completion_list.hide() end
-      set_text(s, completed)
-    elseif stuck(result) then
-      move(1)
-    end
+  bind("enter", function()
+    local cand = s.index > 0 and s.result.items[s.index] or nil
+    accept_value(s, cand and completion.full(s.result, cand) or state.text)
   end)
 
-  local function previous() move(-1) end
-  bind("M-down", function() move(1) end)
-  bind("M-up", previous)
-  bind("S-tab", previous)
-
   bind("M-enter", function()
-    local result = listed() and s.result or completion.matches(source, state.text)
-    local cand = completion_list.current() or result.items[1]
-    if cand then insert_candidate(s, result, cand) end
+    accept_value(s, state.text)
+  end)
+
+  bind("tab", function()
+    if not listed() or #s.result.items == 0 then return end
+    local cand = (s.index > 0 and s.result.items[s.index]) or s.result.items[1]
+    local value = completion.full(s.result, cand)
+    if value ~= state.text then set_text(s, value) end
   end)
 
   local function page(dir)
@@ -346,17 +360,15 @@ local function bind_completion(s, bind)
   end
   bind("M-v", page(-1))
   bind("C-v", page(1))
+  bind("pageup", page(-1))
+  bind("pagedown", page(1))
 
-  if source.words then
-    bind("space", function()
-      local text = state.text
-      local completed, result = completion.word_step(source, text)
-      if completed ~= text then set_text(s, completed) else stuck(result) end
-    end)
-    bind("?", function()
-      if listed() then completion_list.hide() else list_matches() end
-    end)
-  end
+  bind("M-<", function()
+    if listed() then completion_list.first() end
+  end)
+  bind("M->", function()
+    if listed() then completion_list.last() end
+  end)
 
   if source.category == "file" then
     local function delete_component()
@@ -392,30 +404,10 @@ local function build_map(s, opts)
       local completed = opts.complete(state.text)
       if type(completed) == "string" then set_text(s, completed) end
     end)
-    local hist, hist_i, draft = history_for(s.history_label, s.persist_history), nil, nil
-    local function older()
-      if #hist == 0 or hist_i == 1 then return end
-      if hist_i == nil then
-        draft = state.text
-        hist_i = #hist + 1
-      end
-      hist_i = hist_i - 1
-      set_text(s, hist[hist_i])
-    end
-    local function newer()
-      if hist_i == nil then return end
-      hist_i = hist_i + 1
-      if hist_i > #hist then
-        hist_i = nil
-        set_text(s, draft)
-      else
-        set_text(s, hist[hist_i])
-      end
-    end
-    bind("up", older)
-    bind("M-p", older)
-    bind("down", newer)
-    bind("M-n", newer)
+    bind("up", state.older)
+    bind("M-p", state.older)
+    bind("down", state.newer)
+    bind("M-n", state.newer)
     if s.source then bind_completion(s, bind) end
   end
   for key, fn in pairs(opts.keys or {}) do
@@ -434,6 +426,8 @@ function M.read(label, opts)
   completion_list.hide() -- an outer session's list closes under a nested one
   local depth = #sessions + 1
   local buf = buffer.new(" *Minibuf-" .. depth .. "*", { special = true })
+  local outer = sessions[#sessions]
+  local prev_buf = buffer.current()
   local s = {
     label = label,
     history_label = label,
@@ -442,17 +436,42 @@ function M.read(label, opts)
     co = co,
     source = opts.source,
     on_change = opts.on_change,
+    exclusive = opts.exclusive and true or false,
     error = false,
     prev_view = view.current(),
-    prev_buf = buffer.current(),
+    prev_buf = prev_buf,
+    origin_buf = outer and outer.origin_buf or prev_buf,
     persist_history = opts.keep_history ~= false and not opts.exclusive,
   }
+  local hist = s.exclusive and {} or history_for(s.history_label, s.persist_history)
+  local hist_i, draft
+  local function older()
+    if s.exclusive or #hist == 0 or hist_i == 1 then return end
+    if hist_i == nil then
+      draft = s.buf:text()
+      hist_i = #hist + 1
+    end
+    hist_i = hist_i - 1
+    set_text(s, hist[hist_i])
+  end
+  local function newer()
+    if s.exclusive or hist_i == nil then return end
+    hist_i = hist_i + 1
+    if hist_i > #hist then
+      hist_i = nil
+      set_text(s, draft)
+    else
+      set_text(s, hist[hist_i])
+    end
+  end
   local state = {
     accept = function()
       remember(s.history_label, s.buf:text(), s.persist_history)
       finish(s, s.buf:text())
     end,
     cancel = function() finish(s, nil) end,
+    older = older,
+    newer = newer,
   }
   setmetatable(state, {
     __index = function(_, k)
@@ -479,9 +498,16 @@ function M.read(label, opts)
   edit.insert(buf, 0, initial, { undo = false })
   s.view:set_point(#initial)
   s.notified = initial
+  if s.source and not s.exclusive then
+    s.rank = {}
+    for i = 1, #hist do s.rank[hist[i]] = i end
+  end
   s.map = build_map(s, opts)
+  s.on_selection = function(index)
+    s.index = index
+    if not s.done then draw(s) end
+  end
 
-  local outer = sessions[#sessions]
   if outer then keymap.pop(outer.map) end
   sessions[depth] = s
   by_buf[buf] = s
@@ -489,6 +515,7 @@ function M.read(label, opts)
   view.set_current(s.view)
   buffer.set_current(buf)
   require("window").set_minibuffer(s.view)
+  if s.source and not s.exclusive then refresh_source(s, initial) end
   echo.clear()
   draw(s)
   return coroutine.yield()
@@ -496,7 +523,8 @@ end
 
 function M.choose(cand, result)
   local s = sessions[#sessions]
-  if s then insert_candidate(s, result, cand) end
+  if not s then return end
+  accept_value(s, completion.full(result, cand))
 end
 
 function M.active() return sessions[#sessions] end

@@ -129,9 +129,10 @@ H.eq(word({ "init.lua" }, "in"), "init.")
 H.eq(word(one, "nothing"), "nothing")
 
 ---------------------------------------------------------------------------
--- minibuffer
+-- minibuffer: the live candidate list, selection, keys and the prompt label
 ---------------------------------------------------------------------------
 
+local vars = require "vars"
 local prompts = {}
 local real_set_prompt = core.ui.set_prompt
 core.ui.set_prompt = function(id, text, face)
@@ -141,32 +142,21 @@ end
 local function prompt_text() return prompts[minibuffer.active().view.id] end
 
 local result
-local function ask(src, opts)
+local function ask(src, opts, label)
   opts = opts or {}
   opts.source = src
   result = "unset"
-  commands.run(function() result = prompt.read("Ask", opts) end)
+  commands.run(function() result = prompt.read(label or "Ask", opts) end)
 end
 local function input() return minibuffer.active().buf:text() end
-local function listed() return completion_list.owner() == minibuffer.active() and H.completions() ~= nil end
-local function check_current()
-  local s = minibuffer.active()
-  H.ok(view.current() == s.view, "minibuffer view stays current")
-  H.ok(buffer.current() == s.buf, "minibuffer buffer stays current")
-end
-local function list_window()
-  for _, w in ipairs(window.list()) do
-    if w.view.buf.name == "*Completions*" then return w end
-  end
-end
--- The highlighted line of *Completions*, or nil.
-local function highlighted()
-  local b = buffer.get("*Completions*")
-  local spans = decor.spans(b, "completions")
-  if #spans == 0 then return nil end
-  H.eq(#spans, 1)
-  H.eq(spans[1].face, faces.id("completions_highlight"))
-  return b:text():sub(spans[1].start + 1, spans[1].finish)
+local function selected() return require("completion_list").current() end
+
+local function basic(names, extra)
+  local src = source(names)
+  src.styles = { "basic" }
+  src.sort = "alpha"
+  for k, v in pairs(extra or {}) do src[k] = v end
+  return src
 end
 
 local main_buf, main_win = buffer.current(), window.current()
@@ -174,193 +164,208 @@ local lines = {}
 for i = 1, 200 do lines[i] = "line " .. i end
 H.set_text(table.concat(lines, "\n"), 0)
 
-local fruit = source({ "apple", "apricot", "banana" })
+local fruit = source({ "apple", "apricot", "banana" }, { sort = "alpha" })
 
--- tab: completes, lists, then walks
-ask(fruit)
-H.type("a")
-H.keys("tab")
-H.eq(input(), "ap")
-H.eq(H.completions(), nil, "progress alone does not list")
-H.keys("tab")
-H.eq(H.completions(), "2 possible completions:\n\napple\napricot")
-H.ok(listed())
-check_current()
-local lw = list_window()
-H.ok(lw and lw ~= window.current(), "shown without selecting it")
-H.ok(lw.view.buf.read_only)
-H.ok(lw.view.buf.special)
-H.ok(lw.rect.h < main_win.rect.h, "a short list takes less than half")
-H.ok(lw.view:visible_lines() >= 4, "and every line fits")
-H.eq(highlighted(), nil)
-H.keys("tab")
-H.eq(input(), "apple")
-H.eq(highlighted(), "apple")
-H.keys("tab")
-H.eq(input(), "apricot", "tab keeps walking the frozen list")
-H.keys("tab")
-H.eq(input(), "apple", "and wraps")
-H.eq(H.completions(), "2 possible completions:\n\napple\napricot")
-check_current()
-
--- M-up / S-tab / M-down
-H.keys("M-up")
-H.eq(input(), "apricot")
-H.keys("S-tab")
-H.eq(input(), "apple")
-H.keys("M-down")
-H.eq(input(), "apricot")
-H.eq(highlighted(), "apricot")
-
--- an edit recomputes the list and drops the highlight; nothing matching hides it
-H.keys("C-a C-k")
-H.ok(listed())
-H.eq(H.completions(), "3 possible completions:\n\napple\napricot\nbanana")
-H.eq(highlighted(), nil)
-H.type("b")
-H.eq(H.completions(), "1 possible completions:\n\nbanana")
-check_current()
-H.type("z")
-H.eq(H.completions(), nil)
-H.eq(#window.list(), 1)
-check_current()
-H.eq(prompt_text(), "Ask: ")
-
--- messages are echoed until the next key, apart from the prompt and the input
-H.keys("tab")
-H.eq(H.echo(), "[No match]")
-H.eq(prompt_text(), "Ask: ")
-H.eq(input(), "bz")
-H.keys("left")
-H.eq(H.echo(), "")
-H.keys("M-down")
-H.eq(H.echo(), "[No match]")
-H.keys("M-enter")
-H.ok(minibuffer.active(), "M-enter without candidates does nothing")
-H.eq(input(), "bz")
-H.keys("C-a C-k")
-H.type("banana")
-H.keys("tab")
-H.eq(H.echo(), "[Sole completion]")
-H.type("x")
-H.eq(H.echo(), "")
-
--- history counts as an edit; tab to a unique completion hides the list
-H.keys("C-a C-k M-down")
-H.ok(listed())
-H.type("ban")
-H.keys("tab")
-H.eq(input(), "banana")
-H.eq(H.completions(), nil)
-H.keys("enter")
-H.eq(result, "banana")
-
--- M-down on a hidden list only shows it
-ask(fruit)
-H.keys("M-down")
-H.ok(listed())
+-- A session with a source lists without Tab; the label shows selected/count before its name.
+ask(fruit, nil, "P1")
 H.eq(input(), "")
-H.keys("M-down M-down")
-H.eq(input(), "apricot")
-H.keys("enter")
-H.eq(result, "apricot")
+H.eq(H.completions(), "apple\napricot\nbanana", "listed when it opens")
+H.eq(H.selected(), nil, "the typed text is selected")
+H.eq(prompt_text(), "-/3 P1: ", "typed text shows -")
+H.eq(H.minibuffer(), "P1: ", "the session label itself is unchanged")
+H.eq(completion_list.owner(), minibuffer.active())
+local st = completion_list.state()
+H.eq(st.index, 0)
+H.eq(st.count, 3)
+H.eq(st.first, 1)
+
+-- Up/Down (C-p/C-n) select without changing the input and wrap through the typed text.
+H.keys("down")
+H.eq(H.selected(), "apple")
+H.eq(input(), "", "moving does not edit the input")
+H.eq(prompt_text(), "1/3 P1: ")
+H.keys("C-n")
+H.eq(H.selected(), "apricot")
+H.eq(prompt_text(), "2/3 P1: ")
+H.keys("down")
+H.eq(H.selected(), "banana")
+H.eq(prompt_text(), "3/3 P1: ")
+H.keys("down")
+H.eq(H.selected(), nil, "wraps to the typed text")
+H.eq(prompt_text(), "-/3 P1: ")
+H.keys("up")
+H.eq(H.selected(), "banana", "wraps backwards to the last candidate")
+H.keys("C-p")
+H.eq(H.selected(), "apricot")
+H.keys("C-p")
+H.eq(H.selected(), "apple")
+H.keys("C-p")
+H.eq(H.selected(), nil, "back to the typed text")
+H.keys("escape")
+H.eq(result, nil)
 H.eq(H.completions(), nil)
 
--- M-enter: highlighted, else first; also with the list hidden
-ask(fruit)
-H.keys("M-enter")
-H.eq(result, "apple")
-ask(fruit)
+-- Non-empty field preselects the first candidate; Enter accepts the selected candidate.
+ask(fruit, nil, "P2")
 H.type("ap")
-H.keys("tab M-down M-down M-enter")
-H.eq(result, "apricot")
+H.eq(input(), "ap")
+H.eq(H.completions(), "apple\napricot")
+H.eq(H.selected(), "apple", "first candidate preselected once the field is not empty")
+H.eq(prompt_text(), "1/2 P2: ")
+H.keys("down")
+H.eq(H.selected(), "apricot")
+H.eq(input(), "ap")
+H.keys("enter")
+H.eq(result, "apricot", "Enter accepts the selected candidate")
+H.eq(minibuffer.active(), nil)
 H.eq(H.completions(), nil)
 
--- without `words`, space and ? are text
-ask(fruit)
+-- Enter with the typed text selected (or with no match) accepts the typed text.
+ask(fruit, nil, "P3")
+H.keys("enter")
+H.eq(result, "")
+H.eq(H.completions(), nil)
+
+-- preselect = "first": always the first candidate, also on an empty answer.
+local first_src = basic({ "apple", "apricot", "banana" }, { preselect = "first" })
+ask(first_src, nil, "F1")
+H.eq(H.selected(), "apple")
+H.eq(prompt_text(), "1/3 F1: ")
+H.keys("enter")
+H.eq(result, "apple", "empty answer takes the first candidate")
+
+-- preselect = "prompt": always the typed text.
+local prompt_src = basic({ "apple", "apricot" }, { preselect = "prompt" })
+ask(prompt_src, nil, "F2")
+H.keys("enter")
+H.eq(result, "", "empty answer stays typed")
+ask(prompt_src, nil, "F2")
+H.type("ap")
+H.eq(H.selected(), nil)
+H.eq(prompt_text(), "-/2 F2: ")
+H.keys("enter")
+H.eq(result, "ap", "non-empty answer stays typed")
+
+-- No match: no list, no message, 0/0, Enter takes the typed text for every preselect.
+for _, item in ipairs({
+  { nil, "N1" }, { "first", "N2" }, { "prompt", "N3" },
+}) do
+  local src = basic({ "apple" }, item[1] and { preselect = item[1] } or nil)
+  ask(src, nil, item[2])
+  H.type("zz")
+  H.eq(H.completions(), nil, "no list for no match")
+  H.eq(prompt_text(), "0/0 " .. item[2] .. ": ")
+  H.keys("enter")
+  H.eq(result, "zz", "Enter takes the typed text when nothing matches")
+end
+ask(source({}), nil, "N4")
+H.eq(H.completions(), nil)
+H.eq(prompt_text(), "0/0 N4: ")
+H.keys("enter")
+H.eq(result, "")
+
+-- After an edit of the input the selection returns to the preselection.
+ask(basic({ "apple", "apricot", "banana" }), nil, "E1")
+H.type("a")
+H.eq(H.completions(), "apple\napricot")
+H.keys("down")
+H.eq(H.selected(), "apricot")
+H.type("p")
+H.eq(input(), "ap")
+H.eq(H.selected(), "apple", "edit resets the selection")
+H.eq(prompt_text(), "1/2 E1: ")
+H.keys("escape")
+
+-- Editing the start of the input keeps the list and resets the selection.
+local bang = basic({ "aab", "aac" })
+ask(bang, nil, "E2")
+H.type("a")
+H.eq(H.completions(), "aab\naac")
+H.keys("down")
+H.eq(H.selected(), "aac")
+H.keys("C-a")
+H.type("a")
+H.eq(input(), "aa")
+H.eq(H.completions(), "aab\naac", "list follows the edit at the start")
+H.eq(H.selected(), "aab", "and preselects the first candidate")
+H.keys("enter")
+H.eq(result, "aab")
+
+-- Tab inserts the selected (else first) candidate and keeps the prompt open.
+ask(fruit, nil, "T1")
+H.type("ap")
+H.keys("tab")
+H.eq(input(), "apple")
+H.eq(result, "unset", "still open")
+H.ok(minibuffer.active())
+H.eq(H.completions(), "apple")
+H.eq(H.selected(), "apple")
+local tab_buf = minibuffer.active().buf
+local tab_gen = tab_buf.gen
+H.keys("tab")
+H.eq(input(), "apple")
+H.eq(tab_buf.gen, tab_gen, "Tab does nothing when the text is already that")
+H.keys("enter")
+H.eq(result, "apple")
+
+ask(fruit, nil, "T2")
+H.type("ap")
+H.keys("down")
+H.eq(H.selected(), "apricot")
+H.keys("tab")
+H.eq(input(), "apricot", "selected candidate inserted")
+H.ok(minibuffer.active())
+H.keys("escape")
+
+ask(fruit, nil, "T3")
+H.keys("tab")
+H.eq(input(), "apple", "typed text selected: Tab takes the first candidate")
+H.ok(minibuffer.active())
+H.keys("escape")
+
+-- M-enter accepts the typed text as it is.
+ask(fruit, nil, "T4")
+H.type("ap")
+H.keys("M-enter")
+H.eq(result, "ap", "M-enter takes the typed text")
+H.eq(minibuffer.active(), nil)
+
+-- space and ? are ordinary text for every source.
+ask(basic({ "apple", "apricot" }), nil, "T5")
 H.type("a ?")
 H.eq(input(), "a ?")
 H.keys("escape")
-H.eq(result, nil)
 
--- words: space completes a word, ? toggles the list
-local words = source(cmds, { words = true })
-ask(words)
-H.type("exec ")
-H.eq(input(), "execute_")
-H.type("ext ")
-H.eq(input(), "execute_extended_")
-H.type(" ")
-H.ok(listed(), "space lists when it can add nothing")
-H.eq(input(), "execute_extended_")
-H.type("?")
-H.eq(H.completions(), nil)
-H.type("?")
-H.eq(H.completions(), "2 possible completions:\n\nexecute_extended_command\nexecute_extended_other")
-check_current()
-H.keys("C-a C-k")
-H.keys("space")
-H.eq(input(), "e", "a real SPC key runs word_step too")
-H.keys("escape")
-
--- M-v / C-v keep their ordinary command while no list is shown
-local keymap = require "keymap"
-local paged = 0
-keymap.bind(keymap.global, "C-v", function() paged = paged + 1 end)
-keymap.bind(keymap.global, "M-v", function() paged = paged - 10 end)
-ask(fruit)
-H.keys("C-v M-v")
-H.eq(paged, -9)
-H.keys("M-down C-v M-v")
-H.eq(paged, -9, "the list takes them while shown")
-H.keys("escape")
-keymap.unbind(keymap.global, "C-v")
-keymap.unbind(keymap.global, "M-v")
-
--- opts.keys overrides the completion keys
-local hits = {}
-local function hit(k) return function() hits[#hits + 1] = k end end
-ask(words, { keys = { tab = hit("tab"), space = hit("space"), ["?"] = hit("?"), ["M-v"] = hit("M-v") } })
-H.type(" ?")
-H.keys("tab M-v")
-H.eq(table.concat(hits, ","), "space,?,tab,M-v")
-H.eq(input(), "")
-H.keys("escape")
-
--- without a source the keys are not completion keys
-result = "unset"
-commands.run(function() result = prompt.read("Plain", { complete = function(t) return t .. "!" end }) end)
-H.type("a b?")
-H.keys("tab M-down M-enter")
-H.eq(input(), "a b?!")
-H.eq(H.completions(), nil)
-H.keys("escape")
-
--- file sources: M-enter on a directory stays open, M-backspace deletes a component
+-- File sources: Tab goes into a directory, Enter accepts it like any candidate;
+-- M-backspace / C-backspace delete a component.
 local files = {
   category = "file",
   boundary = function(t) return #(t:match("^.*/") or "") end,
   candidates = function(prefix)
     if prefix == "lua/" then return { { text = "cmd/" }, { text = "init.lua" } } end
-    return { { text = "lua/" }, { text = "src/" } }
+    if prefix == "" then return { { text = "lua/" }, { text = "src/" } } end
+    return {}
   end,
 }
-ask(files)
+ask(files, nil, "File")
+H.eq(H.completions(), "lua/\nsrc/")
 H.keys("tab")
-H.ok(listed())
-H.keys("M-down M-enter")
 H.eq(input(), "lua/")
-H.ok(minibuffer.active())
-H.eq(H.completions(), nil)
-check_current()
-H.keys("tab")
-H.eq(H.completions(), "2 possible completions:\n\ncmd/\ninit.lua")
-H.keys("M-down")
+H.ok(minibuffer.active(), "Tab keeps the prompt open")
+H.eq(H.completions(), "cmd/\ninit.lua")
+H.keys("down")
+H.eq(H.selected(), "cmd/")
+H.keys("enter")
+H.eq(result, "lua/cmd/", "a directory is accepted like any candidate")
+H.eq(minibuffer.active(), nil)
+
+ask(files, nil, "File2")
+H.keys("tab tab")
 H.eq(input(), "lua/cmd/")
 H.keys("M-backspace")
 H.eq(input(), "lua/")
-H.ok(listed(), "the list follows the deletion")
-H.eq(H.completions(), "2 possible completions:\n\ncmd/\ninit.lua")
+H.ok(minibuffer.active())
+H.eq(H.completions(), "cmd/\ninit.lua", "the list follows the deletion")
 H.keys("C-/")
 H.eq(input(), "lua/cmd/", "deletion is one undo step")
 H.keys("C-backspace")
@@ -376,221 +381,268 @@ H.eq(input(), "/a/tail", "text after point stays")
 H.eq(H.point(), 3)
 H.keys("escape")
 
--- ignored for other categories: the ordinary word deletion
-ask(fruit)
+ask(fruit, nil, "Word")
 H.type("one/two three")
 H.keys("M-backspace")
 H.eq(input(), "one/two ")
 H.keys("escape")
 
--- candidates with a prefix are listed with it
-ask(differing)
-H.keys("M-down")
-H.eq(H.completions(), "2 possible completions:\n\nlib/init.lua\nlua/init.lua")
-H.keys("M-down")
-H.eq(input(), "lib/init.lua")
-H.keys("M-down")
-H.eq(input(), "lua/init.lua")
-H.keys("escape")
-
--- refreshing keeps the window; an unchanged result is not rewritten
-ask(fruit)
-H.type("a")
-H.keys("M-down")
-local kept_win, kept_buf = list_window(), buffer.get("*Completions*")
-local gen = kept_buf.gen
-H.type("p")
-H.ok(list_window() == kept_win and buffer.get("*Completions*") == kept_buf, "refreshed in place")
-H.eq(kept_buf.gen, gen, "same lines are not rewritten")
-H.type("r")
-H.ok(list_window() == kept_win)
-H.ok(kept_buf.gen ~= gen)
-H.keys("escape")
-
--- paging, and the highlight stays visible
-local many = {}
-for i = 1, 100 do many[i] = string.format("item%03d", i) end
-many = source(many)
-local function shown_line(w, name)
-  local b = w.view.buf
-  local from = assert(b:text():find(name, 1, true))
-  local line = b:byte_to_line(from - 1)
-  return line >= w.view.scroll_line and line < w.view.scroll_line + w.view:visible_lines()
-end
-local point_before = view.current():point()
-ask(many)
-H.keys("M-down")
-lw = list_window()
-H.ok(math.abs(lw.rect.h - main_win.rect.h) <= 1, "a long list takes half")
-local height = lw.view:visible_lines()
-H.keys("C-v")
-H.eq(lw.view.scroll_line, height)
-check_current()
-H.keys("M-v")
-H.eq(lw.view.scroll_line, 0)
-H.keys("M-v")
-H.eq(lw.view.scroll_line, 102 - height, "wraps to the last page")
-H.keys("C-v")
-H.eq(lw.view.scroll_line, 0, "wraps to the first page")
-for _ = 1, height + 3 do H.keys("M-down") end
-H.ok(shown_line(lw, input()), "highlight scrolled into view")
-H.ok(lw.view.scroll_line > 0)
-for _ = 1, height + 3 do H.keys("M-up") end
-H.eq(input(), "item100")
-H.ok(shown_line(lw, "item100"))
-H.keys("M-down")
-H.eq(input(), "item001")
-H.eq(lw.view.scroll_line, 0)
-H.keys("C-g")
-H.eq(view.current():point(), point_before)
-
----------------------------------------------------------------------------
--- windows come back
----------------------------------------------------------------------------
-
-local function snapshot()
-  window.sync_all()
-  local out = { selected = window.current() }
-  for i, w in ipairs(window.list()) do
-    local v = w.view
-    out[i] = { win = w, buf = v.buf, point = v:point(), scroll = v.scroll_line, scroll_x = v.scroll_x }
-  end
-  return out
-end
-local function restored(before, what)
-  window.sync_all()
-  H.eq(buffer.get("*Completions*"), nil, what .. ": list buffer killed")
-  H.eq(#window.list(), #before, what .. ": window count")
-  H.ok(window.current() == before.selected, what .. ": selection")
-  H.ok(view.current() == before.selected.view, what .. ": current view")
-  H.ok(buffer.current() == before.selected.view.buf, what .. ": current buffer")
-  for i, w in ipairs(window.list()) do
-    local b = before[i]
-    H.ok(w == b.win and w.view.buf == b.buf, what .. ": window " .. i)
-    H.eq(w.view:point(), b.point, what .. ": point " .. i)
-    H.eq(w.view.scroll_line, b.scroll, what .. ": scroll " .. i)
-    H.eq(w.view.scroll_x, b.scroll_x, what .. ": scroll_x " .. i)
-  end
-  for _, b in ipairs(buffer.list()) do H.ok(b.name ~= "*Completions*", what) end
-end
-
-local exits = {
-  accept = function() H.keys("enter") end,
-  ["C-g"] = function() H.keys("C-g") end,
-  escape = function() H.keys("escape") end,
-  abort = function() minibuffer.abort() end,
+-- Candidates with a prefix are listed with it.
+local differing = {
+  category = "file",
+  sort = "alpha",
+  boundary = function(t) return #(t:match("^.*/") or "") end,
+  candidates = function()
+    return { { text = "a.lua", prefix = "lib/" }, { text = "b.lua", prefix = "lua/" } }
+  end,
 }
+ask(differing, nil, "Pref")
+H.eq(H.completions(), "lib/a.lua\nlua/b.lua")
+H.keys("down")
+H.eq(H.selected(), "a.lua", "selected candidate's text")
+H.eq(H.completions(), "lib/a.lua\nlua/b.lua")
+H.keys("down")
+H.eq(H.selected(), "b.lua")
+H.keys("escape")
 
-local function each_exit(layout)
-  for name, leave in pairs(exits) do
-    local before = snapshot()
-    ask(many)
-    H.keys("M-down M-down C-v")
-    H.ok(listed(), layout .. " " .. name)
-    check_current()
-    leave()
-    H.eq(minibuffer.active(), nil)
-    restored(before, layout .. " " .. name)
-  end
-end
+-- History: M-p / M-n walk it; Up / Down select candidates.
+ask(fruit, nil, "Hist")
+H.type("banana")
+H.keys("enter")
+H.eq(result, "banana")
+ask(fruit, nil, "Hist")
+H.eq(H.completions(), "apple\napricot\nbanana")
+H.keys("down")
+H.eq(input(), "")
+H.eq(H.selected(), "apple", "Down selects, it does not walk history")
+H.keys("M-p")
+H.eq(input(), "banana")
+H.keys("M-n")
+H.eq(input(), "")
+H.keys("escape")
 
--- one window, point near the bottom of a full window: the split would scroll it
-window.sync_all()
-H.view():set_point(main_buf:line_to_byte(60))
-window.sync_all()
-H.view().scroll_line = 60 - H.view():visible_lines() + 1
-H.view().follow = true
-each_exit("one window")
-
--- a frame too small to split: the list borrows the only window
-local real_split = window.split
-window.split = function() error("Window too small to split") end
-local before = snapshot()
-ask(many)
-H.keys("M-down")
-H.eq(#window.list(), 1)
-H.ok(window.current().view.buf.name == "*Completions*")
-check_current()
-H.keys("C-v")
-check_current()
-H.type("item1")
-check_current()
+-- M-v / C-v keep their ordinary command while no list is shown; the list takes them
+-- while it is shown.
+local keymap = require "keymap"
+local paged = 0
+keymap.bind(keymap.global, "C-v", function() paged = paged + 1 end)
+keymap.bind(keymap.global, "M-v", function() paged = paged - 10 end)
+ask(fruit, nil, "MV")
 H.type("zz")
 H.eq(H.completions(), nil)
-check_current()
+H.keys("C-v M-v")
+H.eq(paged, -9, "ordinary commands without a list")
 H.keys("escape")
-restored(before, "borrowed window")
-each_exit("borrowed window")
-window.split = real_split
-
--- two windows: the next one shows the list
-local other = window.split("below")
-local notes = buffer.new("notes")
-window.set_buffer(other, notes)
-require("edit").insert(notes, 0, table.concat(lines, "\n"), { undo = false })
-window.sync_all()
-other.view:set_point(notes:line_to_byte(150))
-window.sync_all()
-other.view:scroll(-40)
-other.view:set_point(notes:line_to_byte(115))
-window.sync_all()
-ask(many)
-H.keys("M-down")
-H.ok(other.view.buf.name == "*Completions*")
-H.eq(#window.list(), 2)
+ask(fruit, nil, "MV2")
+H.keys("down")
+H.keys("C-v M-v")
+H.eq(paged, -9, "the list takes them while shown")
 H.keys("escape")
-each_exit("two windows")
+keymap.unbind(keymap.global, "C-v")
+keymap.unbind(keymap.global, "M-v")
 
--- closing the list window from the minibuffer drops the list
-before = snapshot()
-ask(many)
-H.keys("M-down C-x 1")
-H.eq(#window.list(), 1)
+-- opts.keys still win over the completion keys.
+local hits = {}
+local function hit(k) return function() hits[#hits + 1] = k end end
+ask(fruit, {
+  keys = { tab = hit("tab"), enter = hit("enter"), down = hit("down"),
+    ["M-enter"] = hit("M-enter"), ["C-v"] = hit("C-v"), ["M-v"] = hit("M-v") },
+}, "K")
+H.keys("down tab C-v M-v M-enter")
+H.eq(table.concat(hits, ","), "down,tab,C-v,M-v,M-enter")
+H.eq(input(), "")
+H.ok(minibuffer.active())
+H.keys("escape")
+
+-- Without a source the keys are not completion keys; opts.complete keeps Tab.
+result = "unset"
+commands.run(function() result = prompt.read("Plain", { complete = function(t) return t .. "!" end }) end)
+H.type("a b?")
+H.keys("tab M-down M-enter")
+H.eq(input(), "a b?!")
 H.eq(H.completions(), nil)
-H.eq(completion_list.owner(), nil)
-check_current()
-H.keys("M-down")
-H.ok(listed(), "and it can be shown again")
 H.keys("escape")
-H.eq(H.completions(), nil)
-H.eq(#window.list(), 1)
 
----------------------------------------------------------------------------
--- nesting and C-x b
----------------------------------------------------------------------------
+-- Exclusive prompts have no list.
+commands.run(function() result = prompt.read("Ex", { source = fruit, exclusive = true }) end)
+H.eq(H.completions(), nil, "exclusive: no list")
+H.eq(prompts[minibuffer.active().view.id], "Ex: ", "no count prefix")
+H.keys("escape")
+H.eq(result, nil)
 
-before = snapshot()
-ask(fruit)
-local outer = minibuffer.active()
-H.keys("M-down")
-H.ok(listed())
-local inner_result
-commands.run(function() inner_result = prompt.read("Inner", { source = words }) end)
+-- Paging: a page of candidates, wrapping at both ends; the selection stays visible.
+vars.set("completion_count", 5)
+local items = {}
+for i = 1, 12 do items[i] = string.format("item%02d", i) end
+local page_src = basic(items)
+ask(page_src, nil, "Pg")
+H.eq(H.completions(), "item01\nitem02\nitem03\nitem04\nitem05")
+H.eq(prompt_text(), "-/12 Pg: ")
+H.keys("C-v")
+H.eq(H.completions(), "item06\nitem07\nitem08\nitem09\nitem10")
+H.keys("C-v")
+H.eq(H.completions(), "item01\nitem02\nitem03\nitem04\nitem05", "past the end wraps to the first page")
+H.keys("M-v")
+H.eq(H.completions(), "item08\nitem09\nitem10\nitem11\nitem12", "past the start wraps to the last page")
+H.keys("M-v")
+H.eq(H.completions(), "item03\nitem04\nitem05\nitem06\nitem07")
+H.keys("M-v")
+H.eq(H.completions(), "item01\nitem02\nitem03\nitem04\nitem05")
+H.keys("M-v")
+H.eq(H.completions(), "item08\nitem09\nitem10\nitem11\nitem12")
+H.keys("M-<")
+H.eq(H.selected(), "item01")
+H.eq(H.completions(), "item01\nitem02\nitem03\nitem04\nitem05")
+H.keys("C-v")
+H.eq(H.completions(), "item06\nitem07\nitem08\nitem09\nitem10")
+H.eq(H.selected(), "item06", "selection stays inside the visible part")
+H.eq(prompt_text(), "6/12 Pg: ")
+H.keys("M-v")
+H.eq(H.completions(), "item01\nitem02\nitem03\nitem04\nitem05")
+H.eq(H.selected(), "item05")
+H.keys("M->")
+H.eq(H.selected(), "item12")
+H.eq(H.completions(), "item08\nitem09\nitem10\nitem11\nitem12")
+H.keys("M-<")
+H.eq(H.selected(), "item01")
+H.keys("escape")
+
+ask(page_src, nil, "Pg2")
+H.keys("pagedown")
+H.eq(H.completions(), "item06\nitem07\nitem08\nitem09\nitem10")
+H.keys("pageup")
+H.eq(H.completions(), "item01\nitem02\nitem03\nitem04\nitem05")
+H.keys("escape")
+vars.set("completion_count", 10)
+
+-- Nested prompts: the inner list replaces the outer one; closing it brings the outer
+-- list back with its selection.
+local outer_src = basic({ "outer1", "outer2" })
+ask(outer_src, nil, "Outer")
+H.eq(H.completions(), "outer1\nouter2")
+H.keys("down down")
+H.eq(H.selected(), "outer2")
+H.eq(prompt_text(), "2/2 Outer: ")
+local inner_result = "unset"
+commands.run(function() inner_result = prompt.read("Inner", { source = basic({ "inner1", "inner2" }) }) end)
 H.eq(minibuffer.depth(), 2)
-H.eq(H.completions(), nil, "the outer list closes")
-H.eq(#window.list(), #before)
-check_current()
-H.keys("M-down")
-H.ok(listed())
-H.keys("M-down M-enter")
-H.eq(inner_result, "eval_current")
+H.eq(H.completions(), "inner1\ninner2", "inner list replaces the outer one")
+H.keys("down")
+H.eq(H.selected(), "inner1")
+H.keys("escape")
+H.eq(inner_result, nil)
+H.ok(minibuffer.active())
+H.eq(minibuffer.active().label, "Outer")
+H.eq(H.completions(), "outer1\nouter2", "outer list returns")
+H.eq(H.selected(), "outer2", "with its selection")
+H.eq(prompt_text(), "2/2 Outer: ")
+H.keys("enter")
+H.eq(result, "outer2")
 H.eq(H.completions(), nil)
-H.ok(minibuffer.active() == outer)
-check_current()
-H.keys("M-down M-down")
-H.eq(input(), "apple")
-H.keys("enter")
-H.eq(result, "apple")
-restored(before, "nested")
 
--- *Completions* is never offered by C-x b
-ask(many)
-H.keys("M-down")
-H.keys("enter")
-local default = buffer.list()[2] or buffer.list()[1]
-H.ok(default.name ~= "*Completions*")
-H.keys("C-x b enter")
-H.ok(buffer.current().name ~= "*Completions*")
+ask(outer_src, nil, "Outer2")
+H.keys("down")
+H.eq(H.selected(), "outer1")
+commands.run(function() inner_result = prompt.read("Inner", { source = fruit }) end)
+H.keys("C-g")
+H.eq(inner_result, nil)
+H.ok(minibuffer.active())
+H.eq(H.selected(), "outer1", "C-g of the inner prompt restores the outer selection")
+H.keys("C-g")
+H.eq(result, nil)
+H.eq(H.completions(), nil)
+
+-- Undo in the prompt updates the list and the selection.
+ask(basic({ "apple", "apricot" }), nil, "Undo")
+H.type("ap")
+H.eq(H.completions(), "apple\napricot")
+H.type("z")
+H.eq(input(), "apz")
+H.eq(H.completions(), nil)
+for _ = 1, 3 do H.keys("C-/") end
+H.eq(input(), "", "undo clears the input")
+H.eq(H.completions(), "apple\napricot", "the list follows the undone text")
+H.keys("escape")
+
+-- A prompt opened from a split with tabs on and variable_pitch_mode leaves the window
+-- layout, points and scroll as they were.
+do
+  local tabs = require "tabs"
+  commands.run("tab_new")
+  commands.run("split_window_right")
+  commands.run("variable_pitch_mode")
+  local v = H.view()
+  v:set_point(main_buf:line_to_byte(60))
+  window.sync_all()
+  v.scroll_line = 40
+  v.follow = false
+  window.sync_all()
+  local function snapshot()
+    window.sync_all()
+    local out = { selected = window.current(), tabs = tabs.count() }
+    for i, w in ipairs(window.list()) do
+      local wv = w.view
+      out[i] = {
+        win = w, buf = wv.buf, point = wv:point(), scroll = wv.scroll_line,
+        scroll_x = wv.scroll_x,
+        rect = w.rect and { x = w.rect.x, y = w.rect.y, w = w.rect.w, h = w.rect.h },
+      }
+    end
+    return out
+  end
+  local function unchanged(before, what)
+    window.sync_all()
+    H.eq(H.completions(), nil, what .. ": list gone")
+    H.eq(#window.list(), #before, what .. ": window count")
+    H.ok(window.current() == before.selected, what .. ": selected window")
+    H.eq(tabs.count(), before.tabs, what .. ": tabs")
+    for i, w in ipairs(window.list()) do
+      local b = before[i]
+      H.ok(w == b.win and w.view.buf == b.buf, what .. ": window " .. i)
+      H.eq(w.view:point(), b.point, what .. ": point " .. i)
+      H.eq(w.view.scroll_line, b.scroll, what .. ": scroll " .. i)
+      H.eq(w.view.scroll_x, b.scroll_x, what .. ": scroll_x " .. i)
+      H.eq(w.rect.x, b.rect.x, what .. ": rect x " .. i)
+      H.eq(w.rect.y, b.rect.y, what .. ": rect y " .. i)
+      H.eq(w.rect.w, b.rect.w, what .. ": rect w " .. i)
+      H.eq(w.rect.h, b.rect.h, what .. ": rect h " .. i)
+    end
+  end
+  local before = snapshot()
+  ask(fruit, nil, "Split")
+  H.ok(H.completions(), "listed in the split tab")
+  H.keys("down down")
+  H.keys("C-g")
+  unchanged(before, "split")
+  ask(fruit, nil, "Split")
+  H.keys("enter")
+  unchanged(before, "split enter")
+  commands.run("variable_pitch_mode")
+  tabs.close()
+  window.delete_others()
+  H.keys("C-g")
+  window.sync_all()
+end
+
+-- A keyboard macro that uses M-x with Down and Enter replays through the list.
+do
+  local macro = require "cmd.macro"
+  macro.SLICE_MS = math.huge
+  commands.define("zz_macro_mmm", function() end, "Macro test command one")
+  local hits = 0
+  commands.define("zz_macro_nnn", function() hits = hits + 1 end, "Macro test command two")
+  H.keys("f3")
+  H.keys("M-x")
+  H.type("zz_macro_")
+  H.eq(H.completions(), "zz_macro_mmm\nzz_macro_nnn")
+  H.keys("down")
+  H.eq(H.selected(), "zz_macro_nnn")
+  H.keys("enter")
+  H.keys("f4")
+  H.eq(hits, 1, "recorded M-x Down Enter")
+  H.keys("C-x e")
+  H.eq(hits, 2, "replayed through the list")
+end
 
 core.ui.set_prompt = real_set_prompt
 H.eq(commands.busy(), false)

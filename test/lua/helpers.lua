@@ -82,10 +82,18 @@ function H.minibuffer_error()
   return s and s.state.error
 end
 
--- Text of the *Completions* buffer, or nil when no list is shown.
+-- The visible rows of the completion list joined by newlines (candidate text only, without
+-- notes), or nil when no list is shown.
 function H.completions()
-  local b = require("buffer").get("*Completions*")
-  return b and b:text()
+  local st = require("completion_list").state()
+  if not st then return nil end
+  return table.concat(st.rows, "\n")
+end
+
+-- The selected candidate's text, or nil when the typed text is selected or no list is shown.
+function H.selected()
+  local cand = require("completion_list").current()
+  return cand and cand.text or nil
 end
 
 function H.selection() return H.view():selection() end

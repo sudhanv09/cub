@@ -159,10 +159,10 @@ H.eq(tabs.index(), 1, "tab changed")
 H.eq(view.current(), window.current().view, "a window view is current")
 H.eq(H.buf(), window.current().view.buf, "and its buffer")
 
--- So does *Completions*, leaving the old tab's windows as they were.
+-- So does the prompt with its list, leaving the old tab's windows as they were.
 H.keys("C-x b tab tab")
 H.ok(H.completions(), "list shown")
-H.ok(#window.list() == 2, "list window")
+H.eq(#window.list(), 1, "no list window")
 H.keys("C-tab")
 H.eq(H.completions(), nil, "list closed")
 H.eq(tabs.index(), 2, "tab changed")

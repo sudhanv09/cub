@@ -521,7 +521,7 @@ local function do_open_file(other_window)
       -- Emacs "future history": past the newest entry comes the file at point.
       ["M-n"] = function(state)
         local before = state.text
-        require("minibuffer").active().map.keys.down()
+        state.newer()
         if state.text == before then state.text = guess end
       end,
     }

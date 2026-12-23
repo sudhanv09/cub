@@ -5,8 +5,9 @@
 --                                          raises outside a command); = minibuffer.read
 --     opts.initial                 starting text
 --     opts.complete(text) -> text  Tab completion (nil or the same text changes nothing)
---     opts.source                  completion source (lua/completion.lua): TAB, the
---                                  *Completions* list and its keys (lua/minibuffer.lua)
+--     opts.source                  completion source (lua/completion.lua): the live
+--                                  candidate list under the prompt and its keys
+--                                  (lua/minibuffer.lua)
 --     opts.on_change(text, state)  after every edit of the text (incremental search); it may set
 --                                  state.error = true to show the prompt in the error face
 --                                  (reset to false before each call)

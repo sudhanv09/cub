@@ -7,9 +7,10 @@
 --   When keymap.pending() is set and no key arrives for which_key_delay seconds, the child
 --   bindings of all active maps for that prefix (shadowing respected, as keymap.active_bindings)
 --   are shown with their command names in a read-only special buffer *which-key*, in a window
---   at the bottom of the frame without selecting it. The window is sized to its lines like
---   *Completions*, and its layout, points and scroll are restored exactly when it closes.
---   The list disappears on the next key or text event, on C-g, or on a mouse press; the event
+--   at the bottom of the frame without selecting it. The window is sized to its lines, and its
+--   layout, points and scroll are restored exactly when it closes; the candidate list steps
+--   aside while it is shown. The list disappears on the next key or text event, on C-g, or
+--   on a mouse press; the event
 --   is always passed on to keymap/mouse unchanged. It also works while a minibuffer is open
 --   (the minibuffer overlay map and the global maps are active there).
 --   Driven by the pre_event and post_event hooks; loaded by lua/bindings.lua.
@@ -45,7 +46,7 @@ local shown = nil
 local armed = nil -- timer handle for the current pending prefix
 local armed_prefix = nil
 
-local function visible()
+function M.visible()
   return shown ~= nil and not shown.win.deleted and shown.win.view.buf == shown.buf
 end
 
@@ -156,6 +157,7 @@ local function show(prefix)
   local win = window.display_buffer(buf)
   shown = { buf = buf, win = win, prefix = prefix, kept = kept, rows = #rows }
   fit(shown)
+  window.layout() -- the candidate list steps aside while which-key is shown
 end
 
 local function schedule()
@@ -187,7 +189,7 @@ hooks.add("post_event", function()
 end)
 
 hooks.add("window_buffer_hidden", function(buf)
-  if shown and shown.buf == buf and not visible() then M.hide() end
+  if shown and shown.buf == buf and not M.visible() then M.hide() end
 end)
 
 hooks.add("buffer_killed", function(buf)

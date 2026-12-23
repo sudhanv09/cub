@@ -658,10 +658,10 @@ do
     or help:text():find("Insert the primary selection", 1, true), help:text())
 end
 
--- clicking a candidate in *Completions*
+-- the completion list overlay: hover, click, wheel, padding and a drag from text
 do
-  fresh("text")
-  local names = { "apple", "apricot", "banana" }
+  local completion_list = require "completion_list"
+  local names = { "apple", "apricot", "banana", "cherry", "grape", "lemon", "melon", "peach" }
   local source = {
     category = "name",
     candidates = function()
@@ -670,34 +670,75 @@ do
       return out
     end,
   }
-  local win, result = window.current(), "unset"
+  local win = fresh("text\nsecond line\nthird line\nfourth line")
+  local result = "unset"
+  vars.set("completion_count", 3)
+  vars.set("mouse_wheel_scroll_lines", 1)
   commands.run(function() result = minibuffer.read("Pick", { source = source }) end)
-  H.keys("tab")
-  local function list()
-    for _, w in ipairs(window.list()) do
-      if w.view.buf.name == "*Completions*" then return w end
-    end
-  end
-  H.ok(list(), "listed")
   window.layout()
   window.sync_all()
-  local hx, hy = click_pos(list(), 0, 1)
-  click(hx, hy)
-  H.ok(minibuffer.active(), "the header is not a candidate")
-  -- below the last line is not the last candidate
-  list().view:scroll(3)
+  local rect = completion_list.rect()
+  local st = completion_list.state()
+  H.ok(rect and st, "listed without Tab")
+  local m = core.ui.metrics()
+  local pad = math.floor((rect.h - #st.rows * m.line_h) / 2)
+  H.ok(rect.h <= math.floor((m.fb_h - m.echo_h) / 2), "at most half the space above the prompt")
+  H.eq(#st.rows, 3, "completion_count rows")
+  local function row_y(i)
+    return rect.y + pad + (i - 0.5) * m.line_h
+  end
+  local function row_x()
+    return rect.x + core.ui.scale_px(require("vars").get("ui.pad_x")) + m.char_w
+  end
+  local hover = event(EV.MOUSE_MOVE, row_x(), row_y(1), 0)
+  H.dispatch(hover)
+  H.eq(mouse.pointer(), POINTER.HAND, "hand over a row")
+  H.dispatch(event(EV.MOUSE_MOVE, rect.x + 2, rect.y + 1, 0))
+  H.eq(mouse.pointer(), POINTER.ARROW, "arrow in the padding")
+  -- hover off the list, then select the first row and click the second
+  H.dispatch(event(EV.MOUSE_MOVE, 5, 5, 0))
+  H.keys("down")
+  H.eq(H.selected(), "apple")
+  local win_point = win.view:point()
+  click(row_x(), row_y(2))
+  H.eq(result, "apricot", "click accepts the candidate as Enter")
+  H.eq(minibuffer.active(), nil, "prompt accepted")
+  H.eq(completion_list.owner(), nil, "list closed")
+  H.eq(window.current(), win, "selected window kept")
+  H.eq(win.view:point(), win_point, "window point untouched")
+
+  -- wheel scrolls the candidates; selection stays in the visible part; the window under it stays
+  commands.run(function() result = minibuffer.read("Pick", { source = source }) end)
+  window.layout()
   window.sync_all()
-  local ex, ey = click_pos(list(), 3, 1)
-  click(ex, ey)
-  H.ok(minibuffer.active(), "below the list")
-  list().view:scroll(-3)
-  window.sync_all()
-  local cx, cy = click_pos(list(), 3, 1)
-  click(cx, cy)
-  H.eq(minibuffer.active(), nil, "accepted")
-  H.eq(result, "apricot")
-  H.eq(list(), nil, "list closed")
-  H.ok(window.current() == win, "selected window kept")
+  H.keys("down")
+  local vscroll = win.view.scroll_line
+  scroll(row_x(), row_y(1), -1)
+  H.eq(completion_list.state().first, 2, "wheel down one row")
+  H.eq(completion_list.state().rows[1], "apricot")
+  H.eq(H.selected(), "apricot", "selection stays inside the visible rows")
+  H.eq(win.view.scroll_line, vscroll, "window under the list not scrolled")
+  scroll(row_x(), row_y(1), 1)
+  H.eq(completion_list.state().first, 1, "wheel up")
+  H.eq(H.selected(), "apricot", "selection still visible")
+  -- a press in the padding is swallowed
+  local before = completion_list.state().first
+  click(rect.x + 2, rect.y + 1)
+  H.ok(minibuffer.active(), "padding click does nothing")
+  H.eq(completion_list.state().first, before)
+  H.eq(win.view:point(), win_point)
+  -- a drag that started in the window text is not disturbed by the list
+  local tx, ty = click_pos(win, 0, 1)
+  local ex, ey = row_x(), row_y(2)
+  local anchor = core.ui.pos_at(win.view.id, tx, ty)
+  down(tx, ty)
+  move(ex, ey)
+  up(ex, ey)
+  H.ok(minibuffer.active(), "drag over the list did not accept a candidate")
+  H.ok(win.view:selection(), "the text drag selected")
+  H.eq(win.view:raw_mark(), anchor)
+  H.keys("C-g")
+  H.eq(minibuffer.active(), nil)
 end
 
 -- wheel: lines per step, and sideways with Shift
