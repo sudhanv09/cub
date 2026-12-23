@@ -547,7 +547,7 @@ local function open_path(path)
   H.keys("C-o")
   for _ = 1, #dir + 1 do H.keys("backspace") end
   H.type(path)
-  H.keys("enter")
+  H.keys("M-enter")
   if not prompt.active() then buf = H.buf() end
 end
 spit(r, "disk\n")

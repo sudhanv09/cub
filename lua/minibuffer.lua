@@ -5,6 +5,12 @@
 --   minibuffer.read(label, opts?) -> text | nil      only inside a command (yields until done)
 --     opts: same as prompt.read in 0.2 (initial, complete, on_change(text, state),
 --           keys = { [key] = fn(state) }, history label = label) plus
+--           on_select(text, state)  called once when the prompt opens and afterwards when
+--                             what Enter would take changes (typing, Up/Down, paging, Tab,
+--                             history, mouse wheel): text is the selected candidate's
+--                             completion.full, or the typed text when the typed text is
+--                             selected. Runs after the list and selection are up to date;
+--                             errors are reported like those of on_change.
 --           exclusive = true  single-key mode: no text editing, unbound keys ignored
 --                             (yes/no, query-replace answers)
 --           source = src      a completion source (lua/completion.lua); replaces `complete`
@@ -215,6 +221,26 @@ local function refresh_source(s, text)
   end
 end
 
+-- What Enter would take now: the selected candidate completed, or the typed text.
+local function answer_of(s)
+  if s.source and not s.exclusive and s.index > 0 and s.result then
+    local cand = s.result.items[s.index]
+    if cand then return completion.full(s.result, cand) end
+  end
+  return s.buf:text()
+end
+
+local function notify_select(s)
+  if not s.on_select or s.done or s.in_select then return end
+  local text = answer_of(s)
+  if s.has_selected and s.selected_text == text then return end
+  s.has_selected, s.selected_text = true, text
+  s.in_select = true
+  local ok, err = pcall(s.on_select, text, s.state)
+  s.in_select = false
+  if not ok then error(err, 0) end
+end
+
 local function changed(s)
   if s.replacing or s.done then return end
   local text = s.buf:text()
@@ -223,7 +249,10 @@ local function changed(s)
   drop_message()
   if s.source and not s.exclusive then refresh_source(s, text) end
   if not s.on_change or s.in_change then
-    if not s.in_change then draw(s) end
+    if not s.in_change then
+      draw(s)
+      notify_select(s)
+    end
     return
   end
   s.in_change = true
@@ -231,6 +260,7 @@ local function changed(s)
   local ok, err = pcall(s.on_change, text, s.state)
   s.in_change = false
   if not s.done then draw(s) end
+  if ok and not s.done then notify_select(s) end
   if not ok then error(err, 0) end
 end
 
@@ -436,6 +466,7 @@ function M.read(label, opts)
     co = co,
     source = opts.source,
     on_change = opts.on_change,
+    on_select = opts.on_select,
     exclusive = opts.exclusive and true or false,
     error = false,
     prev_view = view.current(),
@@ -505,7 +536,10 @@ function M.read(label, opts)
   s.map = build_map(s, opts)
   s.on_selection = function(index)
     s.index = index
-    if not s.done then draw(s) end
+    if not s.done then
+      draw(s)
+      notify_select(s)
+    end
   end
 
   if outer then keymap.pop(outer.map) end
@@ -518,6 +552,7 @@ function M.read(label, opts)
   if s.source and not s.exclusive then refresh_source(s, initial) end
   echo.clear()
   draw(s)
+  notify_select(s)
   return coroutine.yield()
 end
 

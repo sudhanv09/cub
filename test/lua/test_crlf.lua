@@ -27,7 +27,7 @@ local function open(path)
   H.keys("C-x C-f")
   local mb = require("minibuffer").active()
   mb.state.text = path
-  H.keys("enter")
+  H.keys("M-enter")
   return H.buf()
 end
 

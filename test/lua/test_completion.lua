@@ -1,4 +1,4 @@
--- completion: styles, step, the minibuffer keys and the *Completions* window.
+-- completion: styles, step and the minibuffer prompt with its candidate list.
 jit.off()
 local H = dofile("test/lua/helpers.lua")
 local core = require "core"
@@ -486,10 +486,10 @@ H.type("banana")
 H.keys("enter")
 H.eq(result, "banana")
 ask(fruit, nil, "Hist")
-H.eq(H.completions(), "apple\napricot\nbanana")
+H.eq(H.completions(), "banana\napple\napricot", "history ranks the newest name first")
 H.keys("down")
 H.eq(input(), "")
-H.eq(H.selected(), "apple", "Down selects, it does not walk history")
+H.eq(H.selected(), "banana", "Down selects, it does not walk history")
 H.keys("M-p")
 H.eq(input(), "banana")
 H.keys("M-n")
@@ -703,8 +703,8 @@ end
 do
   local macro = require "cmd.macro"
   macro.SLICE_MS = math.huge
-  commands.define("zz_macro_mmm", function() end, "Macro test command one")
   local hits = 0
+  commands.define("zz_macro_mmm", function() hits = hits + 1 end, "Macro test command one")
   commands.define("zz_macro_nnn", function() hits = hits + 1 end, "Macro test command two")
   H.keys("f3")
   H.keys("M-x")

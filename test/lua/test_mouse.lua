@@ -664,6 +664,7 @@ do
   local names = { "apple", "apricot", "banana", "cherry", "grape", "lemon", "melon", "peach" }
   local source = {
     category = "name",
+    sort = "alpha",
     candidates = function()
       local out = {}
       for i, name in ipairs(names) do out[i] = { text = name } end
@@ -708,7 +709,7 @@ do
   H.eq(win.view:point(), win_point, "window point untouched")
 
   -- wheel scrolls the candidates; selection stays in the visible part; the window under it stays
-  commands.run(function() result = minibuffer.read("Pick", { source = source }) end)
+  commands.run(function() result = minibuffer.read("Pick2", { source = source }) end)
   window.layout()
   window.sync_all()
   H.keys("down")
