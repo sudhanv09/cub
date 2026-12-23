@@ -313,5 +313,8 @@ for _, face in ipairs {
 end
 
 M.define("strong", { bold = true }, "Strongly emphasised text.")
+M.define("diff_added", { fg = 0x98c379, inherit = "default" }, "Added lines of a diff.")
+M.define("diff_removed", { fg = 0xe67878, inherit = "default" }, "Removed lines of a diff.")
+M.define("diff_hunk", { fg = 0x56b6c2, inherit = "default" }, "Hunk headers of a diff.")
 
 return M

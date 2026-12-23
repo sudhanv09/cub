@@ -1618,8 +1618,11 @@ query_replace_impl = function(pattern_mode, opts)
   local region = sel_s ~= nil
   local origin = v:point()
   local preset_from = opts and opts.from
+  local multi = opts and opts.multi
   local from, to
-  if preset_from then
+  if multi then
+    from, to = preset_from, opts.to
+  elseif preset_from then
     from = preset_from
     local label = (pattern_mode and "Query replace pattern " or "Query replace ")
       .. from .. " with"
@@ -1670,6 +1673,8 @@ query_replace_impl = function(pattern_mode, opts)
   local cur
   local history = {}
   local edit_requested = false
+  -- For a multi-file replacement: whether the user ended it, and "Y".
+  local stopped, rest_of_files = false, false
 
   local function highlight_cur()
     if not cur then return end
@@ -1785,6 +1790,18 @@ query_replace_impl = function(pattern_mode, opts)
         return
       end
       if not cur then state.accept(); return end
+      if key == "q" or key == "." then stopped = true end
+      if key == "Y" then
+        rest_of_files = true
+        if cur.stayed then
+          local entry = make_entry()
+          history[#history + 1] = entry
+          cur.stayed = false
+          replace_all_from(entry.next_pos, state)
+          return
+        end
+        key = "!"
+      end
       if cur.stayed then
         if key == "y" or key == "space" or key == "n" then
           local entry = make_entry()
@@ -1843,11 +1860,17 @@ query_replace_impl = function(pattern_mode, opts)
     if initial_err or not first then return end
     set_current(first)
     local done = false
+    if opts and opts.all then
+      replace_all_from(first.start, { accept = function() end })
+      done = true
+    end
     while not done do
       edit_requested = false
-      prompt.read("Query replacing " .. from .. " with " .. to .. " (y/n/!/q)", {
+      local answered = prompt.read("Query replacing " .. from .. " with " .. to
+          .. (multi and " (y/n/!/Y/q)" or " (y/n/!/q)"), {
         exclusive = true,
         keys = {
+          ["S-y"] = multi and on_key("Y") or nil,
           y = on_key("y"),
           ["space"] = on_key("space"),
           n = on_key("n"),
@@ -1864,6 +1887,7 @@ query_replace_impl = function(pattern_mode, opts)
       })
       if not edit_requested then
         done = true
+        if not answered then stopped = true end -- q or C-g
       else
         local new_to = prompt.read("Edit replacement string", { initial = to })
         if new_to == nil then
@@ -1899,8 +1923,16 @@ query_replace_impl = function(pattern_mode, opts)
   if not ok then error(err, 0) end
   goto_pos(last_end or origin)
   v:deactivate_mark()
+  if multi then
+    return { count = count, to = to, stopped = stopped, all = rest_of_files }
+  end
   echo.show("Replaced " .. count .. " occurrences")
 end
+
+-- One buffer of a replacement over several, in the current view from point on.
+--   opts: from, to, multi = true, all (replace without asking), case_fold (nil: smart)
+-- Returns { count, to (may have been edited), stopped (q, . or C-g), all ("Y") }.
+M.query_replace = query_replace_impl
 
 run_isearch_action = function(action)
   if action.kind == "query_replace" then
