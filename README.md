@@ -441,7 +441,7 @@ cub.hook("after_save", function(buf) cub.echo.show("wrote " .. buf.path) end)
 | `ui.highlight_current_line`, `ui.show_scrollbar` | `true`, `true` | |
 | `ui.colors.*` | from the theme | `0xRRGGBB` colors; setting one overrides every theme |
 
-All variables are registered in `cub.vars` and inspectable with `C-h v` (including Dired vars `dired_columns`, `dired_hide_details`, `dired_sort`, `dired_dirs_first`, `dired_show_hidden`, `dired_size_format`, `dired_time_format`, `dired_confirm_renames`, `dired_recursive_delete`, `dired_kill_on_open`). Hooks: `before_change`, `after_change`, `pre_command`, `post_command`, `before_save`, `after_save`, `buffer_opened`, `buffer_killed`, `theme_changed`, `dired_after_readin`, `dired_before_apply`, `dired_after_apply`, `<major-mode>_hook`, `lsp_attach`, `lsp_detach`, `lsp_notification`, `exit`. The full Lua API is documented at the top of each file in [`lua/`](lua).
+All variables are registered in `cub.vars` and inspectable with `C-h v` (including Dired vars `dired_columns`, `dired_hide_details`, `dired_sort`, `dired_dirs_first`, `dired_show_hidden`, `dired_size_format`, `dired_time_format`, `dired_confirm_renames`, `dired_recursive_delete`, `dired_kill_on_open`). Hooks: `before_change`, `after_change`, `pre_command`, `post_command`, `before_save`, `after_save`, `buffer_opened`, `buffer_killed`, `theme_changed`, `dired_after_readin`, `dired_before_apply`, `dired_after_apply`, `<major-mode>_hook`, `lsp_attach`, `lsp_sync`, `lsp_detach`, `lsp_exit`, `lsp_notification`, `lsp_diagnostic_refresh`, `exit`. The full Lua API is documented at the top of each file in [`lua/`](lua).
 
 ### Language servers
 
@@ -455,6 +455,21 @@ A file opened in a window gets the language servers of its major mode, when thei
 | Python | `basedpyright-langserver` or `pyright-langserver`, and `ruff server` |
 | Rust, Go | `rust-analyzer`, `gopls` |
 | JSON, YAML, TOML | `vscode-json-language-server`, `yaml-language-server`, `taplo` |
+
+| Key (Emacs preset) | What it does |
+| :--- | :--- |
+| `M-.` / `M-?` / `M-,` | Definition; references; back again (a jump stack per window) |
+| `C-c l S-d` / `C-c l i` / `C-c l t` | Declaration; implementations; type definition |
+| `M-g n` / `M-g p` | Next / previous diagnostic |
+| `M-g d` | Pick a diagnostic with preview (`C-u`: of the project) |
+| `C-c l e` / `C-c l S-e` | List the diagnostics of the buffer / project in `*Diagnostics*` (`enter` visits) |
+| `C-c l h` | Documentation in a popup (`C-v` / `M-v` or the wheel scroll it; the next command closes it) |
+| `M-g i`, `C-c l s` / `C-c l S-s` | Symbols of the file / workspace, with preview |
+| `C-c l r` / `C-c l a` / `C-c l f` | Rename; code actions; format the region or buffer |
+
+The CUA preset has `M-.`, `M-?`, `M-,`, `F12` / `S-F12` (definition / references), `F8` / `S-F8` (diagnostics) and `F2` (rename).
+
+Diagnostics underline the text, are counted in the mode line, and the one on the line of point shows in the echo area after a short rest. While arguments are typed the signature shows there too. One result jumps at once; several open a list with preview. Files a rename or code action changes that were not open are left unsaved (`C-x s`).
 
 `M-x lsp_info` shows the servers of the buffer, `lsp_restart` and `lsp_stop` restart and stop them, `lsp_answer` answers a server's question. cub does not watch files for servers.
 
@@ -480,6 +495,10 @@ A server entry is `name`, `cmd`, `root_markers`, `settings`, `init_options`, `fe
 | `lsp_timeout_ms` | `10000` | Time a request may take |
 | `lsp_linger_ms` | `30000` | How long a server outlives its last buffer |
 | `lsp_max_file_bytes` | `4194304` | Larger buffers are not sent to servers |
+| `lsp_diagnostic_delay_ms` | `300` | Rest of point before the line's diagnostic shows (`0`: never) |
+| `lsp_signature_help` | `true` | Signature of a call in the echo area while typing it; buffer-local |
+
+The faces are `diagnostic_error`, `diagnostic_warning`, `diagnostic_info` and `diagnostic_hint`.
 
 ## Window, display scale and drops
 - The window remembers its normal size and maximized or fullscreen state across runs in the state files (`lua/state.lua`); a size larger than the screen is limited to the screen, and `--batch` runs never read or write this state. Wayland does not let clients place windows, so position is not saved.

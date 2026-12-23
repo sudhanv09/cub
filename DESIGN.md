@@ -121,6 +121,7 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | `project`, `cmd/project` | Project roots, remembered projects, background file source; `C-x p` commands (§13) |
 | `vcs`, `vcs/{git,jj}` | Git and jj (§13) |
 | `lsp`, `lsp/client`, `lsp/servers` | Language server client (§13) |
+| `lsp/{diagnostics,navigate,hover,refactor}`, `xref`, `popup_place` | What the user sees of it; jump stack and place lists; popup placing (§13) |
 | `cmd/*` | Commands: `basic`, `indent`, `kill`, `word`, `line`, `search`, `nav`, `files`, `buffers`, `windows`, `help`, `dired`, `wdired`, `wrap`, `scroll_modes` |
 
 ---
@@ -279,6 +280,8 @@ family draws text with per-run fonts.
 - **Files on disk are not watched.** `client/registerCapability` is accepted and ignored; servers learn of changes from `didSave` and the open buffers, so a file changed outside cub and not open is seen only when the server looks for itself.
 - **Edits from servers** resolve every position against the text before the edit (inserts at a place first, in the order given), refuse overlaps, and are one undo step per buffer. Files not open are opened without being shown and left unsaved. Creating, renaming and deleting files is asked about first.
 - **Questions** (`window/showMessageRequest`) do not take the keyboard: they are shown, and `M-x lsp_answer` answers.
+- **Features.** `lsp/diagnostics` keeps what each server reports per path (pushed and pulled apart), moves the offsets with every edit and draws them in one function (`decorate`), where text at the line end is to be added with `lua/inline.lua`; a report for a text that has changed since it was sent is dropped. `lsp/navigate`, `lsp/hover` and `lsp/refactor` ask with `lsp.gather` and drop answers once point or text have moved on; a command only opens a prompt when nothing else is waiting for keys. `xref` holds the per-window jump stack (`M-,` uses it before the mark ring) and the list with preview; files that are not open are previewed in throw-away buffers no server hears of. Hover and completion popups share `popup_place`. Signature help goes to the echo area: a popup would fight with the completion popup. The core offers no gutter marks, so there are none.
+- **Edits keep point.** An edit is narrowed to what differs, line by line, before it is applied, so a formatter that sends the whole file moves nothing it did not change.
 - **Limits.** A server that stops reading its input lets the queued changes grow until it is restarted; nothing bounds that. A full-sync server costs one encoding of the whole text per pause (about 30 ms for 1 MB).
 
 ---
