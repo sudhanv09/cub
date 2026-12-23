@@ -170,6 +170,12 @@ local function touched_lines(buf, v)
   return first, last
 end
 
+local function line_texts(buf, first, last)
+  local lines = {}
+  for line = first, last do lines[#lines + 1] = buf:line_text(line) end
+  return lines
+end
+
 local function adjust_boundary(buf, pos)
   pos = math.max(0, math.min(pos, buf:len()))
   return buf:cluster_start(pos)
@@ -650,8 +656,7 @@ commands.define("sort_lines", function()
   local first, last = touched_lines(buf, v)
   if not first then return end
   if last <= first then return end
-  local lines = {}
-  for line = first, last do lines[#lines + 1] = buf:line_text(line) end
+  local lines = line_texts(buf, first, last)
   table.sort(lines)
   if commands.prefix_arg ~= nil then
     local reversed = {}
@@ -668,8 +673,7 @@ commands.define("delete_duplicate_lines", function()
   local first, last = touched_lines(buf, v)
   if not first then return end
   if last < first then return end
-  local lines = {}
-  for line = first, last do lines[#lines + 1] = buf:line_text(line) end
+  local lines = line_texts(buf, first, last)
   local reverse, adjacent, keep_blanks = false, false, false
   local p = commands.prefix_arg
   if type(p) == "table" then
@@ -1486,8 +1490,7 @@ commands.define("reverse_region", function()
   end
   local first_line = buf:byte_to_line(first_start)
   local last_line = buf:byte_to_line(last_end)
-  local lines = {}
-  for line = first_line, last_line do lines[#lines + 1] = buf:line_text(line) end
+  local lines = line_texts(buf, first_line, last_line)
   local reversed = {}
   for i = #lines, 1, -1 do reversed[#reversed + 1] = lines[i] end
   replace_preserving(buf, v, first_start, last_end,
