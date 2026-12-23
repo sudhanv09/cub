@@ -1835,8 +1835,12 @@ fn bool ts_predicates_pass(TSQuery* q, uint pattern, TSQueryMatch* match, TextBu
     uint count = end - i;
     if (step[i].type != TS_QUERY_PREDICATE_STEP_TYPE_STRING) return false;
     String name = ts_query_string(q, step[i].value_id);
+    bool neg = false;
+    if (name == "not-eq?") { neg = true; name = "eq?"; }
+    else if (name == "not-any-of?") { neg = true; name = "any-of?"; }
+    else if (name == "not-lua-match?") { neg = true; name = "lua-match?"; }
 
-    if (name == "eq?" || name == "not-eq?")
+    if (name == "eq?")
     {
       if (count != 3) return false;
       String a, b;
@@ -1845,26 +1849,24 @@ fn bool ts_predicates_pass(TSQuery* q, uint pattern, TSQueryMatch* match, TextBu
       {
         return false;
       }
-      bool eq = a == b;
-      if (name == "eq?" && !eq) return false;
-      if (name == "not-eq?" && eq) return false;
+      bool ok = a == b;
+      if (ok == neg) return false;
     }
-    else if (name == "any-of?" || name == "not-any-of?")
+    else if (name == "any-of?")
     {
       if (count < 3) return false;
       String val;
       if (!ts_pred_arg_text(q, match, text, step[i + 1], buf_a[..], &val)) return false;
-      bool hit = false;
+      bool ok = false;
       for (uint k = 2; k < count; k++)
       {
         String opt;
         if (!ts_pred_arg_text(q, match, text, step[i + k], buf_b[..], &opt)) return false;
-        if (val == opt) { hit = true; break; }
+        if (val == opt) { ok = true; break; }
       }
-      if (name == "any-of?" && !hit) return false;
-      if (name == "not-any-of?" && hit) return false;
+      if (ok == neg) return false;
     }
-    else if (name == "lua-match?" || name == "not-lua-match?")
+    else if (name == "lua-match?")
     {
       if (count != 3) return false;
       String val, pat;
@@ -1873,9 +1875,8 @@ fn bool ts_predicates_pass(TSQuery* q, uint pattern, TSQueryMatch* match, TextBu
       {
         return false;
       }
-      bool matched = ts_lua_match(val, pat);
-      if (name == "lua-match?" && !matched) return false;
-      if (name == "not-lua-match?" && matched) return false;
+      bool ok = ts_lua_match(val, pat);
+      if (ok == neg) return false;
     }
     // Unknown predicates (including #set!) are ignored for highlight matching.
     i = end + 1;
@@ -2460,47 +2461,30 @@ fn int cub_ts_needs_retry(long buf) @export("cub_ts_needs_retry")
 fn long cub_ts_take_message(long buf, char* out, long cap) @export("cub_ts_take_message")
 {
   if (cap < 0) return CUB_E_INVALID;
-  String msg = "";
-  bool found = false;
+  String* msg_ptr;
+  bool* has_ptr;
   if (buf > 0)
   {
     TextBuf* text = api_buf(buf);
     if (text == null) return CUB_E_BAD_HANDLE;
     TsBuf* tb = (TsBuf*)text.ts;
-    if (tb != null && tb.has_msg)
-    {
-      msg = tb.pending_msg;
-      found = true;
-    }
+    if (tb == null) return 0;
+    msg_ptr = &tb.pending_msg;
+    has_ptr = &tb.has_msg;
   }
   else
   {
     TsState* st = ts_state();
-    if (st.has_last_msg)
-    {
-      msg = st.last_msg;
-      found = true;
-    }
+    msg_ptr = &st.last_msg;
+    has_ptr = &st.has_last_msg;
   }
-  if (!found) return 0;
-  long len = (long)msg.len;
+  if (!*has_ptr) return 0;
+  long len = ts_copy_out(*msg_ptr, out, cap);
   if (len <= cap && out != null)
   {
-    (void)ts_copy_out(msg, out, cap);
-    if (buf > 0)
-    {
-      TsBuf* tb = (TsBuf*)api_buf(buf).ts;
-      tb.has_msg = false;
-      if (tb.pending_msg.len > 0) free(tb.pending_msg);
-      tb.pending_msg = "";
-    }
-    else
-    {
-      TsState* st = ts_state();
-      st.has_last_msg = false;
-      if (st.last_msg.len > 0) free(st.last_msg);
-      st.last_msg = "";
-    }
+    *has_ptr = false;
+    if (msg_ptr.len > 0) free(*msg_ptr);
+    *msg_ptr = "";
   }
   return len;
 }
@@ -2516,12 +2500,7 @@ fn long cub_ts_sexp(long buf, char* out, long cap) @export("cub_ts_sexp")
   char* s = ts_node_string(ts_tree_root_node(tb.tree));
   if (s == null) return 0;
   defer libc::free(s);
-  long len = (long)libc::strlen((ZString)s);
-  if (len <= cap && out != null && len > 0)
-  {
-    mem::copy(out, s, (sz)len);
-  }
-  return len;
+  return ts_copy_out(((ZString)s).str_view(), out, cap);
 }
 
 fn bool ts_nodes_equal(TSNode a, TSNode b)
@@ -2722,37 +2701,23 @@ fn bool ts_node_is_container(TSNode node, TextBuf* text)
 
 fn bool ts_motion_boundary(TSNode root, uint p, bool forward, TSNode* out_node)
 {
-  if (forward)
-  {
-    TSNode d = ts_node_named_descendant_for_byte_range(root, p, p);
-    if (ts_node_is_null(d)) return false;
-    for (TSNode cur = d; !ts_node_is_null(cur) && cur.id != root.id; cur = ts_node_parent(cur))
-    {
-      uint sb = ts_node_start_byte(cur);
-      if (sb < p) return false;
-      if (sb == p && ts_node_end_byte(cur) > p)
-      {
-        if (ts_type_is_content(ts_node_type_string(cur))) continue;
-        *out_node = cur;
-        return true;
-      }
-    }
-    return false;
-  }
-  if (p == 0) return false;
-  TSNode d = ts_node_named_descendant_for_byte_range(root, p - 1, p - 1);
+  if (!forward && p == 0) return false;
+  uint q = forward ? p : p - 1;
+  TSNode d = ts_node_named_descendant_for_byte_range(root, q, q);
   if (ts_node_is_null(d)) return false;
-    for (TSNode cur = d; !ts_node_is_null(cur) && cur.id != root.id; cur = ts_node_parent(cur))
+  for (TSNode cur = d; !ts_node_is_null(cur) && cur.id != root.id; cur = ts_node_parent(cur))
+  {
+    uint sb = ts_node_start_byte(cur);
+    uint eb = ts_node_end_byte(cur);
+    if ((forward && sb < p) || (!forward && eb > p)) return false;
+    bool at = forward ? (sb == p && eb > p) : (eb == p && sb < p);
+    if (at)
     {
-      uint eb = ts_node_end_byte(cur);
-      if (eb > p) return false;
-      if (eb == p && ts_node_start_byte(cur) < p)
-      {
-        if (ts_type_is_content(ts_node_type_string(cur))) continue;
-        *out_node = cur;
-        return true;
-      }
+      if (ts_type_is_content(ts_node_type_string(cur))) continue;
+      *out_node = cur;
+      return true;
     }
+  }
   return false;
 }
 
@@ -2820,8 +2785,7 @@ fn int cub_ts_node_motion(long buf, long pos, int kind, long* out_pos) @export("
         }
         TSTreeCursor cursor = ts_tree_cursor_new(root);
         defer ts_tree_cursor_delete(&cursor);
-        bool done = false;
-        while (!done)
+        while (true)
         {
           TSNode node = ts_tree_cursor_current_node(&cursor);
           uint sb = ts_node_start_byte(node);
@@ -2850,16 +2814,7 @@ fn int cub_ts_node_motion(long buf, long pos, int kind, long* out_pos) @export("
               descend = true;
             }
           }
-          if (descend && ts_tree_cursor_goto_first_child(&cursor)) continue;
-          while (true)
-          {
-            if (ts_tree_cursor_goto_next_sibling(&cursor)) break;
-            if (!ts_tree_cursor_goto_parent(&cursor))
-            {
-              done = true;
-              break;
-            }
-          }
+          if (!ts_cursor_next(&cursor, descend)) break;
         }
         return 2;
       }
@@ -2904,6 +2859,18 @@ fn String ts_node_type_string(TSNode node)
   return p != null ? ((ZString)p).str_view() : "";
 }
 
+// Advances a pre-order tree cursor, descending first when `descend` is set.
+// False when the walk is over.
+fn bool ts_cursor_next(TSTreeCursor* cursor, bool descend)
+{
+  if (descend && ts_tree_cursor_goto_first_child(cursor)) return true;
+  while (!ts_tree_cursor_goto_next_sibling(cursor))
+  {
+    if (!ts_tree_cursor_goto_parent(cursor)) return false;
+  }
+  return true;
+}
+
 fn bool ts_is_foldable_type(String t)
 {
   return t == "function_declaration" || t == "function_definition" || t == "function_statement"
@@ -2917,9 +2884,7 @@ fn bool ts_is_foldable_type(String t)
       || t == "impl_item" || t == "trait_item" || t == "mod_item"
       || t == "macro_declaration" || t == "macro_definition"
       || t == "struct_body" || t == "enum_body" || t == "bitstruct_body"
-      || t == "macro_func_body"
-      || t == "block" || t == "compound_statement" || t == "compound_stmt"
-      || t == "statement_block"
+      || t == "macro_func_body" || ts_type_is_block(t)
       || t == "do_statement" || t == "do_stmt" || t == "if_statement"
       || t == "if_stmt" || t == "if_expression" || t == "for_statement"
       || t == "for_stmt" || t == "for_expression" || t == "foreach_stmt"
@@ -2963,8 +2928,7 @@ fn int cub_ts_fold_ranges(long buf, long* out_starts, long* out_ends, int max_co
   defer ts_tree_cursor_delete(&cursor);
 
   int count = 0;
-  bool done = false;
-  while (!done)
+  while (true)
   {
     TSNode node = ts_tree_cursor_current_node(&cursor);
     uint sb = ts_node_start_byte(node);
@@ -2991,16 +2955,7 @@ fn int cub_ts_fold_ranges(long buf, long* out_starts, long* out_ends, int max_co
         }
       }
     }
-    if (multi && ts_tree_cursor_goto_first_child(&cursor)) continue;
-    while (true)
-    {
-      if (ts_tree_cursor_goto_next_sibling(&cursor)) break;
-      if (!ts_tree_cursor_goto_parent(&cursor))
-      {
-        done = true;
-        break;
-      }
-    }
+    if (!ts_cursor_next(&cursor, multi)) break;
   }
   return count;
 }
