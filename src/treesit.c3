@@ -46,6 +46,30 @@ const TsEmbeddedQuery[*] TS_INJECTION_QUERIES = {
   { "markdown",        $embed("../queries/markdown/injections.scm") },
 };
 
+struct TsLangAlias
+{
+  String name;
+  String lang;
+}
+
+const TsLangAlias[*] TS_LANG_ALIASES = {
+  { "py",      "python" },
+  { "python3", "python" },
+  { "rs",      "rust" },
+  { "golang",  "go" },
+  { "md",      "markdown" },
+  { "yml",     "yaml" },
+};
+
+fn String ts_canonical_lang(String name)
+{
+  foreach (a : TS_LANG_ALIASES)
+  {
+    if (a.name == name) return a.lang;
+  }
+  return name;
+}
+
 struct TsBadPattern
 {
   uint line;
@@ -115,11 +139,15 @@ struct TsState
   ulong slice_us;
   ulong total_budget_us;
   TsBuf* active_head;      // intrusive list of attached TsBufs
+  TsBuf* step_cursor;      // next buffer for round-robin parsing
   bool inited;
   // Global face ids resolved by Lua for @heading, @emphasis, @strong, @code and syntax_*
   int[23] face_ids;        // indexed by TsCaptureKind
   bool faces_ready;
   uint face_gen;
+  ulong span_gen;          // bumped on attach/detach so cached view spans never outlive a mode change
+  ulong query_bytes;       // total bytes covered by highlight queries (tests/diagnostics)
+  uint query_ranges;       // number of highlight query ranges run
   TSParser* inj_parser;    // reused for one-level visible-range injections
   // One-shot global message queue (from grammar load, config, etc.)
   String last_msg;
@@ -639,6 +667,56 @@ fn bool ts_try_open_grammar(String dir, String file_name, String sym_name,
   return false;
 }
 
+fn bool ts_grammar_file_exists(String name)
+{
+  String alt_name = "";
+  @pool()
+  {
+    bool has_us = false;
+    foreach (c : name) if (c == '_') { has_us = true; break; }
+    if (has_us)
+    {
+      char[] buf = mem::temp_array(char, name.len);
+      foreach (i, c : name) buf[i] = c == '_' ? '-' : c;
+      alt_name = (String)buf;
+    }
+
+    String[4] dirs;
+    int nd = 0;
+    TsState* st = ts_state();
+    if (st.extra_path.len > 0) dirs[nd++] = st.extra_path;
+    ZString xdg = libc::getenv("XDG_DATA_HOME");
+    if (xdg != null && xdg.str_view().len > 0)
+    {
+      dirs[nd++] = string::tformat("%s/cub/grammars", xdg.str_view());
+    }
+    ZString home = libc::getenv("HOME");
+    if (home != null && home.str_view().len > 0)
+    {
+      dirs[nd++] = string::tformat("%s/.local/share/cub/grammars", home.str_view());
+    }
+    dirs[nd++] = "/usr/lib64";
+
+    String[6] suffixes = { "", ".15", ".14", ".16", ".13", ".0" };
+    foreach (dir : dirs[:nd])
+    {
+      foreach (suffix : suffixes)
+      {
+        String path = string::tformat("%s/libtree-sitter-%s.so%s", dir, name, suffix);
+        CInt is_dir, mode;
+        long size, mtime;
+        if (cub_fs_stat(path.zstr_tcopy(), &is_dir, &mode, &size, &mtime) == 0) return true;
+        if (alt_name.len > 0)
+        {
+          String alt_path = string::tformat("%s/libtree-sitter-%s.so%s", dir, alt_name, suffix);
+          if (cub_fs_stat(alt_path.zstr_tcopy(), &is_dir, &mode, &size, &mtime) == 0) return true;
+        }
+      }
+    }
+  };
+  return false;
+}
+
 fn TsGrammar* ts_find_grammar_cached(String name)
 {
   TsState* st = ts_state();
@@ -674,10 +752,7 @@ fn void ts_grammar_free(TsGrammar* g)
   free(g);
 }
 
-// Loads a grammar (cached). Search order:
-//   1. treesit_extra_load_path (g_ts.extra_path)
-//   2. $XDG_DATA_HOME/cub/grammars (or $HOME/.local/share/cub/grammars)
-//   3. /usr/lib64
+// Expands a leading "~" of a grammar directory; false (with one message) for relative ones.
 fn bool ts_dir_valid(TsState* st, String raw, String* out)
 {
   String dir = raw;
@@ -701,9 +776,14 @@ fn bool ts_dir_valid(TsState* st, String raw, String* out)
   return true;
 }
 
-fn TsGrammar* ts_load_grammar(String name, bool retry_failed)
+// Loads a grammar (cached). Search order:
+//   1. treesit_extra_load_path (g_ts.extra_path)
+//   2. $XDG_DATA_HOME/cub/grammars (or $HOME/.local/share/cub/grammars)
+//   3. /usr/lib64
+fn TsGrammar* ts_load_grammar_impl(String raw_name, bool retry_failed, bool fence)
 {
-  if (name.len == 0) return null;
+  if (raw_name.len == 0) return null;
+  String name = ts_canonical_lang(raw_name);
   TsState* st = ts_state();
   TsGrammar* existing = ts_find_grammar_cached(name);
   if (existing != null)
@@ -725,6 +805,7 @@ fn TsGrammar* ts_load_grammar(String name, bool retry_failed)
     ts_grammar_free(existing);
   }
 
+  if (fence && ts_find_embedded_query(name, false).len == 0 && !ts_grammar_file_exists(name)) return null;
   if (st.grammar_count >= TS_MAX_GRAMMARS) return null;
 
   TsGrammar* g = mem::new(TsGrammar);
@@ -778,9 +859,15 @@ fn TsGrammar* ts_load_grammar(String name, bool retry_failed)
 
     if (!ok)
     {
+      g.path = found_path;
+      if (fence)
+      {
+        // Fence names must not fill the grammar table with failures.
+        ts_grammar_free(g);
+        return null;
+      }
       g.failed = true;
       g.fail_reason = fail_reason;
-      g.path = found_path;
       st.grammars[st.grammar_count++] = g;
       return g;
     }
@@ -821,6 +908,10 @@ fn TsGrammar* ts_load_grammar(String name, bool retry_failed)
   st.grammars[st.grammar_count++] = g;
   return g;
 }
+
+fn TsGrammar* ts_load_grammar(String name, bool retry_failed) => ts_load_grammar_impl(name, retry_failed, false);
+
+fn TsGrammar* ts_load_grammar_for_fence(String name) => ts_load_grammar_impl(name, false, true);
 
 fn void ts_reset_all()
 {
@@ -954,6 +1045,10 @@ fn void ts_list_remove(TsBuf* tb)
     st.active_head = tb.next;
   }
   if (tb.next != null) tb.next.prev = tb.prev;
+  if (st.step_cursor == tb)
+  {
+    st.step_cursor = tb.next != null ? tb.next : (st.active_head != tb ? st.active_head : null);
+  }
   tb.prev = null;
   tb.next = null;
 }
@@ -1290,25 +1385,57 @@ fn bool ts_parse_slice_buf(TsBuf* tb, ulong slice_us)
   return false;
 }
 
-// Steps pending parses up to `budget_us` total across buffers.
+fn bool ts_buf_shown(TsBuf* tb)
+{
+  UiState* u = ui_state();
+  if (u.views_set)
+  {
+    for (int i = 0; i < u.order_len; i++)
+    {
+      UiView* v = &u.views[u.order[i]];
+      if (v.used && v.state.buf == tb.buf_id) return true;
+    }
+    return false;
+  }
+  for (sz i = 0; i < MAX_VIEWS; i++)
+  {
+    if (u.views[i].used) return u.views[i].state.buf == tb.buf_id;
+  }
+  return false;
+}
+
+fn bool ts_step_pass(TsState* st, ulong slice, ulong start, bool shown)
+{
+  int count = 0;
+  for (TsBuf* b = st.active_head; b != null; b = b.next) count++;
+  if (count == 0) return false;
+  TsBuf* scan = st.step_cursor != null ? st.step_cursor : st.active_head;
+  for (int i = 0; i < count; i++)
+  {
+    TsBuf* next = scan.next != null ? scan.next : st.active_head;
+    if (ts_buf_shown(scan) == shown && ts_buf_needs_parse(scan))
+    {
+      ulong elapsed = ts_now_us() - start;
+      if (elapsed >= slice) return true;
+      st.step_cursor = next;
+      (void)ts_parse_slice_buf(scan, slice - elapsed);
+      if (ts_now_us() - start >= slice) return true;
+    }
+    scan = next;
+  }
+  return false;
+}
+
+// Steps pending parses up to `budget_us` total across buffers. Buffers shown in a
+// view go first; buffers take turns so one cannot consume another's whole budget.
 // Returns true if any buffer still has pending work.
 fn bool treesit_step(ulong budget_us)
 {
   TsState* st = ts_state();
   ulong slice = budget_us > 0 ? budget_us : st.slice_us;
   ulong start = ts_now_us();
-  TsBuf* tb = st.active_head;
-  while (tb != null)
-  {
-    if (ts_buf_needs_parse(tb))
-    {
-      ulong elapsed = ts_now_us() - start;
-      if (elapsed >= slice) break;
-      ulong rem = slice - elapsed;
-      (void)ts_parse_slice_buf(tb, rem);
-    }
-    tb = tb.next;
-  }
+  if (ts_step_pass(st, slice, start, true)) return treesit_has_pending();
+  (void)ts_step_pass(st, slice, start, false);
   return treesit_has_pending();
 }
 
@@ -1571,6 +1698,12 @@ fn bool ts_predicates_pass(TSQuery* q, uint pattern, TSQueryMatch* match, TextBu
 // Visible-range syntax highlighting (cached per view)
 // ---------------------------------------------------------------------------
 
+struct TsByteRange
+{
+  sz start;
+  sz end;
+}
+
 struct SyntaxCacheKey
 {
   bool valid;
@@ -1578,8 +1711,25 @@ struct SyntaxCacheKey
   ulong ts_gen;
   ulong text_edits;
   uint face_gen;
-  sz start_byte;
-  sz end_byte;
+  ulong span_gen;
+  ulong folds_gen;
+  ulong narrow_gen;
+  int wrap;
+  int scroll_x;
+  uint range_count;
+  ulong range_hash;
+}
+
+fn ulong ts_ranges_hash(TsByteRange[] ranges)
+{
+  ulong h = 1469598103934665603UL;
+  h = (h ^ (ulong)ranges.len) * 1099511628211UL;
+  foreach (r : ranges)
+  {
+    h = (h ^ (ulong)r.start) * 1099511628211UL;
+    h = (h ^ (ulong)r.end) * 1099511628211UL;
+  }
+  return h;
 }
 
 fn int cub_span_less(CubSpan a, CubSpan b) @inline
@@ -1675,6 +1825,9 @@ fn void ts_collect_spans_for_query(TextBuf* text, TsGrammar* g, TSTree* tree,
                                     List{CubSpan}* out, List{CubSpan}* layout_out = null)
 {
   if (g == null || g.hl_query == null || tree == null || end_byte <= start_byte) return;
+  TsState* qst = ts_state();
+  qst.query_bytes += (ulong)(end_byte - start_byte);
+  qst.query_ranges += 1;
   TSQueryCursor* cursor = ts_query_cursor_new();
   if (cursor == null) return;
   defer ts_query_cursor_delete(cursor);
@@ -1717,12 +1870,7 @@ fn String ts_normalize_inj_lang(String raw)
 {
   while (raw.len > 0 && (raw[0] == ' ' || raw[0] == '\t' || raw[0] == '\r' || raw[0] == '\n')) raw = raw[1..];
   while (raw.len > 0 && (raw[raw.len - 1] == ' ' || raw[raw.len - 1] == '\t' || raw[raw.len - 1] == '\r' || raw[raw.len - 1] == '\n')) raw = raw[:raw.len - 1];
-  if (raw == "py") return "python";
-  if (raw == "rs") return "rust";
-  if (raw == "golang") return "go";
-  if (raw == "yml") return "yaml";
-  if (raw == "md") return "markdown";
-  return raw;
+  return ts_canonical_lang(raw);
 }
 
 fn String ts_query_set_directive(TSQuery* q, uint pattern, String key)
@@ -1752,6 +1900,42 @@ fn String ts_query_set_directive(TSQuery* q, uint pattern, String key)
     i = end + 1;
   }
   return "";
+}
+
+// Content ranges of an injection node, leaving out block_continuation markers
+// (`> ` and list indents) so quoted and list code parses cleanly.
+fn void ts_content_ranges(TSNode content, List{TsByteRange}* out)
+{
+  sz rs = ts_node_start_byte(content);
+  sz re = ts_node_end_byte(content);
+  if (re <= rs) return;
+  uint count = ts_node_child_count(content);
+  sz cursor = rs;
+  for (uint i = 0; i < count; i++)
+  {
+    TSNode child = ts_node_child(content, i);
+    if (ts_node_is_null(child)) continue;
+    char* tptr = ts_node_type(child);
+    String tname = tptr != null ? ((ZString)tptr).str_view() : "";
+    if (tname != "block_continuation") continue;
+    sz cs = ts_node_start_byte(child);
+    sz ce = ts_node_end_byte(child);
+    if (cs > cursor) out.push({ .start = cursor, .end = cs });
+    if (ce > cursor) cursor = ce;
+  }
+  if (re > cursor) out.push({ .start = cursor, .end = re });
+}
+
+fn TSRange ts_make_range(TextBuf* text, TsByteRange r)
+{
+  LineCol slc = text.byte_to_line_col(r.start);
+  LineCol elc = text.byte_to_line_col(r.end);
+  return {
+    .start_point = { .row = (uint)slc.line, .column = (uint)slc.col },
+    .end_point = { .row = (uint)elc.line, .column = (uint)elc.col },
+    .start_byte = (uint)r.start,
+    .end_byte = (uint)r.end,
+  };
 }
 
 const sz TS_MAX_INJECTION_BYTES = 64 * 1024;
@@ -1813,7 +1997,7 @@ fn void ts_collect_injections(TextBuf* text, TsGrammar* parent_g, TSTree* parent
     lang_name = ts_normalize_inj_lang(lang_name);
     if (lang_name.len == 0 || lang_name == parent_g.name) continue;
 
-    TsGrammar* inj_g = ts_load_grammar(lang_name, false);
+    TsGrammar* inj_g = ts_load_grammar_for_fence(lang_name);
     if (inj_g == null || inj_g.failed || inj_g.hl_query == null) continue;
 
     uint rs = ts_node_start_byte(content_node);
@@ -1821,12 +2005,15 @@ fn void ts_collect_injections(TextBuf* text, TsGrammar* parent_g, TSTree* parent
     if (re <= rs) continue;
     if ((sz)(re - rs) > TS_MAX_INJECTION_BYTES) continue;
 
-    TSRange range = {
-      .start_point = ts_node_start_point(content_node),
-      .end_point = ts_node_end_point(content_node),
-      .start_byte = rs,
-      .end_byte = re,
-    };
+    List{TsByteRange} content_ranges;
+    content_ranges.init(mem);
+    defer content_ranges.free();
+    ts_content_ranges(content_node, &content_ranges);
+    if (content_ranges.len() == 0) continue;
+    List{TSRange} ranges;
+    ranges.init(mem);
+    defer ranges.free();
+    foreach (r : content_ranges.array_view()) ranges.push(ts_make_range(text, r));
 
     if (st.inj_parser == null)
     {
@@ -1834,7 +2021,7 @@ fn void ts_collect_injections(TextBuf* text, TsGrammar* parent_g, TSTree* parent
       if (st.inj_parser == null) return;
     }
     if (!ts_parser_set_language(st.inj_parser, inj_g.lang)) continue;
-    if (!ts_parser_set_included_ranges(st.inj_parser, &range, 1)) continue;
+    if (!ts_parser_set_included_ranges(st.inj_parser, ranges.array_view().ptr, (uint)ranges.len())) continue;
 
     TsRopeInput ri = { .text = text };
     TSInput input = ts_make_rope_input(&ri);
@@ -1852,7 +2039,7 @@ fn void ts_collect_injections(TextBuf* text, TsGrammar* parent_g, TSTree* parent
   }
 }
 
-fn void ts_update_view_syntax(UiView* v, TextBuf* text, sz start_byte, sz end_byte)
+fn void ts_update_view_syntax(UiView* v, TextBuf* text, List{TsByteRange}* ranges)
 {
   TsBuf* tb = text != null ? (TsBuf*)text.ts : null;
   if (tb == null || tb.tree == null || tb.grammar == null || tb.grammar.failed)
@@ -1870,16 +2057,26 @@ fn void ts_update_view_syntax(UiView* v, TextBuf* text, sz start_byte, sz end_by
     .ts_gen = tb.gen,
     .text_edits = text.edits,
     .face_gen = st.face_gen,
-    .start_byte = start_byte,
-    .end_byte = end_byte,
+    .span_gen = st.span_gen,
+    .folds_gen = v.folds_gen,
+    .narrow_gen = v.narrow_gen,
+    .wrap = v.state.wrap,
+    .scroll_x = v.state.scroll_x,
+    .range_count = (uint)ranges.len(),
+    .range_hash = ts_ranges_hash(ranges.array_view()),
   };
   if (v.syntax_key.valid
     && v.syntax_key.buf == key.buf
     && v.syntax_key.ts_gen == key.ts_gen
     && v.syntax_key.text_edits == key.text_edits
     && v.syntax_key.face_gen == key.face_gen
-    && v.syntax_key.start_byte == key.start_byte
-    && v.syntax_key.end_byte == key.end_byte)
+    && v.syntax_key.span_gen == key.span_gen
+    && v.syntax_key.folds_gen == key.folds_gen
+    && v.syntax_key.narrow_gen == key.narrow_gen
+    && v.syntax_key.wrap == key.wrap
+    && v.syntax_key.scroll_x == key.scroll_x
+    && v.syntax_key.range_count == key.range_count
+    && v.syntax_key.range_hash == key.range_hash)
   {
     return;
   }
@@ -1891,11 +2088,17 @@ fn void ts_update_view_syntax(UiView* v, TextBuf* text, sz start_byte, sz end_by
   lay_spans.init(mem);
   defer lay_spans.free();
 
-  ts_collect_spans_for_query(text, tb.grammar, tb.tree, start_byte, end_byte, 0, &spans,
-    tb.grammar.has_layout_captures ? &lay_spans : null);
+  foreach (r : ranges.array_view())
+  {
+    ts_collect_spans_for_query(text, tb.grammar, tb.tree, r.start, r.end, 0, &spans,
+      tb.grammar.has_layout_captures ? &lay_spans : null);
+  }
   if (tb.grammar.inj_query != null)
   {
-    ts_collect_injections(text, tb.grammar, tb.tree, start_byte, end_byte, &spans, &lay_spans);
+    foreach (r : ranges.array_view())
+    {
+      ts_collect_injections(text, tb.grammar, tb.tree, r.start, r.end, &spans, &lay_spans);
+    }
   }
   ts_cap_overlap(&spans);
   ts_cap_overlap(&lay_spans);
@@ -1932,6 +2135,8 @@ fn int cub_ts_attach(long buf, char* lang_ptr, long lang_len) @export("cub_ts_at
   if (lang_ptr == null || lang_len <= 0) return CUB_E_INVALID;
   String lang = (String)api_bytes(lang_ptr, lang_len);
 
+  TsState* st = ts_state();
+  st.span_gen += 1;
   TsGrammar* g = ts_load_grammar(lang, true);
   if (g == null || g.failed)
   {
@@ -1954,7 +2159,6 @@ fn int cub_ts_attach(long buf, char* lang_ptr, long lang_len) @export("cub_ts_at
   text.ts = tb;
   ts_list_add(tb);
 
-  TsState* st = ts_state();
   if (ts_len_over_limit(st, text.len()))
   {
     tb.too_large = true;
@@ -1968,6 +2172,7 @@ fn int cub_ts_detach(long buf) @export("cub_ts_detach")
 {
   TextBuf* text = api_buf(buf);
   if (text == null) return CUB_E_BAD_HANDLE;
+  ts_state().span_gen += 1;
   if (text.ts != null) ts_buf_detach(text);
   return CUB_OK;
 }

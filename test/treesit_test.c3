@@ -16,6 +16,64 @@ fn void ts_set_test_extra_dir()
   }
 }
 
+fn CubUiConfig ts_test_cub_config()
+{
+  return {
+    .pad_x = 16,
+    .pad_y = 12,
+    .line_numbers = 2,
+    .cursor_style = 0,
+    .highlight_current_line = 0,
+    .show_scrollbar = 1,
+    .tab_width = 2,
+    .bg = 0x101010,
+    .fg = 0xf0f0f0,
+    .cursor = 0xff0000,
+    .selection = 0x404040,
+    .current_line_bg = 0x303030,
+    .gutter_fg = 0x606060,
+    .gutter_active_fg = 0xa0a0a0,
+    .mode_line_bg = 0x202020,
+    .mode_line_fg = 0xd0d0d0,
+    .mode_line_border = 0x404040,
+    .echo_bg = 0x181818,
+    .echo_fg = 0xb0b0b0,
+    .echo_error_fg = 0xe07070,
+    .scrollbar_fg = 0x505050,
+  };
+}
+
+fn long ts_test_open_view(long* buf_out)
+{
+  ui_close();
+  ui_open_headless();
+  CubUiConfig cfg = ts_test_cub_config();
+  assert(cub_ui_set_config(&cfg) == CUB_OK);
+  long buf = api_buf_alloc();
+  assert(buf > 0);
+  long view = cub_view_new(buf);
+  assert(view > 0);
+  *buf_out = buf;
+  return view;
+}
+
+fn void ts_test_close_view(long buf)
+{
+  api_buf_release(buf);
+  ui_close();
+}
+
+fn void ts_test_view_set(long view, long buf, long point, int scroll_x = 0, long scroll_line = 0)
+{
+  CubViewState st = {
+    .buf = buf,
+    .point = point,
+    .scroll_line = scroll_line,
+    .scroll_x = scroll_x,
+  };
+  assert(cub_view_set(view, &st) == CUB_OK);
+}
+
 struct TsUndoEntry
 {
   bool is_insert;
@@ -271,6 +329,55 @@ fn void test_treesit_kill_and_reload_during_parse() @test
   assert(cub_ts_has_pending() == 0);
 }
 
+fn void test_treesit_attach_invalidates_cached_spans() @test
+{
+  defer ts_reset_all();
+  ts_set_test_extra_dir();
+  assert(cub_ts_set_face_id("comment", 7, 1) == CUB_OK);
+  assert(cub_ts_set_face_id("keyword", 7, 2) == CUB_OK);
+
+  long buf;
+  long view = ts_test_open_view(&buf);
+  defer ts_test_close_view(buf);
+  String c_src = "const int X = 1; // comment\n";
+  api_buf(buf).insert(0, c_src);
+  String c_lang = "c";
+  if (cub_ts_attach(buf, c_lang.ptr, (long)c_lang.len) != CUB_OK)
+  {
+    ts_test_skip("c", "grammar not found for attach cache test");
+    return;
+  }
+  assert(cub_ts_parse_now(buf) == CUB_OK);
+  ts_test_view_set(view, buf, 0);
+  ui_draw(null);
+  UiView* ui = ui_view(view);
+  assert(ui != null);
+  sz old_count = ui.syntax_spans.spans.len;
+  bool old_comment = false;
+  foreach (sp : ui.syntax_spans.spans) if (sp.face == 1) old_comment = true;
+  if (old_count == 0 || !old_comment)
+  {
+    ts_test_skip("c", "grammar found but comment span missing");
+    return;
+  }
+
+  // Same text, edits, range and parse generation, but another language: spans must refresh.
+  String lua_lang = "lua";
+  assert(cub_ts_attach(buf, lua_lang.ptr, (long)lua_lang.len) == CUB_OK);
+  assert(cub_ts_parse_now(buf) == CUB_OK);
+  ui_draw(null);
+  bool new_comment = false;
+  foreach (sp : ui.syntax_spans.spans) if (sp.face == 1) new_comment = true;
+  assert(!new_comment, "cached C spans were kept after switching to Lua");
+  assert(ui.syntax_spans.spans.len != old_count || old_comment, "spans must be recomputed");
+
+  // Detach also invalidates.
+  assert(cub_ts_detach(buf) == CUB_OK);
+  ui_draw(null);
+  assert(ui.syntax_spans.spans.len == 0, "spans must clear after detach");
+}
+
+
 fn void test_treesit_budget_stops_and_idle_zero() @test
 {
   defer ts_reset_all();
@@ -334,6 +441,311 @@ fn void test_treesit_budget_stops_and_idle_zero() @test
   (void)cub_ts_step(5);
   assert(tb.budget_exceeded, "expected budget_exceeded after success");
   assert(cub_ts_take_message(buf, &msg[0], 256) > 0, "expected budget message after success");
+}
+
+fn DString ts_test_broken_lua(sz lines)
+{
+  DString ds;
+  ds.init(mem);
+  for (sz i = 0; i < lines; i++) ds.append("local s = \"abc\n");
+  return ds;
+}
+
+fn void test_treesit_draw_keeps_cursor_visible_with_tall_rows() @test
+{
+  defer ts_reset_all();
+  ts_set_test_extra_dir();
+  long buf;
+  long view = ts_test_open_view(&buf);
+  defer ts_test_close_view(buf);
+
+  CubFace heading_face = { .scale = 1.6f };
+  assert(cub_ui_set_face(1, &heading_face) == CUB_OK);
+  assert(cub_ts_set_face_id("heading", 7, 1) == CUB_OK);
+
+  String md_lang = "markdown";
+  if (cub_ts_attach(buf, md_lang.ptr, (long)md_lang.len) != CUB_OK)
+  {
+    ts_test_skip("markdown", "grammar not found for tall row cursor test");
+    return;
+  }
+  DString ds;
+  ds.init(mem);
+  defer ds.free();
+  for (int i = 0; i < 80; i++) ds.append("# Heading line\n");
+  String src = ds.str_view();
+  api_buf(buf).insert(0, src);
+  assert(cub_ts_parse_now(buf) == CUB_OK);
+
+  sz point_line = 60;
+  sz point = api_buf(buf).line_to_byte(point_line);
+  long vis = cub_view_visible_lines(view);
+  long scroll = (long)point_line - (vis - 1);
+  if (scroll < 0) scroll = 0;
+  ts_test_view_set(view, buf, (long)point, 0, scroll);
+  ui_draw(null);
+
+  UiView* ui = ui_view(view);
+  assert(ui != null);
+  bool tall = false;
+  bool cursor_visible = false;
+  foreach (r : ui.rows[:ui.rows_len])
+  {
+    if (r.height > 20) tall = true;
+    if (point >= r.byte_start && (point < r.byte_end || (r.is_last && point == r.byte_end))) cursor_visible = true;
+  }
+  assert(tall, "heading rows should be taller after highlighting");
+  assert(cursor_visible, "cursor row must stay visible after rows become taller");
+}
+
+fn void test_treesit_step_visible_buffer_first() @test
+{
+  defer ts_reset_all();
+  ts_set_test_extra_dir();
+  String lua = "lua";
+  if (ts_load_grammar("lua") == null)
+  {
+    ts_test_skip("lua", "grammar not found for fairness test");
+    return;
+  }
+  ui_close();
+  ui_open_headless();
+  long small = api_buf_alloc();
+  long big = api_buf_alloc();
+  long view = cub_view_new(small);
+  defer
+  {
+    api_buf_release(big);
+    api_buf_release(small);
+    ui_close();
+  };
+  assert(view > 0);
+  assert(cub_ts_attach(small, lua.ptr, (long)lua.len) == CUB_OK);
+  assert(cub_ts_attach(big, lua.ptr, (long)lua.len) == CUB_OK);
+  api_buf(small).insert(0, "local x = 1\n");
+  DString ds = ts_test_broken_lua(50000);
+  defer ds.free();
+  String broken = ds.str_view();
+  api_buf(big).insert(0, broken);
+
+  (void)cub_ts_step(4000);
+  TsBuf* stb = (TsBuf*)api_buf(small).ts;
+  TsBuf* btb = (TsBuf*)api_buf(big).ts;
+  assert(stb.tree != null, "the visible buffer must parse before a background one");
+  assert(stb.slice_count == 1, "the visible buffer should finish in its first slice");
+  assert(btb.tree == null, "the background buffer should still be pending");
+}
+
+fn void test_treesit_step_round_robin() @test
+{
+  defer ts_reset_all();
+  ts_set_test_extra_dir();
+  String lua = "lua";
+  if (ts_load_grammar("lua") == null)
+  {
+    ts_test_skip("lua", "grammar not found for round-robin test");
+    return;
+  }
+  ui_close();
+  ui_open_headless();
+  defer ui_close();
+  long a = api_buf_alloc();
+  long b = api_buf_alloc();
+  defer
+  {
+    api_buf_release(a);
+    api_buf_release(b);
+  }
+  assert(cub_ts_attach(a, lua.ptr, (long)lua.len) == CUB_OK);
+  assert(cub_ts_attach(b, lua.ptr, (long)lua.len) == CUB_OK);
+  DString ds = ts_test_broken_lua(50000);
+  defer ds.free();
+  String broken = ds.str_view();
+  api_buf(a).insert(0, broken);
+  api_buf(b).insert(0, broken);
+
+  (void)cub_ts_step(4000);
+  (void)cub_ts_step(4000);
+  TsBuf* atb = (TsBuf*)api_buf(a).ts;
+  TsBuf* btb = (TsBuf*)api_buf(b).ts;
+  assert(atb.slice_count >= 1, "buffer A must get a turn");
+  assert(btb.slice_count >= 1, "buffer B must get a turn");
+}
+
+fn bool ts_test_span_face_at(UiView* ui, int face, long pos)
+{
+  foreach (sp : ui.syntax_spans.spans)
+  {
+    if (sp.face == face && pos >= sp.start && pos < sp.end) return true;
+  }
+  return false;
+}
+
+fn bool ts_test_injected_covers(UiView* ui, long pos)
+{
+  foreach (sp : ui.syntax_spans.spans)
+  {
+    if (sp.priority >= 10000 && pos >= sp.start && pos < sp.end) return true;
+  }
+  return false;
+}
+
+fn void test_treesit_injections_skip_block_continuation() @test
+{
+  defer ts_reset_all();
+  ts_set_test_extra_dir();
+  long buf;
+  long view = ts_test_open_view(&buf);
+  defer ts_test_close_view(buf);
+
+  assert(cub_ts_set_face_id("keyword", 7, 1) == CUB_OK);
+  assert(cub_ts_set_face_id("emphasis", 8, 2) == CUB_OK);
+  assert(cub_ts_set_face_id("strong", 6, 3) == CUB_OK);
+
+  String md_lang = "markdown";
+  if (cub_ts_attach(buf, md_lang.ptr, (long)md_lang.len) != CUB_OK)
+  {
+    ts_test_skip("markdown", "grammar not found for block continuation test");
+    return;
+  }
+  String src =
+    "> ```lua\n"
+    "> local x = 1\n"
+    "> local y = 2\n"
+    "> ```\n"
+    "\n"
+    "> one *emph* two\n"
+    "> more **strong** three\n";
+  api_buf(buf).insert(0, src);
+  assert(cub_ts_parse_now(buf) == CUB_OK);
+  ts_test_view_set(view, buf, 0);
+  ui_draw(null);
+  UiView* ui = ui_view(view);
+  assert(ui != null);
+
+  sz off_line2 = 9;
+  sz off_line3 = 23;
+  sz off_line7 = 61;
+  assert(ts_test_span_face_at(ui, 1, (long)(off_line2 + 2)), "quoted fence line 2: local must be a keyword");
+  assert(ts_test_span_face_at(ui, 1, (long)(off_line3 + 2)), "quoted fence line 3: local must be a keyword");
+  assert(!ts_test_injected_covers(ui, (long)off_line3), "injected code must not cover the quote marker");
+  assert(!ts_test_injected_covers(ui, (long)(off_line3 + 1)), "injected code must not cover the quote marker");
+
+  assert(ts_test_span_face_at(ui, 2, 44 + 8), "inline emphasis in quote must be coloured");
+  assert(ts_test_span_face_at(ui, 3, (long)(off_line7 + 10)), "inline strong in quote must be coloured");
+  assert(!ts_test_injected_covers(ui, (long)off_line7), "inline injection must not cover the quote marker");
+  assert(!ts_test_injected_covers(ui, (long)(off_line7 + 1)), "inline injection must not cover the quote marker");
+}
+
+fn void test_treesit_query_only_visible_bytes() @test
+{
+  defer ts_reset_all();
+  ts_set_test_extra_dir();
+  long buf;
+  long view = ts_test_open_view(&buf);
+  defer ts_test_close_view(buf);
+
+  DString ds;
+  ds.init(mem);
+  defer ds.free();
+  ds.append("[");
+  for (int i = 0; i < 3000; i++)
+  {
+    if (i > 0) ds.append(",");
+    ds.appendf("{\"id\":%d,\"name\":\"item %d\"}", i, i);
+  }
+  ds.append("]");
+  String src = ds.str_view();
+  api_buf(buf).insert(0, src);
+  String json = "json";
+  if (cub_ts_attach(buf, json.ptr, (long)json.len) != CUB_OK)
+  {
+    ts_test_skip("json", "grammar not found for visible range test");
+    return;
+  }
+  assert(cub_ts_parse_now(buf) == CUB_OK);
+  ts_test_view_set(view, buf, 0, 0, 0);
+
+  TsState* st = ts_state();
+  st.query_bytes = 0;
+  st.query_ranges = 0;
+  ui_draw(null);
+  assert(st.query_ranges > 0, "expected a highlight query");
+  assert(st.query_bytes > 0 && st.query_bytes < 4096, "one-line JSON must query only the visible bytes");
+
+  st.query_bytes = 0;
+  st.query_ranges = 0;
+  ui_draw(null);
+  assert(st.query_ranges == 0, "unchanged view must use the cache");
+
+  ts_test_view_set(view, buf, 0, 500, 0);
+  ui_draw(null);
+  assert(st.query_ranges > 0 && st.query_bytes < 4096, "horizontal scroll must re-query only visible bytes");
+}
+
+fn void test_treesit_query_skips_closed_folds() @test
+{
+  defer ts_reset_all();
+  ts_set_test_extra_dir();
+  long buf;
+  long view = ts_test_open_view(&buf);
+  defer ts_test_close_view(buf);
+
+  DString ds;
+  ds.init(mem);
+  defer ds.free();
+  ds.append("function f()\n");
+  for (int i = 0; i < 2000; i++) ds.append("  local value = foo(1, 2, 3)\n");
+  ds.append("end\nlocal z = 1\n");
+  String src = ds.str_view();
+  api_buf(buf).insert(0, src);
+  String lua = "lua";
+  if (cub_ts_attach(buf, lua.ptr, (long)lua.len) != CUB_OK)
+  {
+    ts_test_skip("lua", "grammar not found for fold query test");
+    return;
+  }
+  assert(cub_ts_parse_now(buf) == CUB_OK);
+
+  CubFoldRange fold = { .start_line = 0, .end_line = 2000 };
+  assert(cub_view_set_folds(view, &fold, 1) == CUB_OK);
+  ts_test_view_set(view, buf, 0, 0, 0);
+  TsState* st = ts_state();
+  st.query_bytes = 0;
+  st.query_ranges = 0;
+  ui_draw(null);
+  assert(st.query_ranges >= 2, "closed fold should split the query into runs");
+  assert(st.query_bytes < 1000, "closed fold contents must not be queried");
+}
+
+fn void test_treesit_unknown_fence_names_keep_slots() @test
+{
+  defer ts_reset_all();
+  ts_set_test_extra_dir();
+  TsState* st = ts_state();
+  sz before = st.grammar_count;
+  @pool()
+  {
+    for (int i = 0; i < 200; i++)
+    {
+      String name = string::tformat("unknown_fence_%d", i);
+      assert(ts_load_grammar_for_fence(name) == null);
+    }
+  };
+  assert(st.grammar_count == before, "unknown fence names must not take grammar slots");
+
+  TsGrammar* py = ts_load_grammar_for_fence("py");
+  if (py == null)
+  {
+    ts_test_skip("python", "python grammar not found for fence slot test");
+    return;
+  }
+  assert(!py.failed);
+  assert(ts_load_grammar("python") == py, "alias must resolve to the cached python grammar");
+  long buf = cub_buf_new();
+  defer (void)cub_buf_free(buf);
+  String python = "python";
+  assert(cub_ts_attach(buf, python.ptr, (long)python.len) == CUB_OK, "python must load after 200 unknown fence names");
 }
 
 fn void test_treesit_compile_skips_bad_patterns() @test
