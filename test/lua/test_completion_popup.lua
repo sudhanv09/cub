@@ -236,6 +236,20 @@ do
   H.eq(r.x + core.ui.scale_px(6), x, "in line with the word")
 end
 
+-- An open popup closes when the buffer stops allowing it.
+for _, case in ipairs {
+  { "recording starts", "f3", "f4" },
+  { "read-only", "C-x C-q", "C-x C-q" },
+  { "rectangle mark", "C-x space", "C-g" },
+} do
+  fresh()
+  H.type("alp")
+  H.eq(rows(), "alpine alphabet")
+  H.keys(case[2])
+  H.eq(rows(), nil, case[1])
+  H.keys(case[3])
+end
+
 -- Edits elsewhere add and remove words; the last use deletes a word.
 H.eq(words.count("zebra"), 1)
 edit.insert(other, 0, "quokka quokka\n")
