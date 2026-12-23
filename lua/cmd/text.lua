@@ -104,6 +104,13 @@ local function narrow_line_bounds(buf)
   return 0, buf:line_count() - 1
 end
 
+-- A whitespace run is cut to whole clusters: a space carrying a combining mark, or the "\n" of
+-- a "\r\n", is not part of it.
+local function run_start(buf, pos)
+  if buf:cluster_start(pos) == pos then return pos end
+  return buf:next_char(pos)
+end
+
 -- Start of the whitespace run around pos (include_newlines controls newline/CR removal).
 local function scan_ws_back(buf, pos, include_newlines)
   local lo = narrow_bounds(buf)
@@ -112,7 +119,7 @@ local function scan_ws_back(buf, pos, include_newlines)
     local chunk = buf:read(pos - n, n)
     local i = n
     while i >= 1 do
-      if not is_ws_byte(chunk:byte(i), include_newlines) then return pos - n + i end
+      if not is_ws_byte(chunk:byte(i), include_newlines) then return run_start(buf, pos - n + i) end
       i = i - 1
     end
     pos = pos - n
@@ -128,7 +135,7 @@ local function scan_ws_forward(buf, pos, include_newlines)
     local chunk = buf:read(pos, n)
     local i = 1
     while i <= n do
-      if not is_ws_byte(chunk:byte(i), include_newlines) then return pos + i - 1 end
+      if not is_ws_byte(chunk:byte(i), include_newlines) then return buf:cluster_start(pos + i - 1) end
       i = i + 1
     end
     pos = pos + n
@@ -203,7 +210,8 @@ commands.define("back_to_indentation", function()
   s = math.max(s, lo)
   e = math.min(e, hi)
   local lead = buf:read(s, e - s):match("^[ \t]*")
-  v:set_point(s + #lead, { extend = keymap.shift_held() })
+  -- a space carrying a combining mark is a character of its own, not indentation
+  v:set_point(buf:cluster_start(s + #lead), { extend = keymap.shift_held() })
 end, "Move to the first non-whitespace character on the line")
 
 local function apply_just_one_space(n)
@@ -339,7 +347,7 @@ local function swap_regions(buf, pos1, pos2)
   end
   local lo, hi = narrow_bounds(buf)
   if left_end > right_start or left_start < lo or right_end > hi then
-    error("Don't have two things to transpose")
+    error("Don't have two things to transpose", 0)
   end
   local left = buf:read(left_start, left_end - left_start)
   local mid = buf:read(left_end, right_start - left_end)
@@ -378,12 +386,12 @@ end
 
 local function transpose_zero(buf, v, mover)
   if not (v.mark_active or buf._mark_ever_set) then
-    error("No mark set in this buffer")
+    error("No mark set in this buffer", 0)
   end
   local old_point, old_mark = v:point(), v:raw_mark()
   local a1, a2 = aux_move(buf, old_point, 1, mover)
   local b1, b2 = aux_move(buf, old_mark, 1, mover)
-  if not a1 or not b1 then error("Don't have two things to transpose") end
+  if not a1 or not b1 then error("Don't have two things to transpose", 0) end
   swap_regions(buf, { a1, a2 }, { b1, b2 })
   v:set_point(adjust_boundary(buf, old_mark))
   v:set_mark(adjust_boundary(buf, old_point), true)
@@ -409,16 +417,16 @@ commands.define("transpose_chars", function()
   end
   if n > 0 then
     local p1, p2, cur = aux_move(buf, pos, -1, mover)
-    if not p1 then error("Don't have two things to transpose") end
+    if not p1 then error("Don't have two things to transpose", 0) end
     local q1, q2 = aux_move(buf, cur, n, mover)
-    if not q1 then error("Don't have two things to transpose") end
+    if not q1 then error("Don't have two things to transpose", 0) end
     swap_regions(buf, { p1, p2 }, { q1, q2 })
     v:set_point(q1)
   else
     local p1, p2 = aux_move(buf, pos, -1, mover)
-    if not p1 then error("Don't have two things to transpose") end
+    if not p1 then error("Don't have two things to transpose", 0) end
     local q1, q2 = aux_move(buf, p1, n, mover)
-    if not q1 then error("Don't have two things to transpose") end
+    if not q1 then error("Don't have two things to transpose", 0) end
     swap_regions(buf, { p1, p2 }, { q1, q2 })
     v:set_point(q1 + math.abs(p2 - p1))
   end
@@ -429,16 +437,16 @@ local function transpose_subr(buf, v, n, mover)
   local pos = v:point()
   if n > 0 then
     local p1, p2, cur = aux_move(buf, pos, -1, mover)
-    if not p1 then error("Don't have two things to transpose") end
+    if not p1 then error("Don't have two things to transpose", 0) end
     local q1, q2 = aux_move(buf, cur, n, mover)
-    if not q1 then error("Don't have two things to transpose") end
+    if not q1 then error("Don't have two things to transpose", 0) end
     swap_regions(buf, { p1, p2 }, { q1, q2 })
     v:set_point(q1)
   elseif n < 0 then
     local p1, p2 = aux_move(buf, pos, -1, mover)
-    if not p1 then error("Don't have two things to transpose") end
+    if not p1 then error("Don't have two things to transpose", 0) end
     local q1, q2 = aux_move(buf, p1, n, mover)
-    if not q1 then error("Don't have two things to transpose") end
+    if not q1 then error("Don't have two things to transpose", 0) end
     swap_regions(buf, { p1, p2 }, { q1, q2 })
     v:set_point(q1 + (p2 - p1))
   else
@@ -476,9 +484,9 @@ local function forward_line_pos(buf, pos, count)
       local line = buf:byte_to_line(pos)
       local _, le = buf:line_bounds(line)
       if pos < math.min(le, hi) then
-        if line < last_line and le < hi then pos = math.min(le + 1, hi) else pos = hi end
+        if line < last_line and le < hi then pos = math.min(buf:next_char(le), hi) else pos = hi end
       elseif line < last_line and le < hi then
-        pos = math.min(le + 1, hi)
+        pos = math.min(buf:next_char(le), hi)
       else
         return hi, count
       end
@@ -532,12 +540,12 @@ commands.define("transpose_lines", function()
     local first_line, last_line = narrow_line_bounds(buf)
     local n = commands.numeric_prefix(1)
     if n ~= 0 and (buf:line_to_byte(line) < lo or select(2, buf:line_bounds(line)) > hi) then
-      error("Don't have two things to transpose")
+      error("Don't have two things to transpose", 0)
     end
     if n > 0 and (line <= first_line or line > last_line) then
-      error("Don't have two things to transpose")
+      error("Don't have two things to transpose", 0)
     elseif n < 0 and line <= first_line then
-      error("Don't have two things to transpose")
+      error("Don't have two things to transpose", 0)
     end
   end
   transpose_subr(buf, v, commands.numeric_prefix(1), line_mover)
@@ -1105,7 +1113,7 @@ commands.define("mark_paragraph", function()
   local first_line = narrow_line_bounds(buf)
   local pos = v:point()
   local n = commands.numeric_prefix(1)
-  if n == 0 then error("Cannot mark zero paragraphs") end
+  if n == 0 then error("Cannot mark zero paragraphs", 0) end
   local has_mark = v.mark_active or (commands.last == "mark_paragraph" and buf._mark_ever_set)
   if has_mark then
     local old_mark = v:raw_mark()

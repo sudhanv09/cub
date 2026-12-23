@@ -83,7 +83,7 @@ end, "Kill the current buffer")
 
 commands.define("kill_buffer_and_window", function()
   if #window.list() <= 1 then
-    error("Attempt to delete minibuffer or sole ordinary window", 2)
+    error("Attempt to delete minibuffer or sole ordinary window", 0)
   end
   local buf = buffer.current()
   local win = window.current()

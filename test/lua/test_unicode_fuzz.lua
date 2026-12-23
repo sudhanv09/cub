@@ -300,7 +300,9 @@ end)
 op("fill", 2, none, function(_, buf, old)
   H.view().mark_active = false
   keys("M-q")
-  if non_space(old) ~= non_space(buf:text()) then fail("fill changed more than white space") end
+  -- Fill also removes the comment prefixes it joins over; "-" is the one the texts can grow.
+  local function words(s) return (non_space(s):gsub("%-", "")) end
+  if words(old) ~= words(buf:text()) then fail("fill changed more than white space") end
 end)
 
 op("transpose", 4, function() return { key = pick({ "C-t", "M-t", "C-x C-t" }) } end, function(a, buf, old)
@@ -310,6 +312,25 @@ op("transpose", 4, function() return { key = pick({ "C-t", "M-t", "C-x C-t" }) }
   -- Transposing lines may add the missing final newline.
   if a.key == "C-x C-t" then new, old = non_space(new), non_space(old) end
   if sorted_bytes(old) ~= sorted_bytes(new) then fail(a.key .. " lost or added bytes") end
+end)
+
+local LINE_KEYS = { "M-up", "M-down", "M-^", "M-\\", "C-x C-o", "C-o", "duplicate_line" }
+op("lines", 5, function() return { key = pick(LINE_KEYS) } end, function(a, buf, old)
+  H.view().mark_active = false
+  if a.key == "duplicate_line" then
+    -- Point moves to the same place in the copy, inside a cluster if it was there.
+    local inside = not boundary(buf, H.point())
+    commands.run(a.key)
+    if inside then exempt[H.point()] = true end
+    return
+  end
+  keys(a.key)
+  local new = buf:text()
+  if a.key == "M-up" or a.key == "M-down" then
+    if sorted_bytes(old) ~= sorted_bytes(new) then fail(a.key .. " lost or added bytes") end
+  elseif non_space(old) ~= non_space(new) then
+    fail(a.key .. " changed more than white space")
+  end
 end)
 
 local function make_query()

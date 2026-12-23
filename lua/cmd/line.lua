@@ -57,7 +57,7 @@ commands.define("kill_line", function()
     if rest:find("[^ \t]") then
       target = finish
     else
-      target = finish < hi and finish + 1 or finish
+      target = finish < hi and buf:next_char(finish) or finish
     end
   else
     local n = commands.numeric_prefix(1)
@@ -87,7 +87,7 @@ commands.define("kill_whole_line", function()
   local lo, hi = narrow_bounds(buf)
   local start, finish = line_at(buf, v:point())
   local s = math.max(lo, start)
-  local e = math.min(hi, finish + 1)
+  local e = math.min(hi, buf:next_char(finish))
   if s >= e then return end
   kill.kill(edit.delete(buf, s, e))
   v:set_point(s)
@@ -111,11 +111,15 @@ commands.define("duplicate_line", function()
   finish = math.min(hi, finish)
   local text = buf:read(start, finish - start)
   if finish == hi then
-    edit.insert(buf, finish, "\n" .. text)
+    text = "\n" .. text
+    edit.insert(buf, finish, text)
   else
-    edit.insert(buf, finish + 1, text .. "\n")
+    -- the copy ends as its line does ("\n", or "\r\n" in a mixed file)
+    local after = buf:next_char(finish)
+    text = text .. buf:read(finish, after - finish)
+    edit.insert(buf, after, text)
   end
-  v:set_point(pos + #text + 1)
+  v:set_point(pos + #text)
 end, "Duplicate the line or the selected text below")
 
 -- First and last line touched by the selection (or the line of point). A selection that ends
@@ -142,31 +146,38 @@ local function move_lines(dir)
   local point, mark = v:point(), v:mark()
   local ostart, ofinish = buf:line_bounds(other)
   local bstart = buf:line_to_byte(first)
+  -- Lines move with their own line end, "\n" or the "\r\n" of a mixed file.
+  local term, delta
   if dir < 0 then
     local insert_pos = last == buf:line_count() - 1 and buf:len() or buf:line_to_byte(last + 1)
     if ostart < lo or insert_pos > hi then return end
     local otext = buf:read(ostart, ofinish - ostart)
+    term = buf:read(ofinish, bstart - ofinish)
     -- the block ends after its last line; the neighbour goes there, then leaves its old place
     if last == buf:line_count() - 1 then
-      edit.insert(buf, buf:len(), "\n" .. otext)
+      edit.insert(buf, buf:len(), term .. otext)
     else
-      edit.insert(buf, insert_pos, otext .. "\n")
+      edit.insert(buf, insert_pos, otext .. term)
     end
     edit.delete(buf, ostart, bstart)
-    local delta = dir * (#otext + 1)
-    v:set_point(point + delta, { keep_goal = true })
-    if mark then v:set_mark(mark + delta) end
+    delta = -(#otext + #term)
   else
-    local ds = other == buf:line_count() - 1 and ostart - 1 or ostart
-    local de = other == buf:line_count() - 1 and ofinish or ofinish + 1
+    local ds, de = ostart, ofinish
+    if other == buf:line_count() - 1 then
+      ds = select(2, buf:line_bounds(last))
+      term = buf:read(ds, ostart - ds)
+    else
+      de = buf:next_char(ofinish)
+      term = buf:read(ofinish, de - ofinish)
+    end
     if bstart < lo or ds < lo or de > hi then return end
     local otext = buf:read(ostart, ofinish - ostart)
     edit.delete(buf, ds, de)
-    edit.insert(buf, bstart, otext .. "\n")
-    local delta = dir * (#otext + 1)
-    v:set_point(point + delta, { keep_goal = true })
-    if mark then v:set_mark(mark + delta) end
+    edit.insert(buf, bstart, otext .. term)
+    delta = #otext + #term
   end
+  v:set_point(point + delta, { keep_goal = true })
+  if mark then v:set_mark(mark + delta) end
 end
 
 commands.define("move_line_up", function() move_lines(-1) end, "Move the line or selected lines up")
@@ -182,7 +193,8 @@ local function join_at(buf, left)
   local text = buf:read(lstart, lend - lstart)
   local finish = lstart + #(text:match("^(.-)[ \t]*$"))
   local rest = buf:read(nstart, nfinish - nstart)
-  local indent = #(rest:match("^[ \t]*"))
+  -- not a space carrying a combining mark: that is a character of the line
+  local indent = buf:cluster_start(nstart + #(rest:match("^[ \t]*"))) - nstart
   if finish < lo or nstart + indent > hi then return nil end
   local sep = (finish > lstart and indent < #rest) and " " or ""
   edit.replace(buf, finish, nstart + indent, sep)
@@ -223,7 +235,7 @@ commands.define("open_line", function()
     return
   end
   local n = commands.numeric_prefix(1)
-  if n < 0 then error("Repetition argument has to be non-negative") end
+  if n < 0 then error("Repetition argument has to be non-negative", 0) end
   if n == 0 then
     local _, hi = narrow_bounds(buf)
     local _, finish = line_at(buf, pos)

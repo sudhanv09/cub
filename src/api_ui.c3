@@ -453,7 +453,8 @@ fn void ensure_rows(UiState* u, UiView* v, TextBuf* text, CubViewRect* rect, UiL
       {
         bool has_nl = vis_line_has_nl(nb, line);
         sz next_start = has_nl ? text.line_to_byte(line + 1) : nb.end_byte;
-        sz line_end = has_nl ? (next_start > 0 ? next_start - 1 : 0) : nb.end_byte;
+        // Before the newline cluster, as vis_line_end: a mixed-file line ends before "\r\n".
+        sz line_end = has_nl ? text.cluster_start(next_start > 0 ? next_start - 1 : 0) : nb.end_byte;
         long fend = no_folds ? -1 : v.folds.fold_end_for_line((long)line, (long)nb.start_line, (long)nb.end_line);
         int height = base_height;
         int baseline = base_ascent;
