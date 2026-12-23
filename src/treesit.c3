@@ -661,15 +661,9 @@ fn void ts_grammar_free(TsGrammar* g)
   if (g.extra_path_used.len > 0) free(g.extra_path_used);
   if (g.capture_faces.len > 0) free(g.capture_faces);
   if (g.capture_is_layout.len > 0) free(g.capture_is_layout);
-  foreach (bp : g.bad_patterns)
-  {
-    if (bp.snippet.len > 0) free(bp.snippet);
-  }
+  foreach (bp : g.bad_patterns) if (bp.snippet.len > 0) free(bp.snippet);
   if (g.bad_patterns.len > 0) free(g.bad_patterns);
-  foreach (u : g.unknown_predicates)
-  {
-    if (u.len > 0) free(u);
-  }
+  foreach (u : g.unknown_predicates) if (u.len > 0) free(u);
   if (g.unknown_predicates.len > 0) free(g.unknown_predicates);
   free(g);
 }
@@ -767,7 +761,6 @@ fn TsGrammar* ts_load_grammar_impl(String raw_name, bool retry_failed, bool fenc
   g.name = name.copy(mem);
   g.extra_path_used = st.extra_path.len > 0 ? st.extra_path.copy(mem) : "";
 
-  String file_name = name;
   String alt_name = "";
   @pool()
   {
@@ -783,7 +776,7 @@ fn TsGrammar* ts_load_grammar_impl(String raw_name, bool retry_failed, bool fenc
     bool ok = false;
     foreach (dir : dirs[:nd])
     {
-      ok = ts_try_open_grammar(dir, file_name, name, &handle, &lang, &found_path, &fail_reason);
+      ok = ts_try_open_grammar(dir, name, name, &handle, &lang, &found_path, &fail_reason);
       if (!ok && alt_name.len > 0 && fail_reason == "missing")
       {
         ok = ts_try_open_grammar(dir, alt_name, name, &handle, &lang, &found_path, &fail_reason);
@@ -2842,10 +2835,7 @@ fn long cub_ts_status_info(long buf, char* out, long cap) @export("cub_ts_status
       tb.last_slice_us, tb.max_slice_us, tb.budget_drops);
     ds.appendf("query: %d patterns, %d captures, %d skipped\n",
       g.hl_pattern_count, g.hl_capture_count, g.bad_patterns.len);
-    foreach (bp : g.bad_patterns)
-    {
-      ds.appendf("  skipped line %d (err %d): %s\n", bp.line, bp.error_type, bp.snippet);
-    }
+    foreach (bp : g.bad_patterns) ds.appendf("  skipped line %d (err %d): %s\n", bp.line, bp.error_type, bp.snippet);
     if (g.unknown_predicates.len > 0)
     {
       ds.append("unknown predicates:");
