@@ -1,8 +1,9 @@
 module cub;
 import std;
 
-// UTF-8 helpers. Byte offsets stay canonical everywhere; a "character" is a lead
-// (non-continuation) byte plus the continuation bytes that follow it.
+// UTF-8 helpers. Byte offsets stay canonical everywhere. A valid sequence of 1-4
+// bytes is one unit; a malformed lead, a stray continuation byte or a truncated or
+// otherwise invalid sequence is one unit per byte (REPLACEMENT_CHAR).
 
 const uint REPLACEMENT_CHAR = 0xFFFD;
 const uint MAX_CODEPOINT    = 0x10FFFF;
@@ -38,38 +39,75 @@ fn sz utf8_seq_len(char lead) @inline
   return 1;
 }
 
-// Decodes a complete sequence of utf8_seq_len(seq[0]) bytes; REPLACEMENT_CHAR when malformed.
-fn uint utf8_decode_seq(char[] seq)
+// Decodes seq, which must be exactly one announced sequence (utf8_seq_len bytes);
+// false when it is overlong, out of range or a surrogate.
+fn bool utf8_decode_seq(char[] seq, uint* cp)
 {
-  uint b0 = seq[0];
+  uint b0 = (uint)seq[0];
   switch (seq.len)
   {
     case 1:
-      return b0 < 0x80 ? b0 : REPLACEMENT_CHAR;
+      if (b0 >= 0x80) return false;
+      *cp = b0;
+      return true;
     case 2:
-      return ((b0 & 0x1F) << 6) | ((uint)seq[1] & 0x3F);
+      *cp = ((b0 & 0x1F) << 6) | ((uint)(uint)seq[1] & 0x3F);
+      return true;
     case 3:
-      uint cp3 = ((b0 & 0x0F) << 12) | (((uint)seq[1] & 0x3F) << 6) | ((uint)seq[2] & 0x3F);
-      if (cp3 < 0x800 || (cp3 >= 0xD800 && cp3 <= 0xDFFF)) return REPLACEMENT_CHAR;
-      return cp3;
+      uint cp3 = ((b0 & 0x0F) << 12) | (((uint)(uint)seq[1] & 0x3F) << 6) | ((uint)(uint)seq[2] & 0x3F);
+      if (cp3 < 0x800 || (cp3 >= 0xD800 && cp3 <= 0xDFFF)) return false;
+      *cp = cp3;
+      return true;
     case 4:
-      uint cp4 = ((b0 & 0x07) << 18) | (((uint)seq[1] & 0x3F) << 12) | (((uint)seq[2] & 0x3F) << 6) | ((uint)seq[3] & 0x3F);
-      if (cp4 < 0x10000 || cp4 > MAX_CODEPOINT) return REPLACEMENT_CHAR;
-      return cp4;
+      uint cp4 = ((b0 & 0x07) << 18) | (((uint)(uint)seq[1] & 0x3F) << 12) | (((uint)(uint)seq[2] & 0x3F) << 6) | ((uint)(uint)seq[3] & 0x3F);
+      if (cp4 < 0x10000 || cp4 > MAX_CODEPOINT) return false;
+      *cp = cp4;
+      return true;
     default:
-      return REPLACEMENT_CHAR;
+      return false;
   }
+}
+
+// Decodes the unit starting at s[0] within s.len bytes: a valid sequence consumes its
+// announced length, anything malformed consumes one byte as REPLACEMENT_CHAR.
+fn uint utf8_unit(char[] s, sz* used)
+{
+  char b0 = s[0];
+  if ((b0 & 0x80) == 0)
+  {
+    *used = 1;
+    return (uint)b0;
+  }
+  sz n = utf8_seq_len(b0);
+  if (n > 1 && s.len >= n)
+  {
+    bool ok = true;
+    for (sz k = 1; k < n; k++)
+    {
+      if (!is_utf8_cont(s[k]))
+      {
+        ok = false;
+        break;
+      }
+    }
+    uint cp;
+    if (ok && utf8_decode_seq(s[:n], &cp))
+    {
+      *used = n;
+      return cp;
+    }
+  }
+  *used = 1;
+  return REPLACEMENT_CHAR;
 }
 
 // Decodes the character starting at s[*i] and advances *i past it (always at least one byte).
 fn uint utf8_next(char[] s, sz* i)
 {
-  sz at  = *i;
-  sz n   = utf8_seq_len(s[at]);
-  sz got = 1;
-  while (got < n && at + got < s.len && is_utf8_cont(s[at + got])) got += 1;
-  *i = at + got;
-  return got == n ? utf8_decode_seq(s[at:n]) : REPLACEMENT_CHAR;
+  sz used;
+  uint cp = utf8_unit(s[*i..], &used);
+  *i += used;
+  return cp;
 }
 
 fn sz encode_utf8(uint cp, char[4]* out)
@@ -104,13 +142,18 @@ fn sz encode_utf8(uint cp, char[4]* out)
   return 0;
 }
 
-// Decodes characters across TextBuf leaf chunks; a sequence may straddle two chunks.
+// Decodes units across TextBuf leaf chunks; a sequence may straddle two chunks.
+// Bytes read ahead while deciding whether a sequence is valid are kept in a small
+// pushback so an invalid sequence stays one unit per byte.
 struct CharIter
 {
   ChunkIter chunks;
   char[] chunk;
   sz idx;
   sz pos;
+  char[16] back;
+  sz back_i;
+  sz back_len;
 }
 
 fn CharIter TextBuf.chars_from(&self, sz byte_pos)
@@ -118,39 +161,83 @@ fn CharIter TextBuf.chars_from(&self, sz byte_pos)
   return { .chunks = self.iter_from(byte_pos), .pos = byte_pos };
 }
 
-// Next character: codepoint, start offset and byte length. False at end of text.
-fn bool CharIter.next(&self, uint* cp, sz* start, sz* len)
+fn bool CharIter.read_byte(&self, char* out)
 {
+  if (self.back_i < self.back_len)
+  {
+    *out = self.back[self.back_i];
+    self.back_i += 1;
+    if (self.back_i == self.back_len)
+    {
+      self.back_i = 0;
+      self.back_len = 0;
+    }
+    return true;
+  }
   if (self.idx >= self.chunk.len)
   {
     self.chunk = self.chunks.next();
     self.idx = 0;
     if (self.chunk.len == 0) return false;
   }
-
-  char[4] seq;
-  seq[0] = self.chunk[self.idx];
+  *out = self.chunk[self.idx];
   self.idx += 1;
-  sz n   = utf8_seq_len(seq[0]);
+  return true;
+}
+
+// Pushes bytes (in forward order) back in front of the unread stream.
+fn void CharIter.unread(&self, char[] bytes)
+{
+  if (bytes.len == 0) return;
+  sz rem = self.back_len - self.back_i;
+  char[16] tmp;
+  mem::copy(&tmp[0], bytes.ptr, bytes.len);
+  if (rem > 0) mem::copy(&tmp[bytes.len], &self.back[self.back_i], rem);
+  sz total = bytes.len + rem;
+  assert(total <= tmp.len, "CharIter pushback overflow");
+  mem::copy(&self.back[0], &tmp[0], total);
+  self.back_i = 0;
+  self.back_len = total;
+}
+
+// Next unit: codepoint, start offset and byte length. False at end of text.
+fn bool CharIter.next(&self, uint* cp, sz* start, sz* len)
+{
+  char b0;
+  if (!self.read_byte(&b0)) return false;
+  sz at = self.pos;
+  *start = at;
+  if ((b0 & 0x80) == 0)
+  {
+    *cp = (uint)b0;
+    *len = 1;
+    self.pos = at + 1;
+    return true;
+  }
+  sz n = utf8_seq_len(b0);
+  if (n == 1)
+  {
+    *cp = REPLACEMENT_CHAR;
+    *len = 1;
+    self.pos = at + 1;
+    return true;
+  }
+  char[4] seq;
+  seq[0] = b0;
   sz got = 1;
   while (got < n)
   {
-    if (self.idx >= self.chunk.len)
-    {
-      self.chunk = self.chunks.next();
-      self.idx = 0;
-      if (self.chunk.len == 0) break;
-    }
-    char b = self.chunk[self.idx];
-    if (!is_utf8_cont(b)) break;
+    char b;
+    if (!self.read_byte(&b)) break;
     seq[got] = b;
     got += 1;
-    self.idx += 1;
+    if (!is_utf8_cont(b)) break;
   }
-
-  *cp = got == n ? utf8_decode_seq(seq[:n]) : REPLACEMENT_CHAR;
-  *start = self.pos;
-  *len = got;
-  self.pos += got;
+  sz used;
+  uint c = utf8_unit(seq[:got], &used);
+  if (got > used) self.unread(seq[used:got - used]);
+  *cp = c;
+  *len = used;
+  self.pos = at + used;
   return true;
 }

@@ -125,6 +125,74 @@ fn long cub_buf_prev_char(long buf, long pos) @export("cub_buf_prev_char")
   return (long)t.prev_char_boundary((sz)pos);
 }
 
+// Display column (0-based) of pos on its line: tabs advance to the next multiple
+// of tab_width, clusters take 0, 1 or 2 cells.
+fn long cub_buf_column(long buf, long pos, long tab_width) @export("cub_buf_column")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  if (pos < 0 || pos > (long)t.len()) return CUB_E_RANGE;
+  if (tab_width < 0) return CUB_E_INVALID;
+  LineCol lc = t.byte_to_line_col((sz)pos);
+  sz line_start = (sz)pos - lc.col;
+  return (long)t.display_column(line_start, (sz)pos, (sz)(tab_width > 0 ? tab_width : 1));
+}
+
+// Byte position in line at display column col: the start of the cluster covering
+// that column, or the end of the line when the line is shorter.
+fn long cub_buf_at_column(long buf, long line, long col, long tab_width) @export("cub_buf_at_column")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  if (line < 0 || line >= (long)t.line_count() || col < 0) return CUB_E_RANGE;
+  if (tab_width < 0) return CUB_E_INVALID;
+  return (long)t.pos_at_column((sz)line, (sz)col, (sz)(tab_width > 0 ? tab_width : 1));
+}
+
+// Start of the grapheme cluster containing pos (pos itself when it is a boundary).
+fn long cub_buf_cluster_start(long buf, long pos) @export("cub_buf_cluster_start")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  if (pos < 0 || pos > (long)t.len()) return CUB_E_RANGE;
+  return (long)t.cluster_start((sz)pos);
+}
+
+// Number of grapheme clusters starting in [start, end).
+fn long cub_buf_cluster_count(long buf, long start, long end) @export("cub_buf_cluster_count")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  if (start < 0 || end < start || end > (long)t.len()) return CUB_E_RANGE;
+  return (long)t.cluster_count((sz)start, (sz)end);
+}
+
+// Display columns of a string from column 0.
+fn long cub_text_width(char* s, long len, long tab_width) @export("cub_text_width")
+{
+  if (len < 0 || (len > 0 && s == null)) return CUB_E_INVALID;
+  if (tab_width < 0) return CUB_E_INVALID;
+  if (len == 0) return 0;
+  return (long)text_width_slice(api_bytes(s, len), (sz)(tab_width > 0 ? tab_width : 1));
+}
+
+// Byte length of the longest prefix of s whose display width is at most cols.
+fn long cub_text_fit(char* s, long len, long cols, long tab_width) @export("cub_text_fit")
+{
+  if (len < 0 || (len > 0 && s == null)) return CUB_E_INVALID;
+  if (cols < 0 || tab_width < 0) return CUB_E_RANGE;
+  if (len == 0) return 0;
+  return (long)text_fit_slice(api_bytes(s, len), (sz)cols, (sz)(tab_width > 0 ? tab_width : 1));
+}
+
+// Number of grapheme clusters in a string.
+fn long cub_text_clusters(char* s, long len) @export("cub_text_clusters")
+{
+  if (len < 0 || (len > 0 && s == null)) return CUB_E_INVALID;
+  if (len == 0) return 0;
+  return (long)text_clusters_slice(api_bytes(s, len));
+}
+
 fn int cub_buf_insert(long buf, long pos, char* text, long len) @export("cub_buf_insert")
 {
   TextBuf* t = api_buf(buf);

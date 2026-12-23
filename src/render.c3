@@ -95,6 +95,7 @@ struct Renderer
   int ascent_px;
   int line_h;
   int space_adv_px;
+  int cell_adv_px; // one display cell: the main font's advance for '0'
 }
 
 // Replaces the framebuffer. With a window, also creates the blit surface over it.
@@ -174,6 +175,7 @@ fn void Renderer.ensure_glyph_cache(&self, float pixel_size)
     self.line_h = HEADLESS_LINE_H + self.line_spacing;
     self.ascent_px = HEADLESS_LINE_H * 4 / 5;
     self.space_adv_px = HEADLESS_CHAR_W;
+    self.cell_adv_px = HEADLESS_CHAR_W;
     return;
   }
   if (self.main == 0)
@@ -183,6 +185,7 @@ fn void Renderer.ensure_glyph_cache(&self, float pixel_size)
     self.line_h = h + self.line_spacing;
     self.ascent_px = h * 4 / 5;
     self.space_adv_px = pixel_size >= 2.0f ? (int)(pixel_size / 2.0f) : 1;
+    self.cell_adv_px = self.space_adv_px;
     return;
   }
 
@@ -198,10 +201,14 @@ fn void Renderer.ensure_glyph_cache(&self, float pixel_size)
   CInt space_adv, space_lsb;
   stbtt_get_codepoint_hmetrics(info, ' ', &space_adv, &space_lsb);
   self.space_adv_px = (int)((float)space_adv * self.scale);
+  CInt cell_adv, cell_lsb;
+  stbtt_get_codepoint_hmetrics(info, '0', &cell_adv, &cell_lsb);
+  self.cell_adv_px = (int)((float)cell_adv * self.scale);
   if (self.ascent_px < 1) self.ascent_px = 1;
   if (font_h < 1) font_h = 1;
   self.line_h = font_h + self.line_spacing;
   if (self.space_adv_px < 1) self.space_adv_px = 1;
+  if (self.cell_adv_px < 1) self.cell_adv_px = 1;
 }
 
 fn CInt clamp_cp(CInt cp) @inline => cp < 0 || cp > (CInt)MAX_CODEPOINT ? (CInt)REPLACEMENT_CHAR : cp;
@@ -219,26 +226,43 @@ fn CachedGlyph* Renderer.get_glyph(&self, int slot, CInt cp)
   CInt advance, lsb;
   stbtt_get_codepoint_hmetrics(&g_fonts[self.main - 1].font.info, cp, &advance, &lsb);
   g.loaded = true;
-  g.advance_px = (int)((float)advance * self.scale);
+  int cells = cp >= 0 ? gb_width(gb_props((uint)cp)) : 1;
+  int target = (int)((float)advance * self.scale);
+  if (cells == 2)
+  {
+    target = 2 * self.cell_adv_px;
+  }
+  else if (cells == 0)
+  {
+    target = 0;
+  }
+  else if (target <= 0)
+  {
+    target = self.cell_adv_px;
+  }
+  g.advance_px = target;
 
   StbttFontInfo* info = &g_fonts[slot].font.info;
   float scale_x = self.scale;
   float scale_y = self.scale;
   int shift = 0;
-  if (slot != self.main - 1)
+  if (slot != self.main - 1 || cells != 1)
   {
-    scale_y = stbtt_scale_for_mapping_em_to_pixels(info, self.em_px);
-    scale_x = scale_y;
+    if (slot != self.main - 1)
+    {
+      scale_y = stbtt_scale_for_mapping_em_to_pixels(info, self.em_px);
+      scale_x = scale_y;
+    }
     CInt own, own_lsb;
     stbtt_get_codepoint_hmetrics(info, cp, &own, &own_lsb);
     int width = (int)((float)own * scale_y);
-    if (width > g.advance_px + 1 && g.advance_px > 0)
+    if (width > target + 1 && target > 0 && own > 0)
     {
-      scale_x = (float)g.advance_px / (float)own;
+      scale_x = (float)target / (float)own;
     }
-    else if (width < g.advance_px - 1)
+    else if (width < target - 1)
     {
-      shift = (g.advance_px - width) / 2;
+      shift = (target - width) / 2;
     }
   }
 
@@ -264,6 +288,15 @@ fn CachedGlyph* Renderer.get_glyph(&self, int slot, CInt cp)
 fn int Renderer.advance(&self, CInt cp)
 {
   return self.use_font() ? self.get_glyph(self.main - 1, clamp_cp(cp)).advance_px : self.space_adv_px;
+}
+
+// Advance of a whole cluster: a single one-cell character keeps the main font's
+// advance for its glyph; wide and multi-codepoint clusters take whole cells.
+fn int Renderer.cluster_advance_px(&self, uint cp, int cells, bool single_cp) @inline
+{
+  if (cells == 0) return 0;
+  if (cells == 1 && single_cp) return self.advance((CInt)cp);
+  return cells * self.cell_adv_px;
 }
 
 // Width of the two cells "^X" of a control character.
@@ -303,22 +336,24 @@ fn int Renderer.tab_stop(&self, UiConfig* cfg)
   return stop > 0 ? stop : 1;
 }
 
-// Walks characters measuring their cells in pixels from the line origin. Tabs run to the
-// next stop measured from the line origin; '\r' and '\n' have no width; other control
-// characters take the two cells of "^X"; glyph advances include kerning against the
-// previous character. draw_view, point_x and pos_in_line all
-// step with it, so drawing, cursor x and hit testing always agree.
+// Walks grapheme clusters measuring their cells in pixels from the line origin. Tabs
+// run to the next stop measured from the line origin; '\r' and '\n' have no width;
+// other control characters take the two cells of "^X"; a cluster takes its display
+// cells (0, 1 or 2) except that a single one-cell codepoint keeps the main font's
+// advance and kerning against the previous character. draw_view, point_x and
+// pos_in_line all step with it, so drawing, cursor x and hit testing always agree.
 struct LineIter
 {
   Renderer* r;
-  CharIter chars;
+  ClusterIter chars;
   int tab_stop;
   CInt prev;
-  uint cp;    // current character
-  sz start;   // its first byte
-  sz n;       // its length in bytes
-  int cell_x; // start of its cell
-  int rx;     // end of its cell
+  uint cp;        // first codepoint of the current cluster
+  bool single_cp; // the cluster is one codepoint
+  sz start;       // its first byte
+  sz n;           // its length in bytes
+  int cell_x;     // start of its cell
+  int rx;         // end of its cell
 }
 
 // Starts at `pos`, which must begin a line.
@@ -332,7 +367,7 @@ fn void LineIter.init(&self, Renderer* r, TextBuf* text, sz pos, UiConfig* cfg)
 // Continues at the line starting at `pos`.
 fn void LineIter.restart(&self, TextBuf* text, sz pos)
 {
-  self.chars = text.chars_from(pos);
+  self.chars = text.clusters_from(pos);
   self.new_line();
 }
 
@@ -342,7 +377,7 @@ fn void LineIter.init_at(&self, Renderer* r, TextBuf* text, sz pos, int rx, CInt
 {
   r.ensure_glyph_cache(cfg.font_px);
   *self = { .r = r, .tab_stop = r.tab_stop(cfg), .prev = prev, .rx = rx };
-  self.chars = text.chars_from(pos);
+  self.chars = text.clusters_from(pos);
 }
 
 // The next character starts a new line (call after a '\n').
@@ -354,8 +389,13 @@ fn void LineIter.new_line(&self) @inline
 
 fn bool LineIter.next(&self)
 {
-  if (!self.chars.next(&self.cp, &self.start, &self.n)) return false;
-  uint cp = self.cp;
+  Cluster cl;
+  if (!self.chars.next(&cl)) return false;
+  uint cp = cl.cp;
+  self.cp = cp;
+  self.single_cp = cl.single_cp;
+  self.start = cl.start;
+  self.n = cl.len;
   if (cp == '\r' || cp == '\n')
   {
     self.cell_x = self.rx;
@@ -375,10 +415,17 @@ fn bool LineIter.next(&self)
     self.prev = -1;
     return true;
   }
-  self.rx += self.r.kern(self.prev, (CInt)cp);
+  if (cl.cells == 1 && cl.single_cp)
+  {
+    self.rx += self.r.kern(self.prev, (CInt)cp);
+    self.cell_x = self.rx;
+    self.rx += self.r.advance((CInt)cp);
+    self.prev = (CInt)cp;
+    return true;
+  }
   self.cell_x = self.rx;
-  self.rx += self.r.advance((CInt)cp);
-  self.prev = (CInt)cp;
+  self.rx += self.r.cluster_advance_px(cp, cl.cells, cl.single_cp);
+  self.prev = -1;
   return true;
 }
 
@@ -391,6 +438,7 @@ fn int Renderer.point_x(&self, TextBuf* text, sz point, UiConfig* cfg)
   while (it.next())
   {
     if (it.start >= point) return it.cell_x;
+    if (point < it.start + it.n) return it.cell_x;
   }
   return it.rx;
 }
@@ -479,6 +527,12 @@ fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ul
       {
         cache.cp_len -= 1;
       }
+      // An edit at or before the last checkpoint may have merged its cluster
+      // (a combining mark, ZWJ or regional indicator inserted next to it).
+      while (cache.cp_len > 0 && !text.is_cluster_boundary(cache.checkpoints[cache.cp_len - 1].pos))
+      {
+        cache.cp_len -= 1;
+      }
     }
     else
     {
@@ -498,7 +552,8 @@ fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ul
     && cache.line_start == line_start
     && point >= cache.pos
     && (cache.edits == text.edits
-      || (cache.edits < text.edits && text.edits - cache.edits == 1 && text.last_edit_pos >= cache.pos));
+      || (cache.edits < text.edits && text.edits - cache.edits == 1 && text.last_edit_pos >= cache.pos))
+    && text.is_cluster_boundary(cache.pos);
 
   sz resume_pos;
   if (reuse)
@@ -553,7 +608,7 @@ fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ul
       cache.push(it.start, rx_before, prev_before);
       while (next_threshold <= it.start) next_threshold += POINT_X_CHECKPOINT_STEP;
     }
-    if (it.start >= point)
+    if (it.start >= point || point < it.start + it.n)
     {
       cache.text = text;
       cache.edits = text.edits;
@@ -590,6 +645,7 @@ fn sz Renderer.pos_in_line(&self, TextBuf* text, sz line_start, long x, UiConfig
   while (it.next())
   {
     if (it.cp == '\n') return it.start;
+    if (it.cp == '\r') continue;
     if ((x - (long)it.cell_x) * 2 < (long)(it.rx - it.cell_x)) return it.start;
     pos = it.start + it.n;
   }
@@ -659,6 +715,32 @@ fn void Renderer.clear(&self, char[4] rgba)
   }
 }
 
+// Codepoints that draw nothing of their own: joiners, variation selectors,
+// emoji modifiers, invisible format characters.
+fn bool cluster_cp_noglyph(uint cp, ushort props) @inline
+{
+  if (gb_class(props) == GB_ZWJ) return true;
+  if (cp >= 0x1F3FB && cp <= 0x1F3FF) return true; // emoji skin-tone modifiers
+  return is_invisible((CInt)cp);
+}
+
+// Draws one codepoint of a cluster: pieces that take cells draw at `x`; combining
+// marks (which take no cell) draw over the base glyph at `base_x`.
+fn void Renderer.draw_cluster_cp(&self, uint cp, ushort props, int cells, int x, int base_x, int baseline,
+  char[3] fg, Clip clip, int family, uint style)
+{
+  if (cluster_cp_noglyph(cp, props)) return;
+  if (cells > 0)
+  {
+    self.blit_glyph((CInt)cp, x, baseline, fg, clip, family, style);
+    return;
+  }
+  if (gb_class(props) == GB_EXTEND)
+  {
+    self.blit_glyph((CInt)cp, base_x, baseline, fg, clip, family, style);
+  }
+}
+
 fn int Renderer.measure_string(&self, String text, float pixel_size)
 {
   self.ensure_glyph_cache(pixel_size);
@@ -667,15 +749,31 @@ fn int Renderer.measure_string(&self, String text, float pixel_size)
   sz i         =  0;
   while (i < text.len)
   {
-    CInt cp = (CInt)utf8_next(text, &i);
-    if (is_control((uint)cp))
+    sz start = i;
+    uint cp;
+    int cells;
+    next_cluster_slice(text, &i, &cp, &cells);
+    if (is_control(cp))
     {
-      w += self.control_width((uint)cp);
+      w += self.control_width(cp);
       prev_cp = -1;
       continue;
     }
-    w += self.kern(prev_cp, cp) + self.advance(cp);
-    prev_cp = cp;
+    if (cp == '\t')
+    {
+      w += self.advance(' ');
+      prev_cp = -1;
+      continue;
+    }
+    bool single = (i - start) == utf8_seq_len(text[start]);
+    if (cells == 1 && single)
+    {
+      w += self.kern(prev_cp, (CInt)cp) + self.advance((CInt)cp);
+      prev_cp = (CInt)cp;
+      continue;
+    }
+    w += self.cluster_advance_px(cp, cells, single);
+    prev_cp = -1;
   }
   return w;
 }
@@ -711,23 +809,54 @@ fn void Renderer.draw_string(&self, String text, int x, int y, float pixel_size,
 
   while (i < text.len)
   {
-    CInt cp = (CInt)utf8_next(text, &i);
-    if (is_control((uint)cp))
+    sz start = i;
+    uint cp;
+    int cells;
+    next_cluster_slice(text, &i, &cp, &cells);
+    if (is_control(cp))
     {
       Face* esc = face_get(CUB_FACE_ESCAPE);
       char[3] fg = esc != null && (esc.flags & CUB_FACE_HAS_FG) != 0 ? rgb_of(esc.fg) : fg_rgb;
       self.blit_glyph('^', cursor_x, baseline, fg, clip, family, style);
       cursor_x += self.advance('^');
-      CInt letter = control_letter((uint)cp);
+      CInt letter = control_letter(cp);
       self.blit_glyph(letter, cursor_x, baseline, fg, clip, family, style);
       cursor_x += self.advance(letter);
       prev_cp = -1;
       continue;
     }
-    cursor_x += self.kern(prev_cp, cp);
-    self.blit_glyph(cp, cursor_x, baseline, fg_rgb, clip, family, style);
-    cursor_x += self.advance(cp);
-    prev_cp = cp;
+    if (cp == '\t')
+    {
+      cursor_x += self.advance(' ');
+      prev_cp = -1;
+      continue;
+    }
+    bool single = (i - start) == utf8_seq_len(text[start]);
+    if (cells == 1 && single)
+    {
+      cursor_x += self.kern(prev_cp, (CInt)cp);
+      self.blit_glyph((CInt)cp, cursor_x, baseline, fg_rgb, clip, family, style);
+      cursor_x += self.advance((CInt)cp);
+      prev_cp = (CInt)cp;
+      continue;
+    }
+    int base_x = cursor_x;
+    int off    = 0;
+    GraphemeState gs = {};
+    sz j = start;
+    while (j < i)
+    {
+      sz u;
+      uint c = utf8_unit(text[j..], &u);
+      ushort p = gb_props(c);
+      int take = gs.has_prev ? cluster_join_cells(gs.prev, p, gs.ext) : gb_width(p);
+      self.draw_cluster_cp(c, p, take, base_x + off, base_x, baseline, fg_rgb, clip, family, style);
+      off += take * self.cell_adv_px;
+      gs.consume(p);
+      j += u;
+    }
+    cursor_x = base_x + cells * self.cell_adv_px;
+    prev_cp = -1;
   }
 }
 
@@ -1212,26 +1341,14 @@ fn char buf_byte_at(TextBuf* text, sz pos)
   return ch.len > 0 ? ch[0] : 0;
 }
 
-// Snaps `pos` backward to the start of the UTF-8 sequence containing it (within >= lo).
-// Lone/invalid continuation bytes (no multi-byte lead byte in [pos-3, pos-1] spanning pos)
-// are treated as 1-byte units, matching CharIter.next.
+// Snaps `pos` backward to the start of the grapheme cluster containing it (within >= lo).
+// A position inside a cluster that starts before lo is returned as is.
 fn sz snap_utf8_start(TextBuf* text, sz pos, sz lo)
 {
   if (pos <= lo) return lo;
   if (pos >= text.len()) return pos;
-  if (!is_utf8_cont(buf_byte_at(text, pos))) return pos;
-
-  sz max_back = pos - lo < 3 ? pos - lo : 3;
-  char[3] prev;
-  text.read(pos - max_back, prev[:max_back]);
-  for (sz k = 1; k <= max_back; k++)
-  {
-    char b = prev[max_back - k];
-    if (is_utf8_cont(b)) continue;
-    if (utf8_seq_len(b) > k) return pos - k;
-    return pos;
-  }
-  return pos;
+  sz cs = text.cluster_start(pos);
+  return cs >= lo ? cs : pos;
 }
 
 // Deterministic canonical wrap segment boundary k for [line_start, line_end].
@@ -1276,11 +1393,12 @@ fn void wrap_segment_for(TextBuf* text, sz line_start, sz line_end, sz pos, sz* 
   *seg_end = e;
 }
 
-// Start byte of the last character strictly before `row_end`, clamped to >= row_start.
+// Start byte of the last cluster strictly before `row_end`, clamped to >= row_start.
 fn sz prev_char_in_row(TextBuf* text, sz row_start, sz row_end)
 {
   if (row_end <= row_start) return row_start;
-  return snap_utf8_start(text, row_end - 1, row_start);
+  sz p = text.prev_char_boundary(row_end);
+  return p < row_start ? row_start : p;
 }
 
 fn int Renderer.wrap_width(&self, UiLayout* layout)
@@ -1290,8 +1408,9 @@ fn int Renderer.wrap_width(&self, UiLayout* layout)
 }
 
 // Computes the end byte offset of one visual row starting at `row_start` (<= line_end).
-// Breaks after whitespace when a word overflows `wrap_w`; splits long words at character
-// boundaries; always advances at least 1 character when row_start < line_end.
+// Breaks after whitespace when a word overflows `wrap_w`; splits long words at cluster
+// boundaries (a wide character or combining sequence is never split); always advances
+// at least 1 cluster when row_start < line_end.
 fn sz Renderer.wrap_row_end(&self, TextBuf* text, sz row_start, sz line_end, int wrap_w, UiConfig* cfg)
 {
   if (row_start >= line_end) return line_end;
@@ -1309,10 +1428,10 @@ fn sz Renderer.wrap_row_end(&self, TextBuf* text, sz row_start, sz line_end, int
     bool is_ws = it.cp == ' ' || it.cp == '\t';
     if (it.rx > wrap_w)
     {
-      if (it.start == row_start) return char_end; // always advance >= 1 char
+      if (it.start == row_start) return char_end; // always advance >= 1 cluster
       if (is_ws) return char_end;                 // break after overflowing whitespace
       if (has_break && last_break > row_start) return last_break;
-      return it.start;                            // hard split inside a long word
+      return it.start;                            // hard split before the overflowed cluster
     }
     if (is_ws)
     {
@@ -1453,6 +1572,10 @@ fn sz Renderer.skip_to_scroll_x(&self, TextBuf* text, sz line_start, sz line_end
         {
           cache.cp_len -= 1;
         }
+        while (cache.cp_len > 0 && !text.is_cluster_boundary(cache.checkpoints[cache.cp_len - 1].pos))
+        {
+          cache.cp_len -= 1;
+        }
       }
       else
       {
@@ -1544,6 +1667,7 @@ fn int Renderer.point_x_in_row(&self, TextBuf* text, sz row_start, sz pos, UiCon
   while (it.next())
   {
     if (it.start >= pos) return it.cell_x;
+    if (pos < it.start + it.n) return it.cell_x;
   }
   return it.rx;
 }
@@ -1653,7 +1777,7 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
   // Fill-column 1px vertical ruler (behind text, clipped to clip_text).
   if (st.fill_column > 0)
   {
-    int char_w = self.advance('0');
+    int char_w = self.cell_adv_px;
     if (char_w < 1) char_w = 1;
     long rx = (long)line_origin + (long)st.fill_column * (long)char_w;
     if (rx >= layout.clip_text.x0 && rx < layout.clip_text.x1)
@@ -1720,7 +1844,7 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
       if (cp == '\r' || cp == '\n') continue;
       row_rx = it.rx;
 
-      bool is_cursor = cursor_on && start == point;
+      bool is_cursor = cursor_on && point >= start && point < start + it.n;
       bool selected  = sel_active && start >= sel_start && start < sel_end;
 
       Composed* c  = has_spans ? sc.at((long)start) : null;
@@ -1786,8 +1910,37 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
         {
           int family = c != null ? c.family : 0;
           uint style = c != null ? c.style : 0;
-          self.blit_glyph(control ? '^' : (CInt)cp, cell_x, row_baseline, solid ? plain_bg : fg, layout.clip_text, family, style);
-          if (control) self.blit_glyph(control_letter(cp), cell_x + first_w, row_baseline, fg, layout.clip_text, family, style);
+          char[3] draw_fg = solid ? plain_bg : fg;
+          if (control)
+          {
+            self.blit_glyph('^', cell_x, row_baseline, draw_fg, layout.clip_text, family, style);
+            self.blit_glyph(control_letter(cp), cell_x + first_w, row_baseline, fg, layout.clip_text, family, style);
+          }
+          else if (it.single_cp)
+          {
+            if (w > 0 || !cluster_cp_noglyph(cp, gb_props(cp)))
+            {
+              self.blit_glyph((CInt)cp, cell_x, row_baseline, draw_fg, layout.clip_text, family, style);
+            }
+          }
+          else
+          {
+            CharIter ci = text.chars_from(start);
+            GraphemeState gs = {};
+            uint c2;
+            sz cs2;
+            sz cl2;
+            int off = 0;
+            sz end = start + it.n;
+            while (ci.next(&c2, &cs2, &cl2) && cs2 < end)
+            {
+              ushort p2 = gb_props(c2);
+              int take = gs.has_prev ? cluster_join_cells(gs.prev, p2, gs.ext) : gb_width(p2);
+              self.draw_cluster_cp(c2, p2, take, cell_x + off, cell_x, row_baseline, draw_fg, layout.clip_text, family, style);
+              off += take * self.cell_adv_px;
+              gs.consume(p2);
+            }
+          }
         }
         if (cp == ' ' && ((show_ws & CUB_WS_SPACES) != 0 || (trailing_ws && start >= trail_start)))
         {
@@ -1920,31 +2073,10 @@ fn bool append_mode_uint(char[] out, sz* w, sz v)
 }
 
 // Display column (0-based) of `pos` in the line starting at `line_start`: a tab advances
-// to the next multiple of tab_width, every other character takes one column.
+// to the next multiple of tab_width, a cluster takes its cell width (0, 1 or 2).
 fn sz display_column(TextBuf* text, sz line_start, sz pos, sz tab_width)
 {
-  sz col       = 0;
-  sz left      = pos - line_start;
-  ChunkIter it = text.iter_from(line_start);
-  while (left > 0)
-  {
-    char[] chunk = it.next();
-    if (chunk.len == 0) break;
-    if (chunk.len > left) chunk = chunk[:left];
-    foreach (c : chunk)
-    {
-      if (c == '\t')
-      {
-        col += tab_width - col % tab_width;
-      }
-      else if (!is_utf8_cont(c))
-      {
-        col += 1;
-      }
-    }
-    left -= chunk.len;
-  }
-  return col;
+  return text.display_column(line_start, pos, tab_width);
 }
 
 // %p: where a view showing `visible_lines` lines from line `scroll_line` sits in the text:

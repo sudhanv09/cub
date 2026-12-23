@@ -485,46 +485,331 @@ fn sz TextBuf.read(&self, sz byte_pos, char[] out)
   return got;
 }
 
-// Start of the next lead byte after byte_pos (or the text length). Stray continuation
-// bytes stay attached to the character before them, so a valid sequence is never split.
-fn sz TextBuf.next_char_boundary(&self, sz byte_pos)
+// Start of the UTF-8 unit containing byte `pos` (pos < len): a position at a unit
+// boundary is returned as is; one inside a valid sequence gives its lead byte.
+// Malformed bytes are one unit each, so a stray continuation starts its own unit.
+fn sz TextBuf.unit_start(&self, sz pos)
 {
   sz len = self.len();
-  if (byte_pos >= len) return len;
-
-  // Fast path: a valid character is at most 4 bytes, so the next lead is almost always close.
-  char[8] window;
-  sz got = self.read(byte_pos, window[..]);
-  for (sz i = 1; i < got; i++)
+  if (pos >= len) return len;
+  char[8] win;
+  sz lo = pos > 3 ? pos - 3 : 0;
+  sz hi = pos + 4 < len ? pos + 4 : len;
+  self.read(lo, win[:hi - lo]);
+  sz idx = pos - lo;
+  if (!is_utf8_cont(win[idx])) return pos;
+  for (sz k = 1; k <= 3 && k <= idx; k++)
   {
-    if (!is_utf8_cont(window[i])) return byte_pos + i;
+    char lb = win[idx - k];
+    if (is_utf8_cont(lb)) continue;
+    sz n = utf8_seq_len(lb);
+    if (n > k && idx - k + n <= hi - lo)
+    {
+      uint cp;
+      if (utf8_decode_seq(win[idx - k:n], &cp)) return lo + idx - k;
+    }
+    return pos;
   }
-  if (byte_pos + got >= len) return len;
-
-  sz ci   = self.char_index(byte_pos);
-  sz lead = self.char_to_byte(ci);
-  if (lead > byte_pos) return lead;
-  return self.char_to_byte(ci + 1);
+  return pos;
 }
 
-// Start of the last lead byte before byte_pos (0 if there is none).
+// Decodes the unit starting at `start` (start < len): codepoint and bytes consumed.
+fn sz TextBuf.decode_at(&self, sz start, uint* cp)
+{
+  char[4] buf;
+  sz got = self.read(start, buf[..]);
+  assert(got > 0);
+  sz n = utf8_seq_len(buf[0]);
+  if (n > got) n = got;
+  sz used;
+  *cp = utf8_unit(buf[:n], &used);
+  return used;
+}
+
+// Start and codepoint of the unit ending at `before` (before > 0, a unit boundary).
+fn sz TextBuf.prev_cp(&self, sz before, uint* cp)
+{
+  char[8] win;
+  sz lo = before > 4 ? before - 4 : 0;
+  sz got = before - lo;
+  self.read(lo, win[:got]);
+  sz j = got - 1;
+  while (j > 0 && is_utf8_cont(win[j])) j -= 1;
+  if (!is_utf8_cont(win[j]))
+  {
+    sz n = utf8_seq_len(win[j]);
+    if (n == got - j)
+    {
+      uint c;
+      if (utf8_decode_seq(win[j:got - j], &c))
+      {
+        *cp = c;
+        return lo + j;
+      }
+    }
+  }
+  *cp = REPLACEMENT_CHAR;
+  return before - 1;
+}
+
+// Whether a cluster boundary falls before the unit at `pos` (a codepoint boundary
+// in 0..len). Mirrors GB3..GB13, looking back only into the run the rules need.
+fn bool TextBuf.cluster_break_at(&self, sz pos)
+{
+  uint cur_cp;
+  (void)self.decode_at(pos, &cur_cp);
+  uint prev_cp;
+  sz prev_start = self.prev_cp(pos, &prev_cp);
+  if (prev_cp < 0x80 && cur_cp < 0x80) return !(prev_cp == '\r' && cur_cp == '\n');
+
+  ushort pp = gb_props(prev_cp);
+  ushort cp = gb_props(cur_cp);
+  ushort a = gb_class(pp);
+  ushort b = gb_class(cp);
+  if (a == GB_CR && b == GB_LF) return false;
+  if (a == GB_CONTROL || a == GB_CR || a == GB_LF) return true;
+  if (b == GB_CONTROL || b == GB_CR || b == GB_LF) return true;
+  if (a == GB_L && (b == GB_L || b == GB_V || b == GB_LV || b == GB_LVT)) return false;
+  if ((a == GB_LV || a == GB_V) && (b == GB_V || b == GB_T)) return false;
+  if ((a == GB_LVT || a == GB_T) && b == GB_T) return false;
+  if (b == GB_EXTEND || b == GB_ZWJ) return false;
+  if (b == GB_SPACING_MARK) return false;
+  if (a == GB_PREPEND) return false;
+
+  // GB9c: Consonant [Extend|Linker]* Linker [Extend|Linker]* x Consonant
+  if (gb_incb(cp) == GB_INCB_CONSONANT)
+  {
+    ushort ic = gb_incb(pp);
+    if (ic == GB_INCB_LINKER || ic == GB_INCB_EXTEND)
+    {
+      bool saw_linker = ic == GB_INCB_LINKER;
+      sz at = prev_start;
+      while (at > 0)
+      {
+        uint q;
+        sz qs = self.prev_cp(at, &q);
+        ushort qic = gb_incb(gb_props(q));
+        if (qic == GB_INCB_LINKER)
+        {
+          saw_linker = true;
+          at = qs;
+          continue;
+        }
+        if (qic == GB_INCB_EXTEND)
+        {
+          at = qs;
+          continue;
+        }
+        if (qic == GB_INCB_CONSONANT && saw_linker) return false;
+        break;
+      }
+    }
+  }
+
+  // GB11: ExtPict Extend* ZWJ x ExtPict
+  if (a == GB_ZWJ && gb_ext_pict(cp))
+  {
+    sz at = prev_start;
+    while (at > 0)
+    {
+      uint q;
+      sz qs = self.prev_cp(at, &q);
+      ushort qp = gb_props(q);
+      if (gb_class(qp) == GB_EXTEND)
+      {
+        at = qs;
+        continue;
+      }
+      if (gb_ext_pict(qp)) return false;
+      break;
+    }
+  }
+
+  // GB12, GB13: (RI RI)* RI x RI
+  if (a == GB_RI && b == GB_RI)
+  {
+    sz count = 1;
+    sz at = prev_start;
+    while (at > 0)
+    {
+      uint q;
+      sz qs = self.prev_cp(at, &q);
+      if (gb_class(gb_props(q)) != GB_RI) break;
+      count += 1;
+      at = qs;
+    }
+    return (count & 1) == 0;
+  }
+  return true;
+}
+
+// Start of the cluster containing byte `pos` (pos itself when it is a boundary).
+fn sz TextBuf.cluster_start(&self, sz pos)
+{
+  sz len = self.len();
+  if (pos >= len) return len;
+  sz b = self.unit_start(pos);
+  while (b > 0 && !self.cluster_break_at(b)) b = self.unit_start(b - 1);
+  return b;
+}
+
+// Whether `pos` is a grapheme cluster boundary.
+fn bool TextBuf.is_cluster_boundary(&self, sz pos)
+{
+  sz len = self.len();
+  if (pos > len) return false;
+  if (pos == 0 || pos == len) return true;
+  return self.cluster_start(pos) == pos;
+}
+
+// Start of the cluster holding the character before `byte_pos`: the previous
+// character (`C-b`, Backspace, `C-d` at the end) steps over one cluster.
 fn sz TextBuf.prev_char_boundary(&self, sz byte_pos)
 {
   if (byte_pos == 0) return 0;
   sz len = self.len();
   if (byte_pos > len) byte_pos = len;
+  return self.cluster_start(byte_pos - 1);
+}
 
-  char[8] window;
-  sz lo = byte_pos > window.len ? byte_pos - window.len : 0;
-  self.read(lo, window[:byte_pos - lo]);
-  for (sz i = byte_pos; i > lo; i--)
+// End of the cluster at or containing `byte_pos` (the next character boundary).
+fn sz TextBuf.next_char_boundary(&self, sz byte_pos)
+{
+  sz len = self.len();
+  if (byte_pos >= len) return len;
+  sz cs = self.cluster_start(byte_pos);
+  ClusterIter it = self.clusters_from(cs);
+  Cluster cl;
+  if (!it.next(&cl)) return len;
+  return cl.start + cl.len;
+}
+
+// Number of clusters starting in [start, end).
+fn sz TextBuf.cluster_count(&self, sz start, sz end)
+{
+  sz len = self.len();
+  if (start > len) start = len;
+  if (end > len) end = len;
+  if (end <= start) return 0;
+  sz cs = self.cluster_start(start);
+  ClusterIter it = self.clusters_from(cs);
+  Cluster cl;
+  sz count = 0;
+  while (it.next(&cl))
   {
-    if (!is_utf8_cont(window[i - 1 - lo])) return i - 1;
+    if (cl.start >= end) break;
+    if (cl.start >= start) count += 1;
   }
-  if (lo == 0) return 0;
+  return count;
+}
 
-  sz ci = self.char_index(byte_pos);
-  return ci == 0 ? 0 : self.char_to_byte(ci - 1);
+// Display column (0-based) of `pos` on the line starting at `line_start`: a tab
+// advances to the next multiple of tab_width, a cluster takes its cell width
+// (0, 1 or 2; C0 controls and DEL take the two cells of "^X"). ASCII runs are
+// scanned a byte at a time without touching the Unicode tables.
+fn sz TextBuf.display_column(&self, sz line_start, sz pos, sz tab_width)
+{
+  sz tw = tab_width > 0 ? tab_width : 1;
+  if (pos <= line_start) return 0;
+  sz col = 0;
+  sz cur = line_start;
+  ChunkIter chunks = self.iter_from(line_start);
+  char[] c = chunks.next();
+  sz i = 0;
+  while (cur < pos)
+  {
+    while (i >= c.len)
+    {
+      c = chunks.next();
+      i = 0;
+      if (c.len == 0) return col;
+    }
+    char b = c[i];
+    if (b < 0x80)
+    {
+      if (b == '\t')
+      {
+        col += tw - col % tw;
+      }
+      else if (b != '\r' && b != '\n')
+      {
+        col += (b < 0x20 || b == 0x7F) ? 2 : 1;
+      }
+      cur += 1;
+      i += 1;
+      continue;
+    }
+    // Non-ASCII: clusters within the chunk are scanned in place; one reaching
+    // the chunk end uses the cross-chunk iterator.
+    sz adv = 0;
+    sz cells = 0;
+    if (c.len - i >= 4)
+    {
+      sz j = i;
+      uint cp;
+      int n;
+      next_cluster_slice(c, &j, &cp, &n);
+      if (j < c.len)
+      {
+        adv = j - i;
+        cells = (sz)n;
+      }
+    }
+    if (adv == 0)
+    {
+      ClusterIter ci = self.clusters_from(cur);
+      Cluster cl;
+      if (!ci.next(&cl)) return col;
+      adv = cl.len;
+      cells = (sz)cl.cells;
+    }
+    if (cur + adv > pos) return col;
+    col += cells;
+    cur += adv;
+    if (i + adv <= c.len)
+    {
+      i += adv;
+    }
+    else
+    {
+      chunks = self.iter_from(cur);
+      c = chunks.next();
+      i = 0;
+    }
+  }
+  return col;
+}
+
+// Byte position in `line` at column `col` (0-based): the start of the cluster
+// covering that column, or the end of the line when the line is shorter.
+fn sz TextBuf.pos_at_column(&self, sz line, sz col, sz tab_width)
+{
+  sz start = self.line_to_byte(line);
+  sz finish = line + 1 < self.line_count() ? self.line_to_byte(line + 1) - 1 : self.len();
+  sz tw = tab_width > 0 ? tab_width : 1;
+  sz at = 0;
+  sz pos = start;
+  ClusterIter it = self.clusters_from(start);
+  Cluster cl;
+  while (it.next(&cl))
+  {
+    if (cl.start >= finish) break;
+    if (cl.cp == '\n' || cl.cp == '\r') continue;
+    sz end = cl.start + cl.len;
+    if (end > finish) end = finish;
+    sz w = cl.cp == '\t' ? tw - at % tw : (sz)cl.cells;
+    if (w == 0)
+    {
+      if (at == col) return cl.start;
+      pos = end;
+      continue;
+    }
+    if (at + w > col) return cl.start;
+    at += w;
+    pos = end;
+    if (at >= col) return pos;
+  }
+  return finish > pos ? finish : pos;
 }
 
 fn void TextBuf.insert_bytes(&self, sz byte_pos, char[] text)

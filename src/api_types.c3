@@ -35,8 +35,19 @@ import std;
 //   int64_t cub_buf_byte_to_line(int64_t buf, int64_t pos);
 //   int64_t cub_buf_char_index(int64_t buf, int64_t pos);
 //   int64_t cub_buf_char_to_byte(int64_t buf, int64_t char_idx);
-//   int64_t cub_buf_next_char(int64_t buf, int64_t pos);
-//   int64_t cub_buf_prev_char(int64_t buf, int64_t pos);
+//   int64_t cub_buf_next_char(int64_t buf, int64_t pos);   next grapheme cluster boundary
+//   int64_t cub_buf_prev_char(int64_t buf, int64_t pos);   previous cluster start
+//   int64_t cub_buf_column(int64_t buf, int64_t pos, int64_t tab_width);
+//           display column of pos on its line (0-based; tabs to tab stops, clusters 0/1/2 cells)
+//   int64_t cub_buf_at_column(int64_t buf, int64_t line, int64_t col, int64_t tab_width);
+//           byte position of the cluster at display column col (end of line when shorter)
+//   int64_t cub_buf_cluster_start(int64_t buf, int64_t pos);
+//   int64_t cub_buf_cluster_count(int64_t buf, int64_t start, int64_t end);
+//   int64_t cub_text_width(const char* s, int64_t len, int64_t tab_width);
+//           display columns of a string from column 0
+//   int64_t cub_text_fit(const char* s, int64_t len, int64_t cols, int64_t tab_width);
+//           byte length of the longest prefix fitting in cols columns
+//   int64_t cub_text_clusters(const char* s, int64_t len);
 //   int     cub_buf_insert(int64_t buf, int64_t pos, const char* text, int64_t len);
 //   int     cub_buf_delete(int64_t buf, int64_t start, int64_t end);
 //   int64_t cub_buf_read(int64_t buf, int64_t start, int64_t len, char* out);
