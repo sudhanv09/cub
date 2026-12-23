@@ -423,6 +423,178 @@ do
   H.ok(H.text():find("!", 1, true), "input works again")
 end
 
+-- a start at the descriptor limit: with room for the pipes and no more, the
+-- program starts and runs, it is not started and then killed
+do
+  ffi.cdef [[
+    typedef struct { unsigned long cur, max; } cub_test_rlimit;
+    int getrlimit(int resource, cub_test_rlimit* limit);
+    int setrlimit(int resource, const cub_test_rlimit* limit);
+    int open(const char* path, int flags, ...);
+    int close(int fd);
+  ]]
+  local NOFILE = 7
+  run { cmd = { "true" } } -- the reader thread's pipes exist from here on
+  local saved, low = ffi.new("cub_test_rlimit"), ffi.new("cub_test_rlimit")
+  assert(ffi.C.getrlimit(NOFILE, saved) == 0)
+  low.cur, low.max = 256, saved.max
+  assert(ffi.C.setrlimit(NOFILE, low) == 0)
+  local fds = {}
+  while true do
+    local fd = ffi.C.open("/dev/null", 0)
+    if fd < 0 then break end
+    fds[#fds + 1] = fd
+  end
+  for _ = 1, 4 do ffi.C.close(table.remove(fds)) end -- stdout and stderr, two ends each
+  local marker = tmp .. "/at-limit"
+  local code
+  local p, message = proc.start(sh(": > " .. marker, { on_exit = function(c) code = c end }))
+  for _, fd in ipairs(fds) do ffi.C.close(fd) end
+  assert(ffi.C.setrlimit(NOFILE, saved) == 0)
+  H.ok(p, message)
+  H.ok(proc.wait(p, 5000))
+  H.eq(code, 0)
+  H.ok(read_file(marker), "the program did not run")
+end
+
+-- a proc.run that cannot yield (inside a C callback) leaves nothing behind
+do
+  local marker = tmp .. "/uncancelled"
+  commands.run(function()
+    ("x"):gsub("x", function() proc.run(sh("sleep 0.3; touch " .. marker)) end)
+  end)
+  H.ok(echo.last_error and echo.last:find("yield", 1, true), echo.last)
+  H.ok(not commands.busy())
+  local answer = false
+  commands.run(function() answer = require("prompt").read("Save as") end)
+  H.ok(proc.wait(nil, 3000))
+  H.eq(answer, false, "the prompt was answered by the program")
+  H.type("name")
+  H.keys("enter")
+  H.eq(answer, "name", "typed keys were held")
+  H.ok(not read_file(marker), "the program was not killed")
+end
+
+-- keyboard macros wait for proc.run
+do
+  local keymap = require "keymap"
+  local macro = require "cmd.macro"
+  local undo = require "undo"
+  macro.SLICE_MS = math.huge -- slices end by repetitions only
+  commands.define("test_run_insert", function()
+    proc.run { cmd = { "true" } }
+    require("edit").insert(H.buf(), H.point(), "R")
+    H.view():set_point(H.point() + 1)
+  end)
+  keymap.bind(keymap.global, "f9", "test_run_insert")
+  local function idle()
+    H.ok(proc.wait(nil, 5000), "programs did not end")
+    H.ok(not macro.running() and not commands.busy(), "the replay did not finish")
+  end
+  local function record(body)
+    H.keys("f3")
+    body()
+    H.keys("f4")
+  end
+  local function fresh(text)
+    H.set_text(text or "")
+    undo.reset(H.buf())
+  end
+
+  fresh()
+  record(function()
+    H.keys("f9")
+    idle()
+    H.type("x")
+  end)
+  H.eq(H.text(), "Rx")
+
+  fresh()
+  H.keys("C-x e")
+  H.ok(macro.running(), "the replay goes on during a run")
+  H.type("z") -- held: typed after the replay
+  idle()
+  H.eq(H.text(), "Rxz")
+
+  -- one undo step per repetition
+  fresh()
+  H.keys("C-u")
+  H.type("3")
+  H.keys("C-x e")
+  idle()
+  H.eq(H.text(), "RxRxRx")
+  H.keys("C-/")
+  H.eq(H.text(), "RxRx", "undo takes a whole repetition")
+
+  -- a named macro replayed inside another
+  H.keys("C-x C-k n")
+  H.type("with-run")
+  H.keys("enter")
+  keymap.bind(keymap.global, "f10", "with-run")
+  fresh()
+  record(function()
+    H.keys("f10")
+    idle()
+    H.type("y")
+  end)
+  H.eq(H.text(), "Rxy")
+  fresh()
+  H.keys("C-x e")
+  idle()
+  H.eq(H.text(), "Rxy", "nested replay")
+
+  -- every line of a region
+  fresh("")
+  record(function()
+    H.keys("f9")
+    idle()
+  end)
+  fresh("a\nb\nc\n")
+  H.keys("C-space M-> C-x C-k r")
+  idle()
+  H.eq(H.text(), "Ra\nRb\nRc\n")
+
+  -- until an error
+  fresh("")
+  record(function()
+    H.keys("f9")
+    idle()
+    H.keys("C-f")
+  end)
+  fresh("abcdefgh")
+  H.keys("C-u")
+  H.type("0")
+  H.keys("C-x e")
+  idle()
+  H.eq(H.text(), "RaRbRcRdReRfRgRhR")
+
+  -- C-g ends the program, the command and the replay
+  local pidfile = tmp .. "/macro-pid"
+  local slow = false
+  commands.define("test_run_slow", function()
+    if slow then proc.run(sh("echo $$ > " .. pidfile .. "; exec sleep 30")) end
+  end)
+  keymap.bind(keymap.global, "f8", "test_run_slow")
+  os.remove(pidfile)
+  slow = false
+  fresh()
+  record(function() H.keys("f8") H.type("q") end)
+  slow = true
+  fresh()
+  H.keys("C-u")
+  H.type("2")
+  H.keys("C-x e")
+  H.ok(eventually(function() return (read_file(pidfile) or ""):find("\n") ~= nil end, 2000))
+  H.type("w")
+  H.keys("C-g")
+  H.ok(not macro.running() and not commands.busy(), "C-g left the replay")
+  idle()
+  H.ok(eventually(function() return gone(tonumber(read_file(pidfile))) end, 1000))
+  H.eq(H.text(), "", "the rest of the macro ran")
+  H.type("!")
+  H.eq(H.text(), "!", "input works again")
+end
+
 -- a silent program causes no wakeups
 do
   local function switches()

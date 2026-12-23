@@ -27,3 +27,9 @@ fn void test_proc_leaving_ends_programs() @test
     };
   }
 }
+
+fn void test_proc_kill_of_unseen_output_does_not_spin() @test
+{
+  proc_set_gui();
+  assert(lua_run_batch("test/lua/proc_kill_unseen.lua", {}, jit: false) == 0);
+}
