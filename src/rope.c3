@@ -1102,19 +1102,7 @@ fn char[] TextBuf.slice_alloc(&self, sz start, sz end)
 
   sz total   = end - start;
   char[] out = mem::new_array(char, total);
-  sz written = 0;
-
-  ChunkIter it = self.iter_from(start);
-  while (written < total)
-  {
-    char[] chunk = it.next();
-    if (chunk.len == 0) break;
-
-    sz take = total - written;
-    if (take > chunk.len) take = chunk.len;
-    mem::copy(&out[written], chunk.ptr, take);
-    written += take;
-  }
+  (void)self.read(start, out);
   return out;
 }
 
