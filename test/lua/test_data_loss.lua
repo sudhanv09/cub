@@ -289,6 +289,18 @@ local function run()
   H.eq(slurp("#doc#"), "unsaved work\n", "saving under another name keeps it too")
   reset()
 
+  -- Saving through a link whose target is not there creates the target and keeps the link.
+  sh("mkdir real && ln -s real/file link && ln -s link chain")
+  for _, name in ipairs { "link", "chain" } do
+    visit(name)
+    H.type(name)
+    commands.run("save")
+    H.eq(kind(name), "symlink", name .. " is still a link")
+    H.eq(slurp("real/file"), name)
+    reset()
+    sh("mkdir real && ln -s real/file link && ln -s link chain")
+  end
+  reset()
 end
 
 local ok, err = xpcall(run, debug.traceback)

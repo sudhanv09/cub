@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <grp.h>
+#include <limits.h>
 #include <stdint.h>
 #include <pwd.h>
 #include <sys/stat.h>
@@ -551,6 +552,25 @@ int cub_fs_hash(const char* path, long* out)
   close(fd);
   *out = (long)((h ^ total) * 0x9e3779b97f4a7c15ULL);
   return 0;
+}
+
+// The path a write to `path` should replace: what its chain of symlinks leads to, whether or
+// not anything is there yet. Returns 0, or -1 for a loop or a name too long.
+int cub_fs_follow(const char* path, char* out, long cap)
+{
+  if (snprintf(out, (size_t)cap, "%s", path) >= cap) return -1;
+  for (int hops = 0; hops < 40; hops++)
+  {
+    char target[PATH_MAX];
+    ssize_t n = readlink(out, target, sizeof target - 1);
+    if (n < 0) return 0; // not a link, or nothing there
+    target[n] = 0;
+    char* slash = strrchr(out, '/');
+    size_t keep = target[0] == '/' || !slash ? 0 : (size_t)(slash - out) + 1;
+    if (keep + (size_t)n >= (size_t)cap) return -1;
+    memcpy(out + keep, target, (size_t)n + 1);
+  }
+  return -1;
 }
 
 // Replaces the (empty) temp file by one made with the permissions of an ordinary new file:

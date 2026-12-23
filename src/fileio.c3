@@ -5,10 +5,10 @@ import std::os::posix;
 
 extern fn CInt cub_fsync(CInt fd) @cname("fsync");
 extern fn CInt cub_mkstemp(char* tmpl) @cname("mkstemp");
-extern fn ZString cub_realpath(ZString path, char* resolved) @cname("realpath");
 extern fn CInt cub_get_file_mode(ZString path) @cname("cub_get_file_mode");
 extern fn CInt cub_fsync_path(ZString path) @cname("cub_fsync_path");
 extern fn CInt cub_fs_create_plain(ZString path) @cname("cub_fs_create_plain");
+extern fn CInt cub_fs_follow(ZString path, char* out, long cap) @cname("cub_fs_follow");
 
 // A file is CRLF when it has a line ending and every '\n' follows a '\r'. Those '\r' are
 // then removed in place, *bytes is shortened and true is returned; otherwise the bytes are
@@ -55,18 +55,12 @@ fn bool decode_crlf(char[]* bytes)
 // are written as "\r\n".
 fn void? write_text_atomic(TextBuf* text, String path, int mode = -1) => @pool()
 {
-  // Resolve symlinks so saving updates the target instead of replacing the link.
-  ZString target_z = path.zstr_tcopy();
-  ZString real_z   = target_z;
-  char* resolved   = (char*)cub_realpath(target_z, null);
-  defer if (resolved != null) libc::free(resolved);
-
-  String real_path = path;
-  if (resolved != null)
-  {
-    real_z = (ZString)resolved;
-    real_path = real_z.str_view();
-  }
+  // Resolve symlinks so saving updates the target instead of replacing the link, also when
+  // the target does not exist yet.
+  char[] followed = mem::temp_array(char, 4096);
+  if (cub_fs_follow(path.zstr_tcopy(), followed.ptr, (long)followed.len) != 0) return io::GENERAL_ERROR~;
+  ZString real_z    = (ZString)followed.ptr;
+  String  real_path = real_z.str_view();
 
   CInt orig_mode = cub_get_file_mode(real_z);
   String dir     = ((PathPosix)real_path).dirname();
