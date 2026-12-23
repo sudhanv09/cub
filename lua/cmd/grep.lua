@@ -116,11 +116,10 @@ local function candidate_spans(cand)
 end
 
 local function make_candidate(path, line, col, text, pattern, id)
-  local prefix = path .. ":" .. tostring(line)
   return {
     id = id,
     text = text,
-    match_text = prefix .. " " .. text,
+    match_text = string.format("%s:%d %s", path, line, text),
     data = { path = path, line = line, col = col, text = text, pattern = pattern },
   }
 end
@@ -170,8 +169,8 @@ end
 -- Parsing rg output is bounded per event; the rest is picked up by a timer event,
 -- so a burst of results never holds up typing. Both `--json` (exact submatch spans)
 -- and the older NUL-separated line format are understood.
-local EVENT_BUDGET_MS = 0.5
-local EVENT_MAX_RECORDS = 50
+local EVENT_BUDGET_MS = 0.3
+local EVENT_MAX_RECORDS = 30
 local rg_event_start = core.sys.now()
 
 hooks.add("pre_event", function()
@@ -212,7 +211,7 @@ end
 
 local function start_rg(dir, pattern, on_batch, on_done)
   local job = {
-    canceled = false, finished = false, raw = "", stderr = {}, count = 0,
+    canceled = false, finished = false, raw = "", raw_pos = 1, stderr = {}, count = 0,
     timer = nil, proc = nil, format = nil, exit_code = nil, exit_done = false,
   }
   local parse_step, finish_exit, schedule_drain
@@ -227,6 +226,7 @@ local function start_rg(dir, pattern, on_batch, on_done)
     job.canceled = true
     job.finished = true
     job.raw = ""
+    job.raw_pos = 1
     if job.timer then timer.cancel(job.timer); job.timer = nil end
     if job.proc then
       job.proc:kill()
@@ -261,11 +261,20 @@ local function start_rg(dir, pattern, on_batch, on_done)
   end
 
   local function has_more()
+    local raw, pos = job.raw, job.raw_pos
     if job.format == "json" then
-      return job.raw:find("\n", 1, true) ~= nil
+      return raw:find("\n", pos, true) ~= nil
     end
-    local z = job.raw:find("\0", 1, true)
-    return z ~= nil and job.raw:find("\n", z + 1, true) ~= nil
+    local z = raw:find("\0", pos, true)
+    return z ~= nil and raw:find("\n", z + 1, true) ~= nil
+  end
+
+  local function compact()
+    if job.raw_pos <= 1 then return end
+    if job.raw_pos > 65536 or (job.raw_pos - 1) > (#job.raw - job.raw_pos + 1) then
+      job.raw = job.raw:sub(job.raw_pos)
+      job.raw_pos = 1
+    end
   end
 
   parse_step = function(force_all)
@@ -277,7 +286,7 @@ local function start_rg(dir, pattern, on_batch, on_done)
     local truncated = false
     if job.format == "json" then
       local raw = job.raw
-      local pos = 1
+      local pos = job.raw_pos
       while true do
         local nl = raw:find("\n", pos, true)
         if not nl then break end
@@ -298,10 +307,11 @@ local function start_rg(dir, pattern, on_batch, on_done)
           break
         end
       end
-      job.raw = raw:sub(pos)
+      job.raw_pos = pos
+      compact()
     else
       local raw = job.raw
-      local pos = 1
+      local pos = job.raw_pos
       while true do
         local z = raw:find("\0", pos, true)
         if not z then break end
@@ -322,11 +332,13 @@ local function start_rg(dir, pattern, on_batch, on_done)
           break
         end
       end
-      job.raw = raw:sub(pos)
+      job.raw_pos = pos
+      compact()
     end
     if #batch > 0 then on_batch(batch) end
     if truncated then
       job.raw = ""
+      job.raw_pos = 1
       finish("Search stopped at 10,000 results")
       if job.proc then job.proc:kill(); job.proc = nil end
       return

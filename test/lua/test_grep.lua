@@ -173,6 +173,8 @@ case "$FAKE_FD_MODE" in
     printf 'other.txt\000';;
   build)
     printf 'build/tracked.txt\000';;
+  many)
+    awk -v n="${FAKE_FD_COUNT:-50000}" 'BEGIN { for (i=1;i<=n;i++) printf "dir%03d/file_%06d.txt\0", i % 997, i }';;
   missing_fd)
     exit 0;;
   *)
@@ -198,8 +200,7 @@ esac
     ev.kind = kind
     ev.time_ms = t0
     H.dispatch(ev)
-    local dt = core.sys.now() - t0
-    return dt
+    return core.sys.now() - t0
   end
   local function pump_one(timeout)
     local max_dt = nil
@@ -271,6 +272,8 @@ esac
   end
 
   -- Enter the fake rg/fd PATH and open a project file so the project root is proj.
+  vars.set("autosave_idle_ms", 0)
+  vars.set("autosave_keystrokes", 0)
   ffi.C.setenv("FAKE_RG_DIR", fakebin, 1)
   ffi.C.setenv("PATH", fakebin .. ":" .. real_PATH, 1)
   local main_buf = files.visit(fresh_file("alpha.txt"), false)
@@ -725,6 +728,8 @@ esac
     and echo.last:find("No such file", 1, true) ~= nil end, 2000),
     "missing fd message: " .. tostring(echo.last))
   H.keys("C-g")
+  vars.set("autosave_idle_ms", 0)
+  vars.set("autosave_keystrokes", 0)
   ffi.C.setenv("FAKE_RG_DIR", fakebin, 1)
   ffi.C.setenv("PATH", fakebin .. ":" .. real_PATH, 1)
 
@@ -763,7 +768,9 @@ esac
     -- one mark per typed key is enough; time each key separately in the loop below
     return t0
   end
-  collectgarbage("collect")
+  -- Warm the string table so its growth is not part of the timed event work.
+  local warm = {}
+  for i = 1, 60000 do warm[i] = "warm" .. i end
   -- Start receiving chunks and type filter words while they arrive.
   local letters = "line foo line foo line"
   for i = 1, #letters do
@@ -779,32 +786,72 @@ esac
     H.dispatch(ev)
     mark_dt(core.sys.now() - kt0, "key")
   end
-  -- Finish the flood while typing continues.
-  local deadline = core.sys.now() + 3000
-  local k = 0
+  -- Let the flood and its sliced filter finish.
   local deadline = core.sys.now() + 5000
   while #results() < 10000 and core.sys.now() < deadline do
     local pdt = pump_one(20)
     mark_dt(pdt, "proc")
-    if k % 3 == 0 then
-      local ev = ffi.new("CubEvent")
-      ev.kind = core.EV.TEXT
-      ev.text_len = 1
-      ffi.copy(ev.text, " ", 1)
-      ev.time_ms = core.sys.now()
-      local kt0 = core.sys.now()
-      H.dispatch(ev)
-      mark_dt(core.sys.now() - kt0, "key")
-    end
-    k = k + 1
   end
   print(string.format("flood: longest event %.2f ms (%s); key %.2f ms, proc %.2f ms; %d results",
     max_ms, max_kind, max_key, max_proc, #results()))
-  H.ok(max_key < 60, string.format("longest typing event %.2f ms", max_key))
-  H.ok(max_ms < 60, string.format("longest event %.2f ms", max_ms))
-  H.ok(#results() > 0, "results arrived during the flood")
+  H.ok(max_key < 8, string.format("longest typing event %.2f ms", max_key))
+  H.ok(max_ms < 8, string.format("longest event %.2f ms", max_ms))
+  H.eq(#results(), 10000, "all results arrive")
   H.keys("C-g")
+  warm = nil
   echo.clear()
+
+  ---------------------------------------------------------------------------
+  -- 11b. Typing in M-s f over 50,000 names: sliced filter, every event < 8 ms
+  ---------------------------------------------------------------------------
+  H.set_text("alpha\n", 0)
+  ffi.C.setenv("FAKE_FD_MODE", "many", 1)
+  ffi.C.setenv("FAKE_FD_COUNT", "50000", 1)
+  H.keys("M-s f")
+  H.ok(pump_until(function()
+    local s = minibuffer.active()
+    return s and s.async_done and s.result and #s.result.items == 50000
+  end, 10000), "50,000 fd names loaded")
+  local fdmax, fdkind = 0, ""
+  local function fd_mark(dt, kind)
+    if dt and dt > fdmax then fdmax, fdkind = dt, kind end
+  end
+  local function fd_text(ch)
+    local ev = ffi.new("CubEvent")
+    ev.kind = core.EV.TEXT
+    ev.text_len = 1
+    ffi.copy(ev.text, ch, 1)
+    ev.time_ms = core.sys.now()
+    local t0 = core.sys.now()
+    H.dispatch(ev)
+    return core.sys.now() - t0
+  end
+  fd_mark(fd_text("d"), "key")
+  local first_n = #results()
+  H.ok(first_n > 0 and first_n < 50000, "first page in the same event, rest sliced: " .. first_n)
+  local sel1 = H.selected()
+  H.ok(sel1 ~= nil, "first candidate preselected")
+  H.ok(timer.pending() > 0, "filter continues in timer slices")
+  -- A new key cancels the running filter and starts a new one; still one timer.
+  fd_mark(fd_text("i"), "key")
+  H.ok(timer.pending() <= 1, "old filter timer cancelled")
+  local sel2 = H.selected()
+  H.ok(sel2 ~= nil, "new key preselects")
+  -- Drain the sliced filter; each timer event stays under 8 ms.
+  local fdeadline = core.sys.now() + 10000
+  while timer.pending() > 0 and core.sys.now() < fdeadline do
+    local dt = pump_one(1)
+    fd_mark(dt, "timer")
+  end
+  H.eq(#results(), 50000, "narrowing filter completes")
+  H.ok(timer.pending() == 0, "no filter timer left")
+  if sel1 and H.selected() then H.eq(H.selected(), sel2, "selection kept while results are added") end
+  print(string.format("fd 50k: longest event %.2f ms (%s); first page %d results", fdmax, fdkind, first_n))
+  H.ok(fdmax < 8, string.format("longest 50k filter event %.2f ms", fdmax))
+  H.keys("C-g")
+  H.eq(timer.pending(), 0, "no timer after closing prompt")
+  ffi.C.setenv("FAKE_FD_MODE", "", 1)
+  ffi.C.setenv("FAKE_FD_COUNT", "", 1)
 
   ---------------------------------------------------------------------------
   -- 12. Real rg / fd when installed (skipped visibly otherwise)

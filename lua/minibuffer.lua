@@ -95,6 +95,7 @@ local view = require "view"
 local edit = require "edit"
 local undo = require "undo"
 local echo = require "echo"
+local timer = require "timer"
 local faces = require "faces"
 local completion = require "completion"
 local orderless = require "orderless"
@@ -251,7 +252,16 @@ local function refresh_source(s, text)
   show_result(s, result)
 end
 
+local function cancel_filter(s)
+  local job = s.async_filter
+  if not job then return end
+  job.canceled = true
+  if job.timer then timer.cancel(job.timer); job.timer = nil end
+  s.async_filter = nil
+end
+
 local function cancel_async(s)
+  cancel_filter(s)
   if s.async_sink then
     s.async_sink.canceled = true
     s.async_sink = nil
@@ -296,6 +306,20 @@ flush_async = function(s)
   if s.done or not s.async_pending then return end
   s.async_pending = false
   local text = s.buf:text()
+  if s.async_filter then
+    local job = s.async_filter
+    if job.base_is_raw then
+      job.total = #job.base
+      job.raw_seen = #s.async_raw
+    elseif job.raw_seen < #s.async_raw then
+      local raw = s.async_raw
+      for i = job.raw_seen + 1, #raw do job.base[#job.base + 1] = raw[i] end
+      job.raw_seen = #raw
+      job.total = #job.base
+    end
+    s.async_pending = false
+    return
+  end
   if s.async_stale then
     if not s.async_got_new and not s.async_done then
       draw(s)
@@ -310,7 +334,7 @@ flush_async = function(s)
     s.async_reset_pending = false
     s.async_need_preselect = false
     if #result.items > 0 then completion_list.show(s, result) else completion_list.hide() end
-  elseif s.async_reset_pending or s.async_done or s.async_input ~= text then
+  elseif s.async_reset_pending or s.async_input ~= text then
     local result = completion.stream_matches(s.source, text, s.async_raw, s.rank)
     s.async_matched = #s.async_raw
     s.async_input = text
@@ -369,6 +393,7 @@ flush_async = function(s)
 end
 
 local function start_async(s, text)
+  cancel_filter(s)
   if s.async_job then cancel_async(s) end
   s.query_key = s.source.query and s.source.query(text) or text
   s.async_raw = {}
@@ -399,52 +424,226 @@ local function start_async(s, text)
   flush_async(s)
 end
 
--- When the field only grows, the new matches are a subset of the old ones: filter
--- the existing result in place (no new table, little GC) and keep the old style.
-local function filter_in_place(s, text)
-  local result = s.result
-  if not result or not result.style or type(result.field) ~= "string" then return false end
-  local style_name = result.style
+-- Filtering a large candidate list is sliced across timer events so typing never
+-- waits for it. A new key cancels the running filter; a narrowing key (the new input
+-- extends the old one) filters only the previous matches (the old job's base).
+local FILTER_MAX_ITEMS = 128
+local FILTER_BUDGET_MS = 1.0
+
+local filter_step
+
+local function start_filter(s, text, old_job, narrowing, style_hint)
+  local styles = s.source.styles or { "orderless", "partial" }
   local n = s.source.boundary and s.source.boundary(text) or 0
   local field = text:sub(n + 1)
-  local items = result.items
-  local j = 0
-  if style_name == "orderless" then
-    local matcher = orderless.compile(field)
-    for i = 1, #items do
-      local c = items[i]
-      if matcher:match(c.match_text or c.text) then j = j + 1; items[j] = c end
+  local base, base_is_raw, raw_seen
+  if narrowing then
+    if old_job then
+      base, base_is_raw = old_job.base, old_job.base_is_raw
+      raw_seen = old_job.raw_seen
+    elseif s.result and s.result.items then
+      base, base_is_raw = s.result.items, false
+      raw_seen = #s.async_raw
+    else
+      base, base_is_raw = s.async_raw, true
+      raw_seen = #s.async_raw
     end
-  elseif style_name == "basic" then
-    local nf = #field
-    for i = 1, #items do
-      local c = items[i]
-      local hay = c.match_text or c.text
-      if hay:sub(1, nf) == field then j = j + 1; items[j] = c end
-    end
-  elseif style_name == "substring" then
-    for i = 1, #items do
-      local c = items[i]
-      local hay = c.match_text or c.text
-      if hay:find(field, 1, true) ~= nil then j = j + 1; items[j] = c end
-    end
-  elseif style_name == "partial" then
-    for i = 1, #items do
-      local c = items[i]
-      if completion.styles.partial(field, c.match_text or c.text) then j = j + 1; items[j] = c end
+  else
+    base, base_is_raw = s.async_raw, true
+    raw_seen = #s.async_raw
+  end
+  if not base_is_raw then
+    local raw = s.async_raw
+    for i = (raw_seen or 0) + 1, #raw do base[#base + 1] = raw[i] end
+    raw_seen = #raw
+  end
+  cancel_filter(s)
+  local out = {}
+  local result = {
+    input = text, prefix = "", field = field, items = out, source = s.source,
+  }
+  local job = {
+    base = base, base_is_raw = base_is_raw, raw_seen = raw_seen,
+    total = #base, index = 0, out = out, result = result,
+    text = text, field = field, styles = styles, style_index = 1,
+    style = nil, matcher = nil, pass_matcher = nil,
+    need_preselect = true, timer = nil, canceled = false, done = false,
+  }
+  if narrowing and style_hint then
+    for i = 1, #styles do
+      if styles[i] == style_hint then
+        job.style_index = i
+        job.style = style_hint
+        if style_hint == "orderless" then job.matcher = orderless.compile(field) end
+        break
+      end
     end
   end
-  for i = j + 1, #items do items[i] = nil end
-  result.input = text
-  result.field = field
-  result.matcher = style_name == "orderless" and orderless.compile(field) or nil
-  s.result = result
-  return true, result
+  s.async_input = text
+  s.async_pending = false
+  s.async_reset_pending = false
+  s.async_filter = job
+  filter_step(s, job)
+end
+
+filter_step = function(s, job)
+  if job.canceled or s.done or s.async_filter ~= job then return end
+  local started = core.sys.now()
+  local count = 0
+  while not job.done do
+    local style_name = job.styles[job.style_index]
+    if not style_name then
+      job.done = true
+      break
+    end
+    local style = completion.styles[style_name]
+    if not style then
+      job.style_index = job.style_index + 1
+      job.index = 0
+      job.pass_matcher = nil
+    else
+      local base, out = job.base, job.out
+      local i, total = job.index, job.total
+      local chosen = job.style == style_name
+      local matcher
+      if style_name == "orderless" then
+        if chosen then matcher = job.matcher
+        else
+          if not job.pass_matcher then job.pass_matcher = orderless.compile(job.field) end
+          matcher = job.pass_matcher
+        end
+      end
+      local field = job.field
+      local found = false
+      if style_name == "orderless" then
+        while i < total do
+          i = i + 1; count = count + 1
+          local c = base[i]
+          if matcher:match(c.match_text or c.text) then out[#out + 1] = c; found = true end
+          if count >= FILTER_MAX_ITEMS
+              or (count % 16 == 0 and core.sys.now() - started >= FILTER_BUDGET_MS) then
+            break
+          end
+        end
+      elseif style_name == "basic" then
+        local nf = #field
+        while i < total do
+          i = i + 1; count = count + 1
+          local c = base[i]
+          local hay = c.match_text or c.text
+          if hay:sub(1, nf) == field then out[#out + 1] = c; found = true end
+          if count >= FILTER_MAX_ITEMS
+              or (count % 16 == 0 and core.sys.now() - started >= FILTER_BUDGET_MS) then
+            break
+          end
+        end
+      elseif style_name == "substring" then
+        while i < total do
+          i = i + 1; count = count + 1
+          local c = base[i]
+          local hay = c.match_text or c.text
+          if hay:find(field, 1, true) ~= nil then out[#out + 1] = c; found = true end
+          if count >= FILTER_MAX_ITEMS
+              or (count % 16 == 0 and core.sys.now() - started >= FILTER_BUDGET_MS) then
+            break
+          end
+        end
+      elseif style_name == "partial" then
+        while i < total do
+          i = i + 1; count = count + 1
+          local c = base[i]
+          if completion.styles.partial(field, c.match_text or c.text) then
+            out[#out + 1] = c; found = true
+          end
+          if count >= FILTER_MAX_ITEMS
+              or (count % 16 == 0 and core.sys.now() - started >= FILTER_BUDGET_MS) then
+            break
+          end
+        end
+      else
+        i = total
+      end
+      job.index = i
+      if found and not job.style then
+        job.style = style_name
+        job.matcher = style_name == "orderless" and matcher or nil
+      end
+      if job.index >= job.total then
+        if #out == 0 and job.style == nil and job.style_index < #job.styles then
+          job.style_index = job.style_index + 1
+          job.index = 0
+          job.pass_matcher = nil
+          job.out = {}
+          out = job.out
+          job.result.items = out
+          if count >= FILTER_MAX_ITEMS
+              or core.sys.now() - started >= FILTER_BUDGET_MS then
+            break
+          end
+        else
+          job.done = true
+          break
+        end
+      else
+        break
+      end
+    end
+  end
+
+  local result = job.result
+  result.items = job.out
+  result.style = job.style
+  result.matcher = job.matcher
+  local shown = false
+  if #job.out > 0 then
+    s.result = result
+    if job.need_preselect then
+      s.index = preselect(s, result)
+      job.need_preselect = false
+      if s.index > #job.out then s.index = #job.out end
+    elseif s.index == nil then
+      s.index = preselect(s, result)
+    elseif s.index > #job.out then
+      s.index = #job.out
+    end
+    completion_list.show(s, result)
+    shown = true
+  elseif job.done then
+    s.result = result
+    s.index = preselect(s, result)
+    job.need_preselect = false
+    completion_list.hide()
+    shown = true
+  end
+  if shown and not s.done then
+    draw(s)
+    notify_select(s)
+  end
+  if job.done then
+    if job.timer then timer.cancel(job.timer); job.timer = nil end
+    if s.async_filter == job then s.async_filter = nil end
+    s.async_matched = job.base_is_raw and #s.async_raw or job.raw_seen
+    s.async_input = job.text
+    s.async_need_preselect = #job.out == 0 and not s.async_done
+    if s.async_matched < #s.async_raw then
+      s.async_pending = true
+      flush_async(s)
+    else
+      s.async_pending = false
+    end
+  elseif not job.timer then
+    job.timer = timer.after(0, function()
+      job.timer = nil
+      if job.canceled or s.done or s.async_filter ~= job then return end
+      filter_step(s, job)
+    end)
+  end
 end
 
 async_changed = function(s, text)
   local qkey = s.source.query and s.source.query(text) or text
   if s.async_started and qkey == s.query_key then
+    local prev_text = s.async_input
     s.async_input = text
     if s.async_stale then
       if s.async_got_new then
@@ -455,22 +654,14 @@ async_changed = function(s, text)
       end
       return
     end
-    local result
-    if s.result and s.result.style and s.async_input and #text > #s.async_input
-        and text:sub(1, #s.async_input) == s.async_input then
-      local ok, filtered = filter_in_place(s, text)
-      if ok then result = filtered end
+    local old_job = s.async_filter
+    local narrowing = prev_text ~= nil and #text > #prev_text
+      and text:sub(1, #prev_text) == prev_text
+    local style_hint
+    if narrowing then
+      style_hint = old_job and old_job.style or (s.result and s.result.style)
     end
-    if not result then
-      result = completion.stream_matches(s.source, text, s.async_raw, s.rank)
-      s.result = result
-    end
-    s.index = preselect(s, result)
-    s.async_matched = #s.async_raw
-    s.async_pending = false
-    s.async_reset_pending = false
-    s.async_need_preselect = #result.items == 0 and not s.async_done
-    if #result.items > 0 then completion_list.show(s, result) else completion_list.hide() end
+    start_filter(s, text, old_job, narrowing, style_hint)
     return
   end
   start_async(s, text)
@@ -753,6 +944,7 @@ function M.read(label, opts)
     persist_history = opts.keep_history ~= false and not opts.exclusive,
     async_mode = (not opts.exclusive and opts.source and opts.source.start) and true or false,
     async_raw = {},
+    async_filter = nil,
     async_matched = 0,
     async_pending = false,
   }
