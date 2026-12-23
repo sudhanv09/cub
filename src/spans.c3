@@ -264,6 +264,34 @@ fn void Composed.overlay(&self, Face* f)
     self.style |= face_style(f.flags);
   }
 
+// Overlays a higher-priority composed face (decor) onto a lower-priority one (syntax).
+fn void Composed.overlay_composed(&self, Composed* top)
+{
+  if (top == null) return;
+  if (top.has_fg)
+  {
+    self.has_fg = true;
+    self.fg = top.fg;
+  }
+  if (top.has_bg)
+  {
+    self.has_bg = true;
+    self.bg = top.bg;
+    self.bg_priority = top.bg_priority;
+    self.bg_extend = top.bg_extend;
+  }
+  if (top.underline != NONE)
+  {
+    self.underline = top.underline;
+    self.has_ul_color = top.has_ul_color;
+    self.ul_color = top.ul_color;
+  }
+  if (top.inverse) self.inverse = true;
+  if (top.family != 0) self.family = top.family;
+  if (top.scale != 0.0f) self.scale = top.scale;
+  self.style |= top.style;
+}
+
 // Activates every span with start <= pos and end > pos from `next` on, keeping `active`
 // sorted by (priority, order), then recomposes `cur` and next_boundary.
 fn void SpanCursor.advance(&self, long pos)

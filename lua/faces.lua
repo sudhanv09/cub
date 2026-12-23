@@ -307,4 +307,6 @@ for _, face in ipairs {
   M.define("syntax_" .. face[1], {}, face[2])
 end
 
+M.define("strong", { bold = true }, "Strongly emphasised text.")
+
 return M

@@ -157,6 +157,7 @@ function M.set_major(buf, name)
   if spec.init then
     safe_call("mode init " .. name, spec.init, buf)
   end
+  hooks.run("major_mode_changed", buf, name)
   hooks.run(name .. "_hook", buf)
   return spec
 end
@@ -455,6 +456,7 @@ local function keyword(word) return "%f[%w_]" .. word .. "%f[^%w_]" end
 
 M.define_major("lua-mode", {
   label = "Lua",
+  treesit = "lua",
   auto_mode = { "%.lua$" },
   pairs = { ["("] = ")", ["["] = "]", ["{"] = "}", ['"'] = '"', ["'"] = "'" },
   indent_open = {
@@ -469,6 +471,7 @@ M.define_major("lua-mode", {
 })
 M.define_major("c3-mode", {
   label = "C3",
+  treesit = "c3",
   auto_mode = { "%.c3$", "%.c3i$" },
   pairs = { ["("] = ")", ["["] = "]", ["{"] = "}", ['"'] = '"', ["'"] = "'", ["`"] = "`" },
   comment_start = "//",

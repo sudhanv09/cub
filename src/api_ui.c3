@@ -43,6 +43,8 @@ struct UiView
   CubViewState state;
   CubViewRect rect;
   SpanSet spans;
+  SpanSet syntax_spans; // tree-sitter syntax highlights for the visible range
+  SyntaxCacheKey syntax_key;
   SpanSet layout_spans; // scaled faces over the buffer; geometry only
   ulong layout_gen;     // bumped on every layout_spans set; point-x cache key
   FoldSet folds;
@@ -67,6 +69,7 @@ struct UiView
 fn void UiView.release(&self)
 {
   self.spans.free();
+  self.syntax_spans.free();
   self.layout_spans.free();
   self.folds.free();
   self.point_x_cache.free_store();
@@ -519,7 +522,18 @@ fn void ui_draw_view(UiState* u, UiView* v, CubViewRect* rect, String mode_left,
     NarrowBounds nb = compute_narrow_bounds(text, v.narrowed, v.narrow_start, v.narrow_end);
     UiLayout layout = u.r.view_layout(&vcfg, rect, nb.line_count, v.prompt);
     ensure_rows(u, v, text, rect, &layout, &nb);
-    u.r.draw_view(v.rows[:v.rows_len], &v.state, text, &v.spans, &nb, &v.folds, &vcfg, &layout, u.layout_gen, v.layout_gen, &v.scroll_x_cache);
+    if (text.ts != null && v.rows_len > 0)
+    {
+      sz vis_s = v.rows[0].byte_start;
+      sz vis_e = v.rows[v.rows_len - 1].byte_end;
+      ts_update_view_syntax(v, text, vis_s, vis_e);
+    }
+    else if (!v.syntax_spans.is_empty())
+    {
+      v.syntax_spans.free();
+      v.syntax_key = {};
+    }
+    u.r.draw_view(v.rows[:v.rows_len], &v.state, text, &v.spans, &nb, &v.folds, &vcfg, &layout, u.layout_gen, v.layout_gen, &v.scroll_x_cache, &v.syntax_spans);
     u.r.draw_prompt(v.prompt, v.prompt_face, &vcfg, &layout);
     u.r.draw_mode_line(mode_left, mode_right, text, v.state.point, v.state.scroll_line, &vcfg, &layout, &nb, &v.folds,
                        v.rows[:v.rows_len], v.state.wrap != 0, v.state.scroll_row_byte, v.state.scroll_y_px);

@@ -269,6 +269,23 @@ int     cub_view_visual_line_bounds(int64_t view, int64_t pos, int64_t* start_ou
 int     cub_view_visible_range(int64_t view, CubVisibleRange* out);
 int     cub_view_set_layout_spans(int64_t view, const CubSpan* spans, int count);
 int     cub_view_page_rows(int64_t view, int dir);
+
+int     cub_ts_attach(int64_t buf, const char* lang, int64_t lang_len);
+int     cub_ts_detach(int64_t buf);
+int     cub_ts_set_extra_path(const char* path, int64_t path_len);
+void    cub_ts_set_max_bytes(int64_t max_bytes);
+void    cub_ts_set_budget_us(int64_t slice_us, int64_t total_us);
+int     cub_ts_set_face_id(const char* name, int64_t name_len, int face_id);
+int     cub_ts_has_pending(void);
+int     cub_ts_step(int64_t budget_us);
+int     cub_ts_parse_now(int64_t buf);
+int     cub_ts_retry(int64_t buf);
+int     cub_ts_needs_retry(int64_t buf);
+int64_t cub_ts_take_message(int64_t buf, char* out, int64_t cap);
+int64_t cub_ts_sexp(int64_t buf, char* out, int64_t cap);
+int     cub_ts_verify_fresh(int64_t buf);
+int64_t cub_ts_grammar_status(const char* lang, int64_t lang_len, char* out, int64_t cap);
+int64_t cub_ts_status_info(int64_t buf, char* out, int64_t cap);
 ]]
 ffi.cdef(CDEF)
 
@@ -869,6 +886,92 @@ end
 -- whose cumulative height fits the viewport's text area.
 function ui.page_rows(view, dir)
   return check(C.cub_view_page_rows(view, dir), "ui.page_rows")
+end
+
+-- Tree-sitter engine wrappers (0.5.0).
+local ts = {}
+M.ts = ts
+
+function ts.attach(buf, lang)
+  local rc = C.cub_ts_attach(buf, lang, #lang)
+  if rc == 0 then return true end
+  return nil, ERR[rc] or ("error " .. tostring(rc))
+end
+
+function ts.detach(buf)
+  return check(C.cub_ts_detach(buf), "ts.detach")
+end
+
+function ts.set_extra_path(path)
+  path = path or ""
+  return check(C.cub_ts_set_extra_path(path, #path), "ts.set_extra_path")
+end
+
+function ts.set_max_bytes(n)
+  C.cub_ts_set_max_bytes(n or 0)
+end
+
+function ts.set_budget_us(slice_us, total_us)
+  C.cub_ts_set_budget_us(slice_us or 0, total_us or 0)
+end
+
+function ts.set_face_id(name, face_id)
+  return check(C.cub_ts_set_face_id(name, #name, face_id or 0), "ts.set_face_id")
+end
+
+function ts.has_pending()
+  return C.cub_ts_has_pending() ~= 0
+end
+
+function ts.step(budget_us)
+  return C.cub_ts_step(budget_us or 0) ~= 0
+end
+
+function ts.parse_now(buf)
+  local rc = C.cub_ts_parse_now(buf)
+  if rc == 0 then return true end
+  return nil, ERR[rc] or ("error " .. tostring(rc))
+end
+
+function ts.retry(buf)
+  return check(C.cub_ts_retry(buf), "ts.retry")
+end
+
+function ts.needs_retry(buf)
+  return C.cub_ts_needs_retry(buf) ~= 0
+end
+
+local function ts_get_string(fn, arg1, arg2)
+  local cap = 256
+  local buf = ffi.new("char[?]", cap)
+  local n = tonumber(arg2 ~= nil and fn(arg1, arg2, buf, cap) or fn(arg1, buf, cap))
+  if n <= 0 then return "" end
+  if n > cap then
+    buf = ffi.new("char[?]", n)
+    n = tonumber(arg2 ~= nil and fn(arg1, arg2, buf, n) or fn(arg1, buf, n))
+    if n <= 0 then return "" end
+  end
+  return ffi.string(buf, n)
+end
+
+function ts.take_message(buf)
+  return ts_get_string(C.cub_ts_take_message, buf or 0)
+end
+
+function ts.sexp(buf)
+  return ts_get_string(C.cub_ts_sexp, buf)
+end
+
+function ts.verify_fresh(buf)
+  return C.cub_ts_verify_fresh(buf) == 1
+end
+
+function ts.grammar_status(lang)
+  return ts_get_string(C.cub_ts_grammar_status, lang, #lang)
+end
+
+function ts.status_info(buf)
+  return ts_get_string(C.cub_ts_status_info, buf)
 end
 
 return M

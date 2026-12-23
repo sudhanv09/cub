@@ -2245,7 +2245,8 @@ fn bool scrollbar_thumb(VisualRow[] rows, NarrowBounds* nb, FoldSet* folds, UiLa
 // iterates the cached VisualRow[] slice directly.
 fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* text, SpanSet* spans,
                            NarrowBounds* nb, FoldSet* folds, UiConfig* cfg, UiLayout* layout,
-                           ulong layout_gen, ulong layout_rev, PointXCache* scroll_x_cache)
+                           ulong layout_gen, ulong layout_rev, PointXCache* scroll_x_cache,
+                           SpanSet* syntax_spans = null)
 {
   self.ensure_glyph_cache(cfg.font_px);
 
@@ -2289,8 +2290,11 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
   }
 
   bool has_spans = !spans.is_empty();
+  bool has_syntax = syntax_spans != null && !syntax_spans.is_empty();
   SpanCursor sc @noinit;
+  SpanCursor syn_sc @noinit;
   if (has_spans && rows.len > 0) sc.init(spans, (long)rows[0].byte_start);
+  if (has_syntax && rows.len > 0) syn_sc.init(syntax_spans, (long)rows[0].byte_start);
 
   bool cursor_drawn = false;
 
@@ -2332,6 +2336,7 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
     }
 
     if (has_spans && iter_start > row_start) sc.init(spans, (long)iter_start);
+    if (has_syntax && iter_start > row_start) syn_sc.init(syntax_spans, (long)iter_start);
 
     // Track rx of the last character strictly before row_end: it.next() advances
     // it.rx before the `start >= row_end` break, which would push eol_x past a
@@ -2350,6 +2355,21 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
       bool selected  = sel_active && start >= sel_start && start < sel_end;
 
       Composed* c  = has_spans ? sc.at((long)start) : null;
+      Composed* syn_c = has_syntax ? syn_sc.at((long)start) : null;
+      Composed merged @noinit;
+      if (syn_c != null)
+      {
+        if (c != null)
+        {
+          merged = *syn_c;
+          merged.overlay_composed(c);
+          c = &merged;
+        }
+        else
+        {
+          c = syn_c;
+        }
+      }
       bool control = is_control(cp);
       Composed escaped @noinit;
       if (control)

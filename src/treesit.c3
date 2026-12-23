@@ -1499,6 +1499,197 @@ fn bool ts_predicates_pass(TSQuery* q, uint pattern, TSQueryMatch* match, TextBu
 }
 
 // ---------------------------------------------------------------------------
+// Visible-range syntax highlighting (cached per view)
+// ---------------------------------------------------------------------------
+
+struct SyntaxCacheKey
+{
+  bool valid;
+  long buf;
+  ulong ts_gen;
+  ulong text_edits;
+  uint face_gen;
+  sz start_byte;
+  sz end_byte;
+}
+
+fn int cub_span_less(CubSpan a, CubSpan b) @inline
+{
+  if (a.start != b.start) return a.start < b.start ? -1 : 1;
+  if (a.priority != b.priority) return a.priority < b.priority ? -1 : 1;
+  return 0;
+}
+
+fn void cub_span_sift_down(CubSpan[] arr, sz root, sz end)
+{
+  while (true)
+  {
+    sz child = root * 2 + 1;
+    if (child >= end) return;
+    if (child + 1 < end && cub_span_less(arr[child], arr[child + 1]) < 0) child += 1;
+    if (cub_span_less(arr[root], arr[child]) >= 0) return;
+    CubSpan swap = arr[root];
+    arr[root] = arr[child];
+    arr[child] = swap;
+    root = child;
+  }
+}
+
+fn void cub_span_heapsort(CubSpan[] arr)
+{
+  if (arr.len < 2) return;
+  for (sz i = arr.len / 2; i > 0; i--) cub_span_sift_down(arr, i - 1, arr.len);
+  for (sz end = arr.len; end > 1; end--)
+  {
+    CubSpan swap = arr[0];
+    arr[0] = arr[end - 1];
+    arr[end - 1] = swap;
+    cub_span_sift_down(arr, 0, end - 1);
+  }
+}
+
+// Drops lowest-(priority, index) active spans when more than MAX_SPAN_OVERLAP
+// cover one byte so SpanSet.set never rejects the push.
+fn void ts_cap_overlap(List{CubSpan}* spans)
+{
+  sz n = spans.len();
+  if (n <= (sz)MAX_SPAN_OVERLAP) return;
+  CubSpan[] arr = spans.array_view();
+  cub_span_heapsort(arr);
+
+  sz[MAX_SPAN_OVERLAP] act_idx;
+  long[MAX_SPAN_OVERLAP] act_end;
+  int[MAX_SPAN_OVERLAP] act_pri;
+  int live = 0;
+  for (sz i = 0; i < n; i++)
+  {
+    long start = arr[i].start;
+    int w = 0;
+    for (int j = 0; j < live; j++)
+    {
+      if (act_end[j] > start)
+      {
+        act_idx[w] = act_idx[j];
+        act_end[w] = act_end[j];
+        act_pri[w] = act_pri[j];
+        w += 1;
+      }
+    }
+    live = w;
+    if (live == MAX_SPAN_OVERLAP)
+    {
+      int low = 0;
+      for (int j = 1; j < live; j++)
+      {
+        if (act_pri[j] < act_pri[low] || (act_pri[j] == act_pri[low] && act_idx[j] < act_idx[low]))
+        {
+          low = j;
+        }
+      }
+      arr[act_idx[low]].face = 0;
+      act_idx[low] = i;
+      act_end[low] = arr[i].end;
+      act_pri[low] = arr[i].priority;
+    }
+    else
+    {
+      act_idx[live] = i;
+      act_end[live] = arr[i].end;
+      act_pri[live] = arr[i].priority;
+      live += 1;
+    }
+  }
+}
+
+fn void ts_collect_spans_for_query(TextBuf* text, TsGrammar* g, TSTree* tree,
+                                    sz start_byte, sz end_byte, int pri_base,
+                                    List{CubSpan}* out)
+{
+  if (g == null || g.hl_query == null || tree == null || end_byte <= start_byte) return;
+  TSQueryCursor* cursor = ts_query_cursor_new();
+  if (cursor == null) return;
+  defer ts_query_cursor_delete(cursor);
+
+  ts_query_cursor_set_match_limit(cursor, TS_QUERY_MATCH_LIMIT);
+  (void)ts_query_cursor_set_byte_range(cursor, (uint)start_byte, (uint)end_byte);
+  ts_query_cursor_exec(cursor, g.hl_query, ts_tree_root_node(tree));
+
+  TSQueryMatch match;
+  while (ts_query_cursor_next_match(cursor, &match))
+  {
+    if (!ts_predicates_pass(g.hl_query, (uint)match.pattern_index, &match, text)) continue;
+    for (ushort i = 0; i < match.capture_count; i++)
+    {
+      TSQueryCapture cap = match.captures[i];
+      if ((sz)cap.index >= g.capture_faces.len) continue;
+      int face = g.capture_faces[cap.index];
+      if (face <= 0) continue;
+      uint ns = ts_node_start_byte(cap.node);
+      uint ne = ts_node_end_byte(cap.node);
+      sz cs = (sz)ns < start_byte ? start_byte : (sz)ns;
+      sz ce = (sz)ne > end_byte ? end_byte : (sz)ne;
+      if (ce <= cs) continue;
+      out.push({
+        .start = (long)cs,
+        .end = (long)ce,
+        .face = face,
+        .priority = pri_base + (int)match.pattern_index,
+      });
+    }
+  }
+}
+
+fn void ts_update_view_syntax(UiView* v, TextBuf* text, sz start_byte, sz end_byte)
+{
+  TsBuf* tb = text != null ? (TsBuf*)text.ts : null;
+  if (tb == null || tb.tree == null || tb.grammar == null || tb.grammar.failed)
+  {
+    if (!v.syntax_spans.is_empty()) v.syntax_spans.free();
+    v.syntax_key = {};
+    return;
+  }
+
+  TsState* st = ts_state();
+  SyntaxCacheKey key = {
+    .valid = true,
+    .buf = v.state.buf,
+    .ts_gen = tb.gen,
+    .text_edits = text.edits,
+    .face_gen = st.face_gen,
+    .start_byte = start_byte,
+    .end_byte = end_byte,
+  };
+  if (v.syntax_key.valid
+    && v.syntax_key.buf == key.buf
+    && v.syntax_key.ts_gen == key.ts_gen
+    && v.syntax_key.text_edits == key.text_edits
+    && v.syntax_key.face_gen == key.face_gen
+    && v.syntax_key.start_byte == key.start_byte
+    && v.syntax_key.end_byte == key.end_byte)
+  {
+    return;
+  }
+
+  List{CubSpan} spans;
+  spans.init(mem);
+  defer spans.free();
+
+  ts_collect_spans_for_query(text, tb.grammar, tb.tree, start_byte, end_byte, 0, &spans);
+  ts_cap_overlap(&spans);
+
+  if (spans.len() > 0)
+  {
+    CubSpan[] arr = spans.array_view();
+    (void)v.syntax_spans.set(arr.ptr, (int)arr.len);
+  }
+  else
+  {
+    v.syntax_spans.free();
+  }
+  v.syntax_key = key;
+}
+
+// ---------------------------------------------------------------------------
 // C ABI exports (called from Lua via core.lua)
 // ---------------------------------------------------------------------------
 

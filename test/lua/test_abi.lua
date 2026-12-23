@@ -614,6 +614,68 @@ local checks = {
   cub_scale_coord = function()
     eq(C.cub_scale_coord(10, 1.5), 15)
   end,
+  cub_ts_attach = function()
+    eq(C.cub_ts_attach(0, "lua", 3), -1)
+    eq(C.cub_ts_attach(b, nil, 0), -7)
+    eq(C.cub_ts_attach(b, "no_such_lang_abi", 16), -4)
+  end,
+  cub_ts_detach = function()
+    eq(C.cub_ts_detach(0), -1)
+    eq(C.cub_ts_detach(b), 0)
+  end,
+  cub_ts_set_extra_path = function()
+    eq(C.cub_ts_set_extra_path("", 0), 0)
+    eq(C.cub_ts_set_extra_path(nil, -1), -7)
+  end,
+  cub_ts_set_max_bytes = function()
+    C.cub_ts_set_max_bytes(2 * 1024 * 1024)
+  end,
+  cub_ts_set_budget_us = function()
+    C.cub_ts_set_budget_us(4000, 2000000)
+  end,
+  cub_ts_set_face_id = function()
+    eq(C.cub_ts_set_face_id("keyword", 7, 1), 0)
+    eq(C.cub_ts_set_face_id("unknown_cap", 11, 1), -7)
+  end,
+  cub_ts_has_pending = function()
+    eq(C.cub_ts_has_pending(), 0)
+  end,
+  cub_ts_step = function()
+    eq(C.cub_ts_step(4000), 0)
+  end,
+  cub_ts_parse_now = function()
+    eq(C.cub_ts_parse_now(0), -1)
+    eq(C.cub_ts_parse_now(b), -4)
+  end,
+  cub_ts_retry = function()
+    eq(C.cub_ts_retry(0), -1)
+    eq(C.cub_ts_retry(b), 0)
+  end,
+  cub_ts_needs_retry = function()
+    eq(C.cub_ts_needs_retry(0), -1)
+    eq(C.cub_ts_needs_retry(b), 0)
+  end,
+  cub_ts_take_message = function()
+    eq(n(C.cub_ts_take_message(0, nil, 0)), 0)
+    eq(n(C.cub_ts_take_message(b, nil, 0)), 0)
+  end,
+  cub_ts_sexp = function()
+    eq(n(C.cub_ts_sexp(0, nil, 0)), -1)
+    eq(n(C.cub_ts_sexp(b, nil, 0)), 0)
+  end,
+  cub_ts_verify_fresh = function()
+    eq(C.cub_ts_verify_fresh(0), -1)
+    eq(C.cub_ts_verify_fresh(b), -4)
+  end,
+  cub_ts_grammar_status = function()
+    local out = ffi.new("char[32]")
+    local len = n(C.cub_ts_grammar_status("no_such_lang_abi", 16, out, 32))
+    eq(ffi.string(out, len), "missing")
+  end,
+  cub_ts_status_info = function()
+    local out = ffi.new("char[256]")
+    assert(n(C.cub_ts_status_info(b, out, 256)) > 0)
+  end,
 }
 
 -- Run in declaration order; every declared function must have a check.
@@ -655,6 +717,10 @@ local run_order = {
   "cub_sys_display_scale", "cub_sys_window_info", "cub_sys_window_resize", "cub_sys_window_set_state",
   "cub_sys_drop_put", "cub_sys_drop_get", "cub_uri_list_parse", "cub_key_translate",
   "cub_display_scale_from_wayland", "cub_display_scale_from_xft", "cub_scale_px", "cub_scale_coord",
+  "cub_ts_attach", "cub_ts_detach", "cub_ts_set_extra_path", "cub_ts_set_max_bytes",
+  "cub_ts_set_budget_us", "cub_ts_set_face_id", "cub_ts_has_pending", "cub_ts_step",
+  "cub_ts_parse_now", "cub_ts_retry", "cub_ts_needs_retry", "cub_ts_take_message",
+  "cub_ts_sexp", "cub_ts_verify_fresh", "cub_ts_grammar_status", "cub_ts_status_info",
   "cub_buf_free", "cub_sys_quit",
 }
 eq(#run_order, #order, "run order covers every declared function")

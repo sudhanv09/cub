@@ -1,0 +1,181 @@
+-- treesit: Tree-sitter integration layer.
+--
+-- Manages grammar attachment per major mode (spec.treesit), face id sync,
+-- configuration vars (treesit_max_bytes, treesit_extra_load_path), one-shot
+-- quiet messages for missing grammars / size limit / budget exhaustion, and
+-- pause-before-retry scheduling after a parse hits its total budget.
+local core = require "core"
+local faces = require "faces"
+local hooks = require "hooks"
+local vars = require "vars"
+local modes = require "modes"
+local buffer = require "buffer"
+local echo = require "echo"
+local timer = require "timer"
+
+local M = {}
+
+local SYNTAX_CAPS = {
+  "comment", "doc_comment", "keyword", "string", "escape", "number",
+  "constant", "function", "builtin", "type", "variable", "parameter",
+  "property", "operator", "punctuation", "module", "attribute", "tag", "label",
+}
+
+local MARKUP_CAPS = {
+  heading = "heading",
+  emphasis = "emphasis",
+  strong = "strong",
+  code = "code",
+}
+
+vars.define("treesit_max_bytes", {
+  default = 2 * 1024 * 1024,
+  type = "integer",
+  min = 0,
+  doc = "Maximum buffer size in bytes for tree-sitter parsing (default 2 MB). Above this, text stays plain.",
+})
+
+vars.define("treesit_extra_load_path", {
+  default = "",
+  type = "string",
+  doc = "Extra directory searched first for tree-sitter grammar shared libraries.",
+})
+
+local warned_missing = {}
+local last_face_gen = -1
+local last_max_bytes
+local last_extra_path
+local retry_timers = setmetatable({}, { __mode = "k" })
+
+local function sync_config()
+  local mb = vars.get("treesit_max_bytes")
+  if mb ~= last_max_bytes then
+    last_max_bytes = mb
+    core.ts.set_max_bytes(mb)
+  end
+  local ep = vars.get("treesit_extra_load_path") or ""
+  if ep ~= last_extra_path then
+    last_extra_path = ep
+    warned_missing = {}
+    core.ts.set_extra_path(ep)
+  end
+end
+
+function M.sync_faces()
+  local fgen = faces.gen()
+  if fgen == last_face_gen then return end
+  last_face_gen = fgen
+  for i = 1, #SYNTAX_CAPS do
+    local cap = SYNTAX_CAPS[i]
+    local fid = faces.id("syntax_" .. cap) or 0
+    core.ts.set_face_id(cap, fid)
+  end
+  for cap, fname in pairs(MARKUP_CAPS) do
+    local fid = faces.id(fname) or 0
+    core.ts.set_face_id(cap, fid)
+  end
+end
+
+local function drain_messages(buf)
+  if buf and buf.id then
+    local msg = core.ts.take_message(buf.id)
+    if msg ~= "" then echo.show(msg) end
+  end
+  local gmsg = core.ts.take_message(0)
+  if gmsg ~= "" then echo.show(gmsg) end
+end
+
+local function schedule_retry_if_needed(buf)
+  if not buf or not buf.alive or not buf.id then return end
+  if not core.ts.needs_retry(buf.id) then return end
+  local prev = retry_timers[buf]
+  if prev then timer.cancel(prev) end
+  retry_timers[buf] = timer.after(500, function()
+    retry_timers[buf] = nil
+    if buf.alive and buf.id then
+      core.ts.retry(buf.id)
+      core.ts.step(4000)
+      drain_messages(buf)
+      core.ui.redraw()
+    end
+  end)
+end
+
+function M.attach(buf, lang)
+  if not buf or not buf.alive or not buf.id then return nil, "invalid_buffer" end
+  if not lang or lang == "" then return M.detach(buf) end
+  sync_config()
+  M.sync_faces()
+  local ok, err = core.ts.attach(buf.id, lang)
+  if not ok then
+    if not warned_missing[lang] then
+      warned_missing[lang] = true
+      local status = core.ts.grammar_status(lang)
+      if status == "abi" then
+        echo.show("treesit: grammar '" .. lang .. "' has unsupported ABI version")
+      elseif status == "symbol" then
+        echo.show("treesit: grammar '" .. lang .. "' is missing tree_sitter_" .. lang)
+      else
+        echo.show("treesit: grammar '" .. lang .. "' not found (install with: scripts/build_grammars.sh " .. lang:gsub("_", "-") .. ")")
+      end
+    end
+    buf.treesit_lang = nil
+    return nil, err
+  end
+  buf.treesit_lang = lang
+  drain_messages(buf)
+  return true
+end
+
+function M.detach(buf)
+  if not buf or not buf.id then return end
+  local prev = retry_timers[buf]
+  if prev then
+    timer.cancel(prev)
+    retry_timers[buf] = nil
+  end
+  if buf.alive then
+    core.ts.detach(buf.id)
+  end
+  buf.treesit_lang = nil
+end
+
+function M.apply_mode(buf, mode_name)
+  if not buf or not buf.alive then return end
+  local spec = mode_name and modes.get_major(mode_name)
+  if spec and spec.treesit then
+    M.attach(buf, spec.treesit)
+  elseif buf.treesit_lang then
+    M.detach(buf)
+  end
+end
+
+function M.reset_warnings()
+  warned_missing = {}
+end
+
+hooks.add("major_mode_changed", function(buf, mode_name)
+  M.apply_mode(buf, mode_name)
+end)
+
+hooks.add("buffer_killed", function(buf)
+  local prev = retry_timers[buf]
+  if prev then
+    timer.cancel(prev)
+    retry_timers[buf] = nil
+  end
+end)
+
+hooks.add("post_event", function()
+  sync_config()
+  M.sync_faces()
+  local buf = buffer.current()
+  if buf and buf.treesit_lang then
+    drain_messages(buf)
+    schedule_retry_if_needed(buf)
+  end
+end)
+
+M.sync_faces()
+
+return M
