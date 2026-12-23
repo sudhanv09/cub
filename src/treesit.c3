@@ -22,6 +22,7 @@ const sz TS_LUA_MATCH_MAX_TEXT        = 256;
 const sz TS_MAX_GRAMMARS              = 64;
 const uint TS_QUERY_MATCH_LIMIT       = 4096;
 const String[6] TS_GRAMMAR_SUFFIXES   = { "", ".15", ".14", ".16", ".13", ".0" };
+const String TS_MSG_TOO_LARGE         = "treesit: buffer exceeds treesit_max_bytes; syntax highlighting disabled";
 
 struct TsEmbeddedQuery
 {
@@ -179,25 +180,6 @@ struct TsState
   bool warned_relative;
 }
 
-const sz TS_CAP_COMMENT      = 0;
-const sz TS_CAP_DOC_COMMENT  = 1;
-const sz TS_CAP_KEYWORD      = 2;
-const sz TS_CAP_STRING       = 3;
-const sz TS_CAP_ESCAPE       = 4;
-const sz TS_CAP_NUMBER       = 5;
-const sz TS_CAP_CONSTANT     = 6;
-const sz TS_CAP_FUNCTION     = 7;
-const sz TS_CAP_BUILTIN      = 8;
-const sz TS_CAP_TYPE         = 9;
-const sz TS_CAP_VARIABLE     = 10;
-const sz TS_CAP_PARAMETER    = 11;
-const sz TS_CAP_PROPERTY     = 12;
-const sz TS_CAP_OPERATOR     = 13;
-const sz TS_CAP_PUNCTUATION  = 14;
-const sz TS_CAP_MODULE       = 15;
-const sz TS_CAP_ATTRIBUTE    = 16;
-const sz TS_CAP_TAG          = 17;
-const sz TS_CAP_LABEL        = 18;
 const sz TS_CAP_HEADING      = 19;
 const sz TS_CAP_EMPHASIS     = 20;
 const sz TS_CAP_STRONG       = 21;
@@ -1306,6 +1288,34 @@ fn bool ts_len_over_limit(TsState* st, sz len) @inline
   return st.max_bytes == 0 || len > st.max_bytes || len > (sz)uint::max;
 }
 
+// Takes a buffer over treesit_max_bytes out of parsing; the message shows once per transition.
+fn void ts_mark_too_large(TsBuf* tb)
+{
+  TsState* st = ts_state();
+  if (!tb.too_large)
+  {
+    tb.too_large = true;
+    if (st.max_bytes > 0) ts_set_msg(tb, TS_MSG_TOO_LARGE);
+  }
+  tb.dirty = false;
+  tb.work_us = 0;
+}
+
+// Records a text edit for parsing: a budget stop waits for a typing pause (Lua calls cub_ts_retry).
+fn void ts_after_edit(TsBuf* tb)
+{
+  tb.work_us = 0;
+  if (tb.budget_exceeded)
+  {
+    tb.dirty = false;
+    tb.retry_armed = true;
+  }
+  else
+  {
+    tb.dirty = true;
+  }
+}
+
 fn void ts_drop_tree(TsBuf* tb)
 {
   ts_injections_clear(tb);
@@ -1326,13 +1336,7 @@ fn void ts_apply_limit(TsBuf* tb)
     ts_cancel_pending(tb);
     bool had_tree = tb.tree != null;
     ts_drop_tree(tb);
-    if (!tb.too_large)
-    {
-      tb.too_large = true;
-      if (st.max_bytes > 0) { ts_set_msg(tb, "treesit: buffer exceeds treesit_max_bytes; syntax highlighting disabled"); }
-    }
-    tb.dirty = false;
-    tb.work_us = 0;
+    ts_mark_too_large(tb);
     if (had_tree) ui_state().redraw = true;
   }
   else if (tb.too_large)
@@ -1357,13 +1361,7 @@ fn void ts_on_insert(TextBuf* text, sz byte_pos, char[] inserted)
   if (ts_len_over_limit(st, new_len))
   {
     ts_drop_tree(tb);
-    if (!tb.too_large)
-    {
-      tb.too_large = true;
-      if (st.max_bytes > 0) { ts_set_msg(tb, "treesit: buffer exceeds treesit_max_bytes; syntax highlighting disabled"); }
-    }
-    tb.dirty = false;
-    tb.work_us = 0;
+    ts_mark_too_large(tb);
     return;
   }
   tb.too_large = false;
@@ -1385,17 +1383,7 @@ fn void ts_on_insert(TextBuf* text, sz byte_pos, char[] inserted)
     ts_injections_edit(tb, &edit);
   }
 
-  tb.work_us = 0;
-  if (tb.budget_exceeded)
-  {
-    // Wait for a typing pause before retrying (Lua calls cub_ts_retry).
-    tb.dirty = false;
-    tb.retry_armed = true;
-  }
-  else
-  {
-    tb.dirty = true;
-  }
+  ts_after_edit(tb);
 }
 
 fn void ts_on_delete(TextBuf* text, sz start, sz end)
@@ -1437,16 +1425,7 @@ fn void ts_on_delete(TextBuf* text, sz start, sz end)
     ts_injections_edit(tb, &edit);
   }
 
-  tb.work_us = 0;
-  if (tb.budget_exceeded)
-  {
-    tb.dirty = false;
-    tb.retry_armed = true;
-  }
-  else
-  {
-    tb.dirty = true;
-  }
+  ts_after_edit(tb);
 }
 
 fn void ts_on_reload(TextBuf* text)
@@ -1454,13 +1433,7 @@ fn void ts_on_reload(TextBuf* text)
   TsBuf* tb = (TsBuf*)text.ts;
   if (tb == null) return;
   ts_cancel_pending(tb);
-  ts_injections_clear(tb);
-  if (tb.tree != null)
-  {
-    ts_tree_delete(tb.tree);
-    tb.tree = null;
-    tb.gen += 1;
-  }
+  ts_drop_tree(tb);
   tb.work_us = 0;
   tb.budget_exceeded = false;
   tb.retry_armed = false;
@@ -1527,12 +1500,7 @@ fn bool ts_parse_slice_buf(TsBuf* tb, ulong slice_us)
   {
     ts_cancel_pending(tb);
     ts_drop_tree(tb);
-    if (!tb.too_large)
-    {
-      tb.too_large = true;
-      if (st.max_bytes > 0) { ts_set_msg(tb, "treesit: buffer exceeds treesit_max_bytes; syntax highlighting disabled"); }
-    }
-    tb.dirty = false;
+    ts_mark_too_large(tb);
     return false;
   }
   tb.too_large = false;
@@ -2241,6 +2209,19 @@ fn void ts_collect_injections(TsBuf* tb, sz start_byte, sz end_byte,
   }
 }
 
+fn void ts_set_view_spans(SpanSet* set, List{CubSpan}* list)
+{
+  if (list.len() > 0)
+  {
+    CubSpan[] arr = list.array_view();
+    (void)set.set(arr.ptr, (int)arr.len);
+  }
+  else
+  {
+    set.free();
+  }
+}
+
 fn void ts_update_view_syntax(UiView* v, TextBuf* text, List{TsByteRange}* ranges)
 {
   TsBuf* tb = text != null ? (TsBuf*)text.ts : null;
@@ -2305,24 +2286,8 @@ fn void ts_update_view_syntax(UiView* v, TextBuf* text, List{TsByteRange}* range
   ts_cap_overlap(&spans);
   ts_cap_overlap(&lay_spans);
 
-  if (spans.len() > 0)
-  {
-    CubSpan[] arr = spans.array_view();
-    (void)v.syntax_spans.set(arr.ptr, (int)arr.len);
-  }
-  else
-  {
-    v.syntax_spans.free();
-  }
-  if (lay_spans.len() > 0)
-  {
-    CubSpan[] larr = lay_spans.array_view();
-    (void)v.syntax_layout_spans.set(larr.ptr, (int)larr.len);
-  }
-  else
-  {
-    v.syntax_layout_spans.free();
-  }
+  ts_set_view_spans(&v.syntax_spans, &spans);
+  ts_set_view_spans(&v.syntax_layout_spans, &lay_spans);
   v.syntax_key = key;
 }
 
@@ -2366,7 +2331,7 @@ fn int cub_ts_attach(long buf, char* lang_ptr, long lang_len) @export("cub_ts_at
   {
     tb.too_large = true;
     tb.dirty = false;
-    if (st.max_bytes > 0) { ts_set_msg(tb, "treesit: buffer exceeds treesit_max_bytes; syntax highlighting disabled"); }
+    if (st.max_bytes > 0) ts_set_msg(tb, TS_MSG_TOO_LARGE);
   }
   return CUB_OK;
 }
