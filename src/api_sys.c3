@@ -209,6 +209,13 @@ fn int cub_sys_window_set_state(int state) @export("cub_sys_window_set_state")
   return platform_window_set_state(g_win, state) ? CUB_OK : CUB_E_INVALID;
 }
 
+fn int cub_sys_drop_put(char* data, long len) @export("cub_sys_drop_put")
+{
+  if (len < 0 || (data == null && len > 0)) return CUB_E_INVALID;
+  platform_store_drop(data, len);
+  return CUB_OK;
+}
+
 fn long cub_sys_drop_get(char* out, long cap) @export("cub_sys_drop_get")
 {
   if (cap < 0 || (out == null && cap > 0)) return CUB_E_INVALID;

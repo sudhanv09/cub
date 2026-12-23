@@ -689,7 +689,7 @@ fn void platform_wl_drop(void* data, wl::WlProxy* device)
         }
         libc::close(pfds[0]);
         String s = raw.str_view();
-        if (s.len > 0) platform_store_drop(s.ptr, (long)s.len);
+        if (s.len > 0) cub_sys_drop_put(s.ptr, (long)s.len);
       }
     }
   }
@@ -1209,7 +1209,7 @@ fn void platform_sync(GfxWindow* win)
       g_x11_drop_target, &actual_type, &actual_format, &result, &bytes_after, &data);
     if (data != null)
     {
-      if (result > 0 && actual_format == 8) platform_store_drop(data, (long)result);
+      if (result > 0 && actual_format == 8) cub_sys_drop_put(data, (long)result);
       x11::xFree(data);
     }
   }

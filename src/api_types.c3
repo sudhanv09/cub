@@ -101,6 +101,7 @@ import std;
 //   int     cub_sys_window_info(CubWindowInfo* out);     logical window/state/screen size
 //   int     cub_sys_window_resize(int w, int h);         logical window size
 //   int     cub_sys_window_set_state(int state);         CUB_WIN_* (0 normal, 1 maximized, 2 fullscreen)
+//   int     cub_sys_drop_put(const char* data, int64_t len);  feed a text/uri-list file drop
 //   int64_t cub_sys_drop_get(char* out, int64_t cap);    NUL-separated paths of the last file drop
 //   int64_t cub_uri_list_parse(const char* data, int64_t len, char* out, int64_t cap);
 //           NUL-separated decoded local paths from a text/uri-list

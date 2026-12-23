@@ -222,6 +222,7 @@ float   cub_sys_display_scale(void);
 int     cub_sys_window_info(CubWindowInfo* out);
 int     cub_sys_window_resize(int w, int h);
 int     cub_sys_window_set_state(int state);
+int     cub_sys_drop_put(const char* data, int64_t len);
 int64_t cub_sys_drop_get(char* out, int64_t cap);
 int64_t cub_uri_list_parse(const char* data, int64_t len, char* out, int64_t cap);
 int     cub_key_translate(unsigned int keysym, unsigned int base, unsigned int latin,
@@ -560,6 +561,9 @@ end
 
 function sys.window_resize(w, h) return C.cub_sys_window_resize(w, h) end
 function sys.window_set_state(state) return C.cub_sys_window_set_state(state) end
+
+-- Delivers a text/uri-list file drop through the platform drop queue.
+function sys.drop_put(data) return check(C.cub_sys_drop_put(data, #data), "drop_put") end
 
 -- Paths of the last file drop (NUL-separated), consumed by the call.
 function sys.drop_get()
