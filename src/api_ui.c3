@@ -1503,7 +1503,10 @@ fn int cub_view_recenter_anchor(long view, long pos, int where, CubScrollAnchor*
   RowCursor anchor = row_cursor_for_pos(u, v, text, &nb, wrap_w, pos);
   if (where != 1 && anchor.height <= avail)
   {
-    int budget = where == 0 ? (avail - anchor.height) / 2 : avail - anchor.height;
+    // Center: half the viewport above the target; bottom: the whole
+    // viewport above it. With equal rows these are vis_rows / 2 and
+    // vis_rows - 1 rows, as before.
+    int budget = where == 0 ? (vis_rows / 2) * u.r.line_h : avail - anchor.height;
     int above_h = 0;
     while (above_h < budget)
     {
