@@ -961,3 +961,31 @@ fn void test_rows_wrap_cache_same_len_edit_invalidates() @test
   assert(cub_view_visual_line_bounds(view, 2500, &s_cold, &e_cold) == CUB_OK);
   assert(s2 == s_cold && e2 == e_cold, "warm WrapCache after same-length edit must match cold wrap");
 }
+
+// WrapCache checkpoints must survive row movement when the view has layout spans.
+fn void test_rows_wrap_cache_layout_spans() @test
+{
+  char[] data = mem::new_array(char, 3000);
+  defer free(data);
+  for (sz i = 0; i < data.len; i++) data[i] = (i % 7 == 6) ? ' ' : 'a';
+
+  long buf;
+  long view = rows_open_view((String)data, &buf, 132, 200, CUB_VIEW_ACTIVE);
+  defer close_test_view(buf);
+
+  UiView* v = ui_view(view);
+  rows_set_state(view, buf, 2500, 0, 0, 0, 0, 1);
+
+  CubSpan[1] spans = { { 0, 3000, 10, 10 } };
+  assert(cub_view_set_layout_spans(view, &spans[0], 1) == CUB_OK);
+  assert(v.layout_gen != 0, "layout spans must bump the layout generation");
+
+  long s1, e1;
+  assert(cub_view_visual_line_bounds(view, 2500, &s1, &e1) == CUB_OK);
+  assert(v.wrap_cache.cp_len > 0, "checkpoints must be populated");
+
+  int x;
+  long moved = cub_view_visual_move(view, 2500, 1, -1, &x);
+  assert(moved > 2500, "must move to the next wrapped row on the same line");
+  assert(v.wrap_cache.cp_len > 0, "layout spans must not clear the wrap checkpoints");
+}

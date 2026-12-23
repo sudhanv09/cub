@@ -1931,8 +1931,8 @@ fn sz Renderer.wrap_row_end(&self, TextBuf* text, sz row_start, sz line_end, int
 // Always wraps inside the canonical segment [seg_start, seg_end), so row breaks depend only on
 // (line_start, line_end, wrap_w, layout_gen, tab_width) and work stays bounded to <= WRAP_SEG_BYTES.
 fn void Renderer.find_wrap_row_containing(&self, TextBuf* text, sz line_start, sz line_end, sz pos,
-                                          int wrap_w, UiConfig* cfg, ulong layout_gen, WrapCache* cache,
-                                          sz* out_start, sz* out_end)
+                                          int wrap_w, UiConfig* cfg, ulong layout_gen, ulong layout_rev,
+                                          WrapCache* cache, sz* out_start, sz* out_end)
 {
   pos = clamp_sz((long)pos, line_start, line_end);
   if (line_start >= line_end)
@@ -1944,7 +1944,7 @@ fn void Renderer.find_wrap_row_containing(&self, TextBuf* text, sz line_start, s
 
   if (cache != null)
   {
-    cache.sync(make_measure_key(text, layout_gen, 0, cfg, wrap_w), line_start, line_end);
+    cache.sync(make_measure_key(text, layout_gen, layout_rev, cfg, wrap_w), line_start, line_end);
     if (cache.last_row_valid
       && pos >= cache.last_row_start
       && (pos < cache.last_row_end || (cache.last_row_end == line_end && pos == line_end)))
@@ -1993,10 +1993,10 @@ fn void Renderer.find_wrap_row_containing(&self, TextBuf* text, sz line_start, s
 // Finds the start byte of the canonical visual row immediately preceding `cur_row_start` on the same line.
 // Always wraps inside the canonical segment containing `cur_row_start - 1`.
 fn sz Renderer.wrap_prev_row_start(&self, TextBuf* text, sz line_start, sz line_end, sz cur_row_start,
-                                    int wrap_w, UiConfig* cfg, ulong layout_gen, WrapCache* cache)
+                                    int wrap_w, UiConfig* cfg, ulong layout_gen, ulong layout_rev, WrapCache* cache)
 {
   if (cur_row_start <= line_start) return line_start;
-  if (cache != null) cache.sync(make_measure_key(text, layout_gen, 0, cfg, wrap_w), line_start, line_end);
+  if (cache != null) cache.sync(make_measure_key(text, layout_gen, layout_rev, cfg, wrap_w), line_start, line_end);
 
   sz seg_start, seg_end;
   wrap_segment_for(text, line_start, line_end, cur_row_start - 1, &seg_start, &seg_end);

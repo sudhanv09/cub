@@ -274,7 +274,7 @@ fn RowCursor normalize_anchor(UiState* u, UiView* v, TextBuf* text, NarrowBounds
     UiConfig vcfg = view_cfg(u, v);
     sz target = in_row_byte > 0 ? clamp_sz((long)ls + in_row_byte, ls, le) : ls;
     target = snap_utf8_start(text, target, ls);
-    u.r.find_wrap_row_containing(text, ls, le, target, wrap_w, &vcfg, u.layout_gen, &v.wrap_cache, &row_start, &row_end);
+    u.r.find_wrap_row_containing(text, ls, le, target, wrap_w, &vcfg, u.layout_gen, v.layout_gen, &v.wrap_cache, &row_start, &row_end);
   }
   RowCursor rc = make_row_cursor(u, v, text, nb, line, row_start, row_end, wrap_w);
   int y_px = in_y_px < 0 ? 0 : in_y_px;
@@ -300,7 +300,7 @@ fn RowCursor row_cursor_for_pos(UiState* u, UiView* v, TextBuf* text, NarrowBoun
   if (v.state.wrap != 0 && le > ls)
   {
     UiConfig vcfg = view_cfg(u, v);
-    u.r.find_wrap_row_containing(text, ls, le, pos, wrap_w, &vcfg, u.layout_gen, &v.wrap_cache, &row_start, &row_end);
+    u.r.find_wrap_row_containing(text, ls, le, pos, wrap_w, &vcfg, u.layout_gen, v.layout_gen, &v.wrap_cache, &row_start, &row_end);
   }
   return make_row_cursor(u, v, text, nb, line, row_start, row_end, wrap_w);
 }
@@ -345,7 +345,7 @@ fn bool prev_row_cursor(UiState* u, UiView* v, TextBuf* text, NarrowBounds* nb, 
   {
     UiConfig vcfg = view_cfg(u, v);
     sz le = vis_line_end(text, nb, cur.line);
-    sz ps = u.r.wrap_prev_row_start(text, ls, le, cur.row_start, wrap_w, &vcfg, u.layout_gen, &v.wrap_cache);
+    sz ps = u.r.wrap_prev_row_start(text, ls, le, cur.row_start, wrap_w, &vcfg, u.layout_gen, v.layout_gen, &v.wrap_cache);
     *cur = make_row_cursor(u, v, text, nb, cur.line, ps, cur.row_start, wrap_w);
     return true;
   }
@@ -359,7 +359,7 @@ fn bool prev_row_cursor(UiState* u, UiView* v, TextBuf* text, NarrowBounds* nb, 
   if (v.state.wrap != 0 && ple > pls)
   {
     UiConfig vcfg = view_cfg(u, v);
-    u.r.find_wrap_row_containing(text, pls, ple, ple, wrap_w, &vcfg, u.layout_gen, &v.wrap_cache, &prs, &pre);
+    u.r.find_wrap_row_containing(text, pls, ple, ple, wrap_w, &vcfg, u.layout_gen, v.layout_gen, &v.wrap_cache, &prs, &pre);
   }
   *cur = make_row_cursor(u, v, text, nb, pline, prs, pre, wrap_w);
   return true;
