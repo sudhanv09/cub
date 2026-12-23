@@ -1911,33 +1911,10 @@ fn sz Renderer.wrap_prev_row_start(&self, TextBuf* text, sz line_start, sz line_
                                     int wrap_w, UiConfig* cfg, ulong layout_gen, ulong layout_rev, WrapCache* cache)
 {
   if (cur_row_start <= line_start) return line_start;
-  if (cache != null) cache.sync(make_measure_key(text, layout_gen, layout_rev, cfg, wrap_w), line_start, line_end);
-
-  sz seg_start, seg_end;
-  wrap_segment_for(text, line_start, line_end, cur_row_start - 1, &seg_start, &seg_end);
-
-  sz cur = seg_start;
-  sz cp;
-  if (cache != null && cache.checkpoint_before(seg_start, cur_row_start, true, &cp))
-  {
-    cur = cp;
-  }
-
-  sz next_cp = cur + WRAP_CHECKPOINT_STEP;
-  sz prev = cur;
-  while (cur < cur_row_start)
-  {
-    sz row_end = self.wrap_row_end(text, cur, seg_end, wrap_w, cfg);
-    if (cache != null && cur >= next_cp)
-    {
-      cache.push(cur);
-      while (next_cp <= cur) next_cp += WRAP_CHECKPOINT_STEP;
-    }
-    prev = cur;
-    if (row_end >= cur_row_start || row_end >= seg_end) break;
-    cur = row_end;
-  }
-  return prev;
+  sz os, oe;
+  self.find_wrap_row_containing(text, line_start, line_end, cur_row_start - 1, wrap_w, cfg,
+    layout_gen, layout_rev, cache, &os, &oe);
+  return os;
 }
 
 // Skips off-left text on an unwrapped line using PointXCache checkpoints (binary search by rx).
