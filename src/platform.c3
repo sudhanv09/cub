@@ -1224,8 +1224,12 @@ fn int x11_current_state(GfxWindow* win)
   CULong nitems, bytes_after;
   x11::Atom* atoms = null;
   int status = x11::xGetWindowProperty(d, win.src.window, x11::ctx.net_wm_state, 0, 1024, 0,
-    (x11::Atom)4, &actual_type, &actual_format, &nitems, &bytes_after, (char**)&atoms);
-  if (status != 0 || atoms == null) return CUB_WIN_NORMAL;
+    g_x11_xa_atom, &actual_type, &actual_format, &nitems, &bytes_after, (char**)&atoms);
+  if (status != 0 || atoms == null || actual_format != 32 || actual_type != g_x11_xa_atom)
+  {
+    if (atoms != null) x11::xFree(atoms);
+    return CUB_WIN_NORMAL;
+  }
   bool maximized = false;
   bool fullscreen = false;
   for (CULong i = 0; i < nitems; i++)
@@ -1266,8 +1270,16 @@ fn void platform_x11_set_state(GfxWindow* win, int state)
   int cur = x11_current_state(win);
   if (state == CUB_WIN_NORMAL)
   {
-    if (cur == CUB_WIN_FULLSCREEN) x11_send_state_message(win, full, 0, false);
-    if (cur == CUB_WIN_MAXIMIZED || cur == CUB_WIN_FULLSCREEN) x11_send_state_message(win, max_v, max_h, false);
+    if (cur == CUB_WIN_FULLSCREEN)
+    {
+      // Leave fullscreen only so a previously maximized window returns to maximized,
+      // matching Wayland xdg_toplevel_unset_fullscreen.
+      x11_send_state_message(win, full, 0, false);
+    }
+    else if (cur == CUB_WIN_MAXIMIZED)
+    {
+      x11_send_state_message(win, max_v, max_h, false);
+    }
   }
   else if (state == CUB_WIN_MAXIMIZED)
   {
