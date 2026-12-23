@@ -985,8 +985,8 @@ end
 local ts_pos_out = ffi.new("int64_t[2]")
 function ts.node_motion(buf, pos, kind)
   local rc = C.cub_ts_node_motion(buf, pos, kind, ts_pos_out)
-  if rc == 1 then return tonumber(ts_pos_out[0]) end
-  return nil
+  if rc == 1 then return tonumber(ts_pos_out[0]), 1 end
+  return nil, rc
 end
 
 function ts.node_expand(buf, start, finish)

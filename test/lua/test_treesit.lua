@@ -253,3 +253,72 @@ set_text(buf, "local z = 3\n")
 S.shot(shot_path, { x = 0, y = 0, w = 64, h = 32 })
 H.ok(core.ts.status_info(buf.id):find("tree: ready", 1, true), "S.shot completes pending parse")
 os.remove(shot_path)
+
+-- 9. Node motion matches 0.4.8 where the bracket scan was right, and the tree
+-- adds statements/functions and ignores brackets inside strings and comments.
+local function after_second_quote(src)
+  local q = src:find('"', 1, true)
+  return src:find('"', q + 1, true)
+end
+local function move_case(mode, marked, cmd, want, msg, want_error)
+  local p = marked:find("|", 1, true) - 1
+  local src = marked:gsub("|", "", 1)
+  modes.set_major(buf, "fundamental-mode")
+  set_text(buf, src)
+  modes.set_major(buf, mode)
+  if not buf.treesit_lang then
+    print("SKIP motion " .. msg .. ": grammar not found")
+    return
+  end
+  H.ok(core.ts.parse_now(buf.id), "parse for motion: " .. msg)
+  v:set_buffer(buf)
+  buffer.set_current(buf)
+  v:set_point(p)
+  echo.clear()
+  commands.run(cmd)
+  local expected = type(want) == "function" and want(src, p) or want
+  H.eq(v:point(), expected, msg)
+  if want_error then H.ok(echo.last:find(want_error, 1, true), msg .. " echoes error") end
+end
+
+move_case("lua-mode", "foo|bar(a, b)\nlocal x = 1\n", "forward_sexp", 6, "forward ends the current word")
+move_case("lua-mode", "local foo|bar = 1\n", "forward_sexp", 12, "forward ends identifier after keyword")
+move_case("lua-mode", "f(a, b|)\nlocal x = g(1)\n", "forward_sexp", 6,
+  "forward at list end stays", "Unbalanced parentheses")
+move_case("lua-mode", "f(a, |b)\nlocal x = g(1)\n", "forward_sexp", 6, "forward over next word")
+move_case("lua-mode", "|f(a, b)\nlocal x = g(1)\n", "forward_sexp", 1, "forward before call starts with name")
+move_case("lua-mode", "f|(a, b)\nlocal x = g(1)\n", "forward_sexp", 7, "forward over bracketed list")
+move_case("lua-mode", "f(a, b)|\nlocal x = g(1)\n", "backward_sexp", 1, "backward over bracketed list")
+move_case("lua-mode", "local s = \"one |two three\"\nlocal y = 2\n", "forward_sexp", after_second_quote,
+  "forward from inside string goes past string")
+move_case("lua-mode", "-- one |two three\nlocal y = 2\n", "forward_sexp",
+  function(src) return src:find("two", 1, true) + 2 end, "forward inside comment stops at word end")
+move_case("lua-mode", "f(|a, b)\n", "backward_sexp", 2, "backward after opener stays", "Unbalanced parentheses")
+move_case("lua-mode", "|local x = f(a, b)\n", "forward_sexp",
+  function(src) return src:find("\n", 1, true) - 1 end, "forward over whole statement")
+move_case("lua-mode", "|local function f(a, b)\n  return 1\nend\n", "forward_sexp",
+  function(src) return src:find("end", 1, true) + 2 end, "forward over whole function")
+move_case("lua-mode", "local function f(a, b)\n  return 1\nend|\n", "backward_sexp", 0,
+  "backward over whole function")
+move_case("lua-mode", "f(a, g(b, |c))\n", "backward_up_list",
+  function(src) return src:find("g(", 1, true) end, "up to nested list start")
+move_case("lua-mode", "local x = f(a, |b)\n", "backward_up_list",
+  function(src) return src:find("f(", 1, true) end, "up to call arguments start")
+move_case("lua-mode", "if a then\n  |b()\nend\n", "backward_up_list", 0, "up to block statement start")
+move_case("lua-mode", "|f(a, b)\n", "down_list", 2, "down into call arguments")
+move_case("lua-mode", "|x = f(a, b)\n", "down_list", 6, "down into call arguments after assignment")
+move_case("lua-mode", "|if a then\n  b()\nend\n", "down_list", 12, "down into block")
+move_case("lua-mode", "|f(\n  a)\n", "down_list", 2, "down goes just inside opener")
+move_case("json-mode", "[|1, 2]\n", "backward_up_list", 0, "up to array start")
+move_case("json-mode", "{\"a\": [|1, 2]}\n", "backward_up_list",
+  function(src) return src:find("[", 1, true) - 1 end, "up to nested array start")
+move_case("c-mode", "int |main(void) { return 0; }\n", "forward_sexp", 8, "C forward ends identifier")
+move_case("markdown-mode", "one |two three\nfour\n", "forward_sexp",
+  function(src) return src:find("two", 1, true) + 2 end, "markdown forward ends word")
+move_case("lua-mode", "local x = 1 -- (\nlocal y = f(a, |b)\n", "backward_up_list",
+  function(src) return src:find("f(", 1, true) end, "up ignores bracket in comment")
+move_case("lua-mode", "|local x = 1 -- (\nlocal y = f(a, b)\n", "down_list",
+  function(src) return src:find("f(", 1, true) + 1 end, "down ignores bracket in comment")
+move_case("lua-mode", "local x = \"(\" + |y\n", "backward_up_list",
+  function(_, p) return p end, "up ignores bracket in string", "Unbalanced parentheses")
+

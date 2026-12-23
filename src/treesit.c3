@@ -2157,8 +2157,106 @@ fn long cub_ts_node_info(long buf, long pos, char* out, long cap) @export("cub_t
   return len;
 }
 
+fn bool ts_type_is_text(String t)
+{
+  return t.contains("comment") || t.contains("string") || t.contains("char_literal")
+      || t.contains("scalar");
+}
+
+fn bool ts_type_is_block(String t)
+{
+  return t == "block" || t == "compound_stmt" || t == "compound_statement"
+      || t == "statement_block";
+}
+
+fn bool ts_bracket_at(TextBuf* text, uint pos)
+{
+  if ((sz)pos >= text.len()) return false;
+  char[1] b;
+  (void)text.read((sz)pos, b[..]);
+  return b[0] == '(' || b[0] == '[' || b[0] == '{';
+}
+
+fn bool ts_type_is_content(String t)
+{
+  return t.contains("string_content") || t.contains("comment_content")
+      || t.contains("escape_sequence");
+}
+
+// True when a forward/backward move may cross `node` as a whole. Leaves
+// (words, numbers) stay with the bracket scan; comments do too.
+fn bool ts_motion_use_node(TSNode node, String t)
+{
+  if (t.contains("comment")) return false;
+  if (t.contains("string") && !t.contains("content")) return true;
+  return ts_node_named_child_count(node) > 0;
+}
+
+fn bool ts_point_in_text(TSNode node, uint p)
+{
+  for (TSNode cur = node; !ts_node_is_null(cur); cur = ts_node_parent(cur))
+  {
+    if (ts_type_is_text(ts_node_type_string(cur))
+      && ts_node_start_byte(cur) <= p && p < ts_node_end_byte(cur)) return true;
+  }
+  return false;
+}
+
+// A node that brackets its content or has a block among its children.
+fn bool ts_node_is_container(TSNode node, TextBuf* text)
+{
+  if (ts_bracket_at(text, ts_node_start_byte(node))) return true;
+  String t = ts_node_type_string(node);
+  if (ts_type_is_block(t)) return false;
+  uint nc = ts_node_named_child_count(node);
+  for (uint i = 0; i < nc; i++)
+  {
+    TSNode ch = ts_node_named_child(node, i);
+    if (ts_type_is_block(ts_node_type_string(ch))) return true;
+    if (ts_bracket_at(text, ts_node_start_byte(ch))) return true;
+  }
+  return false;
+}
+
+fn bool ts_motion_boundary(TSNode root, uint p, bool forward, TSNode* out_node)
+{
+  if (forward)
+  {
+    TSNode d = ts_node_named_descendant_for_byte_range(root, p, p);
+    if (ts_node_is_null(d)) return false;
+    for (TSNode cur = d; !ts_node_is_null(cur) && cur.id != root.id; cur = ts_node_parent(cur))
+    {
+      uint sb = ts_node_start_byte(cur);
+      if (sb < p) return false;
+      if (sb == p && ts_node_end_byte(cur) > p)
+      {
+        if (ts_type_is_content(ts_node_type_string(cur))) continue;
+        *out_node = cur;
+        return true;
+      }
+    }
+    return false;
+  }
+  if (p == 0) return false;
+  TSNode d = ts_node_named_descendant_for_byte_range(root, p - 1, p - 1);
+  if (ts_node_is_null(d)) return false;
+    for (TSNode cur = d; !ts_node_is_null(cur) && cur.id != root.id; cur = ts_node_parent(cur))
+    {
+      uint eb = ts_node_end_byte(cur);
+      if (eb > p) return false;
+      if (eb == p && ts_node_start_byte(cur) < p)
+      {
+        if (ts_type_is_content(ts_node_type_string(cur))) continue;
+        *out_node = cur;
+        return true;
+      }
+    }
+  return false;
+}
+
 // Node movement for C-M-f (0), C-M-b (1), C-M-u (2), C-M-d (3).
-// Returns 1 if moved, 0 if no tree or nowhere to move, negative on error.
+// Returns 1 if moved, 2 if the tree handled the case with no move (up/down),
+// 0 if the bracket scan should decide, negative on error.
 fn int cub_ts_node_motion(long buf, long pos, int kind, long* out_pos) @export("cub_ts_node_motion")
 {
   TextBuf* text = api_buf(buf);
@@ -2176,104 +2274,93 @@ fn int cub_ts_node_motion(long buf, long pos, int kind, long* out_pos) @export("
   switch (kind)
   {
     case 0: // forward
-      TSNode cur = ts_node_named_descendant_for_byte_range(root, p, p);
-      while (!ts_node_is_null(cur))
-      {
-        uint eb = ts_node_end_byte(cur);
-        if (eb > p && ts_node_start_byte(cur) >= p && cur.id != root.id)
-        {
-          *out_pos = (long)eb;
-          return 1;
-        }
-        TSNode next = ts_node_next_named_sibling(cur);
-        if (!ts_node_is_null(next))
-        {
-          uint neb = ts_node_end_byte(next);
-          if (neb > p)
-          {
-            *out_pos = (long)neb;
-            return 1;
-          }
-        }
-        cur = ts_node_parent(cur);
-      }
-      return 0;
-
     case 1: // backward
-      TSNode cur = ts_node_named_descendant_for_byte_range(root, p > 0 ? p - 1 : 0, p > 0 ? p - 1 : 0);
-      while (!ts_node_is_null(cur))
       {
-        uint sb = ts_node_start_byte(cur);
-        if (sb < p && cur.id != root.id)
+        bool forward = kind == 0;
+        TSNode node;
+        if (!ts_motion_boundary(root, p, forward, &node)) return 0;
+        if (ts_node_has_error(node)) return 0;
+        String t = ts_node_type_string(node);
+        if (!ts_motion_use_node(node, t)) return 0;
+        *out_pos = forward ? (long)ts_node_end_byte(node) : (long)ts_node_start_byte(node);
+        return 1;
+      }
+
+    case 2: // up: start of the enclosing bracketed/block node
+      {
+        if (ts_node_has_error(root)) return 0;
+        uint q = p < (uint)len ? p : (p > 0 ? p - 1 : 0);
+        TSNode cur = ts_node_named_descendant_for_byte_range(root, q, q);
+        if (ts_node_is_null(cur)) return 0;
+        if (ts_point_in_text(cur, p)) return 2;
+        while (!ts_node_is_null(cur))
         {
-          *out_pos = (long)sb;
-          return 1;
-        }
-        TSNode prev = ts_node_prev_named_sibling(cur);
-        if (!ts_node_is_null(prev))
-        {
-          uint psb = ts_node_start_byte(prev);
-          if (psb < p)
+          TSNode par = ts_node_parent(cur);
+          if (ts_node_is_null(par) || par.id == root.id) break;
+          uint psb = ts_node_start_byte(par);
+          if (psb < p && ts_node_is_container(par, text))
           {
             *out_pos = (long)psb;
             return 1;
           }
+          cur = par;
         }
-        cur = ts_node_parent(cur);
+        return 2;
       }
-      return 0;
 
-    case 2: // up (parent start strictly before pos, or strictly larger node)
-      TSNode cur = ts_node_named_descendant_for_byte_range(root, p, p);
-      while (!ts_node_is_null(cur))
+    case 3: // down: into the next bracketed/block node
       {
-        TSNode par = ts_node_parent(cur);
-        if (ts_node_is_null(par) || par.id == root.id) break;
-        uint psb = ts_node_start_byte(par);
-        uint peb = ts_node_end_byte(par);
-        if (psb < p || (psb < ts_node_start_byte(cur) || peb > ts_node_end_byte(cur)))
+        if (ts_node_has_error(root)) return 0;
+        if (p < (uint)len)
         {
-          if (psb != p)
+          TSNode d = ts_node_named_descendant_for_byte_range(root, p, p);
+          if (!ts_node_is_null(d) && ts_point_in_text(d, p)) return 2;
+        }
+        TSTreeCursor cursor = ts_tree_cursor_new(root);
+        defer ts_tree_cursor_delete(&cursor);
+        bool done = false;
+        while (!done)
+        {
+          TSNode node = ts_tree_cursor_current_node(&cursor);
+          uint sb = ts_node_start_byte(node);
+          uint eb = ts_node_end_byte(node);
+          bool descend = false;
+          if (eb > p)
           {
-            *out_pos = (long)psb;
-            return 1;
+            String t = ts_node_type_string(node);
+            bool text_node = ts_type_is_text(t);
+            if (!text_node && node.id != root.id && sb >= p && sb < eb)
+            {
+              if (ts_bracket_at(text, sb))
+              {
+                *out_pos = (long)sb + 1;
+                return 1;
+              }
+              if (ts_type_is_block(t))
+              {
+                *out_pos = (long)sb;
+                return 1;
+              }
+              descend = true;
+            }
+            else if (!text_node && (sb < p || node.id == root.id))
+            {
+              descend = true;
+            }
+          }
+          if (descend && ts_tree_cursor_goto_first_child(&cursor)) continue;
+          while (true)
+          {
+            if (ts_tree_cursor_goto_next_sibling(&cursor)) break;
+            if (!ts_tree_cursor_goto_parent(&cursor))
+            {
+              done = true;
+              break;
+            }
           }
         }
-        cur = par;
+        return 2;
       }
-      return 0;
-
-    case 3: // down (first named child starting at/after pos)
-      TSNode cur = ts_node_named_descendant_for_byte_range(root, p, p);
-      if (ts_node_is_null(cur)) return 0;
-      uint nc = ts_node_named_child_count(cur);
-      for (uint i = 0; i < nc; i++)
-      {
-        TSNode ch = ts_node_named_child(cur, i);
-        uint csb = ts_node_start_byte(ch);
-        if (csb > p)
-        {
-          *out_pos = (long)csb;
-          return 1;
-        }
-      }
-      // If none starts strictly after pos, try first named child of next sibling.
-      TSNode next = ts_node_next_named_sibling(cur);
-      while (!ts_node_is_null(next))
-      {
-        if (ts_node_named_child_count(next) > 0)
-        {
-          TSNode ch = ts_node_named_child(next, 0);
-          uint csb = ts_node_start_byte(ch);
-          if (csb > p)
-          {
-            *out_pos = (long)csb;
-            return 1;
-          }
-        }
-        next = ts_node_next_named_sibling(next);
-      }
-      return 0;
 
     default:
       return CUB_E_INVALID;
