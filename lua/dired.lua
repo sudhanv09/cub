@@ -466,6 +466,12 @@ local function display_width(s)
   return w
 end
 
+local function raw_replace(buf, start, stop, text)
+  buffer.with_writable(buf, function()
+    edit.replace(buf, start, stop, text, { undo = false, force = true })
+  end)
+end
+
 local function render(buf)
   local state = buf.dired
   local options = state.options
@@ -549,7 +555,7 @@ local function render(buf)
       local cell_len = #text
       local pad = 0
       if ci < ncols then pad = col_max[ci] - col_widths[ci][i] end
-      local padded
+      local padded = text
       if pad > 0 then
         local spaces = pad_cache[pad]
         if not spaces then
@@ -557,8 +563,6 @@ local function render(buf)
           pad_cache[pad] = spaces
         end
         padded = text .. spaces
-      else
-        padded = text
       end
       parts[ci] = padded
       local colname = cols[ci]
@@ -574,7 +578,7 @@ local function render(buf)
         else
           local sp = { start = abs_start, finish = finish, face = face }
           spans[#spans + 1] = sp
-          if face == "dired_details" then detail_span = sp else detail_span = nil end
+          detail_span = face == "dired_details" and sp or nil
         end
       elseif face and face ~= "dired_details" then
         detail_span = nil
@@ -610,9 +614,7 @@ local function render(buf)
   local narrow = package.loaded.narrow
   if narrow and narrow.widen then narrow.widen(buf) end
   local text = table.concat(lines, "\n")
-  buffer.with_writable(buf, function()
-    edit.replace(buf, 0, buf:len(), text, { undo = false, force = true })
-  end)
+  raw_replace(buf, 0, buf:len(), text)
 
   state.entries = entries
   state.lines = new_lines
@@ -808,10 +810,7 @@ function M.set_mark(buf, entry, char)
     if face then mark_base = face end
     meta.mark_face = mark_base
     if meta.mark_len > 0 and buf:read(meta.mark_start, meta.mark_len) ~= text then
-      buffer.with_writable(buf, function()
-        edit.replace(buf, meta.mark_start, meta.mark_start + meta.mark_len, text,
-          { undo = false, force = true })
-      end)
+      raw_replace(buf, meta.mark_start, meta.mark_start + meta.mark_len, text)
     end
   end
 
@@ -836,19 +835,15 @@ function M.hide(buf, entry)
   end
   local saved = buf.saved_point or 0
   local saved_hit = buf:byte_to_line(saved) == line
-  if saved_hit then saved = 0 end
 
   local line_start = buf:line_to_byte(line)
-  local line_text = buf:line_text(line)
-  local line_len = #line_text
+  local line_len = #buf:line_text(line)
   local line_count = buf:line_count()
   local last = line == line_count - 1
   local dstart = line_start - (last and 1 or 0)
   local dfinish = line_start + line_len + (last and 0 or 1)
   local removed = dfinish - dstart
-  buffer.with_writable(buf, function()
-    edit.replace(buf, dstart, dfinish, "", { undo = false, force = true })
-  end)
+  raw_replace(buf, dstart, dfinish, "")
 
   local max_line = line_count - 1
   state.line_by_name[name] = nil

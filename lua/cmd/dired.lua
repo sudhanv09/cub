@@ -365,6 +365,10 @@ local function run_after_apply(results)
   pcall(hooks.run, "dired_after_apply", results)
 end
 
+local function add_result(results, op, from, to, ok, err)
+  results[#results + 1] = { op = op, from = from, to = to, ok = ok, err = err }
+end
+
 local function run_file_ops(plan, op_name, fn)
   local count = 0
   local errors = {}
@@ -374,11 +378,11 @@ local function run_file_ops(plan, op_name, fn)
     local ok, err = fn(m.from, m.to)
     if ok then
       count = count + 1
-      results[#results + 1] = { op = op_name, from = m.from, to = m.to, ok = true }
+      add_result(results, op_name, m.from, m.to, true)
     else
       local msg = tostring(err or (op_name .. " failed for " .. m.from))
       errors[#errors + 1] = msg
-      results[#results + 1] = { op = op_name, from = m.from, to = m.to, ok = false, err = msg }
+      add_result(results, op_name, m.from, m.to, false, msg)
     end
   end
   return count, errors, results
@@ -400,10 +404,9 @@ end
 local function maybe_kill_dired(old_buf, target)
   if not old_buf or old_buf == target or not old_buf.alive then return end
   if buffer_shown_in_window(old_buf) then return end
-  if old_buf.dired and old_buf.dired.marks and next(old_buf.dired.marks) ~= nil then
-    if not prompt.yes_no("Dired buffer " .. old_buf.name .. " has marks; kill anyway?") then
-      return
-    end
+  if old_buf.dired and old_buf.dired.marks and next(old_buf.dired.marks) ~= nil
+    and not prompt.yes_no("Dired buffer " .. old_buf.name .. " has marks; kill anyway?") then
+    return
   end
   buffer.kill(old_buf)
 end
@@ -548,9 +551,7 @@ dired_command("dired_goto_file", function(buf)
     end),
   })
   if name == nil or name == "" then return end
-  if not move_point_to_name(buf, name) then
-    echo.show("No such file: " .. name)
-  end
+  if not move_point_to_name(buf, name) then echo.show("No such file: " .. name) end
 end, "Jump to a file entry by name")
 
 dired_command("dired_up_directory", function(buf)
@@ -731,9 +732,8 @@ dired_command("dired_mark_directories", function(buf)
 end, "Mark all directory entries with '*'")
 
 dired_command("dired_mark_executables", function(buf)
-  mark_report(buf, function(e)
-    return e.type == "file" and bit.band(e.mode or 0, 0x49) ~= 0
-  end, "*", "Marked", "executable", "executables")
+  mark_report(buf, function(e) return e.type == "file" and bit.band(e.mode or 0, 0x49) ~= 0 end,
+    "*", "Marked", "executable", "executables")
 end, "Mark all executable files with '*'")
 
 dired_command("dired_mark_symlinks", function(buf)
@@ -844,7 +844,7 @@ local function perform_deletes(buf, targets)
         else
           skip = true
           skipped = skipped + 1
-          results[#results + 1] = { op = "delete", from = target_path, to = nil, ok = false, err = "skipped" }
+          add_result(results, "delete", target_path, nil, false, "skipped")
         end
       end
     end
@@ -852,7 +852,7 @@ local function perform_deletes(buf, targets)
       local ok, err = fileops.delete(target_path, del_opts)
       if ok then
         deleted = deleted + 1
-        results[#results + 1] = { op = "delete", from = target_path, to = nil, ok = true }
+        add_result(results, "delete", target_path, nil, true)
         local visiting = fileops.visiting(target_path)
         for j = 1, #visiting do
           local vb = visiting[j]
@@ -864,7 +864,7 @@ local function perform_deletes(buf, targets)
       else
         local msg = tostring(err or ("failed to delete " .. target_path))
         errors[#errors + 1] = msg
-        results[#results + 1] = { op = "delete", from = target_path, to = nil, ok = false, err = msg }
+        add_result(results, "delete", target_path, nil, false, msg)
       end
     end
   end
@@ -1029,16 +1029,12 @@ local function preflight_rename_plan(plan, base_dir)
   end
   for i = 1, #norm_plan do
     local m = norm_plan[i]
-    if dest_counts[m.to] > 1 then
-      return nil, "Duplicate destination: " .. m.to
-    end
+    if dest_counts[m.to] > 1 then return nil, "Duplicate destination: " .. m.to end
     local lst = core.file.lstat(m.from)
     if lst and lst.type == "dir" and is_same_or_under(m.to, m.from) then
       return nil, "Cannot rename directory into itself: " .. basename_of(m.from)
     end
-    if not sources[m.to] and fileops.exists(m.to) then
-      return nil, "File already exists: " .. m.to
-    end
+    if not sources[m.to] and fileops.exists(m.to) then return nil, "File already exists: " .. m.to end
     local anc = renamed_ancestor(m.to, sources, norm_base)
     if anc then return nil, "Parent directory is being renamed: " .. anc end
   end
@@ -1113,13 +1109,13 @@ local function run_rename_plan(buf, plan, errors, extra_dirs)
     end
     if ok then
       count = count + 1
-      results[#results + 1] = { op = "rename", from = m.from, to = m.to, ok = true }
+      add_result(results, "rename", m.from, m.to, true)
       local pdir = parent_of(m.to)
       if pdir ~= buf.dired.dir then refresh_dirs[pdir] = true end
     else
       local msg = tostring(oerr or ("rename failed for " .. m.from))
       errors[#errors + 1] = msg
-      results[#results + 1] = { op = "rename", from = m.from, to = m.to, ok = false, err = msg }
+      add_result(results, "rename", m.from, m.to, false, msg)
     end
   end
   run_after_apply(results)
@@ -1227,7 +1223,7 @@ local function execute_create_plan(buf, default_op, path)
     end
     if ok then
       last_created = target
-      results[#results + 1] = { op = op, from = target, to = nil, ok = true }
+      add_result(results, op, target, nil, true)
       local parent = parent_of(target)
       if parent ~= buf.dired.dir and parent ~= target then
         extra_dirs[parent] = true
@@ -1235,7 +1231,7 @@ local function execute_create_plan(buf, default_op, path)
     else
       local msg = tostring(err or ("Failed to create: " .. tostring(target)))
       errors[#errors + 1] = msg
-      results[#results + 1] = { op = op, from = target, to = nil, ok = false, err = msg }
+      add_result(results, op, target, nil, false, msg)
     end
   end
   run_after_apply(results)
