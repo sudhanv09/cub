@@ -50,6 +50,7 @@ local hooks = require "hooks"
 local keymap = require "keymap"
 local minibuffer = require "minibuffer"
 local orderless = require "orderless"
+local popup_place = require "popup_place"
 local vars = require "vars"
 local view = require "view"
 local which_key = require "which_key"
@@ -65,7 +66,6 @@ local NS = "popup"
 local PROSE = { ["text-mode"] = true, ["markdown-mode"] = true }
 local VIEW = core.ui.VIEW
 local VIEW_FLAGS = VIEW.HIDE_CURSOR + VIEW.OPAQUE
-local PAD_X, PAD_Y = 6, 2 -- logical pixels
 
 vars.define("completion_popup", {
   default = true,
@@ -611,41 +611,30 @@ end
 local function sync()
   local s = session
   if not s or s.count == 0 then return end
-  local m = core.ui.metrics()
-  local x, y, row_h = core.ui.pos_rect(s.view.id, s.anchor)
-  if not x then
+  -- Fills the buffer for as many rows as fit.
+  local function cols_of(rows, max_cols)
+    if rows ~= s.rows then
+      s.rows, s.dirty = rows, true
+      s.first = math.max(1, math.min(s.first, s.count - rows + 1))
+      if s.index > s.first + rows - 1 then s.first = s.index - rows + 1 end
+    end
+    if s.dirty or s.max_cols ~= max_cols then
+      s.dirty, s.max_cols = false, max_cols
+      s.cols = build(s, max_cols)
+    end
+    return s.cols
+  end
+  local rect = popup_place.place(s.view.id, s.anchor, math.min(ROWS, s.count), cols_of, MAX_COLS)
+  if not rect then
     close()
     core.ui.set_rect(pop_view.id, { x = 0, y = 0, w = 0, h = 0, flags = VIEW_FLAGS })
     return
   end
-  local pad_x, pad_y = core.ui.scale_px(PAD_X), core.ui.scale_px(PAD_Y)
-  core.ui.set_style(pop_view.id, faces.id("completion_popup"), pad_x, pad_y)
-  local below = m.fb_h - m.echo_h - (y + row_h)
-  local rows = math.min(ROWS, s.count)
-  -- Under the word unless it only fits (or fits better) above it.
-  local under = below >= rows * m.line_h + 2 * pad_y or below >= y
-  local space = under and below or y
-  rows = math.max(1, math.min(rows, math.floor((space - 2 * pad_y) / m.line_h)))
-  if rows ~= s.rows then
-    s.rows, s.dirty = rows, true
-    s.first = math.max(1, math.min(s.first, s.count - rows + 1))
-    if s.index > s.first + rows - 1 then s.first = s.index - rows + 1 end
-  end
-  local max_cols = math.max(1, math.min(MAX_COLS, math.floor((m.fb_w - 2 * pad_x) / m.char_w)))
-  if s.dirty or s.max_cols ~= max_cols then
-    s.dirty, s.max_cols = false, max_cols
-    s.cols = build(s, max_cols)
-  end
-  local w = math.min(m.fb_w, s.cols * m.char_w + 2 * pad_x)
-  local h = rows * m.line_h + 2 * pad_y
-  local rect = {
-    x = math.max(0, math.min(x - pad_x, m.fb_w - w)),
-    y = math.max(0, under and y + row_h or y - h),
-    w = w, h = h,
-  }
   s.rect = rect
+  core.ui.set_style(pop_view.id, faces.id("completion_popup"),
+    core.ui.scale_px(popup_place.PAD_X), core.ui.scale_px(popup_place.PAD_Y))
   core.ui.set_rect(pop_view.id,
-    { x = rect.x, y = rect.y, w = w, h = h, flags = VIEW_FLAGS })
+    { x = rect.x, y = rect.y, w = rect.w, h = rect.h, flags = VIEW_FLAGS })
   pop_view:invalidate()
   pop_view:sync()
 end
@@ -674,7 +663,7 @@ end
 function M.row_at(x, y)
   if not M.contains(x, y) then return nil end
   local s = session
-  local pad = core.ui.scale_px(PAD_Y)
+  local pad = core.ui.scale_px(popup_place.PAD_Y)
   local row = math.floor((y - s.rect.y - pad) / core.ui.metrics().line_h) + 1
   if row >= 1 and row <= s.rows then return s.first + row - 1 end
 end
