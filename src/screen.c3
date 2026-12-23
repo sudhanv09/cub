@@ -724,7 +724,7 @@ fn int cub_screen_sock_listen(char* path, long len) @export("cub_screen_sock_lis
   mem::copy(&addr.sun_path[0], path, (sz)len);
   addr.sun_path[(sz)len] = 0;
 
-  sc_unlink((ZString)&addr.sun_path[0]);
+  // An existing path makes bind fail: it may be a file or another session's socket.
   if (sc_bind(fd, &addr, (uint)(2 + len + 1)) != 0)
   {
     sc_close(fd);

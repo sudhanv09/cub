@@ -475,7 +475,7 @@ function M.serve(socket_path)
 
   local lfd = C.cub_screen_sock_listen(socket_path, #socket_path)
   if lfd < 0 then
-    error("screen.serve: cannot listen on " .. socket_path, 2)
+    error("screen.serve: cannot listen on " .. socket_path .. " (the path must not exist yet)", 2)
   end
   local line_buf = ffi.new("char[65536]")
   local running = true
