@@ -5,10 +5,12 @@ applying changes by its own arithmetic, and does what the test asks through
 
 import json
 import os
+import re
 import signal
 import sys
 import threading
 import time
+from urllib.parse import unquote
 
 
 def option(name, default=None):
@@ -81,6 +83,210 @@ def offset(text, position):
     return i
 
 
+# --ui: what the features show, computed from the open documents and lib.txt beside
+# them. Words are [A-Za-z_]+; "def NAME" defines a symbol; ERR, WARN, INFO and HINT
+# are what is wrong.
+UI = "--ui" in sys.argv
+PULL = "--pull" in sys.argv
+UI_DELAY = float(option("--ui-delay", "0")) / 1000
+SEVERITY = {"ERR": 1, "WARN": 2, "INFO": 3, "HINT": 4}
+pending_commands = {}
+
+
+def ui_capabilities(caps):
+    caps.update(
+        {
+            "declarationProvider": True,
+            "implementationProvider": True,
+            "typeDefinitionProvider": True,
+            "referencesProvider": True,
+            "documentSymbolProvider": True,
+            "workspaceSymbolProvider": True,
+            "renameProvider": {"prepareProvider": True},
+            "codeActionProvider": {"resolveProvider": True},
+            "executeCommandProvider": {"commands": ["fake.wrap"]},
+            "documentFormattingProvider": True,
+            "documentRangeFormattingProvider": True,
+            "signatureHelpProvider": {"triggerCharacters": ["(", ","]},
+        }
+    )
+    if PULL:
+        caps["diagnosticProvider"] = {"interFileDependencies": False, "workspaceDiagnostics": False}
+
+
+def position(text, i):
+    start = text.rfind("\n", 0, i) + 1
+    return {"line": text.count("\n", 0, i), "character": sum(width(ch) for ch in text[start:i])}
+
+
+def span(text, s, e):
+    return {"start": position(text, s), "end": position(text, e)}
+
+
+def texts(uri):
+    out = {u: d[0] for u, d in docs.items()}
+    base = uri.rsplit("/", 1)[0]
+    lib = base + "/lib.txt"
+    if lib not in out:
+        try:
+            with open(unquote(lib[len("file://") :]), encoding="utf-8") as f:
+                out[lib] = f.read()
+        except OSError:
+            pass
+    return out
+
+
+def word_at(text, i):
+    for m in re.finditer(r"[A-Za-z_]+", text):
+        if m.start() <= i <= m.end():
+            return m
+    return None
+
+
+def diagnose(text):
+    return [
+        {
+            "range": span(text, m.start(), m.end()),
+            "severity": SEVERITY[m.group()],
+            "message": "%s found by %s" % (m.group(), NAME),
+            "code": "c-" + m.group().lower(),
+        }
+        for m in re.finditer(r"\b(ERR|WARN|INFO|HINT)\b", text)
+    ]
+
+
+def publish(uri):
+    if not UI or PULL:
+        return
+    text, version = docs[uri]
+    send({"method": "textDocument/publishDiagnostics", "params": {"uri": uri, "version": version, "diagnostics": diagnose(text)}})
+    for other, content in texts(uri).items():
+        if other.endswith("/lib.txt") and other not in docs:
+            send({"method": "textDocument/publishDiagnostics", "params": {"uri": other, "diagnostics": diagnose(content)}})
+
+
+def symbols(text):
+    for m in re.finditer(r"^( *)def ([A-Za-z_]+)", text, re.M):
+        yield len(m.group(1)) // 2, m.group(2), span(text, m.start(2), m.end(2))
+
+
+def edits_of(uri, word, new):
+    changes = {}
+    for u, content in texts(uri).items():
+        found = [
+            {"range": span(content, m.start(), m.end()), "newText": new}
+            for m in re.finditer(r"\b%s\b" % word, content)
+        ]
+        if found:
+            changes[u] = found
+    return {"changes": changes}
+
+
+def formatted(text):
+    return re.sub(r" +$", "", text, flags=re.M)
+
+
+def ui_answer(rid, method, params):
+    uri = params.get("textDocument", {}).get("uri")
+    text = docs[uri][0] if uri in docs else ""
+    at = offset(text, params["position"]) if "position" in params else None
+    word = word_at(text, at) if at is not None else None
+    word = word and word.group()
+    if method in ("textDocument/definition", "textDocument/declaration",
+                  "textDocument/implementation", "textDocument/typeDefinition"):
+        out = []
+        for u, content in texts(uri).items():
+            for m in re.finditer(r"\bdef (%s)\b" % word, content):
+                out.append({"uri": u, "range": span(content, m.start(1), m.end(1))})
+        return out
+    if method == "textDocument/references":
+        return edits_to_locations(edits_of(uri, word, ""))
+    if method == "textDocument/documentSymbol":
+        out, parents = [], []
+        for depth, name, where in symbols(text):
+            item = {"name": name, "kind": 12, "range": where, "selectionRange": where, "children": []}
+            del parents[depth:]
+            (parents[-1]["children"] if parents else out).append(item)
+            parents.append(item)
+        return out
+    if method == "workspace/symbol":
+        query = ".*".join(map(re.escape, params["query"]))
+        out = []
+        for u, content in texts(next(iter(docs))).items():
+            for _, name, where in symbols(content):
+                if params["query"] and re.search(query, name):
+                    out.append({"name": name, "kind": 12, "location": {"uri": u, "range": where}})
+        return out
+    if method == "textDocument/hover":
+        more = "".join("line %d\n\n" % i for i in range(1, 30))
+        return {"contents": {"kind": "markdown", "value": "# %s\n```c\nint %s;\n```\nThe `%s` of **%s**, see [docs](http://x).\n\n%s" % (word, word, word, NAME, more)}}
+    if method == "textDocument/signatureHelp":
+        line = text[text.rfind("\n", 0, at) + 1 : at]
+        if "(" not in line or ")" in line[line.rfind("(") :]:
+            return None
+        return {"signatures": [{"label": "f(int a, int b)", "parameters": [{"label": "int a"}, {"label": [9, 14]}]}],
+                "activeParameter": line[line.rfind("(") :].count(",")}
+    if method == "textDocument/prepareRename":
+        m = word_at(text, at)
+        if not m or m.group() == "def":
+            return None
+        return {"range": span(text, m.start(), m.end()), "placeholder": m.group()}
+    if method == "textDocument/rename":
+        return edits_of(uri, word, params["newName"])
+    if method == "textDocument/codeAction":
+        out = []
+        for d in params["context"]["diagnostics"]:
+            if d["message"].startswith("ERR"):
+                out.append({"title": "Fix " + d["code"], "kind": "quickfix",
+                            "edit": {"changes": {uri: [{"range": d["range"], "newText": "ok"}]}}})
+        out.append({"title": "Wrap it", "command": {"title": "wrap", "command": "fake.wrap", "arguments": [uri]}})
+        out.append({"title": "Lazy", "data": uri})
+        out.append({"title": "Never", "disabled": {"reason": "no"}})
+        return out
+    if method == "codeAction/resolve":
+        start = {"line": 0, "character": 0}
+        params["edit"] = {"changes": {params["data"]: [{"range": {"start": start, "end": start}, "newText": "resolved\n"}]}}
+        return params
+    if method == "workspace/executeCommand":
+        target = params["arguments"][0]
+        content = docs[target][0]
+        end = position(content, len(content))
+        send({"id": "wrap", "method": "workspace/applyEdit", "params": {"edit": {"changes": {target: [{"range": {"start": end, "end": end}, "newText": "wrapped\n"}]}}}})
+        return None
+    if method == "textDocument/formatting":
+        return [{"range": span(text, 0, len(text)), "newText": formatted(text)}]
+    if method == "textDocument/rangeFormatting":
+        s, e = offset(text, params["range"]["start"]), offset(text, params["range"]["end"])
+        return [{"range": params["range"], "newText": formatted(text[s:e] + "\n")[:-1]}]
+    if method == "textDocument/diagnostic":
+        items = diagnose(text)
+        result = str(hash(json.dumps(items)))
+        if params.get("previousResultId") == result:
+            log.append({"method": "unchanged", "params": {}})
+            return {"kind": "unchanged", "resultId": result}
+        return {"kind": "full", "resultId": result, "items": items}
+    raise KeyError(method)
+
+
+def edits_to_locations(edit):
+    return [{"uri": u, "range": e["range"]} for u, edits in edit["changes"].items() for e in edits]
+
+
+def ui_request(rid, method, params):
+    """Answers what --ui covers; False for the rest."""
+    if not UI or not method.startswith(("textDocument/", "workspace/", "codeAction/")):
+        return False
+    result = ui_answer(rid, method, params)
+    if UI_DELAY:
+        timer = threading.Timer(UI_DELAY, reply, (rid, result))
+        timer.daemon = True
+        delayed[rid] = timer
+        timer.start()
+    else:
+        reply(rid, result)
+    return True
+
+
 def change(uri, changes, version):
     doc = docs[uri]
     if version != doc[1] + 1:
@@ -117,7 +323,11 @@ def request(rid, method, params):
         }
         if not NO_HOVER:
             caps["hoverProvider"] = True
+        if UI:
+            ui_capabilities(caps)
         reply(rid, {"capabilities": caps, "serverInfo": {"name": NAME, "version": "1.0"}})
+    elif ui_request(rid, method, params):
+        pass
     elif method == "shutdown":
         if not IGNORE_SHUTDOWN:
             reply(rid, None)
@@ -166,8 +376,10 @@ def notification(method, params):
             errors.append("opened twice")
         docs[d["uri"]] = [d["text"], d["version"]]
         log.append({"method": method, "params": {"uri": d["uri"], "languageId": d["languageId"]}})
+        publish(d["uri"])
     elif method == "textDocument/didChange":
         change(params["textDocument"]["uri"], params["contentChanges"], params["textDocument"]["version"])
+        publish(params["textDocument"]["uri"])
     elif method == "textDocument/didSave":
         log.append({"method": method, "params": params})
     elif method == "textDocument/didClose":
