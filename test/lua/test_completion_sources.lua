@@ -158,7 +158,7 @@ do
   H.ok(index_of(raw3, "zz_comp_alpha") < index_of(raw3, "zz_comp_beta"),
     "the buffer a hidden minibuffer was opened from stays last")
   buffer.set_current(prev)
-  buffer.kill(minibuf); buffer.kill(b1); buffer.kill(b2); buffer.kill(hidden); buffer.kill(completions)
+  buffer.kill(minibuf); buffer.kill(b1); buffer.kill(b2); buffer.kill(hidden)
 
   local nsrc = sources.names(function() return { "one.txt", "two.txt" } end)
   H.eq(nsrc.category, "name")
