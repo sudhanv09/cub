@@ -86,8 +86,8 @@ local function confirm_kill(buf)
   return true
 end
 
-commands.define("kill_buffer", function()
-  local buf = buffer.current()
+commands.define("kill_buffer", function(buf)
+  buf = buf or buffer.current()
   if not confirm_kill(buf) then return end
   buffer.kill(buf)
 end, "Kill the current buffer")
@@ -103,8 +103,8 @@ commands.define("kill_buffer_and_window", function()
   if win and not win.deleted then window.delete(win) end
 end, "Kill the current buffer and delete its window")
 
-commands.define("rename_buffer", function()
-  local buf = buffer.current()
+commands.define("rename_buffer", function(buf)
+  buf = buf or buffer.current()
   local name = prompt.read("Rename buffer", { initial = buf.name })
   if name == nil or name == "" or name == buf.name then return end
   local existing = buffer.get(name)

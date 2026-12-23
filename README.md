@@ -99,6 +99,8 @@ as one character.
 | List matching lines (`C-u`: Lua pattern) / search symbol at point | `M-s o` / `M-s .` |
 | Pick a line with preview, in this buffer / in all open buffers | `M-s l` / `M-s L` |
 | Recent files / insert file / replace buffer by another file | `C-x C-r` / `C-x i` / `C-x C-v` |
+| Actions on the selected candidate or thing at point | `C-.` (`w` copy, `i` insert; Escape / `C-g` goes back) |
+| Project: switch / buffer / Dired / kill buffers / find file | `C-x p p` / `C-x p b` / `C-x p d` / `C-x p k` / `C-x p f` |
 | Next / previous buffer; buffer or file list actions | `C-x Right` / `C-x Left`; `C-x C-b` then `s` `d` `x` `o` `g` |
 | Window left, right, up, down / swap / turn the layout | `C-x C-arrow` / `C-x 4 s` / `C-x 4 t` |
 | Resize window / fit to text / equal sizes | `C-x ^` `C-x }` `C-x {` / `C-x -` / `C-x +` |
@@ -184,6 +186,18 @@ The third letter of a word opens a list under the cursor, and every further lett
 | `M-p` / `M-n` | History of the prompt |
 | `M-Backspace` | File names only: delete back to the previous `/` |
 
+`C-.` opens a which-key style action menu for the selected (else first) candidate, or for
+the thing at point outside prompts: the selected region, the file name or URL at point, the
+symbol at point, or the Dired / buffer-list entry of the line. `w` copies the text and `i`
+inserts it at point everywhere. Other actions: command `d` describe, `k` where-is, `b` set
+key; buffer `o` other window, `k` kill (keeps the prompt, asks when modified), `s` save,
+`r` rename, `p` copy path; file `o` other window, `a` absolute path, `l` relative path,
+`r` rename, `d` delete, `j` Dired at its directory; variable `d` describe, `s` set; line
+and URL `w` copy. Escape or `C-g` returns to the prompt unchanged. An action with a prompt
+of its own cancels the completion prompt first unless it keeps it open (`kill_buffer` from
+`C-x b` keeps the list, so several buffers can be killed in a row). `actions.define(category,
+key, name, fn, opts?)` adds actions; see `lua/actions.lua`.
+
 The first match is selected as soon as you type. Prompts that name something to write (save as, rename, copy, new directory) take the typed text unless you select a candidate.
 
 Type words in any order: `buf sw` finds `switch_to_buffer`. Upper case is ignored unless you type some. The first character of a word can change how it matches:
@@ -201,6 +215,20 @@ Type words in any order: `buf sw` finds `switch_to_buffer`. Upper case is ignore
 
 In file names `~/` is your home directory, and typing `//` or `/~/` starts over from there. Names ending in `cub.config.completion_ignored_extensions` are hidden while other files match. `cub.config.completion_count` sets the number of rows (10), `cub.config.completion_annotations = false` turns the notes off.
 
+### Projects (`C-x p`)
+`project.root(path_or_buf?)` finds the nearest parent holding `.jj`, `.git`, `.hg` or a
+name in `project_markers` (default none); it stops at `$HOME` and resolves symlinks.
+Known projects are remembered in the state table `projects`, most recent first, when a file
+in them is opened; vanished ones are dropped. `C-x p p` chooses a project and opens its
+directory in Dired, `C-x p b` switches to a buffer of the current project with preview like
+`C-x b`, `C-x p d` opens Dired at the root, `C-x p k` kills the project's buffers (asking
+once when some are modified), and `C-x p f` finds a file by name in the project: listing
+starts in short timer slices in the background while the prompt is already open, the list
+grows without moving the selection, and `.git`, `.jj`, `node_modules`, `target` and `build`
+are skipped. Outside a project these commands ask for the project root. See
+`lua/project.lua` and `lua/cmd/project.lua`.
+
+### Dired & wdired (`dired-mode`)
 ### Dired & wdired (`dired-mode`)
 Opening a directory via `C-x d`, `C-x C-j`, `C-x 4 d`, `C-x C-f`, or `./build/cub DIR` opens a customizable Dired buffer (built directly via C3 `lstat`, no `ls` subprocess):
 - **Navigate & open:** `n`/`p`/`SPC`/`S-SPC`, `<`/`>` (prev/next dir), `j` (goto file), `^`/`-` (up), `RET`/`e`/`f` (open), `a` (open & kill Dired buffer), `o`/`C-o` (other window), `v` (read-only view, restored on `q`), `F` (open all marked), `g` (refresh), `q` (quit window).

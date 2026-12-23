@@ -14,6 +14,13 @@
 --   is always passed on to keymap/mouse unchanged. It also works while a minibuffer is open
 --   (the minibuffer overlay map and the global maps are active there).
 --   Driven by the pre_event and post_event hooks; loaded by lua/bindings.lua.
+--
+-- API
+--   which_key.visible() -> bool
+--   which_key.hide()
+--   which_key.show_list(title, cells, opts?)  show a list of { key, cmd } cells at once,
+--                                      without waiting for a prefix; opts.sticky = true keeps it
+--                                      up on key events until hide() is called (lua/actions.lua)
 local buffer = require "buffer"
 local core = require "core"
 local edit = require "edit"
@@ -41,7 +48,8 @@ vars.define("which_key_delay", {
   doc = "Seconds a prefix key must stay pending before which-key shows its bindings; false disables it.",
 })
 
--- { buf, win, prefix, kept = scroll state of the window the list was taken from, rows = count }
+-- { buf, win, prefix, kept = scroll state of the window the list was taken from, rows = count,
+--   sticky = not hidden by pre_event }
 local shown = nil
 local armed = nil -- timer handle for the current pending prefix
 local armed_prefix = nil
@@ -137,8 +145,7 @@ local function fit(s)
   end
 end
 
-local function show(prefix)
-  local cells = child_cells(prefix)
+local function show_cells(title, cells, sticky)
   if #cells == 0 then return end
   M.hide()
   local from = window.current()
@@ -153,11 +160,20 @@ local function show(prefix)
   local buf = buffer.get_or_create(NAME, { special = true, read_only = true })
   buf.special = true
   buf.read_only = true
-  fill(buf, prefix .. ":\n\n" .. table.concat(rows, "\n"))
+  fill(buf, title .. ":\n\n" .. table.concat(rows, "\n"))
   local win = window.display_buffer(buf)
-  shown = { buf = buf, win = win, prefix = prefix, kept = kept, rows = #rows }
+  shown = { buf = buf, win = win, prefix = title, kept = kept, rows = #rows, sticky = sticky }
   fit(shown)
   window.layout() -- the candidate list steps aside while which-key is shown
+end
+
+local function show(prefix)
+  show_cells(prefix, child_cells(prefix), false)
+end
+
+function M.show_list(title, cells, opts)
+  if #cells == 0 then return end
+  show_cells(title, cells, opts and opts.sticky)
 end
 
 local function schedule()
@@ -181,7 +197,7 @@ local key_event = false -- the event being dispatched is a key or text
 
 hooks.add("pre_event", function(ev)
   key_event = ev.kind == core.EV.KEY or ev.kind == core.EV.TEXT
-  if key_event or ev.kind == core.EV.MOUSE_DOWN then M.hide() end
+  if (key_event or ev.kind == core.EV.MOUSE_DOWN) and not (shown and shown.sticky) then M.hide() end
 end)
 
 hooks.add("post_event", function()

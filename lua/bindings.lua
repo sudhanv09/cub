@@ -15,6 +15,7 @@ local MODULES = {
   "cmd.hi_lock", -- persistent highlights (M-s h)
   "cmd.nav",     -- go to line, brackets, paragraphs, mark ring, recenter
   "cmd.files",   -- save, save as, open, revert, autosave, quit
+  "cmd.project", -- project roots, switching, project buffers and files (C-x p)
   "cmd.buffers", -- multi-buffer switching, killing, *Messages*, read-only
   "cmd.windows", -- splits, window focus, scroll-other-window
   "cmd.fonts",   -- set_font
@@ -48,6 +49,7 @@ for _, name in ipairs(MODULES) do
 end
 
 require "which_key"
+require "actions"
 
 local PRESETS = {
   emacs = "keys.emacs",

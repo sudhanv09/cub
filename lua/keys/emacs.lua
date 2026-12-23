@@ -175,6 +175,13 @@ function M.apply(map)
   bind("C-x C-j", "dired_jump")
   bind("C-x 4 d", "dired_other_window")
 
+  -- Projects.
+  bind("C-x p p", "project_switch")
+  bind("C-x p b", "project_buffer")
+  bind("C-x p d", "project_dired")
+  bind("C-x p k", "project_kill_buffers")
+  bind("C-x p f", "project_find_file")
+
   -- Saving several files.
   bind("C-x s", "save_some_buffers")
 
@@ -223,6 +230,7 @@ function M.apply(map)
   for digit = 0, 9 do bind("M-" .. digit, "digit_argument") end
   bind("M--", "negative_argument")
   bind("M-x", "execute_extended_command")
+  bind("C-.", "actions_at_point")
   bind("C-g", "keyboard_quit")
   bind("escape", "keyboard_quit")
   bind("C-h t", "help_with_tutorial")

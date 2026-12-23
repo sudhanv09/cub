@@ -70,6 +70,7 @@ function M.apply(map)
   bind("M-g", "goto_line")
   bind("C-]", "matching_bracket")
   bind("M-,", "jump_back")
+  bind("C-.", "actions_at_point")
   bind("C-l", "recenter")
 
   -- Files.
