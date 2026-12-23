@@ -370,19 +370,15 @@ fn void ts_split_patterns(String src, List{TsPatternSlice}* out)
   while (i < src.len)
   {
     // Skip whitespace and comments
-    while (i < src.len)
+    TsQueryScan skip = { .src = src, .i = i };
+    while (skip.i < src.len)
     {
-      char c = src[i];
-      if (ts_is_space(c)) { i += 1; }
-      else if (c == ';')
-      {
-        while (i < src.len && src[i] != '\n') i += 1;
-      }
-      else
-      {
-        break;
-      }
+      sz pos = skip.i;
+      char c = ts_query_unit(&skip);
+      if (c == ';') continue;
+      if (!ts_is_space(c)) { skip.i = pos; break; }
     }
+    i = skip.i;
     if (i >= src.len) break;
     sz start = i;
     TsQueryScan s = { .src = src, .i = i };
@@ -1062,10 +1058,7 @@ fn TsInjection* ts_injection_for(TsBuf* tb, TsGrammar* grammar, TsByteRange[] ra
       break;
     }
     if (found == null && inj.seen_pass != tb.inj_pass
-      && inj.ranges[0].start < ranges[^1].end && ranges[0].start < inj.ranges[^1].end)
-    {
-      found = inj;
-    }
+      && inj.ranges[0].start < ranges[^1].end && ranges[0].start < inj.ranges[^1].end) found = inj;
   }
   if (found == null)
   {
@@ -2134,8 +2127,8 @@ fn void ts_update_view_syntax(UiView* v, TextBuf* text, List{TsByteRange}* range
   TsBuf* tb = text != null ? (TsBuf*)text.ts : null;
   if (tb == null || tb.tree == null || tb.grammar == null || tb.grammar.failed)
   {
-    if (!v.syntax_spans.is_empty()) v.syntax_spans.free();
-    if (!v.syntax_layout_spans.is_empty()) v.syntax_layout_spans.free();
+    v.syntax_spans.free();
+    v.syntax_layout_spans.free();
     v.syntax_key = {};
     return;
   }
@@ -2691,10 +2684,7 @@ fn int cub_ts_node_motion(long buf, long pos, int kind, long* out_pos) @export("
               }
               descend = true;
             }
-            else if (!text_node && (sb < p || node.id == root.id))
-            {
-              descend = true;
-            }
+            else if (!text_node && (sb < p || node.id == root.id)) { descend = true; }
           }
           if (!ts_cursor_next(&cursor, descend)) break;
         }
@@ -2849,10 +2839,7 @@ fn long cub_ts_status_info(long buf, char* out, long cap) @export("cub_ts_status
   defer ds.free();
 
   TsBuf* tb = (TsBuf*)text.ts;
-  if (tb == null)
-  {
-    ds.append("treesit: not attached\n");
-  }
+  if (tb == null) { ds.append("treesit: not attached\n"); }
   else
   {
     TsGrammar* g = tb.grammar;
