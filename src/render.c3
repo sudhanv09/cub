@@ -1435,7 +1435,7 @@ fn sz vis_line_end(TextBuf* text, NarrowBounds* nb, sz line) @inline
 {
   if (line >= nb.end_line) return nb.end_byte;
   sz next = text.line_to_byte(line + 1);
-  return next > 0 ? next - 1 : 0;
+  return text.cluster_start(next > 0 ? next - 1 : 0);
 }
 
 fn bool vis_line_has_nl(NarrowBounds* nb, sz line) @inline => line < nb.end_line;

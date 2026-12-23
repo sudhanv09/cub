@@ -812,7 +812,7 @@ fn sz TextBuf.display_column(&self, sz line_start, sz pos, sz tab_width)
 fn sz TextBuf.pos_at_column(&self, sz line, sz col, sz tab_width)
 {
   sz start = self.line_to_byte(line);
-  sz finish = line + 1 < self.line_count() ? self.line_to_byte(line + 1) - 1 : self.len();
+  sz finish = line + 1 < self.line_count() ? self.cluster_start(self.line_to_byte(line + 1) - 1) : self.len();
   sz tw = tab_width > 0 ? tab_width : 1;
   sz at = 0;
   sz pos = start;

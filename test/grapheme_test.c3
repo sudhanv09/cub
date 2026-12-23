@@ -422,13 +422,22 @@ fn void leaf_border_sweep_case_fn(TextBuf* text, char[] case_bytes)
       assert(iter.next(&cl) && cl.start == rstart[j1] && cl.len == rend[j1] - rstart[j1]);
     }
 
-    // Line 0 of the buffer ends at its first '\n' (the suffix has none).
+    // Line 0 of the buffer ends at its first '\n' (the suffix has none),
+    // before a CRLF cluster.
     sz finish = total;
     for (sz q = 0; q < clen; q++)
     {
       if (case_bytes[q] == '\n')
       {
         finish = start + q;
+        break;
+      }
+    }
+    for (sz k = 0; k < nr; k++)
+    {
+      if (rstart[k] <= finish && finish < rend[k])
+      {
+        finish = rstart[k];
         break;
       }
     }
