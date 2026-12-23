@@ -164,7 +164,12 @@ local REQUESTS = {
       return reply(nil)
     end
     if asking then asking.reply(nil) end
-    asking = { client = c, params = params, titles = titles, reply = reply }
+    local function choose(title)
+      for i, t in ipairs(titles) do
+        if t == title then return reply(params.actions[i]) end
+      end
+    end
+    asking = { client = c, name = c.name, titles = titles, reply = choose }
     show_message(c, { type = params.type,
       message = ("%s [M-x lsp_answer: %s]"):format(tostring(params.message), table.concat(titles, ", ")) })
   end,
@@ -807,9 +812,28 @@ local function do_file_op(op)
   end
 end
 
-local function describe(op)
-  if op.kind == "rename" then return ("rename %s to %s"):format(local_path(op.oldUri), local_path(op.newUri)) end
-  return ("%s %s"):format(op.kind, local_path(op.uri))
+local function describe(op, root)
+  local options = op.options or {}
+  local function named(path)
+    if root and path ~= root and path:sub(1, #root + 1) ~= root .. "/" then
+      return path .. " (outside the project)"
+    end
+    return path
+  end
+  if op.kind == "rename" then
+    local from, to = local_path(op.oldUri), local_path(op.newUri)
+    local why = options.overwrite and exists(to) and " (overwrite)" or ""
+    return ("rename %s to %s%s"):format(named(from), named(to), why)
+  elseif op.kind == "delete" then
+    local path = named(local_path(op.uri))
+    if options.recursive then return "recursively delete " .. path end
+    return "delete " .. path
+  elseif op.kind == "create" then
+    local path = local_path(op.uri)
+    if options.overwrite and exists(path) then return "overwrite " .. named(path) end
+    return "create " .. named(path)
+  end
+  return ("%s %s"):format(op.kind, named(local_path(op.uri)))
 end
 
 -- The buffer a text edit goes to, opening the file without showing it.
@@ -954,24 +978,30 @@ function M.apply_workspace_edit(workspace_edit, opts)
     local guards = command_guards[c]
     known = guards[#guards].known
   end
+  local root = c and c.root
   local file_ops = {}
   local ok, err = pcall(function()
     for _, op in ipairs(ops) do
-      if op.kind then file_ops[#file_ops + 1] = describe(op) end
+      if op.kind then file_ops[#file_ops + 1] = describe(op, root) end
     end
   end)
   if not ok then return finished(false, err) end
   if #file_ops == 0 then return finished(run_operations(ops, c, encoding, false, known)) end
-
-  local function ask()
-    if not prompt.yes_no("Language server wants to " .. table.concat(file_ops, ", ") .. ". Apply") then
+  if asking then return finished(false, "another question is pending") end
+  local titles = { "Yes", "No" }
+  local name = c and c.name or "language server"
+  local text = ("%s wants to %s. Apply?"):format(name, table.concat(file_ops, ", "))
+  asking = {
+    client = c, name = name, titles = titles,
+    reply = function(title)
+      if title == "Yes" then
+        return finished(run_operations(ops, c, encoding, true, known))
+      end
       return finished(false, "refused")
-    end
-    return finished(run_operations(ops, c, encoding, true, known))
-  end
-  if commands.running() then return ask() end
-  if commands.busy() or prompt.active() then return finished(false, "the editor is busy") end
-  commands.run(ask)
+    end,
+  }
+  M.log("[" .. name .. "] " .. text)
+  echo.show(("%s [M-x lsp_answer: %s]"):format(text, table.concat(titles, ", ")))
   return nil
 end
 
@@ -1094,7 +1124,8 @@ commands.define("lsp_answer", function()
     echo.show("No language server is asking anything")
     return
   end
-  local answer = prompt.read(("%s (%s)"):format(question.client.name, table.concat(question.titles, ", ")), {
+  local answer = prompt.read(("%s (%s)"):format(question.name or question.client and question.client.name or "question",
+    table.concat(question.titles, ", ")), {
     complete = function(typed)
       for _, title in ipairs(question.titles) do
         if title:sub(1, #typed) == typed then return title end
@@ -1102,10 +1133,10 @@ commands.define("lsp_answer", function()
     end,
   })
   if not answer or asking ~= question then return end
-  for i, title in ipairs(question.titles) do
+  for _, title in ipairs(question.titles) do
     if title == answer then
       asking = nil
-      question.reply(question.params.actions[i])
+      question.reply(title)
       return
     end
   end

@@ -733,12 +733,17 @@ test("workspace edits: unopened files, versions, file operations asked first", f
   local result
   local function done(ok) result = ok end
   H.eq(lsp.apply_workspace_edit(change, { client = c, done = done }), nil)
-  H.type("n")
+  H.ok(H.echo():match("lsp_answer: Yes, No"), H.echo())
+  commands.run("lsp_answer")
+  H.type("No")
+  H.keys("enter")
   H.eq(result, false)
   H.ok(read_file(dir .. "/gone.txt"))
   H.eq(read_file(dir .. "/sub/made.txt"), nil)
   lsp.apply_workspace_edit(change, { client = c, done = done })
-  H.type("y")
+  commands.run("lsp_answer")
+  H.type("Yes")
+  H.keys("enter")
   H.eq(result, true)
   H.eq(read_file(dir .. "/gone.txt"), nil)
   H.eq(read_file(dir .. "/w.txt"), nil)
@@ -747,6 +752,43 @@ test("workspace edits: unopened files, versions, file operations asked first", f
   H.eq(lsp.buffer_of(u("sub/made.txt")):text(), "made\n")
   H.eq(lsp.path(c.docs[buf].uri), dir .. "/renamed.txt")
   H.eq(server_doc(c, buf).text, "xalpha\n")
+  close_all()
+end)
+
+test("file operation questions name recursive, overwrite and outside paths", function()
+  local dir = project()
+  use(fake("fake"))
+  write_file(dir .. "/w.txt", "w\n")
+  write_file(dir .. "/old.txt", "old\n")
+  write_file(dir .. "/over.txt", "over\n")
+  assert(core.file.mkdir(dir .. "/tree"))
+  write_file(dir .. "/tree/a.txt", "a\n")
+  local outside = root .. "/outside.txt"
+  write_file(outside, "x\n")
+  local buf = open(dir .. "/w.txt")
+  local c = ready(buf)
+  local result
+  local change = { documentChanges = {
+    { kind = "delete", uri = lsp.uri(dir .. "/tree"), options = { recursive = true } },
+    { kind = "rename", oldUri = lsp.uri(dir .. "/old.txt"), newUri = lsp.uri(dir .. "/over.txt"),
+      options = { overwrite = true } },
+    { kind = "delete", uri = lsp.uri(outside) },
+  } }
+  H.eq(lsp.apply_workspace_edit(change, { client = c, done = function(ok) result = ok end }), nil)
+  local q = H.echo()
+  H.ok(q:match("lsp_answer: Yes, No"), q)
+  H.ok(q:match("recursiv"), q)
+  H.ok(q:match("overwrite"), q)
+  H.ok(q:find(outside, 1, true) and q:match("outside the project"), q)
+  H.type("y")
+  H.eq(result, nil, "a typed y does not answer")
+  commands.run("lsp_answer")
+  H.type("No")
+  H.keys("enter")
+  H.eq(result, false)
+  H.ok(read_file(dir .. "/tree/a.txt"))
+  H.eq(read_file(dir .. "/old.txt"), "old\n")
+  H.eq(read_file(outside), "x\n")
   close_all()
 end)
 
@@ -817,7 +859,9 @@ test("a list with file operations edits the same buffer twice when it was clean"
     { textDocument = { uri = u, version = json.null }, edits = { te(0, 5, 0, 5, "!") } },
   } }, { client = c, done = function(ok) result = ok end })
   H.eq(applied, nil)
-  H.type("y")
+  commands.run("lsp_answer")
+  H.type("Yes")
+  H.keys("enter")
   H.eq(result, true)
   H.eq(buf:text(), "beta!\n")
   H.eq(read_file(dir .. "/gone.txt"), nil)
