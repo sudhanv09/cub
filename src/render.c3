@@ -1168,7 +1168,8 @@ fn int Renderer.measure_string(&self, String text, float pixel_size)
     sz start = i;
     uint cp;
     int cells;
-    next_cluster_slice(text, &i, &cp, &cells);
+    bool single;
+    next_cluster_slice(text, &i, &cp, &cells, &single);
     if (is_control(cp))
     {
       w += self.control_width_in(&run, (uint)cp);
@@ -1182,7 +1183,6 @@ fn int Renderer.measure_string(&self, String text, float pixel_size)
       continue;
     }
     int cell_w = run.natural ? 0 : self.cell_advance('0', run.size);
-    bool single = (i - start) == utf8_seq_len(text[start]);
     if (run.natural)
     {
       int adv = self.run_advance(&run, (CInt)cp);
@@ -1245,7 +1245,8 @@ fn void Renderer.draw_string(&self, String text, int x, int y, float pixel_size,
     sz start = i;
     uint cp;
     int cells;
-    next_cluster_slice(text, &i, &cp, &cells);
+    bool single;
+    next_cluster_slice(text, &i, &cp, &cells, &single);
     if (is_control(cp))
     {
       Face* esc = face_get(CUB_FACE_ESCAPE);
@@ -1265,7 +1266,6 @@ fn void Renderer.draw_string(&self, String text, int x, int y, float pixel_size,
       continue;
     }
     int cell_w = run.natural ? 0 : self.cell_advance('0', run.size);
-    bool single = (i - start) == utf8_seq_len(text[start]);
     int adv = run.natural ? self.run_advance(&run, (CInt)cp) : cells * cell_w;
     if (single && cells > 0)
     {
@@ -1465,7 +1465,7 @@ fn sz vis_line_end(TextBuf* text, NarrowBounds* nb, sz line) @inline
 {
   if (line >= nb.end_line) return nb.end_byte;
   sz next = text.line_to_byte(line + 1);
-  return next > 0 ? next - 1 : 0;
+  return text.cluster_start(next > 0 ? next - 1 : 0);
 }
 
 fn bool vis_line_has_nl(NarrowBounds* nb, sz line) @inline => line < nb.end_line;

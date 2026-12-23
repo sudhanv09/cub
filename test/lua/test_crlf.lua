@@ -96,6 +96,15 @@ commands.run("revert")
 H.eq(H.text(), "e\nf\n", "reverted to CRLF file")
 H.ok(core.buf.crlf(buf.id), "CRLF again")
 
+-- A mixed CRLF line: vertical motion onto it must not land between '\r' and '\n'.
+H.set_text("x\n\r\ny\n", 0)
+H.keys("C-n")
+H.eq(H.point(), 2, "vertical motion onto an empty mixed CRLF line")
+H.eq(H.buf():cluster_start(H.point()), H.point(), "point on a cluster boundary")
+H.eq(H.view():pos_at_column(1, 0), 2, "pos_at_column before CRLF")
+H.type("Z")
+H.eq(H.text(), "x\nZ\r\ny\n", "typing stays before CRLF")
+
 -- Autosave keeps the endings; recovery reads them back.
 config.autosave_keystrokes = 1
 local a = dir .. "/auto.txt"

@@ -398,7 +398,9 @@ end
 function buf.line_bounds(b, line)
   local start = buf.line_to_byte(b, line)
   if line + 1 < buf.line_count(b) then
-    return start, buf.line_to_byte(b, line + 1) - 1
+    local finish = buf.line_to_byte(b, line + 1) - 1
+    -- A mixed-file CRLF line ends before its "\r\n" cluster.
+    return start, buf.cluster_start(b, finish)
   end
   return start, buf.len(b)
 end
