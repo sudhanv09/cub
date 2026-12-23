@@ -573,4 +573,110 @@ do
   buffer.kill(db)
   os.execute("rm -rf " .. ddir)
   window.set_buffer(window.current(), b); buffer.set_current(b)
+
+  -- LOW 3: comment_dwim works at the very end of a narrowed region (trailing newline and mid-line).
+  local orig_mode = b.major_mode
+  modes.set_major(b, "lua-mode")
+  H.set_text("hidden one\nvisible a\nvisible b\nhidden two\n", 0)
+  narrow.narrow(b, 11, 31) -- "visible a\nvisible b\n"
+  H.view():set_point(31)
+  commands.run("comment_dwim")
+  H.eq(b:text(), "hidden one\nvisible a\nvisible b\n-- hidden two\n",
+    "comment_dwim works at very end of narrowed region without touching hidden text")
+  local nlo3, nhi3 = narrow.bounds(b)
+  H.eq(nlo3, 11, "comment_dwim preserves narrow lo")
+  H.eq(nhi3, 34, "comment_dwim expands narrow hi over inserted comment")
+  narrow.widen(b)
+
+  H.set_text("hidden one\nvisible a\nhidden two\n", 0)
+  narrow.narrow(b, 11, 18) -- "visible"
+  H.view():set_point(18)
+  commands.run("comment_dwim")
+  H.ok(b:text():sub(1, 11) == "hidden one\n" and b:text():sub(-14) == " a\nhidden two\n",
+    "comment_dwim at mid-line narrow end preserves hidden prefix/suffix")
+  H.ok(b:text():find("-- ", 12, true) ~= nil, "comment_dwim inserted comment at mid-line narrow end")
+  narrow.widen(b)
+  modes.set_major(b, orig_mode or "fundamental-mode")
+
+  -- LOW 4: trim-on-save while narrowed lets C-/ still undo user's own earlier typing.
+  local spath = "/tmp/cub_test_narrow_trim_undo.txt"
+  local sf = io.open(spath, "w"); sf:write("a  \nbb\nc   "); sf:close()
+  commands.run("open_file"); H.keys("C-a C-k"); H.type(spath); H.keys("enter")
+  local sb = H.buf()
+  vars.set("trim_trailing_whitespace", true, sb)
+  vars.set("ensure_final_newline", true, sb)
+  narrow.narrow(sb, 4, 6) -- "bb"
+  H.view():set_point(4)
+  H.type("z")
+  H.keys("C-x C-s")
+  H.eq(sb:text(), "a\nzbb\nc\n", "save trimmed hidden lines and added final newline")
+  H.eq(sb:is_dirty(), false, "buffer clean right after save")
+  H.keys("C-/")
+  H.eq(sb:text(), "a\nbb\nc\n", "C-/ after trim-on-save undoes user's typing while keeping hidden trims")
+  H.eq(H.echo(), "Undo", "C-/ echoed Undo cleanly")
+  H.keys("C-?")
+  H.eq(sb:text(), "a\nzbb\nc\n", "C-? redoes user's typing cleanly")
+  buffer.kill(sb)
+  os.remove(spath)
+  window.set_buffer(window.current(), b); buffer.set_current(b)
+
+  -- LOW 5: refused occur-apply and refused middle click show clean error without lua/...:NNN: prefix.
+  local echo = require "echo"
+  H.set_text("aa one\naa two\naa three\n", 0)
+  H.keys("M-s o"); H.type("aa"); H.keys("enter")
+  local ocb = buffer.get("*Occur*")
+  H.keys("e")
+  local p_at = ocb:text():find(":aa", 1, true)
+  H.view():set_point(p_at); H.type("X")
+  narrow.narrow(b, 7, 14) -- only "aa two\n" is visible, line 1 ("aa one") is outside
+  echo.last = nil
+  H.keys("C-c C-c")
+  H.eq(b:text(), "aa one\naa two\naa three\n", "refused occur-apply leaves source untouched")
+  H.eq(echo.last, "Text is outside the narrowed part", "occur-apply error has no raw file:line prefix")
+  H.keys("C-c C-k")
+  H.keys("C-x 1")
+  window.set_buffer(window.current(), b); buffer.set_current(b)
+  narrow.widen(b)
+
+  H.set_text("hidden one\nvisible a\nhidden two\n", 0)
+  narrow.narrow(b, 11, 21)
+  core.sys.primary_set("PASTED")
+  echo.last = nil
+  commands.run("mouse_yank_primary", H.view(), 0)
+  H.eq(b:text(), "hidden one\nvisible a\nhidden two\n", "refused middle click leaves text untouched")
+  H.eq(echo.last, "Text is outside the narrowed part", "middle click error has no raw file:line prefix")
+  narrow.widen(b)
+
+  -- LOW 6: new messages continue to be logged while *Messages* is narrowed.
+  echo.show("msg-before-narrow")
+  local mb = buffer.get("*Messages*")
+  H.ok(mb ~= nil, "*Messages* exists")
+  narrow.narrow(mb, 0, math.min(5, mb:len()))
+  echo.show("msg-during-narrow-xyz")
+  H.ok(mb:text():find("msg-during-narrow-xyz", 1, true) ~= nil,
+    "new messages logged even while *Messages* is narrowed")
+  H.eq(narrow.active(mb), true, "*Messages* stays narrowed while logging")
+  narrow.widen(mb)
+
+  -- LOW 7: auto-revert rewriting across narrow bounds widens the buffer cleanly.
+  local avpath = "/tmp/cub_test_narrow_autorevert.txt"
+  local function wfile(p, s) local f = io.open(p, "w"); f:write(s); f:close() end
+  wfile(avpath, "hidden one\nvisible a\nvisible b\nhidden two\n")
+  commands.run("open_file"); H.keys("C-a C-k"); H.type(avpath); H.keys("enter")
+  local avb = H.buf()
+  narrow.narrow(avb, 11, 31)
+  -- External edit strictly after narrow end keeps narrow intact.
+  wfile(avpath, "hidden one\nvisible a\nvisible b\nhidden two\nextra\n")
+  require("autorevert").check_all()
+  H.eq(narrow.active(avb), true, "autorevert outside bounds keeps narrow active")
+  local alo2, ahi2 = narrow.bounds(avb)
+  H.eq(alo2, 11, "autorevert after hi keeps lo")
+  H.eq(ahi2, 31, "autorevert after hi keeps hi")
+  -- External edit crossing narrow bounds widens cleanly (no stuck Narrow with start=0).
+  wfile(avpath, "HIDDEN changed\nvisible a\nvisible b\nhidden two\nmore\n")
+  require("autorevert").check_all()
+  H.eq(narrow.active(avb), false, "autorevert across bounds widens buffer")
+  buffer.kill(avb)
+  os.remove(avpath)
+  window.set_buffer(window.current(), b); buffer.set_current(b)
 end

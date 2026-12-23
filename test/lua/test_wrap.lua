@@ -407,6 +407,21 @@ local function check_visual_paging_and_m6()
   H.keys("C-e C-k")
   H.eq(buf:len(), 399, "C-e C-k on hard-split row kills its last char")
 
+  -- LOW 1: long prose line (> 4096 bytes) never splits words at wrap segment boundaries.
+  local prose = string.rep("alphabet soup ", 1500)
+  H.set_text(prose, 0)
+  v:sync()
+  local q, mid = 0, 0
+  while q < #prose do
+    local a = core.ui.visual_line_bounds(v.id, q)
+    local d = core.ui.visual_move(v.id, q, 1, 0)
+    local b = core.ui.visual_line_bounds(v.id, d)
+    if b == a then break end
+    if prose:sub(b, b) ~= " " then mid = mid + 1 end
+    q = d
+  end
+  H.eq(mid, 0, "no mid-word breaks across wrap segments on long prose line")
+
   -- Narrow clamping: kill_visual_line never deletes past narrowed bounds.
   H.set_text("visible alpha\nSECRET\n", 13)
   narrow.narrow(buf, 0, 13)

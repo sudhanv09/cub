@@ -454,6 +454,16 @@ commands.define("occur_apply_edits", function()
     local s, e = source:line_bounds(c.src_line)
     edits[#edits + 1] = { s = s, e = e, text = c.text, entry = c.entry }
   end
+  local narrow = package.loaded.narrow
+  if narrow and narrow.active and narrow.active(source) then
+    local lo, hi = narrow.bounds(source)
+    for _, ed in ipairs(edits) do
+      if ed.s < lo or ed.e > hi then
+        echo.error("Text is outside the narrowed part")
+        return
+      end
+    end
+  end
   table.sort(edits, function(a, b) return a.s > b.s end)
   for _, ed in ipairs(edits) do
     edit.replace(source, ed.s, ed.e, ed.text)

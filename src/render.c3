@@ -810,6 +810,7 @@ fn void Renderer.draw_line_chrome(&self, sz line_idx, sz cur_line, int y_top, Ui
 // ============================================================================
 
 const sz WRAP_SEG_BYTES       = 4096;
+const sz WRAP_SEG_BACKTRACK   = 256;
 const sz WRAP_CHECKPOINT_STEP = 1024;
 
 // Single source of truth for viewport drawing, hit-testing, cursor/selection,
@@ -1236,6 +1237,8 @@ fn sz snap_utf8_start(TextBuf* text, sz pos, sz lo)
 
 // Deterministic canonical wrap segment boundary k for [line_start, line_end].
 // Lines <= WRAP_SEG_BYTES form a single segment [line_start, line_end).
+// Backtracks up to WRAP_SEG_BACKTRACK bytes to land after whitespace so prose
+// does not split words at segment boundaries.
 fn sz wrap_seg_bound(TextBuf* text, sz line_start, sz line_end, sz k)
 {
   if (k == 0) return line_start;
@@ -1243,7 +1246,20 @@ fn sz wrap_seg_bound(TextBuf* text, sz line_start, sz line_end, sz k)
   if (k > line_len / WRAP_SEG_BYTES) return line_end;
   sz raw = line_start + k * WRAP_SEG_BYTES;
   if (raw >= line_end) return line_end;
-  return snap_utf8_start(text, raw, line_start);
+  sz snapped = snap_utf8_start(text, raw, line_start);
+  sz scan_start = snapped > line_start + WRAP_SEG_BACKTRACK ? snapped - WRAP_SEG_BACKTRACK : line_start;
+  if (snapped > scan_start)
+  {
+    sz n = snapped - scan_start;
+    char[WRAP_SEG_BACKTRACK] buf;
+    text.read(scan_start, buf[:n]);
+    for (sz i = n; i > 0; i--)
+    {
+      char c = buf[i - 1];
+      if (c == ' ' || c == '\t') return scan_start + i;
+    }
+  }
+  return snapped;
 }
 
 // Returns the canonical segment [seg_start, seg_end) containing `pos` inside [line_start, line_end].

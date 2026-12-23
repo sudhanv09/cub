@@ -563,4 +563,28 @@ do
   vars.set_local(buf, "tab_width", nil)
   vars.set_local(buf, "fold_provider", nil)
   fold.open_all(v)
+
+  -- LOW 8: C-c f f / C-c f S-m ignore folds whose header is outside the narrowed part.
+  local narrow = require "narrow"
+  H.set_text("f() {\n  a1;\n  a2;\n  a3;\n  a4;\n}\n", 0)
+  narrow.narrow(buf, buf:line_to_byte(1), buf:line_to_byte(4) + 5)
+  v:set_point(buf:line_to_byte(2))
+  H.keys("C-c f f")
+  v:sync()
+  H.eq(ranges_str(v), "", "C-c f f refuses fold whose header is outside narrow")
+  H.eq(cur_line(), 2, "point stays on line 2 when fold header is outside narrow")
+  H.keys("C-c f S-m")
+  H.eq(ranges_str(v), "", "C-c f S-m refuses folds whose headers are outside narrow")
+  narrow.widen(buf)
+
+  -- An inner fold whose header IS inside the narrowed part still folds cleanly.
+  H.set_text("outer() {\n  inner() {\n    x();\n    y();\n  }\n}\n", 0)
+  narrow.narrow(buf, buf:line_to_byte(1), buf:line_to_byte(4) + 3)
+  v:set_point(buf:line_to_byte(2))
+  H.keys("C-c f f")
+  v:sync()
+  H.eq(ranges_str(v), "1-4", "inner fold with header inside narrow still folds")
+  H.eq(cur_line(), 1, "point snaps to visible inner header line 1")
+  fold.open_all(v)
+  narrow.widen(buf)
 end

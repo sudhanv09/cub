@@ -232,6 +232,13 @@ commands.define("mouse_yank_primary", function(v, pos)
   local text = core.sys.primary_get()
   if text == "" then return echo.error("No selection is available") end
   local start = pos or v:point()
+  local narrow = package.loaded.narrow
+  if narrow and narrow.active and narrow.active(v.buf) then
+    local lo, hi = narrow.bounds(v.buf)
+    if start < lo or start > hi then
+      return echo.error("Text is outside the narrowed part")
+    end
+  end
   v:set_point(edit.insert(v.buf, start, text))
   v:set_mark(start)
   v:deactivate_mark()

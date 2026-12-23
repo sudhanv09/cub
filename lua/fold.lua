@@ -100,14 +100,15 @@ local function normalize_ranges(list, line_count)
   return out
 end
 
--- Innermost range covering `line` from a list of { start_line, end_line }.
-local function innermost_covering(ranges, line)
+-- Innermost range covering `line` from a list of { start_line, end_line } with start >= min_line.
+local function innermost_covering(ranges, line, min_line)
+  min_line = min_line or 0
   local best_s, best_e, best_span
   for i = 1, #ranges do
     local r = ranges[i]
     local s = r.start_line or r[1]
     local e = r.end_line or r[2]
-    if s and e and s <= line and line <= e and e > s then
+    if s and e and s >= min_line and s <= line and line <= e and e > s then
       local span = e - s
       if not best_span or span < best_span or (span == best_span and s > best_s) then
         best_s, best_e, best_span = s, e, span
@@ -115,6 +116,15 @@ local function innermost_covering(ranges, line)
     end
   end
   return best_s, best_e
+end
+
+local function narrow_line_bounds(buf)
+  local narrow = package.loaded.narrow
+  if narrow and narrow.active and narrow.active(buf) then
+    local first, last = narrow.line_bounds(buf)
+    return true, first, last
+  end
+  return false, 0, math.max(0, buf:line_count() - 1)
 end
 
 ---------------------------------------------------------------------------
@@ -163,20 +173,25 @@ function M.providers()
   return names
 end
 
-local function provider_range_at(entry, buf, line)
+local function provider_range_at(entry, buf, line, min_line, max_line)
   local spec = entry.spec
   local n = buf:line_count()
+  local lo_line = min_line or 0
+  local hi_line = max_line or (n - 1)
   local s, e
   if spec.range_at then
     s, e = spec.range_at(buf, line)
   elseif spec.all_ranges then
     local list = spec.all_ranges(buf)
     if list and #list > 0 then
-      s, e = innermost_covering(list, line)
+      s, e = innermost_covering(list, line, lo_line)
     end
   end
-  if s and e and s >= 0 and e > s and e < n then
-    return s, e
+  if s and e then
+    if e > hi_line then e = hi_line end
+    if s >= lo_line and s >= 0 and e > s and e < n then
+      return s, e
+    end
   end
   return nil
 end
@@ -190,14 +205,15 @@ local function provider_all_ranges(entry, buf)
 end
 
 local function active_range_at(buf, line)
+  local _, min_line, max_line = narrow_line_bounds(buf)
   local chosen = vars.get("fold_provider", buf)
   if chosen ~= nil then
     local entry = providers_by_name[chosen]
     if not entry then return nil end
-    return provider_range_at(entry, buf, line)
+    return provider_range_at(entry, buf, line, min_line, max_line)
   end
   for i = 1, #sorted_providers do
-    local s, e = provider_range_at(sorted_providers[i], buf, line)
+    local s, e = provider_range_at(sorted_providers[i], buf, line, min_line, max_line)
     if s then return s, e end
   end
   return nil
@@ -931,6 +947,18 @@ commands.define("fold_close_all", function()
   local buf = v.buf
   if is_chrome_buf(buf) then return end
   local ranges = active_all_ranges(buf)
+  local is_narrow, min_line, max_line = narrow_line_bounds(buf)
+  if is_narrow and #ranges > 0 then
+    local kept = {}
+    for i = 1, #ranges do
+      local f = ranges[i]
+      if f[1] >= min_line and f[1] < max_line then
+        local e = math.min(f[2], max_line)
+        if e > f[1] then kept[#kept + 1] = { f[1], e } end
+      end
+    end
+    ranges = kept
+  end
   if #ranges == 0 then
     echo.show("Nothing to fold")
     return
