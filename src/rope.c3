@@ -731,6 +731,9 @@ fn sz TextBuf.display_column(&self, sz line_start, sz pos, sz tab_width)
 {
   sz tw = tab_width > 0 ? tab_width : 1;
   if (pos <= line_start) return 0;
+  // A position inside a cluster reports the column of the cluster's start.
+  pos = self.cluster_start(pos);
+  if (pos <= line_start) return 0;
   sz col = 0;
   sz cur = line_start;
   ChunkIter chunks = self.iter_from(line_start);

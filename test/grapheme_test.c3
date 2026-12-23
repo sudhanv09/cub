@@ -250,6 +250,47 @@ fn void test_grapheme_width_and_columns() @test
   assert(crlf.display_column(0, 4, 4) == 2);
 }
 
+fn void test_grapheme_mid_cluster_column() @test
+{
+  TextBuf text;
+  defer text.free();
+
+  // Inside a cluster, display_column is the column of the cluster start.
+  text.load_bytes((char[])"e\xCC\x81x");
+  assert(text.display_column(0, 0, 4) == 0);
+  assert(text.display_column(0, 1, 4) == 0, "combining mark byte mid-cluster");
+  assert(text.display_column(0, 2, 4) == 0);
+  assert(text.display_column(0, 3, 4) == 1);
+  assert(text.display_column(0, 4, 4) == 2);
+
+  text.load_bytes((char[])"a\xCC\x81\xCC\x82b");
+  assert(text.display_column(0, 1, 4) == 0);
+  assert(text.display_column(0, 2, 4) == 0);
+  assert(text.display_column(0, 3, 4) == 0);
+  assert(text.display_column(0, 4, 4) == 0);
+  assert(text.display_column(0, 5, 4) == 1);
+  assert(text.display_column(0, 6, 4) == 2);
+
+  String fam = "x\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9y";
+  // x + man(4) + zwj(3) + woman(4) + y
+  text.load_bytes((char[])fam);
+  for (sz p = 1; p < 12; p++)
+  {
+    assert(text.display_column(0, p, 4) == 1, "family mid-cluster at %d", p);
+  }
+  assert(text.display_column(0, 12, 4) == 3);
+  assert(text.display_column(0, 13, 4) == 4);
+
+  String cjk = "\xE6\xB1\x89\xCC\x81x";
+  text.load_bytes((char[])cjk);
+  for (sz p = 1; p < cjk.len - 1; p++)
+  {
+    assert(text.display_column(0, p, 4) == 0, "CJK+mark mid-cluster at %d", p);
+  }
+  assert(text.display_column(0, cjk.len - 1, 4) == 2);
+  assert(text.display_column(0, cjk.len, 4) == 3);
+}
+
 fn void test_grapheme_clusters_across_leaves() @test
 {
   TextBuf text;
