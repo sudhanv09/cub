@@ -252,6 +252,11 @@ local function derive_faces(c, p)
     syntax_attribute = { fg = orange },
     syntax_tag = { fg = red },
     syntax_label = { fg = c.cursor },
+
+    vcs_section = { fg = c.gutter_active_fg, bold = true },
+    diff_added = on_default(green),
+    diff_removed = on_default(red),
+    diff_hunk = on_default(cyan),
   }
 end
 

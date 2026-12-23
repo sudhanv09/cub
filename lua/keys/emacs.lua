@@ -170,6 +170,7 @@ function M.apply(map)
   bind("C-x C-b", "list_buffers")
   bind("C-x d", "dired")
   bind("C-x C-j", "dired_jump")
+  bind("C-x g", "vcs_status")
   bind("C-x 4 d", "dired_other_window")
 
   -- Saving several files.

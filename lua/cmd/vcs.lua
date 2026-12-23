@@ -1,0 +1,779 @@
+-- cmd.vcs: the status view of a Git or jj repository, commits, pull and push.
+-- Programs and parsing: lua/vcs.lua and lua/vcs/{git,jj}.lua.
+--
+-- Commands (keys: C-x g in keys.emacs, the others in "vcs-mode")
+--   vcs_status           C-x g  status of the repository of the buffer's file or Dired
+--                               directory (else of the working directory) in "*vcs: NAME*"
+--   vcs_toggle_diff      TAB    unfold or fold the file's diff
+--   vcs_visit            RET    visit the file, on a diff line at that line
+--   vcs_next_file, vcs_previous_file   n / p
+--   vcs_refresh          g
+--   vcs_stage, vcs_unstage             s / u   the file at point, the files of the region,
+--                                              or on a group title the group (Git)
+--   vcs_stage_all, vcs_unstage_all     S / U   (Git)
+--   vcs_commit           c      write the message in "*commit: NAME*"
+--   vcs_commit_finish, vcs_commit_abort   C-c C-c / C-c C-k there
+--   vcs_pull, vcs_push   F / P  in the background, never forced
+--   vcs_cancel           k      stop the running action and drop the waiting ones
+--   vcs_log              $      what the actions printed, "*vcs-log: NAME*"
+--
+-- A status view is read again after its actions, after saving a file of the
+-- repository and when cub gets the focus; only the last leaves the jj working
+-- copy unsnapshotted. Hidden views are read when shown again.
+local core = require "core"
+local commands = require "commands"
+local modes = require "modes"
+local keymap = require "keymap"
+local buffer = require "buffer"
+local view = require "view"
+local window = require "window"
+local prompt = require "prompt"
+local echo = require "echo"
+local hooks = require "hooks"
+local edit = require "edit"
+local undo = require "undo"
+local decor = require "decor"
+local faces = require "faces"
+local vars = require "vars"
+local header_line = require "header_line"
+local vcs = require "vcs"
+
+local M = {}
+
+local MAX_DIFF_LINES = 5000
+local MAX_LOG_LINES = 2000
+
+faces.define("vcs_section", { fg = 0xdcd2b4, bold = true }, "Group titles in the version control status.")
+faces.define("diff_added", { fg = 0x98c379, inherit = "default" }, "Added lines of a diff.")
+faces.define("diff_removed", { fg = 0xe67878, inherit = "default" }, "Removed lines of a diff.")
+faces.define("diff_hunk", { fg = 0x56b6c2, inherit = "default" }, "Hunk headers of a diff.")
+
+local DIFF_FACES = { added = "diff_added", removed = "diff_removed", hunk = "diff_hunk" }
+
+local views = {} -- repository root -> status buffer
+local logs = {}  -- repository root -> log buffer
+
+local function fresh_name(kind, name)
+  local full, n = "*" .. kind .. ": " .. name .. "*", 2
+  while buffer.get(full) do
+    full, n = "*" .. kind .. ": " .. name .. "<" .. n .. ">*", n + 1
+  end
+  return full
+end
+
+local function windows_showing(buf)
+  local out = {}
+  for _, w in ipairs(window.all()) do
+    if not w.deleted and w.view.buf == buf then out[#out + 1] = w end
+  end
+  return out
+end
+
+local function fill(buf, text)
+  buffer.with_writable(buf, function()
+    edit.replace(buf, 0, buf:len(), text, { undo = false, force = true })
+  end)
+  undo.reset(buf)
+end
+
+-- Control characters in file names would break the one line per file.
+local ESCAPES = { ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t" }
+local function printable(name)
+  return (name:gsub("%c", function(c) return ESCAPES[c] or string.format("\\x%02x", c:byte()) end))
+end
+
+local function entry_text(e)
+  local name = printable(e.path)
+  if e.orig then name = printable(e.orig) .. " -> " .. name end
+  return string.format("  %-11s%s", e.word, name)
+end
+
+---------------------------------------------------------------------------
+-- The status view
+---------------------------------------------------------------------------
+
+local function file_key(group, path) return group .. "\0" .. path end
+
+local function layout(s)
+  local lines = {}
+  local function add(line) lines[#lines + 1] = line end
+  local model = s.model
+  if not model then
+    add { key = "loading", text = "Loading..." }
+  elseif model.error then
+    for text in (model.error .. "\n"):gmatch("([^\n]*)\n") do
+      add { key = "error:" .. #lines, text = text, face = "error" }
+    end
+  else
+    for _, group in ipairs(model.groups) do
+      if #group.entries > 0 then
+        if #lines > 0 then add { key = "blank:" .. group.name, text = "" } end
+        add {
+          key = "group:" .. group.name, kind = "group", group = group,
+          text = group.title .. " (" .. #group.entries .. ")", face = "vcs_section",
+        }
+        for _, e in ipairs(group.entries) do
+          local key = file_key(group.name, e.path)
+          add { key = key, kind = "file", group = group, entry = e, text = entry_text(e) }
+          local diff = s.diffs[key]
+          if diff then
+            for i = 1, #diff do
+              local d = diff[i]
+              add {
+                key = key .. "\0" .. i, file = key, kind = "diff", group = group, entry = e,
+                text = d.text, face = DIFF_FACES[d.kind], line = d.line,
+              }
+            end
+          end
+        end
+      end
+    end
+    if #lines == 0 then add { key = "clean", text = model.clean } end
+  end
+  return lines
+end
+
+-- The line (0-based) of `new` where the cursor on line `at` of `old` belongs: on the same
+-- thing, else on the next file of its group that is left, else at the same height.
+local function follow(old, new, index, at)
+  local was = old[at + 1]
+  if was then
+    local found = index[was.key] or was.file and index[was.file]
+    if found then return found end
+    if was.entry then
+      for _, step in ipairs { 1, -1 } do
+        local i = at + 1 + step
+        while old[i] and old[i].group == was.group do
+          if old[i].kind == "file" and index[old[i].key] then return index[old[i].key] end
+          i = i + step
+        end
+      end
+    end
+    if was.key == "loading" then
+      for i = 1, #new do
+        if new[i].kind == "file" then return i - 1 end
+      end
+    end
+  end
+  return math.max(0, math.min(at, #new - 1))
+end
+
+local function render(buf)
+  local s = buf.vcs
+  local lines = layout(s)
+  local texts, spans, index = {}, {}, {}
+  local at = 0
+  for i = 1, #lines do
+    local line = lines[i]
+    texts[i] = line.text
+    index[line.key] = i - 1
+    if line.face and line.text ~= "" then
+      spans[#spans + 1] = { start = at, finish = at + #line.text, face = line.face }
+    end
+    at = at + #line.text + 1
+  end
+  local text = table.concat(texts, "\n")
+  local old = s.lines
+  s.lines = lines
+  if text == buf:text() then return end
+
+  local function place(pos)
+    local line = buf:byte_to_line(pos)
+    return line, pos - buf:line_to_byte(line)
+  end
+  local cursors = {}
+  for _, w in ipairs(windows_showing(buf)) do
+    local line, col = place(w.view:point())
+    cursors[#cursors + 1] = { view = w.view, line = line, col = col }
+  end
+  local saved_line, saved_col = place(math.min(buf.saved_point, buf:len()))
+
+  fill(buf, text)
+  decor.set(buf, "vcs", spans)
+
+  local function restore(line, col)
+    local to = follow(old, lines, index, line)
+    local start, finish = buf:line_bounds(to)
+    return math.min(start + col, finish)
+  end
+  buf.saved_point = restore(saved_line, saved_col)
+  for _, c in ipairs(cursors) do
+    c.view:set_point(restore(c.line, c.col))
+    c.view:deactivate_mark()
+    c.view:ensure_visible()
+  end
+end
+
+-- Reads the diffs of the unfolded files of s.model, then calls done().
+local function load_diffs(job, s, done)
+  local diffs, unfolded, pending = {}, {}, 1
+  local function one_less()
+    pending = pending - 1
+    if pending == 0 then
+      s.diffs, s.unfolded = diffs, unfolded
+      done()
+    end
+  end
+  for _, group in ipairs(s.model.groups or {}) do
+    for _, e in ipairs(group.entries) do
+      local key = file_key(group.name, e.path)
+      if s.unfolded[key] then
+        unfolded[key] = true
+        pending = pending + 1
+        job.repo.backend.diff(job, group.name, e, function(text, message)
+          diffs[key] = text and vcs.parse_diff(text, MAX_DIFF_LINES) or { { text = message, line = 1 } }
+          one_less()
+        end)
+      end
+    end
+  end
+  one_less()
+end
+
+local function refresh(buf, snapshot)
+  local s = buf.vcs
+  if not buf.alive then return end
+  if s.loading then
+    s.again = s.again or snapshot
+    return
+  end
+  s.loading, s.stale = true, nil
+  local repo = s.repo
+  -- A snapshot writes to a jj repository, so it takes its turn among the actions.
+  local queued = repo.kind == "jj" and snapshot and not vcs.busy(repo)
+  local function load(job)
+    repo.backend.status(job, queued, function(model, message)
+      s.model = model or { head = repo.root, error = message }
+      load_diffs(job, s, function()
+        job:done()
+        s.loading = false
+        if not buf.alive then return end
+        s.head = s.model.head
+        render(buf)
+        local again = s.again
+        s.again = nil
+        if again ~= nil then refresh(buf, again) end
+      end)
+    end)
+  end
+  if queued then vcs.enqueue(repo, nil, load) else load(vcs.job(repo)) end
+end
+
+-- Something changed: read a visible view now, a hidden one when it is shown.
+local function outdated(buf, snapshot)
+  if windows_showing(buf)[1] then
+    refresh(buf, snapshot)
+  else
+    buf.vcs.stale = buf.vcs.stale or snapshot
+  end
+end
+
+local function refresh_repo(repo)
+  local buf = views[repo.root]
+  if buf then outdated(buf, true) end
+end
+
+local function status_buffer(repo)
+  local buf = views[repo.root]
+  if buf and buf.vcs.repo == repo then return buf end
+  buf = buffer.new(fresh_name("vcs", repo.name), { special = true, read_only = true })
+  buf.vcs_repo = repo
+  buf.vcs = { repo = repo, unfolded = {}, diffs = {}, lines = {}, head = repo.root }
+  views[repo.root] = buf
+  modes.set_major(buf, "vcs-mode")
+  render(buf)
+  return buf
+end
+
+---------------------------------------------------------------------------
+-- The log
+---------------------------------------------------------------------------
+
+local function log_buffer(repo)
+  local buf = logs[repo.root]
+  if not buf then
+    buf = buffer.new(fresh_name("vcs-log", repo.name), { special = true, read_only = true })
+    buf.vcs_repo = repo
+    modes.set_major(buf, "vcs-log-mode")
+    logs[repo.root] = buf
+  end
+  return buf
+end
+
+local function to_end(buf)
+  for _, w in ipairs(windows_showing(buf)) do
+    w.view:set_point(buf:len())
+    w.view:ensure_visible()
+  end
+end
+
+local function on_log(repo, argv, r)
+  local words = {}
+  for i = 1, #argv do words[i] = printable(argv[i]) end
+  local out = (r.out .. r.err):gsub("\r\n?", "\n")
+  if out ~= "" and out:sub(-1) ~= "\n" then out = out .. "\n" end
+  if r.code ~= 0 then out = out .. "[exit status " .. r.code .. "]\n" end
+  local buf = log_buffer(repo)
+  buffer.with_writable(buf, function()
+    local quiet = { undo = false, force = true }
+    edit.insert(buf, buf:len(), "$ " .. table.concat(words, " ") .. "\n" .. out, quiet)
+    local excess = buf:line_count() - (MAX_LOG_LINES + 1)
+    if excess > 0 then edit.delete(buf, 0, buf:line_to_byte(excess), quiet) end
+  end)
+  to_end(buf)
+end
+
+vcs.on_log = on_log
+vcs.on_change = modes.update_mode_line
+
+-- Shows the output of a failed action without taking the focus.
+local function failed(repo, label, r)
+  local first = (r.err ~= "" and r.err or r.out):match("[^\r\n]+")
+  echo.error(label .. " failed" .. (first and ": " .. first or "") .. "  ($ shows the output)")
+  local buf = log_buffer(repo)
+  if buf:len() > 0 then
+    window.display_buffer(buf)
+    to_end(buf)
+  end
+end
+
+local function check_files()
+  if vars.get("auto_revert_mode") then require("autorevert").check_all() end
+end
+
+---------------------------------------------------------------------------
+-- Commands of the status view
+---------------------------------------------------------------------------
+
+local function status_command(name, fn, doc)
+  commands.define(name, function()
+    local buf = buffer.current()
+    if not buf.vcs then error("Not in a version control status buffer", 0) end
+    return fn(buf, buf.vcs)
+  end, doc)
+end
+
+local function buffer_dir()
+  local buf = buffer.current()
+  if buf.vcs_repo then return buf.vcs_repo.root end
+  if buf.dired then return buf.dired.dir end
+  if buf.path then return buf.path:match("^(.*)/") end
+  return buffer.normalize_path(".")
+end
+
+commands.define("vcs_status", function()
+  local dir = buffer_dir()
+  local kind, root = vcs.detect(dir)
+  if not kind then error("No Git or jj repository at or above " .. dir, 0) end
+  local buf = status_buffer(vcs.repo(kind, root))
+  if buffer.current() ~= buf then window.display_buffer(buf, { select = true }) end
+  refresh(buf, true)
+end, "Show the Git or jj status of the current file's repository")
+
+status_command("vcs_refresh", function(buf) refresh(buf, true) end, "Read the repository status again")
+
+local function line_at(buf, s)
+  local n = buf:byte_to_line(view.current():point())
+  return s.lines[n + 1], n
+end
+
+local function file_at(buf, s)
+  local line = line_at(buf, s)
+  if not (line and line.entry) then error("No file on this line", 0) end
+  return line
+end
+
+status_command("vcs_toggle_diff", function(buf, s)
+  local line = file_at(buf, s)
+  local key = file_key(line.group.name, line.entry.path)
+  if s.unfolded[key] then
+    s.unfolded[key], s.diffs[key] = nil, nil
+    return render(buf)
+  end
+  s.unfolded[key] = true
+  s.repo.backend.diff(vcs.job(s.repo), line.group.name, line.entry, function(text, message)
+    if not (buf.alive and s.unfolded[key]) then return end
+    s.diffs[key] = text and vcs.parse_diff(text, MAX_DIFF_LINES) or { { text = message, line = 1 } }
+    render(buf)
+  end)
+end, "Show or hide the diff of the file at point")
+
+status_command("vcs_visit", function(buf, s)
+  local line = file_at(buf, s)
+  local path = (s.repo.root:gsub("/$", "")) .. "/" .. line.entry.path
+  if not core.file.stat(path) then error(printable(line.entry.path) .. " does not exist any more", 0) end
+  local target = require("cmd.files").visit(path)
+  if target and line.line then
+    local v = view.current()
+    v:set_point(target:line_to_byte(math.min(line.line, target:line_count()) - 1))
+    v:ensure_visible()
+  end
+end, "Visit the file at point, at the line of a diff line")
+
+local function move_file(buf, s, step)
+  local _, n = line_at(buf, s)
+  local i = n + 1 + step
+  while s.lines[i] do
+    if s.lines[i].kind == "file" then
+      view.current():set_point(buf:line_to_byte(i - 1))
+      view.current():ensure_visible()
+      return
+    end
+    i = i + step
+  end
+end
+
+status_command("vcs_next_file", function(buf, s) move_file(buf, s, 1) end, "Move to the next file")
+status_command("vcs_previous_file", function(buf, s) move_file(buf, s, -1) end, "Move to the previous file")
+
+---------------------------------------------------------------------------
+-- Actions
+---------------------------------------------------------------------------
+
+-- Queues `run(job, done)`; done(r) reports a failure, else calls ok(r), and reads again.
+local function action(repo, label, run, ok)
+  return vcs.enqueue(repo, label, function(job)
+    run(job, function(r, ...)
+      job:done()
+      if r.code ~= 0 then
+        failed(repo, label, r)
+      elseif ok then
+        ok(r, ...)
+      end
+      refresh_repo(repo)
+    end)
+  end)
+end
+
+local function index_of(repo)
+  if not repo.backend.stage then error("jj has no staging area: c commits the changes", 0) end
+  return repo.backend
+end
+
+-- The files a stage or unstage command is about: { group = name, entry = entry }.
+local function chosen(buf, s)
+  local v = view.current()
+  local from, to = v:selection()
+  local found, seen = {}, {}
+  local function take(group, e)
+    local key = file_key(group.name, e.path)
+    if not seen[key] then
+      seen[key] = true
+      found[#found + 1] = { group = group.name, entry = e }
+    end
+  end
+  if from and to > from then
+    for i = buf:byte_to_line(from), buf:byte_to_line(to - 1) do
+      local line = s.lines[i + 1]
+      if line and line.entry then take(line.group, line.entry) end
+    end
+  else
+    local line = line_at(buf, s)
+    if line and line.kind == "group" then
+      for _, e in ipairs(line.group.entries) do take(line.group, e) end
+    elseif line and line.entry then
+      take(line.group, line.entry)
+    end
+  end
+  return found
+end
+
+local function all_of(s, wanted)
+  local found = {}
+  for _, group in ipairs(s.model and s.model.groups or {}) do
+    if wanted[group.name] then
+      for _, e in ipairs(group.entries) do found[#found + 1] = { group = group.name, entry = e } end
+    end
+  end
+  return found
+end
+
+local function stage(s, files)
+  local backend = index_of(s.repo)
+  local paths = {}
+  for _, f in ipairs(files) do
+    if f.group ~= "staged" then
+      paths[#paths + 1] = f.entry.path
+      paths[#paths + 1] = f.entry.orig
+    end
+  end
+  if #paths == 0 then error("Nothing to stage here", 0) end
+  action(s.repo, "git add", function(job, done) backend.stage(job, paths, done) end)
+end
+
+local function unstage(s, files)
+  local backend = index_of(s.repo)
+  local paths = {}
+  for _, f in ipairs(files) do
+    if f.group == "staged" then
+      paths[#paths + 1] = f.entry.path
+      paths[#paths + 1] = f.entry.orig
+    end
+  end
+  if #paths == 0 then error("Nothing to unstage here", 0) end
+  action(s.repo, "git reset", function(job, done) backend.unstage(job, paths, done) end)
+end
+
+status_command("vcs_stage", function(buf, s)
+  stage(s, chosen(buf, s))
+  view.current():deactivate_mark()
+end, "Stage the file at point or the files of the region")
+
+status_command("vcs_unstage", function(buf, s)
+  unstage(s, chosen(buf, s))
+  view.current():deactivate_mark()
+end, "Unstage the file at point or the files of the region")
+
+-- Conflicts are not part of "everything": staging one declares it resolved.
+status_command("vcs_stage_all", function(_, s)
+  stage(s, all_of(s, { unstaged = true, untracked = true }))
+end, "Stage every changed and untracked file")
+
+status_command("vcs_unstage_all", function(_, s)
+  unstage(s, all_of(s, { staged = true }))
+end, "Unstage every staged file")
+
+status_command("vcs_pull", function(_, s)
+  local repo = s.repo
+  local git = repo.kind == "git"
+  action(repo, git and "git pull" or "jj git fetch", function(job, done) repo.backend.pull(job, done) end,
+    function()
+      echo.show(git and "Pulled" or "Fetched")
+      check_files()
+    end)
+end, "Pull (Git, fast-forward only) or fetch (jj)")
+
+status_command("vcs_push", function(_, s)
+  local repo = s.repo
+  local label = repo.kind == "git" and "git push" or "jj git push"
+  local function pushed(job, r, note)
+    job:done()
+    if r.code ~= 0 then
+      failed(repo, label, r)
+    elseif note then
+      echo.error("Pushed. " .. note)
+    else
+      echo.show("Pushed")
+    end
+    refresh_repo(repo)
+  end
+  vcs.enqueue(repo, label, function(job)
+    repo.backend.push(job, function(r, message, question)
+      if r then return pushed(job, r, message) end
+      job:done()
+      if not question then
+        echo.error(message)
+        return refresh_repo(repo)
+      end
+      commands.run(function()
+        if not prompt.yes_no(question.text) then return end
+        vcs.enqueue(repo, label, function(next_job)
+          question.run(next_job, function(result) pushed(next_job, result) end)
+        end)
+      end)
+    end)
+  end)
+end, "Push to the upstream (Git) or push tracked bookmarks (jj)")
+
+status_command("vcs_cancel", function(buf, s)
+  local label = vcs.cancel(s.repo)
+  if not label then
+    echo.show("Nothing to cancel")
+    return
+  end
+  echo.show(label .. " cancelled")
+  refresh(buf, false)
+end, "Stop the running pull, push or commit and drop the waiting actions")
+
+commands.define("vcs_log", function()
+  local repo = buffer.current().vcs_repo
+  if not repo then error("Not in a version control buffer", 0) end
+  local buf = log_buffer(repo)
+  window.display_buffer(buf, { select = true })
+  to_end(buf)
+end, "Show what the version control actions printed")
+
+---------------------------------------------------------------------------
+-- Commit messages
+---------------------------------------------------------------------------
+
+local commits = {} -- repository root -> the message being written
+
+-- Removes the message and its summary; `restore`: brings the windows back.
+local function close_commit(c, restore)
+  if c.closed then return end
+  c.closed = true
+  commits[c.repo.root] = nil
+  local layout_before = restore and window.prune(c.windows)
+  if layout_before then
+    window.restore(layout_before)
+    window.current().quit_restore = c.quit_restore
+  else
+    for _, w in ipairs(windows_showing(c.summary)) do
+      if w.parent then window.delete(w) end
+    end
+  end
+  if c.msg.alive then buffer.kill(c.msg) end
+  if c.summary.alive then buffer.kill(c.summary) end
+end
+
+local function open_commit(repo, info)
+  if commits[repo.root] then
+    window.display_buffer(commits[repo.root].msg, { select = true })
+    return
+  end
+  if info.question and not prompt.yes_no(info.question) then return end
+  local msg = buffer.new(fresh_name("commit", repo.name), { special = false })
+  local summary = buffer.new(fresh_name("commit summary", repo.name), { special = true, read_only = true })
+  local c = {
+    repo = repo, info = info, msg = msg, summary = summary,
+    windows = window.snapshot(), quit_restore = window.current().quit_restore,
+  }
+  commits[repo.root] = c
+  msg.vcs_repo, msg.vcs_commit, summary.vcs_repo = repo, c, repo
+  msg._visual_line_explicit = true -- prose is not wrapped
+  modes.set_major(msg, "commit-message-mode")
+  header_line.set(msg, "Commit message: C-c C-c commits, C-c C-k gives up")
+  fill(msg, info.initial)
+  local files = {}
+  for i = 1, #info.files do files[i] = printable(info.files[i]) end
+  fill(summary, "To be committed:\n" .. table.concat(files, "\n"))
+
+  local win = window.current()
+  window.set_buffer(win, msg)
+  view.current():set_point(0)
+  local ok, other = pcall(window.split, "below", win)
+  if not ok then ok, other = pcall(window.split, "right", win) end
+  if ok then window.set_buffer(other, summary) end
+end
+
+status_command("vcs_commit", function(_, s)
+  local repo = s.repo
+  if commits[repo.root] then return open_commit(repo) end
+  vcs.enqueue(repo, nil, function(job)
+    repo.backend.commit_info(job, function(info, message)
+      job:done()
+      if not info then
+        echo.error(message)
+        return refresh_repo(repo)
+      end
+      commands.run(open_commit, repo, info)
+    end)
+  end)
+end, "Write a commit message and commit (Git: what is staged)")
+
+local function commit_of_buffer()
+  local c = buffer.current().vcs_commit
+  if not c then error("Not writing a commit message", 0) end
+  return c
+end
+
+commands.define("vcs_commit_finish", function()
+  local c = commit_of_buffer()
+  local msg, repo = c.msg, c.repo
+  if c.committing then error("Already committing", 0) end
+  local message = msg:text()
+  if not message:find("%S") then error("Empty commit message", 0) end
+  if message:sub(-1) ~= "\n" then message = message .. "\n" end
+  local label = repo.kind .. " commit"
+  local function writable()
+    c.committing = false
+    msg.read_only = false
+    modes.update_mode_line()
+  end
+  c.committing, msg.read_only = true, true
+  local job = action(repo, label, function(job, done)
+    repo.backend.commit(job, message, c.info, function(r)
+      writable()
+      done(r)
+    end)
+  end, function(r)
+    close_commit(c, buffer.current() == msg)
+    echo.show(r.out:match("[^\n]+") or r.err:match("[^\n]+") or "Committed")
+    check_files()
+  end)
+  job.on_cancel = writable
+end, "Commit with this message")
+
+commands.define("vcs_commit_abort", function()
+  local c = commit_of_buffer()
+  if c.committing then error("Committing: k in the status view cancels", 0) end
+  if c.msg:text() ~= c.info.initial and not prompt.yes_no("Discard the commit message?") then return end
+  close_commit(c, true)
+end, "Give up writing the commit message")
+
+---------------------------------------------------------------------------
+-- Modes, keys and hooks
+---------------------------------------------------------------------------
+
+M.map = keymap.new()
+for _, b in ipairs {
+  { "tab", "vcs_toggle_diff" }, { "enter", "vcs_visit" },
+  { "n", "vcs_next_file" }, { "p", "vcs_previous_file" },
+  { "g", "vcs_refresh" }, { "q", "quit_window" },
+  { "s", "vcs_stage" }, { "u", "vcs_unstage" },
+  { "S-s", "vcs_stage_all" }, { "S-u", "vcs_unstage_all" },
+  { "c", "vcs_commit" }, { "S-f", "vcs_pull" }, { "S-p", "vcs_push" },
+  { "k", "vcs_cancel" }, { "$", "vcs_log" },
+} do
+  keymap.bind(M.map, b[1], b[2])
+end
+
+modes.define_major("vcs-mode", {
+  label = "VCS",
+  keymap = M.map,
+  init = function(buf)
+    header_line.set(buf, function(b) return printable(b.vcs.head) end)
+  end,
+  doc = "Git or jj status: TAB shows a diff, RET visits, s/u stage, c commits, F pulls, P pushes, g reads again, q quits.",
+})
+
+local log_map = keymap.new()
+keymap.bind(log_map, "q", "quit_window")
+modes.define_major("vcs-log-mode", { label = "VCS Log", keymap = log_map, doc = "Output of version control actions." })
+
+local commit_map = keymap.new()
+keymap.bind(commit_map, "C-c C-c", "vcs_commit_finish")
+keymap.bind(commit_map, "C-c C-k", "vcs_commit_abort")
+modes.define_major("commit-message-mode", {
+  label = "Commit",
+  keymap = commit_map,
+  indent_open = {},
+  indent_close = {},
+  doc = "A commit message. C-c C-c commits, C-c C-k gives up.",
+})
+
+modes.define_segment("vcs", "right", 70, function(v)
+  local repo = v.buf.vcs_repo
+  local word = repo and vcs.word(repo)
+  return word and word .. "..." or nil
+end)
+
+hooks.add("after_save", function(buf)
+  if not next(views) or not buf.path then return end
+  local path = core.file.realpath(buf.path) or buf.path
+  for root, status in pairs(views) do
+    local prefix = root == "/" and root or root .. "/"
+    if path:sub(1, #prefix) == prefix then outdated(status, true) end
+  end
+end)
+
+hooks.add("pre_event", function(ev)
+  if ev.kind ~= core.EV.FOCUS or ev.button ~= 1 then return end
+  for _, status in pairs(views) do outdated(status, false) end
+end)
+
+hooks.add("view_buffer_changed", function(_, buf)
+  local s = buf and buf.vcs
+  if s and s.stale ~= nil then refresh(buf, s.stale) end
+end)
+
+hooks.add("buffer_killed", function(buf)
+  local repo = buf.vcs_repo
+  if not repo then return end
+  if views[repo.root] == buf then views[repo.root] = nil end
+  if logs[repo.root] == buf then logs[repo.root] = nil end
+  if buf.vcs_commit then close_commit(buf.vcs_commit, false) end
+end)
+
+return M
