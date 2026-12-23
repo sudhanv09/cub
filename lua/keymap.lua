@@ -73,7 +73,8 @@
 --       other kind for the same character is swallowed; any other event drops that expectation
 --     * a Shift-held printable KEY that is unbound while a prefix is pending waits for its TEXT
 --   keymap.shift_held() -> bool        Shift was held on the KEY event being handled (false for
---                                       TEXT); motion commands use it for shift-selection
+--                                       TEXT and for the Shift that types a symbol, "M->");
+--                                       motion commands use it for shift-selection
 local core = require "core"
 local commands = require "commands"
 local echo = require "echo"
@@ -216,6 +217,12 @@ function M.pop(map)
   end
 end
 
+-- The symbol Shift types under Ctrl/Alt ("." -> ">"), or nil when Shift stays a modifier.
+local function shifted_symbol(name, mods)
+  if band(mods, MOD_SHIFT) == 0 or band(mods, bit.bor(MOD_CTRL, MOD_ALT)) == 0 then return nil end
+  return US_SHIFT[name]
+end
+
 function M.key_of(ev)
   if ev.kind ~= core.EV.KEY then return nil end
   local mods = ev.mods
@@ -224,10 +231,8 @@ function M.key_of(ev)
   local has_alt = band(mods, MOD_ALT) ~= 0
   local has_shift = band(mods, MOD_SHIFT) ~= 0
   local has_super = band(mods, MOD_SUPER) ~= 0
-  if has_shift and (has_ctrl or has_alt) and US_SHIFT[name] then
-    name = US_SHIFT[name]
-    has_shift = false
-  end
+  local symbol = shifted_symbol(name, mods)
+  if symbol then name, has_shift = symbol, false end
   local out = {}
   if has_ctrl then out[#out + 1] = "C-" end
   if has_alt then out[#out + 1] = "M-" end
@@ -727,6 +732,10 @@ function M.handle(ev)
   M.swallowed = false
   if ev.kind == core.EV.KEY then
     last_mods = ev.mods
+    -- Shift that only types the symbol ("M->") does not extend the selection.
+    if shifted_symbol(ffi.string(ev.key, ev.key_len), last_mods) then
+      last_mods = band(last_mods, bit.bnot(MOD_SHIFT))
+    end
     handle_key(ev, expect)
   elseif ev.kind == core.EV.TEXT then
     last_mods = 0
