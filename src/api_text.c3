@@ -170,6 +170,18 @@ fn long cub_buf_find(long buf, char* needle, long len, long from, int flags) @ex
   return (long)out;
 }
 
+// Bounded search inside [lo, hi): match [m, m + len) must lie inside [lo, hi).
+fn long cub_buf_find_range(long buf, char* needle, long len, long lo, long hi, int flags) @export("cub_buf_find_range")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  if (len <= 0 || needle == null) return CUB_E_INVALID;
+  if (lo < 0 || hi < lo) return CUB_E_RANGE;
+  sz out;
+  if (!t.find_range(api_bytes(needle, len), (sz)lo, (sz)hi, flags, &out)) return CUB_E_NOT_FOUND;
+  return (long)out;
+}
+
 // ---------------------------------------------------------------------------
 // Files
 // ---------------------------------------------------------------------------

@@ -38,7 +38,13 @@ local undo = require "undo"
 local vars = require "vars"
 local view = require "view"
 local window = require "window"
+local timer = require "timer"
 local basic = require "cmd.basic"
+
+local M = {
+  SLICE_MS = 10,
+  SLICE_REPS = 256,
+}
 
 local ffi = core.ffi
 local EV = core.EV
@@ -59,6 +65,27 @@ local replaying = 0     -- depth of nested replays
 local active = {}       -- events -> true while they are being replayed
 local aborted = false   -- a replay failed; stops the replays around it
 local marks = nil       -- buf -> undo mark, while an outermost repetition runs
+local running_job = nil -- active sliced outermost macro job (interruptible by C-g)
+
+function M.running()
+  return running_job ~= nil or replaying > 0
+end
+
+local function cancel_running_job()
+  local j = running_job
+  if not j then return false end
+  running_job = nil
+  if j.timer_h then timer.cancel(j.timer_h) end
+  if j.events then active[j.events] = nil end
+  if j.origin then edit.release(j.origin) end
+  if j.limit then edit.release(j.limit) end
+  if j.upcoming then edit.release(j.upcoming) end
+  while minibuffer.depth() > j.depth do minibuffer.abort() end
+  keymap.clear_prefix()
+  commands.clear_prefix_arg()
+  aborted = false
+  return true
+end
 
 local watching = false  -- the event being dispatched is recorded
 local quit_key = false  -- ... and is C-g
@@ -75,6 +102,11 @@ local function set_recording(events)
 end
 
 hooks.add("pre_event", function(ev)
+  if running_job and replaying == 0 then
+    if ev.kind == EV.KEY and keymap.key_of(ev) == "C-g" then
+      cancel_running_job()
+    end
+  end
   if not recording or replaying > 0 then return end
   local kind = ev.kind
   if kind ~= EV.KEY and kind ~= EV.TEXT then return end
@@ -105,7 +137,7 @@ hooks.add("post_event", function()
 end)
 
 local function start(count)
-  if recording or replaying > 0 then
+  if recording or replaying > 0 or running_job then
     echo.error("Already defining or running a kbd macro")
     return
   end
@@ -195,51 +227,130 @@ hooks.add("before_change", function(buf)
 end)
 
 -- Runs `events` count times (0: until an error). False when it failed.
-local function run(events, count)
-  if count < 0 then return true end
+-- Outermost replays yield between repetitions after SLICE_MS / SLICE_REPS so
+-- C-g can cancel long or C-u 0 macros while keeping every completed repetition
+-- amalgamated as a clean undo step.
+local function run(events, count, after)
+  if count < 0 then
+    if after then after() end
+    return true
+  end
   if active[events] then
     aborted = true
     echo.error("Keyboard macro calls itself")
     return false
   end
+  if replaying > 0 then
+    -- Nested macro inside an outer repetition: run synchronously as part of that step.
+    active[events] = true
+    replaying = replaying + 1
+    local depth = minibuffer.depth()
+    local max = count == 0 and vars.get("kbd_macro_max_repeat") or count
+    local done, ok = 0, true
+    while ok and done < max do
+      local before = count == 0 and snapshot()
+      ok = replay_once(events)
+      done = done + 1
+      if before and ok and unchanged(before) then break end
+    end
+    if not ok then
+      aborted = true
+      local message, is_error = echo.last, echo.last_error
+      while minibuffer.depth() > depth do minibuffer.abort() end
+      keymap.clear_prefix()
+      commands.clear_prefix_arg()
+      echo.show(message == "" and "Keyboard macro terminated" or message, is_error)
+    elseif count == 0 and done == max then
+      echo.show("Keyboard macro stopped after " .. done .. " repetitions")
+    end
+    active[events] = nil
+    replaying = replaying - 1
+    if ok and after then after() end
+    return ok
+  end
+
+  if running_job then
+    echo.error("Already defining or running a kbd macro")
+    return false
+  end
+
+  local j = {
+    events = events,
+    count = count,
+    max = count == 0 and vars.get("kbd_macro_max_repeat") or count,
+    done = 0,
+    depth = minibuffer.depth(),
+    after = after,
+    timer_h = nil,
+  }
   active[events] = true
-  replaying = replaying + 1
-  local depth = minibuffer.depth()
-  local max = count == 0 and vars.get("kbd_macro_max_repeat") or count
-  local done, ok = 0, true
-  while ok and done < max do
-    local before = count == 0 and snapshot()
-    local outermost = replaying == 1
-    if outermost then marks = {} end
-    ok = replay_once(events)
-    if outermost then
+
+  local function finish_job(ok)
+    if running_job == j then running_job = nil end
+    if j.timer_h then
+      timer.cancel(j.timer_h)
+      j.timer_h = nil
+    end
+    if not ok then
+      aborted = true
+      local message, is_error = echo.last, echo.last_error
+      while minibuffer.depth() > j.depth do minibuffer.abort() end
+      keymap.clear_prefix()
+      commands.clear_prefix_arg()
+      echo.show(message == "" and "Keyboard macro terminated" or message, is_error)
+    elseif j.count == 0 and j.done == j.max then
+      echo.show("Keyboard macro stopped after " .. j.done .. " repetitions")
+    end
+    active[events] = nil
+    aborted = false
+    if ok and j.after then j.after() end
+  end
+
+  local function step_job()
+    j.timer_h = nil
+    local t0 = core.sys.now()
+    local slice_reps = 0
+    local ok = true
+    local hit_unchanged = false
+    replaying = replaying + 1
+    while ok and j.done < j.max do
+      local before = j.count == 0 and snapshot()
+      marks = {}
+      ok = replay_once(events)
       for buf, mark in pairs(marks) do
         if buf.alive then undo.amalgamate(buf, mark) end
       end
       marks = nil
+      j.done = j.done + 1
+      slice_reps = slice_reps + 1
+      if before and ok and unchanged(before) then
+        hit_unchanged = true
+        break
+      end
+      if ok and j.done < j.max and (slice_reps >= M.SLICE_REPS or (core.sys.now() - t0) >= M.SLICE_MS) then
+        break
+      end
     end
-    done = done + 1
-    if before and ok and unchanged(before) then break end
+    replaying = replaying - 1
+
+    if not ok or hit_unchanged or j.done >= j.max then
+      finish_job(ok)
+      return ok
+    end
+
+    running_job = j
+    j.timer_h = timer.after(1, function()
+      if running_job == j then step_job() end
+    end)
+    return true
   end
-  if not ok then
-    aborted = true
-    local message, is_error = echo.last, echo.last_error
-    while minibuffer.depth() > depth do minibuffer.abort() end
-    keymap.clear_prefix()
-    commands.clear_prefix_arg()
-    echo.show(message == "" and "Keyboard macro terminated" or message, is_error)
-  elseif count == 0 and done == max then
-    echo.show("Keyboard macro stopped after " .. done .. " repetitions")
-  end
-  active[events] = nil
-  replaying = replaying - 1
-  if replaying == 0 then aborted = false end
-  return ok
+
+  return step_job()
 end
 
 local function queue(events, count, after)
   keymap.defer(function()
-    if run(events, count) and after then after() end
+    run(events, count, after)
   end)
 end
 
@@ -346,31 +457,68 @@ commands.define("name_last_kbd_macro", function()
 end, "Make the last keyboard macro a command")
 
 local function apply_to_lines(events, buf, first, finish)
-  local win, depth = window.current(), minibuffer.depth()
-  local origin = edit.marker(buf, view.current():point())
-  local limit = edit.marker(buf, finish)
-  -- Advances past text inserted at it, so inserted lines are not visited.
-  local upcoming = edit.marker(buf, first, true)
+  if running_job then
+    echo.error("Already defining or running a kbd macro")
+    return
+  end
+  local j = {
+    events = events,
+    buf = buf,
+    win = window.current(),
+    depth = minibuffer.depth(),
+    origin = edit.marker(buf, view.current():point()),
+    limit = edit.marker(buf, finish),
+    -- Advances past text inserted at it, so inserted lines are not visited.
+    upcoming = edit.marker(buf, first, true),
+    timer_h = nil,
+  }
   local function show()
-    if not win.deleted then window.select(win) end
+    if not j.win.deleted then window.select(j.win) end
     if view.current().buf ~= buf then window.set_buffer(window.current(), buf) end
   end
-  while buf.alive and upcoming.pos < limit.pos do
-    show()
-    local line = buf:byte_to_line(upcoming.pos)
-    if upcoming.pos > buf:line_to_byte(line) then line = line + 1 end -- joined to the one before
-    if line >= buf:line_count() or buf:line_to_byte(line) >= limit.pos then break end
-    local pos = buf:line_to_byte(line)
-    upcoming.pos = line + 1 < buf:line_count() and buf:line_to_byte(line + 1) or buf:len()
-    view.current():deactivate_mark()
-    view.current():set_point(pos)
-    if not run(events, 1) then return end
-    if minibuffer.depth() > depth then return end
+  local function release_markers()
+    if j.origin then edit.release(j.origin); j.origin = nil end
+    if j.limit then edit.release(j.limit); j.limit = nil end
+    if j.upcoming then edit.release(j.upcoming); j.upcoming = nil end
   end
-  if buf.alive then
-    show()
-    view.current():set_point(origin.pos)
+  local function step_region()
+    j.timer_h = nil
+    local t0 = core.sys.now()
+    local slice_reps = 0
+    while buf.alive and j.upcoming.pos < j.limit.pos do
+      show()
+      local line = buf:byte_to_line(j.upcoming.pos)
+      if j.upcoming.pos > buf:line_to_byte(line) then line = line + 1 end -- joined to the one before
+      if line >= buf:line_count() or buf:line_to_byte(line) >= j.limit.pos then break end
+      local pos = buf:line_to_byte(line)
+      j.upcoming.pos = line + 1 < buf:line_count() and buf:line_to_byte(line + 1) or buf:len()
+      view.current():deactivate_mark()
+      view.current():set_point(pos)
+      -- Run one repetition synchronously (keeps running_job free for this single step).
+      if running_job == j then running_job = nil end
+      local ok = run(events, 1)
+      if not ok or minibuffer.depth() > j.depth then
+        release_markers()
+        return
+      end
+      slice_reps = slice_reps + 1
+      if buf.alive and j.upcoming.pos < j.limit.pos
+          and (slice_reps >= M.SLICE_REPS or (core.sys.now() - t0) >= M.SLICE_MS) then
+        running_job = j
+        j.timer_h = timer.after(1, function()
+          if running_job == j then step_region() end
+        end)
+        return
+      end
+    end
+    if running_job == j then running_job = nil end
+    if buf.alive then
+      show()
+      view.current():set_point(j.origin.pos)
+    end
+    release_markers()
   end
+  step_region()
 end
 
 commands.define("apply_macro_to_region_lines", function()
@@ -396,3 +544,5 @@ end, "Run the last keyboard macro on each line of the region")
 modes.define_segment("macro", "right", 80, function()
   if recording then return "Def" end
 end)
+
+return M

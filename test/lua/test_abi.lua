@@ -56,6 +56,12 @@ local checks = {
     eq(n(C.cub_buf_find(b, "a", 1, 13, 1)), 11, "backward: last a before 13")
     eq(n(C.cub_buf_find(b, "zzz", 3, 0, 0)), -4)
   end,
+  cub_buf_find_range = function()
+    eq(n(C.cub_buf_find_range(b, "GAMMA", 5, 0, 18, 2)), 13, "range case fold")
+    eq(n(C.cub_buf_find_range(b, "GAMMA", 5, 0, 17, 2)), -4, "range excludes match crossing hi")
+    eq(n(C.cub_buf_find_range(b, "a", 1, 5, 13, 1)), 11, "range backward")
+    eq(n(C.cub_buf_find_range(b, "alpha", 5, 1, 10, 0)), -4, "range excludes match before lo")
+  end,
   cub_buf_delete = function()
     eq(C.cub_buf_delete(b, 0, 6), 0)
     eq(n(C.cub_buf_len(b)), #text - 6)
@@ -521,7 +527,7 @@ end
 local run_order = {
   "cub_buf_new", "cub_buf_insert", "cub_buf_len", "cub_buf_line_count", "cub_buf_line_to_byte",
   "cub_buf_byte_to_line", "cub_buf_char_index", "cub_buf_char_to_byte", "cub_buf_next_char",
-  "cub_buf_prev_char", "cub_buf_read", "cub_buf_find",
+  "cub_buf_prev_char", "cub_buf_read", "cub_buf_find", "cub_buf_find_range",
   "cub_font_load", "cub_font_free", "cub_family_set", "cub_family_set_fallbacks", "cub_ui_set_font_size",
   "cub_ui_set_config", "cub_view_new", "cub_view_set", "cub_view_visible_lines",
   "cub_view_text_width", "cub_view_point_x", "cub_view_pos_at",

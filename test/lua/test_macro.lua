@@ -314,3 +314,66 @@ H.keys("C-x e")
 H.eq(H.text(), "axb")
 H.keys("C-/")
 H.eq(H.text(), "x")
+
+-- C-g stops a running C-u 0 macro between slices, leaving the buffer cleanly undoable.
+do
+  local macro = require "cmd.macro"
+  local timer = require "timer"
+  local core = require "core"
+
+  text_of("")
+  record(function() H.type("a") end)
+  H.eq(H.text(), "a")
+  H.eq(macro.running(), false)
+  local base_timers = timer.pending()
+
+  times(0)
+  H.keys("C-x e")
+  H.ok(macro.running(), "C-u 0 macro yields after first slice")
+  H.eq(timer.pending(), base_timers + 1, "slice timer armed for running macro")
+  local after_slice1 = #H.text()
+  H.ok(after_slice1 >= 2 and after_slice1 <= 1 + macro.SLICE_REPS,
+    "first slice ran bounded repetitions: " .. after_slice1)
+
+  -- Run one more slice, then cancel with C-g.
+  timer.fire(core.sys.now() + 10)
+  local after_slice2 = #H.text()
+  H.ok(after_slice2 > after_slice1, "second slice advanced macro")
+  H.ok(macro.running(), "still running before C-g")
+
+  H.keys("C-g")
+  H.eq(macro.running(), false, "C-g stopped the running macro")
+  H.eq(timer.pending(), base_timers, "C-g cancelled the macro timer")
+
+  -- Firing timers again does not resume the stopped macro.
+  timer.fire(core.sys.now() + 10)
+  H.eq(#H.text(), after_slice2, "buffer stopped growing after C-g")
+
+  -- Every completed repetition is cleanly undoable.
+  H.keys("C-/")
+  H.eq(#H.text(), after_slice2 - 1, "first undo reverts one repetition")
+  H.keys("C-/")
+  H.eq(#H.text(), after_slice2 - 2, "second undo reverts another repetition")
+
+  -- C-g also stops a large apply_macro_to_region_lines cleanly.
+  local orig_reps = macro.SLICE_REPS
+  macro.SLICE_REPS = 10
+  local lines = {}
+  for i = 1, 35 do lines[i] = "line" .. i end
+  text_of(table.concat(lines, "\n") .. "\n", 0)
+  record(function() H.type(">") end)
+  text_of(table.concat(lines, "\n") .. "\n", 0)
+  base_timers = timer.pending()
+  H.keys("C-space M-> C-x C-k r")
+  H.ok(macro.running(), "apply_macro_to_region_lines yields on many lines")
+  H.eq(timer.pending(), base_timers + 1)
+  local before_cancel = H.text()
+  H.keys("C-g")
+  H.eq(macro.running(), false, "C-g stopped apply_macro_to_region_lines")
+  H.eq(timer.pending(), base_timers)
+  timer.fire(core.sys.now() + 10)
+  H.eq(H.text(), before_cancel, "no further lines modified after C-g")
+  H.keys("C-/")
+  H.ok(H.text() ~= before_cancel, "undo works after C-g on apply_macro_to_region_lines")
+  macro.SLICE_REPS = orig_reps
+end

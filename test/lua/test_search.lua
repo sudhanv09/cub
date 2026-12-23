@@ -878,4 +878,227 @@ H.eq(H.text(), "z")
 H.eq(echo.last, "Replaced 1 occurrences")
 H.eq(H.point(), 1)
 
+---------------------------------------------------------------------------
+-- Sliced non-blocking isearch: parity, interruption, key replacement, idle
+---------------------------------------------------------------------------
+do
+  local search = require "cmd.search"
+  local timer = require "timer"
+  local narrow = require "narrow"
+  local orig_lit = search.SLICE_LIT_BYTES
+  local orig_pat = search.SLICE_PAT_BYTES
+  local orig_ms = search.SLICE_MS
+
+  local function drain()
+    local guard = 0
+    while search.is_searching() do
+      guard = guard + 1
+      H.ok(guard < 5000, "sliced search did not terminate")
+      timer.fire(core.sys.now() + 10)
+    end
+  end
+
+  local function restore_slices()
+    search.SLICE_LIT_BYTES = orig_lit
+    search.SLICE_PAT_BYTES = orig_pat
+    search.SLICE_MS = orig_ms
+  end
+
+  -- 1) Responsiveness, key replacement mid-search, C-g cancellation, idle timers.
+  local chunks = {}
+  for i = 1, 200 do
+    chunks[i] = string.format("line %03d: alpha beta gamma delta\n", i)
+  end
+  chunks[195] = "line 195: alpha target_one target_two delta\n"
+  local big_text = table.concat(chunks)
+
+  search.SLICE_LIT_BYTES = 128
+  search.SLICE_PAT_BYTES = 128
+  search.SLICE_MS = 1000
+
+  H.set_text(big_text, 0)
+  H.view():sync()
+  H.eq(timer.pending(), 0, "idle before search")
+  H.keys("C-s")
+  H.type("target_one")
+  H.ok(search.is_searching(), "large literal search yields after first slice")
+  H.ok(label():find("searching", 1, true) ~= nil, "label shows searching state")
+  H.eq(timer.pending(), 1, "exactly one slice timer armed")
+
+  -- Typing a new key mid-search replaces the running job without leaking timers.
+  H.keys("backspace backspace backspace")
+  H.type("two")
+  H.ok(search.is_searching(), "replacement search is active")
+  H.eq(timer.pending(), 1, "still only one timer after replacement")
+  drain()
+  H.ok(not search.is_searching(), "finished after draining")
+  H.eq(timer.pending(), 0, "zero timers when idle on match")
+  H.eq(st.error, false)
+  local expected_pos = big_text:find("target_two", 1, true) - 1 + #"target_two"
+  H.eq(H.point(), expected_pos, "found replacement match across slices")
+
+  -- C-g mid-search cancels timer and restores point and scroll cleanly.
+  H.keys("C-s") -- wraps / fails after scanning to end
+  H.type("ZZZNOPE")
+  H.ok(search.is_searching(), "failing search yields")
+  H.eq(timer.pending(), 1)
+  H.keys("C-g")
+  H.ok(not prompt.active())
+  H.ok(not search.is_searching(), "C-g stops running search")
+  H.eq(timer.pending(), 0, "zero timers after C-g")
+  H.eq(H.point(), 0, "C-g restores origin")
+  H.eq(H.view().scroll_line, 0, "C-g restores scroll")
+  H.eq(spans(), "", "C-g clears highlights")
+
+  -- Enter mid-search stops timer cleanly.
+  H.keys("C-s")
+  H.type("target_one")
+  H.ok(search.is_searching())
+  H.keys("enter")
+  H.ok(not prompt.active())
+  H.ok(not search.is_searching())
+  H.eq(timer.pending(), 0, "zero timers after enter mid-search")
+
+  -- Backward literal search yields and finishes cleanly.
+  H.set_text(big_text, #big_text)
+  H.keys("C-r")
+  H.type("line 002")
+  H.ok(search.is_searching(), "backward literal search yields")
+  H.eq(timer.pending(), 1)
+  drain()
+  H.eq(timer.pending(), 0)
+  H.eq(H.point(), big_text:find("line 002", 1, true) - 1, "backward sliced match exact")
+  H.keys("C-g")
+  H.eq(timer.pending(), 0)
+
+  -- Pattern search forward & backward yield, cancel on C-g, and match cleanly.
+  H.set_text(big_text, 0)
+  H.keys("C-M-s")
+  H.type("target_%a+")
+  H.ok(search.is_searching(), "forward pattern search yields")
+  H.eq(timer.pending(), 1)
+  H.keys("C-g")
+  H.ok(not search.is_searching())
+  H.eq(timer.pending(), 0, "zero timers after pattern C-g")
+
+  H.set_text(big_text, 0)
+  H.keys("C-M-s")
+  H.type("target_%a+")
+  drain()
+  H.eq(timer.pending(), 0)
+  H.eq(H.point(), big_text:find("target_one", 1, true) - 1 + #"target_one")
+  H.keys("C-g")
+
+  H.set_text(big_text, #big_text)
+  H.keys("C-M-r")
+  H.type("line 00[12]")
+  H.ok(search.is_searching(), "backward pattern search yields")
+  drain()
+  H.eq(timer.pending(), 0)
+  H.eq(H.point(), big_text:find("line 002", 1, true) - 1)
+  H.keys("C-g")
+
+  -- 2) Randomized exact parity: unsliced vs tiny slices across random texts, queries,
+  --    directions, case folding, narrowing, UTF-8, and Lua patterns.
+  local rng_state = 0x12345678
+  local function rng_next()
+    rng_state = (rng_state * 1103515245 + 12345) % 2147483648
+    return rng_state
+  end
+  local function rng_int(n) return (rng_next() % n) + 1 end
+
+  local tokens = {
+    "ab", "aB", "Ab", "foo", "bar", "caf\xc3\xa9", "123", "x", "yy", " ", "\n", "aa", "aba",
+  }
+
+  local function random_text()
+    local out = {}
+    local n = 60 + rng_int(80)
+    for i = 1, n do out[i] = tokens[rng_int(#tokens)] end
+    return table.concat(out)
+  end
+
+  local function run_script(text, start_pt, narrow_lo, narrow_hi, mode, ops, slice_bytes)
+    search.SLICE_LIT_BYTES = slice_bytes
+    search.SLICE_PAT_BYTES = slice_bytes
+    search.SLICE_MS = 1000
+    narrow.widen(H.buf())
+    H.set_text(text, start_pt)
+    if narrow_lo then narrow.narrow(H.buf(), narrow_lo, narrow_hi) end
+    H.keys(mode)
+    local trace = {}
+    for _, op in ipairs(ops) do
+      if op.type then
+        H.type(op.type)
+      elseif op.keys then
+        H.keys(op.keys)
+      end
+      drain()
+      trace[#trace + 1] = string.format("%d|%s|%s|%s",
+        H.point(), tostring(label()), tostring(st and st.error), spans())
+    end
+    H.keys("C-g")
+    H.eq(timer.pending(), 0, "no leaked timers in parity run")
+    narrow.widen(H.buf())
+    return table.concat(trace, "\n")
+  end
+
+  local lit_queries = { "ab", "Ab", "foo", "aba", "caf\xc3\xa9", "zzz", "aa", "12" }
+  local pat_queries = { "a.", "%d+", "^foo", "bar$", "x*", "caf\xc3\xa9", "z+", "[ab]+" }
+
+  for trial = 1, 25 do
+    local text = random_text()
+    local len = #text
+    local start_pt = H.buf():next_char(0)
+    H.set_text(text, 0)
+    -- pick a valid UTF-8 start position
+    local raw_pt = rng_next() % (len + 1)
+    start_pt = H.buf():prev_char(H.buf():next_char(raw_pt))
+    local use_narrow = (trial % 5 == 0) and len > 40
+    local nlo, nhi
+    if use_narrow then
+      local a = H.buf():prev_char(H.buf():next_char(math.floor(len * 0.2)))
+      local b = H.buf():prev_char(H.buf():next_char(math.floor(len * 0.8)))
+      if b > a + 5 then
+        nlo, nhi = a, b
+        if start_pt < nlo or start_pt > nhi then start_pt = nlo end
+      end
+    end
+
+    -- Literal forward & backward with repeats, direction flips, M-c, and DEL
+    local q = lit_queries[rng_int(#lit_queries)]
+    local ops = {
+      { type = q },
+      { keys = "C-s" },
+      { keys = "C-s" },
+      { keys = "C-r" },
+      { keys = "M-c" },
+      { keys = "C-s" },
+      { keys = "backspace" },
+      { keys = "C-r" },
+    }
+    local mode = (trial % 2 == 0) and "C-s" or "C-r"
+    local ref = run_script(text, start_pt, nlo, nhi, mode, ops, 1e9)
+    local sliced = run_script(text, start_pt, nlo, nhi, mode, ops, 19)
+    H.eq(sliced, ref, "literal parity trial " .. trial .. " query=" .. q)
+
+    -- Pattern forward & backward with repeats, wrap, direction flips, and DEL
+    local pq = pat_queries[rng_int(#pat_queries)]
+    local pops = {
+      { type = pq },
+      { keys = "C-s" },
+      { keys = "C-s" },
+      { keys = "C-r" },
+      { keys = "C-r" },
+      { keys = "backspace" },
+    }
+    local pmode = (trial % 2 == 0) and "C-M-s" or "C-M-r"
+    local pref = run_script(text, start_pt, nlo, nhi, pmode, pops, 1e9)
+    local psliced = run_script(text, start_pt, nlo, nhi, pmode, pops, 23)
+    H.eq(psliced, pref, "pattern parity trial " .. trial .. " pattern=" .. pq)
+  end
+
+  restore_slices()
+end
+
 prompt.read = real_read
