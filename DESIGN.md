@@ -119,7 +119,7 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | `json`, `lsp/text` | Pure-LuaJIT JSON; LSP positions and records of edits (§11) |
 | `actions` | Actions on a completion candidate and on the thing at point (§12) |
 | `project`, `cmd/project` | Project roots, remembered projects, background file source; `C-x p` commands (§13) |
-| `cmd/*` | Commands: `basic`, `indent`, `kill`, `word`, `line`, `search`, `nav`, `files`, `buffers`, `windows`, `help`, `dired`, `wdired`, `wrap`, `scroll_modes` |
+| `cmd/*` | Commands: `basic`, `indent`, `kill`, `word`, `line`, `search`, `nav`, `files`, `buffers`, `windows`, `help`, `dired`, `wdired`, `wrap`, `scroll_modes`, `grep` (`rg` search, `fd` files, `*Grep*`) |
 
 ---
 
@@ -374,3 +374,8 @@ scripts/offscreen.sh --driver 'python3 my_ei_driver.py' -- README.md
 ```
 
 Runs `kwin_wayland --virtual` inside an isolated temporary `XDG_RUNTIME_DIR`, `HOME`, `XDG_CONFIG_HOME`, and `dbus-run-session` with `DISPLAY` unset, captures PNGs via KWin `ScreenShot2`, and cleans up processes and temporary files on exit.
+
+## 15. Grep and finding files (0.6.0)
+
+`lua/cmd/grep.lua` builds on `lua/proc.lua`: `search_files` (`M-s r`) runs
+`rg --null --line-number --column --no-heading --color=never --smart-case --max-columns 500 --max-columns-preview -- <regex>` in the project root (walk up to `.jj`/`.git`), after 2 characters and an 80 ms pause; batches larger than 800 are split into timer events so a flood does not delay typing. The result stream is parsed from NUL-terminated paths so colons, spaces, newlines and non-UTF-8 bytes survive; at most 10,000 results are kept and the program is stopped. A space then `#` switches to orderless filtering of the results already found. Candidates show the line, a `file:line` note and highlighted matches; the preview uses `preview.show_file` to load unopened files into a hidden buffer (no registry, recent files or saved places) and throws it away unless accepted. `M-o` exports the results to `*Grep*` (grep-mode: `n`/`p`, `RET`, `g`, `q`; the `occur_*` commands delegate to it). `find_file_in_project` (`M-s f`) reads `fd --type f --strip-cwd-prefix --print0 --color never` (or `fdfind`) in the background and filters names with the ordinary matcher. `C-u` asks for the directory first.

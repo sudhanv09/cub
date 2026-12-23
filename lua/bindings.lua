@@ -30,6 +30,7 @@ local MODULES = {
   "cmd.sexp",
   "cmd.occur",
   "cmd.search_lines",
+  "cmd.grep",    -- rg and fd (M-s r, M-s f)
   "cmd.macro",
   "cmd.register",
   "cmd.rect",
