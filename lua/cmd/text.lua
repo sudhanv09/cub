@@ -849,29 +849,24 @@ end
 local function full_line_prefix(buf, ls, le)
   local pos = ls
   local acc = ""
-  while pos < le do
+  while true do
+    local prefix, marker = line_prefix(acc)
+    local indent = acc:match("^[ \t]*")
+    local after = acc:sub(#indent + 1)
+    local partial = #after == 0
+    if not partial then
+      if marker then
+        local rest = after:sub(#marker + 1)
+        partial = #(rest:match("^[ \t]*") or "") == #rest
+      else
+        partial = after == "-" or after == "/"
+      end
+    end
+    if not partial or pos >= le then return prefix, #prefix end
     local take = math.min(64, le - pos)
     acc = acc .. buf:read(pos, take)
     pos = pos + take
-    local indent = acc:match("^[ \t]*") or ""
-    local after = acc:sub(#indent + 1)
-    local need = false
-    if #after == 0 then
-      need = pos < le
-    else
-      local marker = prefix_marker(after)
-      if marker then
-        local rest = after:sub(#marker + 1)
-        local mws = rest:match("^[ \t]*") or ""
-        if #mws == #rest then need = pos < le end
-      elseif after:sub(1, 1) == "-" or after:sub(1, 1) == "/" then
-        need = pos < le
-      end
-    end
-    if not need then break end
   end
-  local prefix = line_prefix(acc)
-  return prefix, #prefix
 end
 
 local function auto_fill_line(buf, v, line, col, old_point, typed_space)
