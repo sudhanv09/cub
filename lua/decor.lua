@@ -48,12 +48,29 @@ local faces = require "faces"
 -- in a proportional view. Bold and italic change advances only when the
 -- view's family is proportional (in a monospace view they stay on cells),
 -- so in a monospace view they are not layout-affecting.
+-- Memoized per face generation: faces.get_by_id allocates a fresh table
+-- per call, so a 10k-span push would allocate 10k tables.
+local layout_face_cache = {}
+local layout_face_gen = -1
 local function is_layout_face(id, proportional)
+  local fgen = faces.gen()
+  if fgen ~= layout_face_gen then
+    layout_face_cache = {}
+    layout_face_gen = fgen
+  end
+  local cached = layout_face_cache[id]
+  if cached ~= nil then
+    return proportional and cached.prop or cached.mono
+  end
   local rec = faces.get_by_id(id)
-  if not rec then return false end
-  local spec = rec.spec
-  if spec.scale ~= nil or spec.family ~= nil then return true end
-  return proportional and (spec.bold == true or spec.italic == true)
+  local mono, prop = false, false
+  if rec then
+    local spec = rec.spec
+    mono = spec.scale ~= nil or spec.family ~= nil
+    prop = mono or spec.bold == true or spec.italic == true
+  end
+  layout_face_cache[id] = { mono = mono, prop = prop }
+  return proportional and prop or mono
 end
 
 local M = {}
@@ -455,6 +472,20 @@ function M.push_layout_spans(view)
   local ncol2 = 0
   local out = {}
   local function take(n)
+    -- Skip a namespace whose faces are all non-layout (the common case).
+    local has_layout = false
+    for _, b in pairs(n.lines) do
+      for _, s in ipairs(b) do
+        if is_layout_face(s.face, prop) then has_layout = true; break end
+      end
+      if has_layout then break end
+    end
+    if not has_layout then
+      for _, s in ipairs(n.multi) do
+        if is_layout_face(s.face, prop) then has_layout = true; break end
+      end
+    end
+    if not has_layout then return end
     for _, b in pairs(n.lines) do
       for _, s in ipairs(b) do
         if is_layout_face(s.face, prop) then out[#out + 1] = s end
