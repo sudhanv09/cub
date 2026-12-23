@@ -372,6 +372,7 @@ function Buffer:char_to_byte(c) return cbuf.char_to_byte(self.id, c) end
 function Buffer:next_char(p) return cbuf.next_char(self.id, p) end
 function Buffer:prev_char(p) return cbuf.prev_char(self.id, p) end
 function Buffer:find(needle, from, opts) return cbuf.find(self.id, needle, from, opts) end
+function Buffer:find_range(needle, lo, hi, opts) return cbuf.find_range(self.id, needle, lo, hi, opts) end
 
 -- Gives the buffer a name of the user's choice, kept until it gets another path.
 function Buffer:rename(name)

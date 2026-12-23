@@ -84,6 +84,7 @@ local decor = require "decor"
 local vars = require "vars"
 local config = require "config"
 local core = require "core"
+local timer = require "timer"
 
 local M = {}
 
@@ -97,6 +98,18 @@ local COUNT_BYTE_LIMIT = 262144
 local COUNT_CHUNK = 16384
 local HIGHLIGHT_LIMIT = 1000
 
+-- Per-slice budgets for non-blocking incremental search. Small files finish inside
+-- the first synchronous slice with zero timer overhead.
+M.SLICE_LIT_BYTES = 2 * 1024 * 1024
+M.SLICE_PAT_BYTES = 128 * 1024
+M.SLICE_MS = 6
+
+local active_isearch_job = nil
+
+function M.is_searching()
+  return active_isearch_job ~= nil
+end
+
 vars.define("query_replace_preserve_case", {
   default = true,
   type = "boolean",
@@ -109,35 +122,39 @@ local function narrow_bounds(buf)
   return 0, buf:len()
 end
 
--- Literal search (C buffer find, so matches may cross leaf chunks; queries from the user are
--- single-line). Returns { start, finish }.
+-- Literal search (bounded C buffer find, so matches may cross leaf chunks; queries from
+-- the user are single-line). Returns { start, finish }.
 local function lit_find_forward(buf, query, from, case_fold, upper)
-  if from > (upper or buf:len()) then return nil end
-  local pos = buf:find(query, from, { case_fold = case_fold })
+  local stop = upper or buf:len()
+  if from >= stop then return nil end
+  local pos = buf:find_range(query, from, stop, { case_fold = case_fold })
   if not pos then return nil end
-  local finish = pos + #query
-  if upper and finish > upper then return nil end
-  return { start = pos, finish = finish }
+  return { start = pos, finish = pos + #query }
 end
 
 -- Last match starting before `before` (and within [lower, upper] when given).
 local function lit_find_starting_before(buf, query, before, case_fold, lower, upper)
-  if upper then
-    local max_before = upper - #query + 1
-    if max_before < before then before = max_before end
-  end
+  local lo = lower or 0
+  local hi = upper or buf:len()
+  local qlen = #query
   if before < 1 then return nil end
-  local pos = buf:find(query, before, { case_fold = case_fold, backward = true })
+  local search_hi = math.min(hi, before - 1 + qlen)
+  if search_hi - lo < qlen then return nil end
+  local pos = buf:find_range(query, lo, search_hi, { case_fold = case_fold, backward = true })
   if not pos then return nil end
-  if lower and pos < lower then return nil end
-  return { start = pos, finish = pos + #query }
+  return { start = pos, finish = pos + qlen }
 end
 
 -- Last match ending at or before `pos` (and starting at or after `lower` when given).
-local function lit_find_ending_by(buf, query, pos, case_fold, lower)
-  local before = pos - #query + 1
-  if before < 1 then return nil end
-  return lit_find_starting_before(buf, query, before, case_fold, lower)
+local function lit_find_ending_by(buf, query, pos, case_fold, lower, upper)
+  local lo = lower or 0
+  local hi = upper or buf:len()
+  local qlen = #query
+  local search_hi = math.min(hi, pos)
+  if search_hi - lo < qlen then return nil end
+  local found = buf:find_range(query, lo, search_hi, { case_fold = case_fold, backward = true })
+  if not found then return nil end
+  return { start = found, finish = found + qlen }
 end
 
 ---------------------------------------------------------------------------
@@ -635,7 +652,7 @@ local function highlight(v, query, cur_start, cur_finish, case_fold, pattern_mod
         stop = math.min(stop, hi)
         local opts = { case_fold = case_fold }
         while from < stop do
-          local pos = buf:find(query, from, opts)
+          local pos = buf:find_range(query, from, stop, opts)
           if not pos or pos >= stop then break end
           local finish = pos + #query
           if finish > stop then break end
@@ -710,6 +727,160 @@ local function symbol_bounds(buf, pos)
   return nil
 end
 
+---------------------------------------------------------------------------
+-- Sliced search jobs (literal and Lua pattern, forward and backward)
+---------------------------------------------------------------------------
+
+-- Each job's step() returns:
+--   "done", match_or_nil, err_or_nil
+--   "more"  (more bytes/lines remain; caller schedules next tick)
+
+local function make_lit_fwd_job(buf, query, from, case_fold, lo, hi)
+  local cur = math.max(from, lo)
+  local stop = hi
+  local qlen = #query
+  local opts = { case_fold = case_fold }
+  return {
+    gen = buf.gen,
+    step = function()
+      if qlen == 0 or cur >= stop or qlen > stop - cur then
+        return "done", nil
+      end
+      local budget = math.max(qlen, M.SLICE_LIT_BYTES)
+      local slice_end = math.min(stop, cur + budget)
+      local pos = buf:find_range(query, cur, slice_end, opts)
+      if pos then
+        return "done", { start = pos, finish = pos + qlen }
+      end
+      if slice_end >= stop then
+        return "done", nil
+      end
+      cur = math.max(cur + 1, slice_end - (qlen - 1))
+      return "more"
+    end,
+  }
+end
+
+local function make_lit_bwd_job(buf, query, search_lo, search_hi, case_fold)
+  local qlen = #query
+  local cur_hi = search_hi
+  local opts = { case_fold = case_fold, backward = true }
+  return {
+    gen = buf.gen,
+    step = function()
+      if qlen == 0 or cur_hi <= search_lo or qlen > cur_hi - search_lo then
+        return "done", nil
+      end
+      local budget = math.max(qlen, M.SLICE_LIT_BYTES)
+      local slice_lo = math.max(search_lo, cur_hi - budget)
+      local pos = buf:find_range(query, slice_lo, cur_hi, opts)
+      if pos then
+        return "done", { start = pos, finish = pos + qlen }
+      end
+      if slice_lo <= search_lo then
+        return "done", nil
+      end
+      cur_hi = math.min(cur_hi - 1, slice_lo + (qlen - 1))
+      return "more"
+    end,
+  }
+end
+
+local function make_pat_fwd_job(buf, pattern, from, lo, hi)
+  local len = buf:len()
+  local pos = math.max(from or 0, lo)
+  local line_count = buf:line_count()
+  local line = (line_count > 0 and pos <= hi) and math.min(buf:byte_to_line(math.min(pos, len)), line_count - 1) or line_count
+  local pos_line = line
+  return {
+    gen = buf.gen,
+    step = function()
+      if line >= line_count or pos > hi then return "done", nil end
+      local t0 = core.sys.now()
+      local scanned = 0
+      while line < line_count do
+        local ls = buf:line_to_byte(line)
+        if ls > hi then return "done", nil end
+        local le = select(2, buf:line_bounds(line))
+        local text = buf:read(ls, le - ls)
+        scanned = scanned + #text + 1
+        local cur = (line == pos_line) and math.max(0, pos - ls) or 0
+        while cur <= #text do
+          local mt, next_off, err = scan_line_next(text, pattern, cur)
+          if err then return "done", nil, err end
+          if not mt then break end
+          local abs_start = ls + mt.start
+          local abs_finish = ls + mt.finish
+          if abs_start > hi then return "done", nil end
+          if abs_start >= lo and abs_finish <= hi then
+            return "done", { start = abs_start, finish = abs_finish, caps = mt.caps }
+          end
+          if abs_finish > hi then
+            if mt.start >= #text then break end
+            local nxt = mt.start + char_len_at(text, mt.start)
+            if nxt <= cur then nxt = cur + 1 end
+            cur = nxt
+          else
+            if not next_off or next_off <= cur then break end
+            cur = next_off
+          end
+        end
+        line = line + 1
+        if line >= line_count then return "done", nil end
+        if scanned >= M.SLICE_PAT_BYTES or (core.sys.now() - t0) >= M.SLICE_MS then
+          return "more"
+        end
+      end
+      return "done", nil
+    end,
+  }
+end
+
+local function make_pat_bwd_job(buf, pattern, mode, bound, lo, exclude_empty_at, hi)
+  local line_count = buf:line_count()
+  local len = buf:len()
+  if bound > len + 1 then bound = len + 1 end
+  local min_line = lo and buf:byte_to_line(lo) or 0
+  local line = (line_count > 0 and bound >= 0)
+    and math.min(buf:byte_to_line(math.max(0, math.min(bound - 1, len))), line_count - 1)
+    or -1
+  return {
+    gen = buf.gen,
+    step = function()
+      if line < min_line then return "done", nil end
+      local t0 = core.sys.now()
+      local scanned = 0
+      while line >= min_line do
+        local ls = buf:line_to_byte(line)
+        if not (mode == "starting_before" and ls >= bound) then
+          local le = select(2, buf:line_bounds(line))
+          local text = buf:read(ls, le - ls)
+          scanned = scanned + #text + 1
+          local list, err = line_matches_all(text, pattern)
+          if err then return "done", nil, err end
+          local best
+          for i = 1, #list do
+            local mt = list[i]
+            local s, f = ls + mt.start, ls + mt.finish
+            local ok = (mode == "starting_before") and (s < bound) or (mode == "ending_by" and f <= bound)
+            if lo and s < lo then ok = false end
+            if hi and f > hi then ok = false end
+            if exclude_empty_at and s == exclude_empty_at and f == s then ok = false end
+            if ok then best = { start = s, finish = f, caps = mt.caps } end
+          end
+          if best then return "done", best end
+        end
+        line = line - 1
+        if line < min_line then return "done", nil end
+        if scanned >= M.SLICE_PAT_BYTES or (core.sys.now() - t0) >= M.SLICE_MS then
+          return "more"
+        end
+      end
+      return "done", nil
+    end,
+  }
+end
+
 local function isearch(backward_init, pattern_mode, initial_opts)
   initial_opts = initial_opts or {}
   local v = view.current()
@@ -731,12 +902,23 @@ local function isearch(backward_init, pattern_mode, initial_opts)
   local query = initial_opts.query or ""
   local backward = backward_init ~= false and backward_init or false
   local m, anchor, failing, wrapped, invalid = nil, nil, false, false, false
+  local searching = false
+  local active_job = nil
   local case_override = nil
   local editing = false
   local pending_action = nil
   local states = {}
   local restoring, skip_push_once = false, false
   local kind_name = pattern_mode and "Pattern I-search" or "I-search"
+
+  local function cancel_search()
+    if active_job then
+      if active_job.timer then timer.cancel(active_job.timer) end
+      if active_isearch_job == active_job then active_isearch_job = nil end
+      active_job = nil
+    end
+    searching = false
+  end
 
   local function effective_fold()
     if pattern_mode then return false end
@@ -748,36 +930,39 @@ local function isearch(backward_init, pattern_mode, initial_opts)
     return narrow_bounds(buf)
   end
 
-  local function search_forward_from(pos)
+  local function job_forward_from(pos)
     local lo, hi = bounds()
     pos = math.max(pos, lo)
     if pattern_mode then
-      return pat_find_forward(buf, query, pos, lo, hi)
+      return make_pat_fwd_job(buf, query, pos, lo, hi)
     end
-    return lit_find_forward(buf, query, pos, effective_fold(), hi)
+    return make_lit_fwd_job(buf, query, pos, effective_fold(), lo, hi)
   end
 
-  local function search_backward_from_anchor(anchor_pos)
+  local function job_backward_from_anchor(anchor_pos)
     local lo, hi = bounds()
     if pattern_mode then
-      return pat_find_backward(buf, query, "starting_before", math.min(anchor_pos + 1, hi + 1), lo, nil, hi)
+      return make_pat_bwd_job(buf, query, "starting_before", math.min(anchor_pos + 1, hi + 1), lo, nil, hi)
     end
-    return lit_find_starting_before(buf, query, anchor_pos + 1, effective_fold(), lo, hi)
+    local search_hi = math.min(hi, anchor_pos + #query)
+    return make_lit_bwd_job(buf, query, lo, search_hi, effective_fold())
   end
 
-  local function search_backward_from_origin(pos)
+  local function job_backward_from_origin(pos)
     local lo, hi = bounds()
     pos = math.min(pos, hi)
     if pattern_mode then
-      return pat_find_backward(buf, query, "ending_by", pos, lo, nil, hi)
+      return make_pat_bwd_job(buf, query, "ending_by", pos, lo, nil, hi)
     end
-    return lit_find_ending_by(buf, query, pos, effective_fold(), lo)
+    return make_lit_bwd_job(buf, query, lo, pos, effective_fold())
   end
 
   local function label_text()
     local base
     if invalid then
       base = "Invalid pattern"
+    elseif searching then
+      base = (wrapped and "Wrapped " or "") .. kind_name .. " (searching...)"
     elseif failing then
       base = (wrapped and "Failing wrapped " or "Failing ") .. kind_name
     elseif wrapped then
@@ -785,7 +970,7 @@ local function isearch(backward_init, pattern_mode, initial_opts)
     else
       base = kind_name
     end
-    if not invalid and query ~= "" then
+    if not invalid and not searching and query ~= "" then
       local lo, hi = bounds()
       local cur_start = m and m.start or nil
       local count, more, cur_idx, bytes_limited, err
@@ -804,11 +989,13 @@ local function isearch(backward_init, pattern_mode, initial_opts)
 
   local function relabel(state)
     state.label = label_text()
-    state.error = invalid or failing
+    state.error = (not searching) and (invalid or failing)
   end
 
-  local function push_state()
+  -- `unfinished`: the search for this query was cut off, so m is not its match yet.
+  local function push_state(unfinished)
     states[#states + 1] = {
+      unfinished = unfinished,
       query = query, backward = backward, m = m, anchor = anchor,
       failing = failing, wrapped = wrapped, invalid = invalid,
       case_override = case_override, point = v:point(),
@@ -834,7 +1021,84 @@ local function isearch(backward_init, pattern_mode, initial_opts)
     relabel(state)
   end
 
+  local function finish_job(pos, err, state, opts)
+    if err then
+      m = nil
+      failing, invalid = false, true
+      highlight(v, "", nil, nil, true, false)
+      relabel(state)
+      return
+    end
+    invalid = false
+    if opts and opts.wrap_attempt then
+      if pos then wrapped = true end
+      if pos or not m then
+        land(pos, state)
+      else
+        failing = true
+        relabel(state)
+      end
+    elseif opts and opts.keep_m_on_fail then
+      if pos or not m then
+        land(pos, state)
+      else
+        failing = true
+        relabel(state)
+      end
+    else
+      land(pos, state)
+    end
+  end
+
+  -- Finishes the running search now. For keys that act on its result: they must not see the
+  -- match of the query before.
+  local function settle(state)
+    local job = active_job
+    if not job then return end
+    cancel_search()
+    if not buf.alive or buf.gen ~= job.gen then return end
+    local status, pos, err
+    repeat status, pos, err = job.step() until status ~= "more"
+    finish_job(pos, err, state, job.opts)
+  end
+
+  local function run_search(job, state, opts)
+    cancel_search()
+    local macro = package.loaded["cmd.macro"]
+    local at_once = macro and macro.running() -- the next key of the macro follows immediately
+    local status, pos, err
+    repeat status, pos, err = job.step() until status ~= "more" or not at_once
+    if status ~= "more" then
+      finish_job(pos, err, state, opts)
+      return
+    end
+    job.opts = opts
+    active_job = job
+    active_isearch_job = job
+    searching = true
+    relabel(state)
+    local function tick()
+      if active_job ~= job then return end
+      job.timer = nil
+      if not buf.alive or buf.gen ~= job.gen then
+        cancel_search()
+        return
+      end
+      local st, res, serr = job.step()
+      if st ~= "more" then
+        active_job = nil
+        if active_isearch_job == job then active_isearch_job = nil end
+        searching = false
+        finish_job(res, serr, state, opts)
+        return
+      end
+      job.timer = timer.after(1, tick)
+    end
+    job.timer = timer.after(1, tick)
+  end
+
   local function do_search(state)
+    cancel_search()
     if query == "" then
       m, anchor, failing, wrapped, invalid = nil, nil, false, false, false
       v:set_point(origin)
@@ -850,26 +1114,22 @@ local function isearch(backward_init, pattern_mode, initial_opts)
       relabel(state)
       return
     end
-    local pos, err
+    local job
     if not backward then
-      pos, err = search_forward_from(anchor or origin)
+      job = job_forward_from(anchor or origin)
     elseif anchor then
-      pos, err = search_backward_from_anchor(anchor)
+      job = job_backward_from_anchor(anchor)
     else
-      pos, err = search_backward_from_origin(origin)
+      job = job_backward_from_origin(origin)
     end
-    if err then
-      m = nil
-      failing, invalid = false, true
-      highlight(v, "", nil, nil, true, false)
-      relabel(state)
-      return
-    end
-    invalid = false
-    land(pos, state)
+    run_search(job, state)
   end
 
   local function on_change(text, state)
+    -- A repeat (DEL returns to its match) and a backward pattern decide where the next search starts.
+    if active_job and (active_job.opts or (backward and pattern_mode)) then settle(state) end
+    local unfinished = searching
+    cancel_search()
     if restoring then
       query = text
       return
@@ -884,12 +1144,19 @@ local function isearch(backward_init, pattern_mode, initial_opts)
       relabel(state)
       return
     end
-    push_state()
+    push_state(unfinished)
+    -- The longer query starts at or before the match of the shorter one, which would have ended
+    -- at or before the origin.
+    if unfinished and backward and not anchor and #text > #query then
+      local start = math.min(origin, select(2, bounds())) - #query
+      if start >= bounds() then anchor = start end
+    end
     query = text
     do_search(state)
   end
 
   local function restore_state(state)
+    cancel_search()
     local snap = table.remove(states)
     if not snap then return end
     restoring = true
@@ -904,6 +1171,10 @@ local function isearch(backward_init, pattern_mode, initial_opts)
       snap.m, snap.anchor, snap.failing, snap.wrapped, snap.invalid, snap.case_override
     v:set_point(snap.point)
     v:ensure_visible()
+    if snap.unfinished then
+      do_search(state)
+      return
+    end
     local lo, hi = bounds()
     if invalid or not m then
       highlight(v, query, nil, nil, effective_fold(), pattern_mode, lo, hi)
@@ -915,6 +1186,7 @@ local function isearch(backward_init, pattern_mode, initial_opts)
 
   local function step(to_backward)
     return function(state)
+      settle(state)
       local switched = to_backward ~= backward
       if query == "" then
         if last_search then
@@ -943,29 +1215,30 @@ local function isearch(backward_init, pattern_mode, initial_opts)
       else
         push_state()
       end
-      local pos, err
       local lo, hi = bounds()
+      local job
+      local opts = { keep_m_on_fail = true }
       if failing and not switched then
+        opts.wrap_attempt = true
         if backward then
           if pattern_mode then
-            pos, err = pat_find_backward(buf, query, "starting_before", hi + 1, lo, nil, hi)
+            job = make_pat_bwd_job(buf, query, "starting_before", hi + 1, lo, nil, hi)
           else
-            pos = lit_find_starting_before(buf, query, hi + 1, effective_fold(), lo, hi)
+            job = make_lit_bwd_job(buf, query, lo, hi, effective_fold())
           end
         else
-          pos, err = search_forward_from(lo)
+          job = job_forward_from(lo)
         end
-        if pos then wrapped = true end
       elseif backward then
         if m then
           if pattern_mode then
             local exclude = (m.finish == m.start) and m.start or nil
-            pos, err = pat_find_backward(buf, query, "ending_by", m.start, lo, exclude, hi)
+            job = make_pat_bwd_job(buf, query, "ending_by", m.start, lo, exclude, hi)
           else
-            pos = lit_find_ending_by(buf, query, m.start, effective_fold(), lo)
+            job = make_lit_bwd_job(buf, query, lo, math.min(hi, m.start), effective_fold())
           end
         else
-          pos, err = search_backward_from_origin(v:point())
+          job = job_backward_from_origin(v:point())
         end
       else
         if m then
@@ -976,27 +1249,20 @@ local function isearch(backward_init, pattern_mode, initial_opts)
             elseif m.start < hi then
               from = buf:next_char(m.start)
             end
-            if from then pos, err = search_forward_from(from) end
+            if from then
+              job = job_forward_from(from)
+            else
+              finish_job(nil, nil, state, opts)
+              return
+            end
           else
-            pos = search_forward_from(m.finish)
+            job = job_forward_from(m.finish)
           end
         else
-          pos, err = search_forward_from(v:point())
+          job = job_forward_from(v:point())
         end
       end
-      if err then
-        m = nil
-        failing, invalid = false, true
-        highlight(v, "", nil, nil, true, false)
-        relabel(state)
-        return
-      end
-      if pos or not m then
-        land(pos, state)
-      else
-        failing = true
-        relabel(state)
-      end
+      run_search(job, state, opts)
     end
   end
 
@@ -1011,6 +1277,7 @@ local function isearch(backward_init, pattern_mode, initial_opts)
   end
 
   local function yank_word(state)
+    settle(state)
     local lo, hi = bounds()
     local new_query
     if backward then
@@ -1033,6 +1300,7 @@ local function isearch(backward_init, pattern_mode, initial_opts)
   end
 
   local function yank_line(state)
+    settle(state)
     local lo, hi = bounds()
     local base = v:point()
     local line = buf:byte_to_line(math.min(base, buf:len()))
@@ -1052,6 +1320,7 @@ local function isearch(backward_init, pattern_mode, initial_opts)
   end
 
   local function yank_kill(state)
+    settle(state)
     local text = core.sys.clip_get()
     if text == "" then return end
     push_state()
@@ -1060,6 +1329,7 @@ local function isearch(backward_init, pattern_mode, initial_opts)
   end
 
   local function start_query_replace(state)
+    settle(state)
     if pattern_mode and query ~= "" and not M.valid_pattern(query) then
       state.error = true
       state.label = "Invalid pattern" .. (backward and " backward" or "")
@@ -1076,6 +1346,7 @@ local function isearch(backward_init, pattern_mode, initial_opts)
   end
 
   local function start_occur(state)
+    cancel_search()
     if pattern_mode and query ~= "" and not M.valid_pattern(query) then
       state.error = true
       state.label = "Invalid pattern" .. (backward and " backward" or "")
@@ -1086,35 +1357,15 @@ local function isearch(backward_init, pattern_mode, initial_opts)
   end
 
   local function toggle_case(state)
+    settle(state)
     push_state()
     case_override = not effective_fold()
     if query == "" or pattern_mode then
       relabel(state)
       return
     end
-    local pos, err
-    if not backward then
-      pos, err = search_forward_from(origin)
-    else
-      pos, err = search_backward_from_origin(origin)
-    end
-    if err then
-      m = nil
-      failing, invalid = false, true
-      highlight(v, "", nil, nil, true, false)
-      relabel(state)
-      return
-    end
-    invalid = false
-    if pos then
-      m, anchor, failing = pos, pos.start, false
-      show_match()
-    else
-      local lo, hi = bounds()
-      m, failing = nil, true
-      highlight(v, query, nil, nil, effective_fold(), pattern_mode, lo, hi)
-    end
-    relabel(state)
+    local job = (not backward) and job_forward_from(origin) or job_backward_from_origin(origin)
+    run_search(job, state)
   end
 
   -- Initial search state (used by prefilled symbol search; normal searches start empty).
@@ -1124,11 +1375,11 @@ local function isearch(backward_init, pattern_mode, initial_opts)
     local pos, err
     if pattern_mode and not M.valid_pattern(query) then
       invalid = true
-    elseif not backward then
-      pos, err = search_forward_from(origin)
-      if err then invalid = true end
     else
-      pos, err = search_backward_from_origin(origin)
+      local job = (not backward) and job_forward_from(origin) or job_backward_from_origin(origin)
+      local st
+      st, pos, err = job.step()
+      while st == "more" do st, pos, err = job.step() end
       if err then invalid = true end
     end
     if not invalid and pos then
@@ -1158,6 +1409,7 @@ local function isearch(backward_init, pattern_mode, initial_opts)
       ["M-e"] = function(_state) editing = true end,
       ["M-c"] = toggle_case,
       ["enter"] = function(state)
+        settle(state)
         if pattern_mode and query ~= "" and not M.valid_pattern(query) then
           state.error = true
           state.label = "Invalid pattern" .. (backward and " backward" or "")
@@ -1167,6 +1419,7 @@ local function isearch(backward_init, pattern_mode, initial_opts)
       end,
     },
   })
+  cancel_search()
   decor.clear(v, NS)
   if not ok then error(result, 0) end
   if result == nil then
@@ -1322,12 +1575,10 @@ query_replace_impl = function(pattern_mode, opts)
     if pattern_mode then
       return pat_find_forward(buf, from, pos, lo, upper)
     end
-    if pos > upper then return nil end
-    local p = buf:find(from, pos, { case_fold = case_fold })
+    if pos >= upper then return nil end
+    local p = buf:find_range(from, pos, upper, { case_fold = case_fold })
     if not p then return nil end
-    local finish = p + #from
-    if finish > upper then return nil end
-    return { start = p, finish = finish }
+    return { start = p, finish = p + #from }
   end
 
   local count = 0

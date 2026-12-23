@@ -41,6 +41,7 @@ import std;
 //   int     cub_buf_delete(int64_t buf, int64_t start, int64_t end);
 //   int64_t cub_buf_read(int64_t buf, int64_t start, int64_t len, char* out);
 //   int64_t cub_buf_find(int64_t buf, const char* needle, int64_t len, int64_t from, int flags);
+//   int64_t cub_buf_find_range(int64_t buf, const char* needle, int64_t len, int64_t lo, int64_t hi, int flags);
 // Files [src/api_text.c3]
 //   int     cub_file_load(int64_t buf, const char* path, int64_t path_len);
 //           a file whose line endings are all "\r\n" is loaded with "\n" and marks the buffer CRLF
