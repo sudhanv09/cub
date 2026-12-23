@@ -138,7 +138,11 @@ fn bool EventNorm.normalize(&self, GfxWindow* win, GfxEvent* e, CubEvent* out)
   GfxPoint map = platform_map_point(win, win.get_mouse());
   bool ok = self.convert(e, map, cub_sys_now_ms(), out);
   if (!ok) return false;
-  if (out.kind == CUB_EV_FOCUS) ui_set_focus(out.button == 1);
+  if (out.kind == CUB_EV_FOCUS)
+  {
+    ui_set_focus(out.button == 1);
+    if (out.button == 1) platform_focus_gained();
+  }
   switch (out.kind)
   {
     case CUB_EV_RESIZE:

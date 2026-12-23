@@ -143,8 +143,8 @@ fn void test_event_normalization() @test
   raw_ch.key_char.value = 'q';
   assert(!n.convert(&raw_ch, mouse, 1.0, &out), "a raw KEY_CHAR codepoint is not a marker");
 
-  // Ctrl held: KEY carries the ctrl bit, TEXT is suppressed.
-  platform_modifier_press(2, 37); // Control_L
+  // Ctrl held (reported by server state): KEY carries the ctrl bit, TEXT is suppressed.
+  g_server_mods = x11_state_to_mods(1u << 2); // ControlMask
   assert((platform_mods() & CUB_MOD_CTRL) != 0);
   uint id = g_next_key_id;
   platform_key_event(37, 'q', 'q', 0, platform_mods(), 0, false, false);
@@ -153,7 +153,7 @@ fn void test_event_normalization() @test
   assert(out.kind == CUB_EV_KEY && (out.mods & CUB_MOD_CTRL) != 0);
   assert(out.key_len == 1 && out.key[0] == 'q' && out.time_ms == 2.5);
   assert(!marker_event(&n, id | PLATFORM_MARKER_TEXT, mouse, 2.5, &out), "Ctrl suppresses text");
-  platform_modifier_release(2, 37);
+  g_server_mods = 0;
 
   // Without Ctrl the same key is KEY + TEXT; a non-ASCII keysym is text only.
   id = g_next_key_id;
@@ -182,15 +182,12 @@ fn void test_event_normalization() @test
   assert(marker_event(&n, id, mouse, 1.0, &out) && out.key[0] == '`');
   assert(marker_event(&n, id | PLATFORM_MARKER_TEXT, mouse, 1.0, &out) && out.text[0] == '`');
 
-  // A modifier released while unfocused does not stick.
-  platform_modifier_press(2, 37);
-  platform_modifier_press(4, 56);
+  // Focus loss clears cached server modifiers so nothing sticks while unfocused.
+  g_server_mods = x11_state_to_mods((1u << 2) | (1u << 3)); // ControlMask | Mod1Mask
   assert(platform_mods() == (CUB_MOD_CTRL | CUB_MOD_ALT));
   GfxEvent focus = { .type = WINDOW_FOCUS_OUT };
   assert(n.convert(&focus, mouse, 1.0, &out) && out.kind == CUB_EV_FOCUS && out.button == 0);
   assert(platform_mods() == 0, "focus loss clears modifiers");
-  platform_modifier_release(2, 37);
-  platform_modifier_release(4, 56);
   id = g_next_key_id;
   platform_key_event(30, 'a', 'a', 0, platform_mods(), 0, false, false);
   assert(marker_event(&n, id, mouse, 1.0, &out));
@@ -225,8 +222,24 @@ fn void test_event_normalization() @test
   assert(out.kind == CUB_EV_SCROLL && out.dx == 1.5f && out.dy == -2.0f && out.x == 7);
 }
 
-// AltGr (right Alt) is a character-level shifter, not Meta: it must neither report
-// ALT nor suppress the text it produces. Left Alt stays Meta and suppresses text.
+struct TestXkbRuleNames
+{
+  ZString rules;
+  ZString model;
+  ZString layout;
+  ZString variant;
+  ZString options;
+}
+
+extern fn void* test_xkb_keymap_new_from_names(void* ctx, TestXkbRuleNames* names, int flags) @cname("xkb_keymap_new_from_names");
+extern fn void* test_xkb_state_new(void* km) @cname("xkb_state_new");
+extern fn uint test_xkb_state_update_key(void* st, uint kc, int dir) @cname("xkb_state_update_key");
+extern fn void test_xkb_state_unref(void* st) @cname("xkb_state_unref");
+extern fn void test_xkb_keymap_unref(void* km) @cname("xkb_keymap_unref");
+extern fn void test_xkb_context_unref(void* ctx) @cname("xkb_context_unref");
+
+// Right Alt follows the active layout: Alt_R/Meta on US sets CUB_MOD_ALT (Mod1),
+// while ISO_Level3_Shift (AltGr) on German sets Mod5 and is not Meta.
 fn void test_event_altgr_is_not_alt() @test
 {
   reset_key_path();
@@ -234,36 +247,59 @@ fn void test_event_altgr_is_not_alt() @test
   CubEvent out;
   GfxPoint mouse = { 0, 0 };
 
-  // AltGr is tracked but is not Meta and produces no event on its own.
-  platform_modifier_press(5, 100); // ALT_R / AltGr
-  assert(platform_mods() == 0, "AltGr is not Meta");
+  // X11 core masks: Mod5Mask (bit 7) is AltGr and is not Meta; Mod1Mask (bit 3) is Alt.
+  assert(x11_state_to_mods(1u << 7) == 0, "X11 Mod5Mask (AltGr) is not Meta");
+  assert(x11_state_to_mods(1u << 3) == CUB_MOD_ALT, "X11 Mod1Mask is Meta");
+  assert(x11_state_to_mods((1u << 0) | (1u << 2) | (1u << 3) | (1u << 6) | (1u << 7))
+    == (CUB_MOD_SHIFT | CUB_MOD_CTRL | CUB_MOD_ALT | CUB_MOD_SUPER));
+
+  // Real XKB keymaps: physical Right Alt (evdev 100 -> XKB keycode 108).
+  void* ctx = cub_xkb_context_new(0);
+  assert(ctx != null);
+  defer test_xkb_context_unref(ctx);
+
+  // German layout: keycode 108 is ISO_Level3_Shift (AltGr / Mod5) -> not Meta.
+  TestXkbRuleNames de_names = { .layout = "de" };
+  void* de_km = test_xkb_keymap_new_from_names(ctx, &de_names, 0);
+  assert(de_km != null);
+  defer test_xkb_keymap_unref(de_km);
+  void* de_st = test_xkb_state_new(de_km);
+  assert(de_st != null);
+  defer test_xkb_state_unref(de_st);
+  test_xkb_state_update_key(de_st, 108, 1); // press Right Alt (AltGr)
+  assert(xkb_state_to_mods(de_st) == 0, "de Right Alt (ISO_Level3_Shift) is not Meta");
 
   // AltGr + symbol: KEY and TEXT, no ALT bit.
   uint id = g_next_key_id;
-  platform_key_event(100, '@', '@', 0, platform_mods(), 0, false, false);
+  platform_key_event(108, '@', '@', 0, xkb_state_to_mods(de_st), 0, false, false);
   assert(marker_event(&n, id, mouse, 1.0, &out));
   assert(out.kind == CUB_EV_KEY && (out.mods & CUB_MOD_ALT) == 0 && out.key_len == 1 && out.key[0] == '@');
   assert(marker_event(&n, id | PLATFORM_MARKER_TEXT, mouse, 1.0, &out), "AltGr must not suppress text");
   assert(out.kind == CUB_EV_TEXT && out.text_len == 1 && out.text[0] == '@' && out.mods == 0);
+  test_xkb_state_update_key(de_st, 108, 0);
 
-  // AltGr + letter: the letter still arrives as KEY + TEXT, not M-letter.
+  // US layout: keycode 108 is Alt_R (Mod1) -> Meta.
+  TestXkbRuleNames us_names = { .layout = "us" };
+  void* us_km = test_xkb_keymap_new_from_names(ctx, &us_names, 0);
+  assert(us_km != null);
+  defer test_xkb_keymap_unref(us_km);
+  void* us_st = test_xkb_state_new(us_km);
+  assert(us_st != null);
+  defer test_xkb_state_unref(us_st);
+  test_xkb_state_update_key(us_st, 108, 1); // press Alt_R
+  assert(xkb_state_to_mods(us_st) == CUB_MOD_ALT, "us Right Alt (Alt_R) is Meta");
   id = g_next_key_id;
-  platform_key_event(16, 'q', 'q', 0, platform_mods(), 0, false, false);
+  platform_key_event(53, 'x', 'x', 0, xkb_state_to_mods(us_st), 0, false, false);
   assert(marker_event(&n, id, mouse, 1.0, &out));
-  assert(out.kind == CUB_EV_KEY && (out.mods & CUB_MOD_ALT) == 0 && out.key[0] == 'q');
-  assert(marker_event(&n, id | PLATFORM_MARKER_TEXT, mouse, 1.0, &out));
-  assert(out.kind == CUB_EV_TEXT && out.mods == 0 && out.text[0] == 'q');
-  platform_modifier_release(5, 100);
+  assert(out.kind == CUB_EV_KEY && (out.mods & CUB_MOD_ALT) != 0 && out.key[0] == 'x');
+  assert(!marker_event(&n, id | PLATFORM_MARKER_TEXT, mouse, 1.0, &out), "text typed with Alt_R held is dropped");
+  test_xkb_state_update_key(us_st, 108, 0);
+  assert(xkb_state_to_mods(us_st) == 0);
 
-  // Left Alt is Meta and suppresses text.
-  platform_modifier_press(4, 56); // ALT_L
-  assert((platform_mods() & CUB_MOD_ALT) != 0);
-  id = g_next_key_id;
-  platform_key_event(38, 'l', 'l', 0, platform_mods(), 0, false, false);
-  assert(marker_event(&n, id, mouse, 1.0, &out));
-  assert(out.kind == CUB_EV_KEY && (out.mods & CUB_MOD_ALT) != 0 && out.key[0] == 'l');
-  assert(!marker_event(&n, id | PLATFORM_MARKER_TEXT, mouse, 1.0, &out), "text typed with left Alt held is dropped");
-  platform_modifier_release(4, 56);
+  // Left Alt (keycode 64) is Meta on both layouts.
+  test_xkb_state_update_key(de_st, 64, 1);
+  assert(xkb_state_to_mods(de_st) == CUB_MOD_ALT, "de Left Alt is Meta");
+  test_xkb_state_update_key(de_st, 64, 0);
   platform_focus_lost();
 }
 

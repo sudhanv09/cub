@@ -15,6 +15,7 @@ const uint PLATFORM_MARKER_RESIZE = 0xFFFFFFFE;
 const uint PLATFORM_MARKER_TEXT   = 0x80000000;
 
 extern fn uint cub_xkb_state_key_get_level(void* state, uint key, uint layout) @cname("xkb_state_key_get_level");
+extern fn int cub_xkb_state_mod_name_is_active(void* state, ZString name, uint type) @cname("xkb_state_mod_name_is_active");
 extern fn int cub_xkb_keymap_num_levels_for_key(void* keymap, uint key, uint layout) @cname("xkb_keymap_num_levels_for_key");
 extern fn int cub_xkb_keymap_num_layouts(void* keymap) @cname("xkb_keymap_num_layouts");
 extern fn void* cub_xkb_compose_state_new(void* table, int flags) @cname("xkb_compose_state_new");
@@ -34,8 +35,7 @@ extern fn int cub_x_refresh_keyboard_mapping(void* event) @cname("XRefreshKeyboa
 int g_win_state = CUB_WIN_NORMAL; // compositor/WM reported: CUB_WIN_*
 int g_normal_w = 900;             // last normal (not maximized/fullscreen) logical size
 int g_normal_h = 600;
-uint g_mods_down;                 // one bit per physical modifier key (index = bit)
-uint[8] g_mod_kc;                 // keycode each held modifier bit came from
+uint g_server_mods;               // authoritative CUB_MOD_* reported by Wayland XKB / X11 server
 
 char[] g_drop_mem;                // pending NUL-separated dropped paths
 
@@ -118,57 +118,101 @@ fn bool platform_marker_event(uint marker, CubEvent* out)
 }
 
 // ---------------------------------------------------------------------------
-// Modifiers
+// Modifiers (single authoritative source: Wayland XKB state / X11 event state)
 // ---------------------------------------------------------------------------
 
-// Modifier bit index for a level-0 keysym: 0/1 Shift, 2/3 Control, 4 Alt, 5 AltGr,
-// 6/7 Super; -1 for anything else.
-fn int modifier_bit(uint sym)
+const uint XKB_STATE_MODS_EFFECTIVE = 1u << 3;
+
+// True for pure modifier/lock/group-switch keysyms that do not emit key/text events
+// and should not feed Compose.
+fn bool is_modifier_sym(uint sym)
 {
   switch (sym)
   {
-    case 0xffe1: return 0; // Shift_L
-    case 0xffe2: return 1; // Shift_R
-    case 0xffe3: return 2; // Control_L
-    case 0xffe4: return 3; // Control_R
-    case 0xffe9: return 4; // Alt_L
-    case 0xffea: return 5; // Alt_R
-    case 0xfe03: return 5; // ISO_Level3_Shift (AltGr)
-    case 0xffeb: return 6; // Super_L
-    case 0xffec: return 7; // Super_R
-    default: return -1;
+    case 0xffe1: // Shift_L
+    case 0xffe2: // Shift_R
+    case 0xffe3: // Control_L
+    case 0xffe4: // Control_R
+    case 0xffe5: // Caps_Lock
+    case 0xffe6: // Shift_Lock
+    case 0xffe7: // Meta_L
+    case 0xffe8: // Meta_R
+    case 0xffe9: // Alt_L
+    case 0xffea: // Alt_R
+    case 0xffeb: // Super_L
+    case 0xffec: // Super_R
+    case 0xffed: // Hyper_L
+    case 0xffee: // Hyper_R
+    case 0xff7e: // Mode_switch
+    case 0xff7f: // Num_Lock
+    case 0xff14: // Scroll_Lock
+    case 0xfe03: // ISO_Level3_Shift (AltGr)
+    case 0xfe11: // ISO_Level5_Shift
+    case 0xfe08: // ISO_Next_Group
+    case 0xfe0a: // ISO_Prev_Group
+    case 0xfe0c: // ISO_First_Group
+    case 0xfe0e: // ISO_Last_Group
+      return true;
+    default:
+      return false;
   }
 }
 
-fn void platform_modifier_press(int bit, uint keycode)
+// CUB_MOD_* from an xkb_state: Mod1 covers Alt_L/Alt_R/Meta by layout, while
+// ISO_Level3_Shift (AltGr) is Mod5 and is not Meta.
+fn uint xkb_state_to_mods(void* st)
 {
-  if (bit < 0) return;
-  g_mods_down |= (uint)1 << bit;
-  g_mod_kc[bit] = keycode;
-}
-
-fn void platform_modifier_release(int bit, uint keycode)
-{
-  if (bit < 0) return;
-  uint mask = (uint)1 << bit;
-  if ((g_mods_down & mask) != 0 && g_mod_kc[bit] == keycode) g_mods_down &= ~mask;
-}
-
-// CUB_MOD_* bits for pointer events and key translation. AltGr is not Meta.
-fn uint platform_mods()
-{
+  if (st == null) return 0;
   uint m;
-  if ((g_mods_down & 0b00000011) != 0) m |= CUB_MOD_SHIFT;
-  if ((g_mods_down & 0b00001100) != 0) m |= CUB_MOD_CTRL;
-  if ((g_mods_down & 0b00010000) != 0) m |= CUB_MOD_ALT;
-  if ((g_mods_down & 0b11000000) != 0) m |= CUB_MOD_SUPER;
+  if (cub_xkb_state_mod_name_is_active(st, "Shift", XKB_STATE_MODS_EFFECTIVE) > 0) m |= CUB_MOD_SHIFT;
+  if (cub_xkb_state_mod_name_is_active(st, "Control", XKB_STATE_MODS_EFFECTIVE) > 0) m |= CUB_MOD_CTRL;
+  if (cub_xkb_state_mod_name_is_active(st, "Mod1", XKB_STATE_MODS_EFFECTIVE) > 0) m |= CUB_MOD_ALT;
+  if (cub_xkb_state_mod_name_is_active(st, "Mod4", XKB_STATE_MODS_EFFECTIVE) > 0) m |= CUB_MOD_SUPER;
   return m;
 }
 
+// CUB_MOD_* from an X11 core modifier bitmask (ev.xkey.state / XkbStateRec.mods).
+// Mod1Mask (bit 3) is Alt/Meta; Mod5Mask (bit 7) is AltGr and is excluded.
+fn uint x11_state_to_mods(uint state)
+{
+  uint m;
+  if ((state & (1u << 0)) != 0) m |= CUB_MOD_SHIFT; // ShiftMask
+  if ((state & (1u << 2)) != 0) m |= CUB_MOD_CTRL;  // ControlMask
+  if ((state & (1u << 3)) != 0) m |= CUB_MOD_ALT;   // Mod1Mask
+  if ((state & (1u << 6)) != 0) m |= CUB_MOD_SUPER; // Mod4Mask
+  return m;
+}
+
+fn uint platform_mods() @inline => g_server_mods;
+
 fn void platform_modifiers_clear()
 {
-  g_mods_down = 0;
-  g_mod_kc = {};
+  g_server_mods = 0;
+}
+
+fn void platform_wl_modifiers_refresh()
+{
+  g_server_mods = xkb_state_to_mods(wl::ctx.xkb_state);
+}
+
+fn void platform_x11_modifiers_refresh()
+{
+  if (x11::ctx.display == null) return;
+  x11::XkbStateRec st;
+  x11::xkbGetState(x11::ctx.display, 0x0100 /* XkbUseCoreKbd */, &st);
+  g_server_mods = x11_state_to_mods((uint)(char)st.mods);
+}
+
+fn void platform_focus_gained()
+{
+  if (on_wayland())
+  {
+    platform_wl_modifiers_refresh();
+  }
+  else
+  {
+    platform_x11_modifiers_refresh();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -603,21 +647,17 @@ fn void platform_wl_key(void* data, wl::WlProxy* keyboard, uint serial, uint key
     group = (uint)wl::xkb_state_key_get_layout(st, kc);
     base = wl_level_sym(km, kc, group, 0);
   }
-  int mod = modifier_bit(base);
   if (state == 0)
   {
-    if (mod >= 0) platform_modifier_release(mod, kc);
     if (g_repeat_active && g_repeat_kc == kc) platform_repeat_clear();
     return;
   }
-  // Press: stop repeating whatever was active, then handle a modifier or a key.
+  if (is_modifier_sym(base)) return;
+  // Press: stop repeating whatever was active, then translate using live XKB state.
   platform_repeat_clear();
-  if (mod >= 0)
-  {
-    platform_modifier_press(mod, kc);
-    return;
-  }
   if (st == null || km == null) return;
+  uint mods = xkb_state_to_mods(st);
+  g_server_mods = mods;
   uint sym = (uint)wl::xkb_state_key_get_one_sym(st, kc);
   uint latin = 0;
   if (group < 8 && !g_wl_group_latin[group] && g_wl_latin_group >= 0 && g_wl_latin_group != (int)group)
@@ -627,7 +667,7 @@ fn void platform_wl_key(void* data, wl::WlProxy* keyboard, uint serial, uint key
   }
   bool consumed;
   uint composed = platform_compose_feed(sym, &consumed);
-  platform_key_event(kc, base, sym, latin, platform_mods(), composed, consumed, true);
+  platform_key_event(kc, base, sym, latin, mods, composed, consumed, true);
 }
 
 // ---------------------------------------------------------------------------
@@ -820,6 +860,9 @@ int g_x11_keys_len;
 
 X11WireFn g_x11_prev_press;
 X11WireFn g_x11_prev_release;
+X11WireFn g_x11_prev_button_press;
+X11WireFn g_x11_prev_button_release;
+X11WireFn g_x11_prev_motion;
 X11WireFn g_x11_prev_property;
 X11WireFn g_x11_prev_mapping;
 X11WireFn g_x11_prev_selectnotify;
@@ -955,24 +998,20 @@ fn void x11_process_key(uint keycode, uint raw_state, bool press)
 {
   x11::XDisplay* d = x11::ctx.display;
   x11::KeyCode kc = (x11::KeyCode)(char)keycode;
-  // ev.xkey.state already holds the effective core modifiers (including Mod5/AltGr)
-  // and the XKB group.
+  // ev.xkey.state holds the authoritative server modifiers (Mod1=Alt, Mod5=AltGr)
+  // and XKB group for this event.
   uint state = raw_state & 0xffff;
   uint group = (state >> 13) & 3;
+  uint mods = x11_state_to_mods(state);
+  g_server_mods = mods;
   CULong base_sym = x11::xkbKeycodeToKeysym(d, kc, (int)group, 0);
-  int mod = modifier_bit((uint)base_sym);
   if (!press)
   {
-    if (mod >= 0) platform_modifier_release(mod, (uint)kc);
     if (g_repeat_active && g_repeat_kc == (uint)kc) platform_repeat_clear();
     return;
   }
+  if (is_modifier_sym((uint)base_sym)) return;
   platform_repeat_clear();
-  if (mod >= 0)
-  {
-    platform_modifier_press(mod, (uint)kc);
-    return;
-  }
   uint consumed_mods;
   CULong sym = 0;
   cub_xkb_lookup_keysym(d, kc, state, &consumed_mods, &sym);
@@ -987,7 +1026,37 @@ fn void x11_process_key(uint keycode, uint raw_state, bool press)
   }
   bool consumed;
   uint composed = platform_compose_feed((uint)sym, &consumed);
-  platform_key_event(keycode, (uint)base_sym, (uint)sym, (uint)latin_sym, platform_mods(), composed, consumed, false);
+  platform_key_event(keycode, (uint)base_sym, (uint)sym, (uint)latin_sym, mods, composed, consumed, false);
+}
+
+fn int x11_button_press_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
+{
+  int ok = g_x11_prev_button_press != null ? g_x11_prev_button_press(d, ev, wire) : 1;
+  if (ok != 0 && ev.type == 4 && g_win != null && ev.xbutton.window == g_win.src.window)
+  {
+    g_server_mods = x11_state_to_mods(ev.xbutton.state);
+  }
+  return ok;
+}
+
+fn int x11_button_release_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
+{
+  int ok = g_x11_prev_button_release != null ? g_x11_prev_button_release(d, ev, wire) : 1;
+  if (ok != 0 && ev.type == 5 && g_win != null && ev.xbutton.window == g_win.src.window)
+  {
+    g_server_mods = x11_state_to_mods(ev.xbutton.state);
+  }
+  return ok;
+}
+
+fn int x11_motion_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
+{
+  int ok = g_x11_prev_motion != null ? g_x11_prev_motion(d, ev, wire) : 1;
+  if (ok != 0 && ev.type == 6 && g_win != null && ev.xmotion.window == g_win.src.window)
+  {
+    g_server_mods = x11_state_to_mods(ev.xmotion.state);
+  }
+  return ok;
 }
 
 fn void x11_rewrite_ignored(x11::XEvent* ev)
@@ -1127,9 +1196,13 @@ fn void x11_open(GfxWindow* win)
 
   x11_wire_install(2, &x11_key_press_wire, &g_x11_prev_press);
   x11_wire_install(3, &x11_key_release_wire, &g_x11_prev_release);
+  x11_wire_install(4, &x11_button_press_wire, &g_x11_prev_button_press);
+  x11_wire_install(5, &x11_button_release_wire, &g_x11_prev_button_release);
+  x11_wire_install(6, &x11_motion_wire, &g_x11_prev_motion);
   x11_wire_install(28, &x11_property_wire, &g_x11_prev_property);
   x11_wire_install(34, &x11_mapping_wire, &g_x11_prev_mapping);
   x11_wire_install(31, &x11_selectnotify_wire, &g_x11_prev_selectnotify);
+  platform_x11_modifiers_refresh();
 }
 
 // ---------------------------------------------------------------------------
