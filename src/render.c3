@@ -1963,30 +1963,31 @@ fn sz find_trailing_ws_start(TextBuf* text, sz row_start, sz row_end)
 }
 
 // The scrollbar thumb of a view showing `rows`, from logical unfolded lines within the
-// narrowed range (O(1), independent of wrapping). False when there is none: every line fits.
+// narrowed range (O(1), independent of wrapping). False when there is none: all is on screen.
 fn bool scrollbar_thumb(VisualRow[] rows, NarrowBounds* nb, FoldSet* folds, UiLayout* layout, int* thumb_y, int* thumb_h)
 {
-  if (layout.scrollbar_w <= 0 || layout.viewport_h <= 0) return false;
+  if (layout.scrollbar_w <= 0 || layout.viewport_h <= 0 || rows.len == 0) return false;
+  bool at_top;
+  bool at_bot;
+  rows_reach(rows, nb.start_line, nb.start_byte, nb.end_line, nb.end_byte, folds, layout.text_y, layout.text_y1,
+             &at_top, &at_bot);
+  if (at_top && at_bot) return false;
+
   sz hidden = folds != null ? folds.hidden_count_in((long)nb.start_line, (long)nb.end_line, (long)nb.start_line) : 0;
   sz vis_total = nb.line_count > hidden ? nb.line_count - hidden : 1;
   sz page = layout.visible_lines;
   if (vis_total <= page)
   {
-    // As many lines as there are base-height rows can still overflow: tall or wrapped rows.
-    bool overflow = rows.len > 0 && (rows[0].line > nb.start_line || rows[rows.len - 1].line < nb.end_line
-      || rows[rows.len - 1].y_top + rows[rows.len - 1].height > layout.text_y1);
-    if (!overflow) return false;
-    // The page is what is on screen in full.
+    // Tall or wrapped rows overflow: the page is the lines that end on screen.
     sz shown = 0;
     foreach (&row : rows)
     {
       if (row.is_last && row.y_top >= layout.text_y && row.y_top + row.height <= layout.text_y1) shown++;
     }
-    page = shown < 1 ? 1 : shown;
-    if (page >= vis_total) page = vis_total > 1 ? vis_total - 1 : 1;
+    page = shown < 1 ? 1 : (shown >= vis_total && vis_total > 1 ? vis_total - 1 : shown);
   }
 
-  sz top_line = rows.len > 0 ? rows[0].line : nb.start_line;
+  sz top_line = rows[0].line;
   sz hidden_above = folds != null ? folds.hidden_count_in((long)nb.start_line, (long)top_line, (long)nb.start_line) : 0;
   sz rel_top = top_line >= nb.start_line ? (top_line - nb.start_line) : 0;
   if (rel_top >= hidden_above) { rel_top -= hidden_above; } else { rel_top = 0; }
@@ -1995,10 +1996,12 @@ fn bool scrollbar_thumb(VisualRow[] rows, NarrowBounds* nb, FoldSet* folds, UiLa
   if (h < 20) h = 20;
   if (h > layout.viewport_h) h = layout.viewport_h;
 
+  // Short rows show more than a page of lines, so the ends come from the rows.
   sz max_scroll = vis_total - page;
-  sz scrolled = rel_top > max_scroll ? max_scroll : rel_top;
+  sz scrolled = at_top ? 0 : (at_bot || rel_top > max_scroll ? max_scroll : rel_top);
+  int travel = layout.viewport_h - h;
   *thumb_h = h;
-  *thumb_y = layout.y0 + (max_scroll > 0 ? (int)((sz)(layout.viewport_h - h) * scrolled / max_scroll) : 0);
+  *thumb_y = layout.y0 + (at_bot && !at_top ? travel : (max_scroll > 0 ? (int)((sz)travel * scrolled / max_scroll) : 0));
   return true;
 }
 
@@ -2334,6 +2337,27 @@ fn sz display_column(TextBuf* text, sz line_start, sz pos, sz tab_width)
   return col;
 }
 
+// Whether `rows` (non-empty) show the start and the end of the range [start, end] in full,
+// from the row geometry: tall or wrapped rows can overflow even when the lines would fit.
+fn void rows_reach(VisualRow[] rows, sz start_line, sz start_byte, sz end_line, sz end_byte,
+                   FoldSet* folds, int text_y, int text_y1, bool* at_top, bool* at_bot)
+{
+  *at_top = rows[0].line == start_line && rows[0].byte_start == start_byte && rows[0].y_top >= text_y;
+  sz last_vis_line = folds != null ? (sz)folds.visible_header((long)end_line, (long)start_line) : end_line;
+  *at_bot = false;
+  for (sz i = rows.len; i > 0; i--)
+  {
+    VisualRow* row = &rows[i - 1];
+    if (text_y1 > text_y && row.y_top + row.height > text_y1) continue;
+    if (row.line > last_vis_line
+      || (row.line == last_vis_line && (row.is_last || row.byte_end >= end_byte)))
+    {
+      *at_bot = true;
+    }
+    break;
+  }
+}
+
 // %p: where a view showing `visible_lines` lines from line `scroll_line` sits in the text:
 // "All", "Top", "Bot", or the share of the bytes above the view ("1%".."99%", rounded up).
 // When `rows` is supplied and the view is wrapped or sub-row scrolled, top/bottom fit is
@@ -2363,20 +2387,7 @@ fn bool append_mode_position(char[] out, sz* w, TextBuf* text, long scroll_line,
   {
     // Tall rows can overflow the viewport even in an unwrapped view:
     // trust the actual row geometry over the line count.
-    at_top = rows[0].line == start_line && rows[0].byte_start == start_byte && rows[0].y_top >= text_y;
-    sz last_vis_line = folds != null ? (sz)folds.visible_header((long)end_line, (long)start_line) : end_line;
-    at_bot = false;
-    for (sz i = rows.len; i > 0; i--)
-    {
-      VisualRow* row = &rows[i - 1];
-      if (text_y1 > text_y && row.y_top + row.height > text_y1) continue;
-      if (row.line > last_vis_line
-        || (row.line == last_vis_line && (row.is_last || row.byte_end >= end_byte)))
-      {
-        at_bot = true;
-      }
-      break;
-    }
+    rows_reach(rows, start_line, start_byte, end_line, end_byte, folds, text_y, text_y1, &at_top, &at_bot);
   }
 
   if (at_top || at_bot)
