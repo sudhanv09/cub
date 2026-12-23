@@ -2309,20 +2309,52 @@ fn int cub_ts_node_expand(long buf, long start, long end, long* out_start, long*
   return 0;
 }
 
+fn String ts_node_type_string(TSNode node)
+{
+  char* p = ts_node_type(node);
+  return p != null ? ((ZString)p).str_view() : "";
+}
+
 fn bool ts_is_foldable_type(String t)
 {
   return t == "function_declaration" || t == "function_definition" || t == "function_statement"
-      || t == "method_declaration" || t == "method_definition" || t == "func_declaration"
-      || t == "func_def" || t == "class_definition" || t == "struct_declaration"
-      || t == "enum_declaration" || t == "interface_declaration" || t == "impl_item"
-      || t == "struct_item" || t == "enum_item" || t == "trait_item" || t == "mod_item"
-      || t == "block" || t == "compound_statement" || t == "do_statement"
-      || t == "if_statement" || t == "for_statement" || t == "while_statement"
-      || t == "repeat_statement" || t == "match_expression" || t == "switch_statement"
-      || t == "table_constructor" || t == "object" || t == "array"
-      || t == "table" || t == "block_mapping" || t == "block_sequence"
-      || t == "fenced_code_block" || t == "section" || t == "comment"
-      || t == "field_declaration_list" || t == "declaration_list" || t == "enum_variant_list";
+      || t == "function_item" || t == "func_declaration" || t == "func_definition"
+      || t == "func_def" || t == "method_declaration" || t == "method_definition"
+      || t == "class_definition" || t == "decorated_definition"
+      || t == "struct_declaration" || t == "struct_specifier" || t == "struct_item"
+      || t == "struct_type" || t == "enum_declaration" || t == "enum_specifier"
+      || t == "enum_item" || t == "union_specifier" || t == "union_item"
+      || t == "bitstruct_declaration" || t == "interface_declaration"
+      || t == "impl_item" || t == "trait_item" || t == "mod_item"
+      || t == "macro_declaration" || t == "macro_definition"
+      || t == "struct_body" || t == "enum_body" || t == "bitstruct_body"
+      || t == "macro_func_body"
+      || t == "block" || t == "compound_statement" || t == "compound_stmt"
+      || t == "statement_block"
+      || t == "do_statement" || t == "do_stmt" || t == "if_statement"
+      || t == "if_stmt" || t == "if_expression" || t == "for_statement"
+      || t == "for_stmt" || t == "for_expression" || t == "foreach_stmt"
+      || t == "while_statement" || t == "while_stmt" || t == "while_expression"
+      || t == "repeat_statement" || t == "loop_expression"
+      || t == "match_statement" || t == "match_expression"
+      || t == "switch_statement" || t == "switch_stmt" || t == "switch_body"
+      || t == "try_statement" || t == "try_block" || t == "with_statement"
+      || t == "select_statement"
+      || t == "table_constructor" || t == "table" || t == "table_array_element"
+      || t == "inline_table" || t == "object" || t == "array"
+      || t == "initializer_list" || t == "typed_initializer_list"
+      || t == "enumerator_list" || t == "field_declaration_list"
+      || t == "declaration_list" || t == "enum_variant_list"
+      || t == "block_mapping_pair" || t == "block_sequence_item"
+      || t == "flow_mapping" || t == "flow_sequence" || t == "block_scalar"
+      || t == "fenced_code_block" || t == "indented_code_block"
+      || t == "section" || t == "block_quote" || t == "html_block"
+      || t == "comment" || t == "block_comment" || t == "doc_comment"
+      || t == "preproc_ifdef" || t == "preproc_if" || t == "preproc_elif"
+      || t == "preproc_else"
+      || t == "type_declaration" || t == "const_declaration"
+      || t == "var_declaration" || t == "func_literal"
+      || t == "composite_literal" || t == "use_declaration";
 }
 
 // Collects multi-line foldable ranges into caller buffers. Returns total count found
@@ -2342,41 +2374,41 @@ fn int cub_ts_fold_ranges(long buf, long* out_starts, long* out_ends, int max_co
   defer ts_tree_cursor_delete(&cursor);
 
   int count = 0;
-  int steps = 0;
-  const int MAX_STEPS = 50000;
-  bool reached_root = false;
-  while (!reached_root && steps < MAX_STEPS)
+  bool done = false;
+  while (!done)
   {
-    steps += 1;
     TSNode node = ts_tree_cursor_current_node(&cursor);
     uint sb = ts_node_start_byte(node);
     uint eb = ts_node_end_byte(node);
-    if (node.id != root.id && eb > sb && ts_node_is_named(node))
+    TSPoint sp = ts_node_start_point(node);
+    TSPoint ep = ts_node_end_point(node);
+    bool multi = ep.row > sp.row;
+    if (multi && node.id != root.id && eb > sb && ts_node_is_named(node))
     {
-      TSPoint sp = ts_node_start_point(node);
-      TSPoint ep = ts_node_end_point(node);
-      if (ep.row > sp.row)
+      String tname = ts_node_type_string(node);
+      if (ts_is_foldable_type(tname))
       {
-        char* tptr = ts_node_type(node);
-        String tname = tptr != null ? ((ZString)tptr).str_view() : "";
-        if (ts_is_foldable_type(tname))
+        long start_row = (long)sp.row;
+        long end_row = (long)ep.row;
+        if (ep.column == 0 && end_row > start_row) end_row -= 1;
+        if (end_row > start_row)
         {
           if (count < max_count && out_starts != null && out_ends != null)
           {
-            out_starts[count] = (long)sp.row;
-            out_ends[count] = (long)ep.row;
+            out_starts[count] = start_row;
+            out_ends[count] = end_row;
           }
           count += 1;
         }
       }
     }
-    if (eb > sb && ts_tree_cursor_goto_first_child(&cursor)) continue;
+    if (multi && ts_tree_cursor_goto_first_child(&cursor)) continue;
     while (true)
     {
       if (ts_tree_cursor_goto_next_sibling(&cursor)) break;
       if (!ts_tree_cursor_goto_parent(&cursor))
       {
-        reached_root = true;
+        done = true;
         break;
       }
     }

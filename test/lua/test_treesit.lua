@@ -149,3 +149,89 @@ H.eq(buf.treesit_lang, nil, "detached on fundamental-mode")
 v:sync()
 local plain_dump = S.dump({ faces = true })
 H.ok(not plain_dump:find("faces=%["), "no syntax faces after detach")
+
+-- 7. Folds: which lines stay visible in each language, and no 50k node limit
+local function visible_lines(b)
+  local out = {}
+  for line = 0, b:line_count() - 1 do
+    if not fold.is_hidden(v, line) then out[#out + 1] = tostring(line) end
+  end
+  return table.concat(out, ",")
+end
+
+local function check_fold_cases(label, mode, text, cases)
+  modes.set_major(buf, "fundamental-mode")
+  set_text(buf, text)
+  modes.set_major(buf, mode)
+  if not buf.treesit_lang then
+    print("SKIP fold " .. label .. ": grammar not found")
+    return
+  end
+  H.ok(core.ts.parse_now(buf.id), "parse for fold " .. label)
+  v:set_buffer(buf)
+  buffer.set_current(buf)
+  for _, c in ipairs(cases) do
+    fold.open_all(v)
+    v:set_point(buf:line_to_byte(c[1]))
+    commands.run("fold_toggle")
+    H.eq(visible_lines(buf), c[2], label .. " fold at line " .. c[1])
+  end
+  fold.open_all(v)
+end
+
+check_fold_cases("lua", "lua-mode",
+  "local function f(a)\n  if a then\n    return a\n  end\nend\n",
+  { { 0, "0,5" }, { 1, "0,1,4,5" } })
+check_fold_cases("c3", "c3-mode",
+  "fn void f()\n{\n  if (a) {\n    b();\n  }\n}\n/* one\n   two */\n",
+  { { 0, "0,6,7,8" }, { 1, "0,1,6,7,8" }, { 2, "0,1,2,5,6,7,8" }, { 6, "0,1,2,3,4,5,6,8" } })
+check_fold_cases("c3 declarations", "c3-mode",
+  "struct Foo\n{\n    int x;\n}\nenum Bar\n{\n    A,\n    B\n}\nfn void f()\n{\n    int[3] arr = {\n        1,\n        2\n    };\n}\n",
+  { { 0, "0,4,5,6,7,8,9,10,11,12,13,14,15,16" },
+    { 4, "0,1,2,3,4,9,10,11,12,13,14,15,16" },
+    { 9, "0,1,2,3,4,5,6,7,8,9,16" },
+    { 11, "0,1,2,3,4,5,6,7,8,9,10,11,15,16" } })
+check_fold_cases("c", "c-mode",
+  "struct s {\n  int x;\n};\nint f(void)\n{\n  return 1;\n}\n",
+  { { 0, "0,3,4,5,6,7" }, { 3, "0,1,2,3,7" } })
+check_fold_cases("json", "json-mode",
+  "{\n  \"a\": [\n    1,\n    2\n  ],\n  \"b\": {\n    \"c\": true\n  }\n}\n",
+  { { 0, "0,9" }, { 1, "0,1,5,6,7,8,9" }, { 5, "0,1,2,3,4,5,8,9" } })
+check_fold_cases("toml", "toml-mode",
+  "[a]\nx = 1\ny = 2\n\n[b]\nz = 1\n",
+  { { 0, "0,4,5,6" }, { 4, "0,1,2,3,4,6" } })
+check_fold_cases("yaml", "yaml-mode",
+  "a:\n  b: 1\n  c: 2\nd:\n  - e: 1\n    f: 2\n  - 3\ng: 4\n",
+  { { 0, "0,3,4,5,6,7,8" }, { 3, "0,1,2,3,7,8" }, { 4, "0,1,2,3,4,6,7,8" } })
+check_fold_cases("markdown", "markdown-mode",
+  "# One\n\ntext a\n\n# Two\n\ntext b\n\n# Three\n",
+  { { 0, "0,4,5,6,7,8,9" }, { 4, "0,1,2,3,4,8,9" } })
+check_fold_cases("markdown fence", "markdown-mode",
+  "```lua\nlocal x = 1\n```\n",
+  { { 0, "0,3" } })
+check_fold_cases("python", "python-mode",
+  "def f():\n    if a:\n        b\n    c\n\nx = 1\n",
+  { { 0, "0,4,5,6" }, { 1, "0,1,3,4,5,6" } })
+check_fold_cases("rust", "rust-mode",
+  "fn f() {\n    if a {\n        b();\n    }\n}\nstruct S {\n    x: i32,\n}\n",
+  { { 0, "0,5,6,7,8" }, { 1, "0,1,4,5,6,7,8" }, { 5, "0,1,2,3,4,5,8" } })
+check_fold_cases("go", "go-mode",
+  "package main\n\nfunc f() {\n    if a {\n        b()\n    }\n}\ntype S struct {\n    X int\n}\n",
+  { { 2, "0,1,2,7,8,9,10" }, { 7, "0,1,2,3,4,5,6,7,10" } })
+
+local big_parts = {}
+for i = 1, 6000 do
+  big_parts[i] = "local function f" .. i .. "(a)\n  return { a + 1, a * 2 }\nend"
+end
+modes.set_major(buf, "fundamental-mode")
+set_text(buf, table.concat(big_parts, "\n"))
+modes.set_major(buf, "lua-mode")
+if buf.treesit_lang then
+  H.ok(core.ts.parse_now(buf.id), "parse big fold file")
+  local ranges = core.ts.fold_ranges(buf.id)
+  H.eq(#ranges, 6000, "all 6000 functions fold without a node limit")
+  local last = 0
+  for _, r in ipairs(ranges) do if r[1] > last then last = r[1] end end
+  H.eq(last, 17997, "last fold starts at the last function")
+end
+
