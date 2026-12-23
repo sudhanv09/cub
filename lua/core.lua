@@ -123,6 +123,12 @@ typedef struct {
 } CubViewRect;
 
 typedef struct {
+  int x;
+  int y;
+  int h;
+} CubPointRect;
+
+typedef struct {
   unsigned int fg;
   unsigned int bg;
   unsigned int ul_color;
@@ -278,6 +284,8 @@ int     cub_view_visible_lines(int64_t view);
 int     cub_view_text_width(int64_t view);
 int     cub_view_point_x(int64_t view);
 int64_t cub_view_pos_at(int64_t view, int x, int y);
+int     cub_view_pos_rect(int64_t view, int64_t pos, CubPointRect* out);
+int     cub_view_set_style(int64_t view, int face_id, int pad_x, int pad_y);
 int     cub_ui_set_echo(const char* text, int64_t len, int is_error);
 int     cub_ui_set_mode_line(const char* left, int64_t left_len, const char* right, int64_t right_len);
 void    cub_ui_redraw(void);
@@ -815,6 +823,17 @@ function ui.visible_lines(view) return check(C.cub_view_visible_lines(view), "ui
 function ui.text_width(view) return check(C.cub_view_text_width(view), "ui.text_width") end
 function ui.point_x(view) return check(C.cub_view_point_x(view), "ui.point_x") end
 function ui.pos_at(view, x, y) return check(C.cub_view_pos_at(view, x, y), "ui.pos_at") end
+
+local point_rect = ffi.new("CubPointRect")
+-- -> left edge of the text at pos, top and height of its row, or nil when not on screen.
+function ui.pos_rect(view, pos)
+  if check(C.cub_view_pos_rect(view, pos, point_rect), "ui.pos_rect") == 0 then return nil end
+  return point_rect.x, point_rect.y, point_rect.h
+end
+
+function ui.set_style(view, face_id, pad_x, pad_y)
+  check(C.cub_view_set_style(view, face_id, pad_x, pad_y), "ui.set_style")
+end
 
 local scrollbar_out = ffi.new("int[6]")
 -- -> x, width, track y, track height, thumb y, thumb height, or nil when the view draws

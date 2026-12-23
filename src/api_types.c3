@@ -127,6 +127,11 @@ import std;
 //   int     cub_view_text_width(int64_t view);
 //   int     cub_view_point_x(int64_t view);
 //   int64_t cub_view_pos_at(int64_t view, int x, int y);
+//   int     cub_view_pos_rect(int64_t view, int64_t pos, CubPointRect* out);
+//           1 and where the text at pos is drawn (left edge, row top and height), 0 when its
+//           row is not on screen
+//   int     cub_view_set_style(int64_t view, int face_id, int pad_x, int pad_y);
+//           background face and padding of one view, for popups
 //   int     cub_ui_set_echo(const char* text, int64_t len, int is_error);
 //   int     cub_ui_set_mode_line(const char* left, int64_t left_len, const char* right, int64_t right_len);
 //           left/right are format templates expanded when drawn: %l point line (1-based),
@@ -433,6 +438,13 @@ const uint CUB_VIEW_DIVIDER_LEFT   = 1 << 5; // 1 px line on the rect's left edg
 const uint CUB_VIEW_DIVIDER_TOP    = 1 << 6; // 1 px line on the rect's top edge
 const uint CUB_VIEW_HIDE_CURSOR    = 1 << 7; // no cursor even when ACTIVE (full-line highlight UIs)
 const uint CUB_VIEW_OPAQUE         = 1 << 8; // fills the rect with the default background first, for views drawn over others
+
+struct CubPointRect
+{
+  int x;
+  int y;
+  int h;
+}
 
 struct CubViewRect
 {

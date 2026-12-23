@@ -4,7 +4,7 @@ A spiritual successor to Emacs built around **simplicity**, **performance**, and
 
 **cub** pairs a small, fast **C3 core** (text storage, files, window, multi-view rendering, faces/spans) with a hackable **LuaJIT layer** that owns everything with a name: buffers, windows, modes, keymaps, commands, the minibuffer, undo, the kill ring, hooks, variables, faces and configuration.
 
-> **Status:** `v0.5.1`: every prompt lists its candidates while you type, words in any order, with notes; syntax highlighting with Tree-sitter for Lua, C3, C, JSON, TOML, YAML, Markdown, Python, Rust and Go, with folding and selection by syntax; sharp text at any display scale, keyboard layouts and dead keys, emoji and wide characters, `F11` fullscreen, file drops; prose mode with proportional fonts, larger headings and monospace code; smooth scrolling, soft wrap, code folding, narrowing, follow and scroll-all modes, fill-column ruler and visible whitespace; themes (Gruber Darker, Doom One, Catppuccin, Gruvbox and your own), font families with bold, italic and fallback fonts, tabs, window layout undo, header lines, full mouse support; keyboard macros, registers, bookmarks, rectangles, themes, safe saving and quitting, auto-revert, `.editorconfig`, remembered positions and history; auto pairs, indentation, comments, bracket motion, `occur`, live Lua eval and which-key; classic minibuffer completion with `*Completions*`, `dabbrev` (`M-/`), native **Dired** and **wdired** (`C-x d`, `C-x C-j`, `C-x C-q` inline batch file renaming), true multi-buffer `find-file` (`C-x C-f`, `C-x 4 f/b/d`), live font zoom (`C-x C-+`/`C--`/`C-0`), basic mouse support (click-to-focus/place point, drag-to-select, shift-click, wheel scroll on hovered window), Wayland + X11 windowing, plus all `0.3` Emacs fundamentals (splits, nestable minibuffer, major/minor modes, faces & decorations, `M-x`, `C-h` introspection, isearch/query-replace, autosave/recovery).
+> **Status:** `v0.5.2`: completions at the cursor while you type; search lines, switch buffers and go to a line with a preview; every prompt lists its candidates while you type, words in any order, with notes; syntax highlighting with Tree-sitter for Lua, C3, C, JSON, TOML, YAML, Markdown, Python, Rust and Go, with folding and selection by syntax; sharp text at any display scale, keyboard layouts and dead keys, emoji and wide characters, `F11` fullscreen, file drops; prose mode with proportional fonts, larger headings and monospace code; smooth scrolling, soft wrap, code folding, narrowing, follow and scroll-all modes, fill-column ruler and visible whitespace; themes (Gruber Darker, Doom One, Catppuccin, Gruvbox and your own), font families with bold, italic and fallback fonts, tabs, window layout undo, header lines, full mouse support; keyboard macros, registers, bookmarks, rectangles, themes, safe saving and quitting, auto-revert, `.editorconfig`, remembered positions and history; auto pairs, indentation, comments, bracket motion, `occur`, live Lua eval and which-key; classic minibuffer completion with `*Completions*`, `dabbrev` (`M-/`), native **Dired** and **wdired** (`C-x d`, `C-x C-j`, `C-x C-q` inline batch file renaming), true multi-buffer `find-file` (`C-x C-f`, `C-x 4 f/b/d`), live font zoom (`C-x C-+`/`C--`/`C-0`), basic mouse support (click-to-focus/place point, drag-to-select, shift-click, wheel scroll on hovered window), Wayland + X11 windowing, plus all `0.3` Emacs fundamentals (splits, nestable minibuffer, major/minor modes, faces & decorations, `M-x`, `C-h` introspection, isearch/query-replace, autosave/recovery).
 
 See [DESIGN.md](DESIGN.md) for the architecture, the C3 ↔ Lua boundary and the roadmap.
 
@@ -123,6 +123,7 @@ as one character.
 | Font zoom in / out / reset | `C-x C-+` or `C-x C-=` / `C-x C--` / `C-x C-0` |
 | Prefix argument (`C-u`, `C-u 4`, `C-u -`; digits and `-` with Meta) | `C-u`, `M-0`..`M-9`, `M--` |
 | Expand word from open buffers / complete it in a prompt | `M-/` / `C-M-/` |
+| Complete at point (the popup, at any length) | `C-M-i` |
 | Execute named command | `M-x` |
 | Evaluate Lua: expression / before point or region | `M-:` / `C-x C-e` |
 | Describe key / command / variable / bindings / mode | `C-h k` / `C-h f` / `C-h v` / `C-h b` / `C-h m` |
@@ -156,6 +157,19 @@ On by default; turn one off with `M-x electric_pair_mode`, or in `init.lua` with
 Soft wrap (`M-x visual_line_mode`) breaks long lines at word boundaries, and `C-n` `C-p` `C-a` `C-e` `C-k` then work on the lines you see. It is on in Markdown, `*Help*` and `*Messages*`.
 
 More modes, off by default: `M-x follow_mode` (windows on one buffer show consecutive parts), `scroll_all_mode` (all windows scroll together), `display_fill_column_indicator_mode` (line at `fill_column`), `whitespace_mode` (show tabs and trailing spaces), `subword_mode` (stop inside `camelCase`), `auto_fill_mode` (break long lines while typing), `view_mode` (read with `SPC` / `DEL`, leave with `q`). `M-x load_theme` switches [color themes](#themes).
+
+### Completion while typing
+The third letter of a word opens a list under the cursor, and every further letter narrows it: the words of all open buffers, those of the current one first, and, when the text before point contains `/`, the files of that directory (relative to the buffer's file). Words that start with what you typed come first.
+
+| Key, while the list is open | Action |
+| :--- | :--- |
+| `Down` / `Up` (`C-n` / `C-p`) | Select; nothing is selected at first |
+| `Enter` | Take the selected candidate; with none selected, a new line as usual |
+| `Tab` | Take the selected candidate, else the first |
+| `Escape` / `C-g` | Close it until the next word |
+| Click / wheel | Take a row / scroll |
+
+`C-M-i` (`M-x complete_at_point`) opens it at any length. One undo after taking a candidate brings back what you typed. It stays away in read-only and special buffers (`*scratch*` has it), prompts, Text and Markdown modes, rectangle mark mode and while a keyboard macro is defined or run. `cub.config.completion_popup = false` stops it opening by itself (`C-M-i` still works), and `cub.config.completion_popup_min_length` sets the length (3); both can be set per buffer. Its background is the face `completion_popup`.
 
 ### Choosing from a list
 `M-x`, `C-h f/v/w`, `C-x b`, `C-x C-f`, `C-x C-w`, the Dired prompts and every other prompt that knows the possible answers show them above the prompt and filter them while you type. Notes beside them show key bindings and descriptions of commands, values of variables, sizes and dates of files.
@@ -405,4 +419,4 @@ All variables are registered in `cub.vars` and inspectable with `C-h v` (includi
 - `.editorconfig` sets `indent_style`, `indent_size`, `tab_width`, `trim_trailing_whitespace`, `insert_final_newline` and `end_of_line` per file. `.dir-locals.lua`, a table such as `{ indent_width = 4 }`, sets buffer-local variables for the files below it; it is read as data and never run.
 
 ## Limitations in `0.5`
-No completion while typing, search preview, async subprocesses, LSP, or regular expressions (Lua patterns instead) yet.
+No search preview, async subprocesses, LSP, or regular expressions (Lua patterns instead) yet.

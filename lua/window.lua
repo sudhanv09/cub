@@ -64,7 +64,7 @@
 --   window.set_bar(bar)                reserves a line above the windows while bar.visible();
 --                                      bar.place(width, height, ids) sets its view rects and
 --                                      appends their ids, bar.sync() runs on every sync_all
---   window.set_panel(panel)            an overlay view at the bottom, above the prompt row,
+--   window.add_panel(panel)            an overlay view (completion list, completion popup),
 --                                      drawn after the windows: panel.visible(), panel.place(
 --                                      metrics, ids) and panel.sync()
 --
@@ -113,7 +113,7 @@ local frame = {} -- { root, selected } on screen
 local hidden_frames = {}
 local bar = nil
 local bar_shown = false
-local panel = nil
+local panels = {}
 local minibuffer_view = nil
 local dirty = true
 local leaves = nil -- cached M.list() leaves; nil when the tree changed
@@ -706,7 +706,9 @@ function M.layout()
     bar.place(m.fb_w, top, ids)
   end
   place(frame.root, 0, top, m.fb_w, height - top, m, ids)
-  if panel and panel.visible() then panel.place(m, ids) end
+  for i = 1, #panels do
+    if panels[i].visible() then panels[i].place(m, ids) end
+  end
   if minibuffer_view then
     core.ui.set_rect(minibuffer_view.id,
       { x = 0, y = m.fb_h - m.echo_h, w = m.fb_w, h = m.echo_h, flags = VIEW.ACTIVE })
@@ -765,7 +767,9 @@ function M.sync_all()
     if win.header then sync_header(win) end
   end
   if bar_shown then bar.sync() end
-  if panel and panel.visible() then panel.sync() end
+  for i = 1, #panels do
+    if panels[i].visible() then panels[i].sync() end
+  end
   if minibuffer_view then minibuffer_view:sync() end
 end
 
@@ -774,8 +778,8 @@ function M.set_bar(b)
   dirty = true
 end
 
-function M.set_panel(p)
-  panel = p
+function M.add_panel(p)
+  panels[#panels + 1] = p
   dirty = true
 end
 

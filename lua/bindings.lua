@@ -9,6 +9,7 @@ local MODULES = {
   "cmd.kill",    -- copy / cut / paste, kill_region, copy_region, kill ring
   "cmd.word",    -- word motion, kills, case
   "cmd.dabbrev", -- dynamic abbreviation (M-/, C-M-/)
+  "completion_popup", -- completions at the cursor while typing (C-M-i)
   "cmd.line",    -- line editing
   "cmd.search",  -- search, query-replace
   "cmd.hi_lock", -- persistent highlights (M-s h)

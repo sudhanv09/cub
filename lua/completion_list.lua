@@ -17,6 +17,8 @@
 --   list.row_at(x, y) -> cand, result   candidate at pixel (x, y), nil in the padding
 --   list.contains(x, y) -> bool     whether (x, y) is over the list rectangle
 --   list.rect() -> { x, y, w, h } | nil
+--   list.sanitize(text) -> text     control characters shown as spaces
+--   list.cut(text, cols) -> text, bytes   cut with "…" to cols columns; bytes of text kept
 --   list.state() -> { index, count, first, rows, rect } | nil
 --                                   rows: the visible candidate texts, without notes
 --
@@ -139,6 +141,8 @@ local function cut(text, cols)
   local n = core.text.fit(text, cols - 1)
   return text:sub(1, n) .. "…", n
 end
+
+M.sanitize, M.cut = sanitize, cut
 
 local function note_text(segments)
   if not segments then return "" end
@@ -460,7 +464,7 @@ local function sync()
   list_view:sync()
 end
 
-window.set_panel({
+window.add_panel({
   visible = function() return active() ~= nil end,
   place = place,
   sync = sync,

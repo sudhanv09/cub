@@ -187,8 +187,10 @@ local function derive_faces(c, p)
   local function tinted(color) return { bg = tint(color, c.bg, c.fg) } end
   local red, blue, cyan, green = text(p.red), text(p.blue), text(p.cyan), text(p.green)
   local yellow, orange, magenta = text(p.yellow), text(p.orange), text(p.magenta)
-  -- Notes and matches also show on the selected row, whose background is match_bg.
-  local on_rows = { c.bg, c.match_bg }
+  -- A step from the background toward the text: lighter in a dark theme, darker in a light one.
+  local popup_bg = behind(mix(c.bg, c.fg, 0.1), c.bg, c.fg)
+  -- Notes and matches also show on the popup and on the selected row (match_bg).
+  local on_rows = { c.bg, c.match_bg, popup_bg }
   local annotation = readable_on(c.gutter_fg, on_rows, c.fg)
   local prompt_color = readable_on(c.cursor, on_rows, c.fg)
   return {
@@ -208,6 +210,7 @@ local function derive_faces(c, p)
     emphasis = { italic = true },
     code = { bg = c.current_line_bg, family = "mono" },
     shadow = { fg = dim },
+    completion_popup = { bg = popup_bg },
     completions_highlight = { bg = c.match_bg },
     completion_match = { fg = prompt_color, bold = true },
     completion_annotation = { fg = annotation },

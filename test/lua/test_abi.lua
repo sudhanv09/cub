@@ -464,6 +464,37 @@ local checks = {
     eq(C.cub_view_set_rect(view, nil), -7)
     eq(C.cub_view_set_rect(99999, r), -1, "bad view")
   end,
+  cub_view_pos_rect = function()
+    local v = C.cub_view_new(b)
+    local r = ffi.new("CubViewRect", { 10, 20, 400, 300, 0 })
+    eq(C.cub_view_set_rect(v, r), 0)
+    local out = ffi.new("CubPointRect")
+    eq(C.cub_view_pos_rect(v, 1, out), 1)
+    eq(n(C.cub_view_pos_at(v, out.x, out.y)), 1, "the inverse of pos_at")
+    eq(out.h, 20, "row height")
+    eq(C.cub_view_pos_rect(v, -1, out), -7)
+    eq(C.cub_view_pos_rect(v, n(C.cub_buf_len(b)) + 1, out), -7)
+    eq(C.cub_view_pos_rect(v, 0, nil), -7)
+    eq(C.cub_view_pos_rect(99999, 0, out), -1)
+    r.h = 0
+    eq(C.cub_view_set_rect(v, r), 0)
+    eq(C.cub_view_pos_rect(v, 0, out), 0, "not on screen")
+    eq(C.cub_view_free(v), 0)
+  end,
+  cub_view_set_style = function()
+    local v = C.cub_view_new(b)
+    local r = ffi.new("CubViewRect", { 10, 20, 400, 300, 0 })
+    eq(C.cub_view_set_rect(v, r), 0)
+    eq(C.cub_view_set_style(v, 3, 5, 1), 0)
+    local out = ffi.new("CubPointRect")
+    eq(C.cub_view_pos_rect(v, 0, out), 1)
+    eq(out.x, 15, "its own horizontal padding")
+    eq(out.y, 21, "its own vertical padding")
+    eq(C.cub_view_set_style(v, 256, 0, 0), -7, "face out of range")
+    eq(C.cub_view_set_style(v, 0, -1, 0), -7)
+    eq(C.cub_view_set_style(99999, 0, 0, 0), -1)
+    eq(C.cub_view_free(v), 0)
+  end,
   cub_view_set_mode_line = function()
     eq(C.cub_view_set_mode_line(view, "l", 1, "r", 1), 0)
     eq(C.cub_view_set_mode_line(view, nil, 1, "r", 1), -7)
@@ -804,7 +835,7 @@ local run_order = {
   "cub_view_text_width", "cub_view_point_x", "cub_view_pos_at",
   "cub_ui_set_echo", "cub_ui_set_mode_line", "cub_ui_redraw",
   "cub_ui_metrics", "cub_view_set_rect", "cub_view_set_mode_line", "cub_view_set_prompt",
-  "cub_ui_set_views", "cub_view_scrollbar", "cub_ui_set_face", "cub_view_set_spans",
+  "cub_ui_set_views", "cub_view_scrollbar", "cub_ui_set_face", "cub_view_pos_rect", "cub_view_set_style", "cub_view_set_spans",
   "cub_view_set_folds", "cub_view_set_narrow", "cub_view_scroll_by_px",
   "cub_view_scroll_by_rows", "cub_view_ensure_visible", "cub_view_recenter_anchor",
   "cub_view_visual_move", "cub_view_visual_line_bounds", "cub_view_visible_range",
