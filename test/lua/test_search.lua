@@ -925,6 +925,26 @@ do
   H.ok(label():find("searching", 1, true) ~= nil, "label shows searching state")
   H.eq(timer.pending(), 1, "exactly one slice timer armed")
 
+  -- Enter, DEL and a macro act on the finished search, not on the match of an earlier query.
+  H.keys("C-g")
+  local target = H.text():find("target_two", 1, true) + 9
+  H.view():set_point(0)
+  H.keys("C-s"); H.type("target_two")
+  H.ok(search.is_searching(), "still searching when Enter is typed")
+  H.keys("enter")
+  H.eq(H.view():point(), target, "Enter goes to the match of the whole query")
+  H.eq(timer.pending(), 0, "no search left behind")
+  H.view():set_point(0)
+  H.keys("C-s"); H.type("target_twoX"); H.keys("backspace enter")
+  H.eq(H.view():point(), target, "DEL searches again for a query that was cut off")
+  H.view():set_point(0)
+  H.keys("f3 C-s"); H.type("target_two"); H.keys("enter f4")
+  H.view():set_point(0)
+  H.keys("f4")
+  H.eq(H.view():point(), target, "a macro waits for its search")
+  H.view():set_point(0)
+  H.keys("C-s"); H.type("target_one")
+
   -- Typing a new key mid-search replaces the running job without leaking timers.
   H.keys("backspace backspace backspace")
   H.type("two")

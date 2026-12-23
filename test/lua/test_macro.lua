@@ -4,6 +4,9 @@ local buffer = require "buffer"
 local commands = require "commands"
 local window = require "window"
 
+-- Slices end by repetitions only, so a busy machine does not change the results.
+require("cmd.macro").SLICE_MS = math.huge
+
 local function text_of(s, point)
   H.set_text(s, point)
 end
