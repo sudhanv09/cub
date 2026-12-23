@@ -259,26 +259,16 @@ fn int cub_file_load(long buf, char* path, long path_len) @export("cub_file_load
   TextBuf* t = api_buf(buf);
   if (t == null) return CUB_E_BAD_HANDLE;
   if (path == null || path_len <= 0) return CUB_E_INVALID;
+  CubStat st;
+  int stat_rc = cub_file_stat(path, path_len, &st);
+  if (stat_rc != CUB_OK) return stat_rc;
+  if (!st.exists) return CUB_E_NOT_FOUND;
+  if (st.is_dir) return CUB_E_IS_DIR;
   String p = (String)api_bytes(path, path_len);
   int result = CUB_OK;
   @pool()
   {
-    CInt is_dir, mode;
-    long size, mtime;
-    CInt rc = cub_fs_stat(p.zstr_tcopy(), &is_dir, &mode, &size, &mtime);
-    if (rc == 1)
-    {
-      result = CUB_E_NOT_FOUND;
-    }
-    else if (rc != 0)
-    {
-      result = CUB_E_IO;
-    }
-    else if (is_dir != 0)
-    {
-      result = CUB_E_IS_DIR;
-    }
-    else if (try bytes = file::load(mem, p))
+    if (try bytes = file::load(mem, p))
     {
       char[] text = bytes;
       t.crlf = decode_crlf(&text);
