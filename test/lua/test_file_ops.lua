@@ -14,7 +14,7 @@ local hooks = require "hooks"
 local keymap = require "keymap"
 local echo = require "echo"
 
-local DIR = "build/test_file_ops_tmp"
+local DIR = "build/fo" -- short enough that full recent-file paths fit the 76-column row
 os.execute("rm -rf " .. DIR)
 assert(os.execute("mkdir -p " .. DIR) == 0 or true)
 
@@ -370,8 +370,8 @@ do
   H.keys("C-x C-r")
   H.ok(H.minibuffer() and H.minibuffer():find("Recent files:", 1, true), "recent prompt")
   H.type(abspath(DIR) .. "/recent_")
-  local rec = H.completions()
-  H.ok(rec and select(2, rec:gsub("\n", "")) == 1, "recent completion lists both files")
+  H.ok(H.completions() and H.completions():find("recent_one.txt", 1, true), "recent completion lists one")
+  H.ok(H.completions() and H.completions():find("recent_two.txt", 1, true), "recent completion lists two")
   H.keys("escape")
   H.keys("C-x C-r")
   H.type(abspath(DIR) .. "/recent_one.txt")

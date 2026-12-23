@@ -709,19 +709,32 @@ do
   H.eq(win.view:point(), win_point, "window point untouched")
 
   -- wheel scrolls the candidates; selection stays in the visible part; the window under it stays
-  commands.run(function() result = minibuffer.read("Pick2", { source = source }) end)
+  local selected_texts = {}
+  commands.run(function()
+    result = minibuffer.read("Pick2", {
+      source = source,
+      on_select = function(text) selected_texts[#selected_texts + 1] = text end,
+    })
+  end)
   window.layout()
   window.sync_all()
+  H.eq(#selected_texts, 1)
+  H.eq(selected_texts[1], "", "on_select runs once on open")
   H.keys("down")
+  H.eq(#selected_texts, 2)
+  H.eq(selected_texts[2], "apple")
   local vscroll = win.view.scroll_line
   scroll(row_x(), row_y(1), -1)
   H.eq(completion_list.state().first, 2, "wheel down one row")
   H.eq(completion_list.state().rows[1], "apricot")
   H.eq(H.selected(), "apricot", "selection stays inside the visible rows")
+  H.eq(#selected_texts, 3, "wheel calls on_select once when the answer changes")
+  H.eq(selected_texts[3], "apricot")
   H.eq(win.view.scroll_line, vscroll, "window under the list not scrolled")
   scroll(row_x(), row_y(1), 1)
   H.eq(completion_list.state().first, 1, "wheel up")
   H.eq(H.selected(), "apricot", "selection still visible")
+  H.eq(#selected_texts, 3, "wheel with the answer unchanged does not call on_select")
   -- a press in the padding is swallowed
   local before = completion_list.state().first
   click(rect.x + 2, rect.y + 1)

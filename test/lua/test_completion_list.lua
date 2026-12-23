@@ -59,7 +59,7 @@ local function activity()
       return { { text = " key", face = "completion_key" } }
     elseif cand.text == "main.lua" then
       return { { text = "plain" } }
-    elseif cand.text:sub(1, 6) == "long__" or cand.text == "日本語" then
+    elseif cand.text:sub(1, 3) == "日" then
       return { { text = "note" } }
     end
     return nil
@@ -95,7 +95,9 @@ end
 
 local count_calls, envs = activity()
 local main_buf = buffer.current()
-local COLS = math.ceil(core.ui.metrics().fb_w / core.ui.metrics().char_w)
+local metrics0 = core.ui.metrics()
+local PAD_X = core.ui.scale_px(vars.get("ui.pad_x"))
+local COLS = math.floor((metrics0.fb_w - 2 * PAD_X) / metrics0.char_w)
 local NOTE_COL = math.floor(COLS * 0.6)
 local CAND_COLS = NOTE_COL - 2
 
@@ -235,7 +237,7 @@ for _, row in ipairs(completion_list.state().rows) do
   if row:sub(1, 3) == "日" then shown_wide = row end
   if row:sub(1, 1) == "x" then shown_ascii = row end
 end
-H.eq(shown_wide, string.rep("日", 22) .. "…", "wide candidate cut at a character boundary")
+H.eq(shown_wide, string.rep("日", 21) .. "…", "wide candidate cut at a character boundary")
 H.eq(core.text.width(shown_ascii), CAND_COLS, "long ASCII candidate cut to the candidate room")
 H.eq(shown_ascii:sub(-3), "…")
 for r = 1, 3 do
@@ -243,9 +245,9 @@ for r = 1, 3 do
 end
 H.keys("escape")
 
--- A candidate wider than the whole window still fits in its column.
+-- Without a visible note, a candidate may use the full row width.
 open(source({ string.rep("z", 300) }), nil, "Wide")
-H.eq(core.text.width(H.completions()), CAND_COLS, "cut to the 60% candidate column")
+H.eq(core.text.width(H.completions()), COLS, "no note: the candidate uses the full width")
 H.keys("escape")
 
 -- Control characters and newlines show as spaces on one row.

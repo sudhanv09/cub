@@ -52,11 +52,10 @@ local M = {}
 
 local NAME = " *completions*"
 local NS = "completions"
-local VIEW_FLAGS = core.ui.VIEW.HIDE_CURSOR + core.ui.VIEW.DIVIDER_TOP
+local VIEW_FLAGS = core.ui.VIEW.HIDE_CURSOR + core.ui.VIEW.DIVIDER_TOP + core.ui.VIEW.OPAQUE
 
 local buf, list_view
-local backdrop_buf, backdrop_view
--- { owner, result, index, first, rows_count, cols, pad, rect, last_text, last_spans,
+-- { owner, result, index, first, rows_count, cols, pad, rect, last_text,
 --   visible = { candidate texts } }
 local shown = nil
 
@@ -84,24 +83,15 @@ local function ensure_views()
   list_view.family = 0
   list_view.follow = false
   list_view.scroll_line, list_view.scroll_x = 0, 0
-  backdrop_buf = buffer.new(" *completions-backdrop*", { special = true, read_only = true })
-  backdrop_view = view.new(backdrop_buf)
-  backdrop_view.wrap = false
-  backdrop_view.fill_column = 0
-  backdrop_view.show_whitespace = 0
-  backdrop_view.family = 0
-  backdrop_view.follow = false
-  backdrop_view.scroll_line, backdrop_view.scroll_x = 0, 0
 end
 
 local function pad_x()
   return core.ui.scale_px(vars.get("ui.pad_x"))
 end
 
--- The content view starts at the frame's left edge (its rect reaches pad_x past both
--- sides, like the tab bar's fill) and its text area is the full frame width.
 local function columns(m)
-  return math.max(1, math.ceil(m.fb_w / m.char_w))
+  local w = m.fb_w - 2 * pad_x()
+  return math.max(1, math.floor(w / m.char_w))
 end
 
 -- Height rows and vertical padding of the panel for the current metrics.
@@ -157,34 +147,19 @@ local function note_text(segments)
   return table.concat(out)
 end
 
-local function same_spans(a, b)
-  if #a ~= #b then return false end
-  for i = 1, #a do
-    local x, y = a[i], b[i]
-    if x.start ~= y.start or x.finish ~= y.finish or x.face ~= y.face
-        or x.priority ~= y.priority then
-      return false
-    end
-  end
-  return true
-end
-
 local function apply_spans(s)
   local spans = {}
   for r = 1, s.rows_count do
     local info = s.row_info[r]
-    local start, finish = info.start, info.finish
-    spans[#spans + 1] = { start = start, finish = finish, face = "default", priority = 0 }
     if s.index == s.first + r - 1 then
-      spans[#spans + 1] = { start = start, finish = finish, face = "completions_highlight", priority = 1 }
+      spans[#spans + 1] = {
+        start = info.start, finish = info.finish, face = "completions_highlight", priority = 1,
+      }
     end
     for _, sp in ipairs(info.matches) do spans[#spans + 1] = sp end
     for _, sp in ipairs(info.notes) do spans[#spans + 1] = sp end
   end
-  if not same_spans(s.last_spans or {}, spans) then
-    decor.set(buf, NS, spans)
-    s.last_spans = spans
-  end
+  decor.set(buf, NS, spans)
 end
 
 -- Builds the text and the notes of the visible rows. Selection-only changes reuse it.
@@ -193,9 +168,10 @@ local function build(s)
   local first, h = s.first, s.rows_count
   local items = s.result.items
   local source = s.owner.source
-  local env_buf = s.owner.origin_buf or s.owner.prev_buf
+  local env_buf = s.owner.origin_buf
 
-  -- Widest visible candidate sets the note column.
+  -- Widest visible candidate sets the note column; the 60% cap applies only when some
+  -- visible row has a note.
   local displays, prefix_lens, maxw = {}, {}, 0
   for r = 1, h do
     local cand = items[first + r - 1]
@@ -205,8 +181,22 @@ local function build(s)
     local w = core.text.width(display)
     if w > maxw then maxw = w end
   end
-  local note_col = math.min(maxw + 2, math.floor(cols * 0.6))
-  local cand_cols = math.max(1, note_col - 2)
+  local capped_note_col = math.min(maxw + 2, math.floor(cols * 0.6))
+  local note_room = math.max(0, cols - capped_note_col)
+  local notes, segments_list, has_notes = {}, {}, false
+  for r = 1, h do
+    local cand = items[first + r - 1]
+    local segments = marginalia.annotate(source, cand, {
+      full = completion.full(s.result, cand),
+      cols = note_room,
+      buf = env_buf,
+    })
+    segments_list[r] = segments
+    notes[r] = note_text(segments)
+    if notes[r] ~= "" then has_notes = true end
+  end
+  local note_col = capped_note_col
+  local cand_cols = has_notes and math.max(1, note_col - 2) or cols
 
   local rows, visible, row_info = {}, {}, {}
   local offset = 0
@@ -216,16 +206,18 @@ local function build(s)
     local prefix_len = prefix_lens[r]
     local shown_text, cut_bytes = cut(display, cand_cols)
 
-    local segments = marginalia.annotate(source, cand, {
-      full = completion.full(s.result, cand),
-      cols = math.max(0, cols - note_col),
-      buf = env_buf,
-    })
-    local note = note_text(segments)
-    local note_w = core.text.width(note)
-    local pad_to_note = math.max(0, note_col - core.text.width(shown_text))
-    local pad_after = math.max(0, cols - note_col - note_w)
-    local row = shown_text .. string.rep(" ", pad_to_note) .. note .. string.rep(" ", pad_after)
+    local segments = segments_list[r]
+    local row, pad_to_note
+    if has_notes then
+      local note = notes[r]
+      local note_w = core.text.width(note)
+      pad_to_note = math.max(0, note_col - core.text.width(shown_text))
+      local pad_after = math.max(0, cols - note_col - note_w)
+      row = shown_text .. string.rep(" ", pad_to_note) .. note .. string.rep(" ", pad_after)
+    else
+      pad_to_note = 0
+      row = shown_text .. string.rep(" ", math.max(0, cols - core.text.width(shown_text)))
+    end
     rows[r] = row
     visible[r] = shown_text
 
@@ -233,7 +225,7 @@ local function build(s)
     local finish = start + #row
     local info = { start = start, finish = finish, matches = {}, notes = {} }
 
-    local raw_spans = completion.spans and completion.spans(s.result, cand) or {}
+    local raw_spans = completion.spans(s.result, cand)
     for _, sp in ipairs(raw_spans) do
       local a = sp[1] + prefix_len
       local b = math.min(sp[2] + prefix_len, cut_bytes)
@@ -245,7 +237,7 @@ local function build(s)
       end
     end
 
-    if segments then
+    if has_notes and segments then
       local base = start + #shown_text + pad_to_note
       local p = 0
       for _, seg in ipairs(segments) do
@@ -268,7 +260,6 @@ local function build(s)
   if s.last_text ~= text then
     edit.replace(buf, 0, buf:len(), text, { undo = false, force = true })
     s.last_text = text
-    s.last_spans = nil -- the edit invalidates the old spans in the buffer
   end
   s.visible = visible
   s.row_info = row_info
@@ -458,26 +449,7 @@ local function place(m, ids)
   if height > space then height = math.max(1, space) end
   local y = m.fb_h - m.echo_h - height
   s.rect = { x = 0, y = y, w = m.fb_w, h = height }
-  local px = pad_x()
-  -- C3 pads every view vertically; the backdrop fills the list rectangle (including the
-  -- content view's padding strips) with the default background.
-  if pad > 0 then
-    local rows = math.ceil(height / m.line_h)
-    local line = string.rep(" ", cols)
-    local text = string.rep(line .. "\n", rows - 1) .. line
-    if s.backdrop_key ~= rows .. "x" .. cols then
-      s.backdrop_key = rows .. "x" .. cols
-      edit.replace(backdrop_buf, 0, backdrop_buf:len(), text, { undo = false, force = true })
-      decor.set(backdrop_buf, NS, { { start = 0, finish = #text, face = "default", priority = 0 } })
-    end
-    local bh = rows * m.line_h + 2 * pad
-    core.ui.set_rect(backdrop_view.id,
-      { x = -px, y = y - pad, w = m.fb_w + 2 * px, h = bh, flags = core.ui.VIEW.HIDE_CURSOR })
-    backdrop_view:invalidate()
-    ids[#ids + 1] = backdrop_view.id
-  end
-  core.ui.set_rect(list_view.id,
-    { x = -px, y = y, w = m.fb_w + 2 * px, h = height, flags = VIEW_FLAGS })
+  core.ui.set_rect(list_view.id, { x = 0, y = y, w = m.fb_w, h = height, flags = VIEW_FLAGS })
   list_view:invalidate()
   ids[#ids + 1] = list_view.id
 end
@@ -485,7 +457,6 @@ end
 local function sync()
   local s = active()
   if not s or not s.rect then return end
-  if s.pad and s.pad > 0 then backdrop_view:sync() end
   list_view:sync()
 end
 

@@ -620,6 +620,31 @@ fn void test_ui_hide_cursor_flag() @test
   assert(pixel_at(17, 22) == T_BG, "no cursor when hidden");
 }
 
+fn void test_ui_opaque_view_flag() @test
+{
+  long buf;
+  long lower = open_test_view("hello\n", &buf);
+  long top_buf = api_buf_alloc();
+  assert(top_buf > 0);
+  long top = cub_view_new(top_buf);
+  assert(top > 0);
+  CubViewState top_st = { .buf = top_buf };
+  assert(cub_view_set(top, &top_st) == CUB_OK);
+  set_view(lower, buf, 0, 5, 1);
+  set_rect(lower, 0, 0, 800, 300, CUB_VIEW_SHOW_MODE_LINE);
+  set_rect(top, 0, 12, 400, 40, 0);
+  set_views({ lower, top });
+  ui_draw(null);
+  assert(pixel_at(17, 15) == T_SEL, "without OPAQUE the lower view shows through");
+
+  set_rect(top, 0, 12, 400, 40, CUB_VIEW_OPAQUE);
+  ui_draw(null);
+  assert(pixel_at(17, 15) == T_BG, "OPAQUE fills its padding too");
+  assert(pixel_at(17, 22) == T_BG, "and its text area");
+  api_buf_release(top_buf);
+  close_test_view(buf);
+}
+
 fn void test_ui_views_clip_to_their_rects() @test
 {
   long buf;

@@ -590,6 +590,54 @@ H.eq(H.completions(), "item01\nitem02\nitem03\nitem04\nitem05")
 H.keys("escape")
 vars.set("completion_count", 10)
 
+-- on_select reports what Enter would take, once per change.
+do
+  local items12 = {}
+  for i = 1, 12 do items12[i] = string.format("s%02d", i) end
+  local sel_src = basic(items12)
+  local seen = {}
+  local function opts()
+    return { on_select = function(text) seen[#seen + 1] = text end }
+  end
+  vars.set("completion_count", 5)
+  ask(sel_src, opts(), "SelPage")
+  H.eq(#seen, 1, "called once when the prompt opens")
+  H.eq(seen[1], "", "initial answer is the typed text")
+  H.keys("C-v")
+  H.eq(#seen, 1, "paging without changing the answer does not call on_select")
+  H.keys("down")
+  H.eq(#seen, 2)
+  H.eq(seen[2], "s01")
+  H.keys("down")
+  H.eq(#seen, 3, "once per change")
+  H.eq(seen[3], "s02")
+  H.keys("C-v")
+  H.eq(#seen, 4)
+  H.eq(seen[4], "s06", "paging clamps the selection and reports it once")
+  H.keys("M-v")
+  H.eq(#seen, 5)
+  H.eq(seen[5], "s05")
+  H.keys("escape")
+  vars.set("completion_count", 10)
+
+  ask(basic({ "h1", "h2" }), nil, "SelHist")
+  H.type("h2")
+  H.keys("enter")
+  seen = {}
+  ask(basic({ "h1", "h2" }), opts(), "SelHist")
+  H.eq(#seen, 1)
+  H.eq(seen[1], "")
+  H.keys("M-p")
+  H.eq(#seen, 2, "history change calls on_select once")
+  H.eq(seen[2], "h2")
+  H.keys("M-p")
+  H.eq(#seen, 2, "no call when history does not change the answer")
+  H.keys("M-n")
+  H.eq(#seen, 3)
+  H.eq(seen[3], "")
+  H.keys("escape")
+end
+
 -- Nested prompts: the inner list replaces the outer one; closing it brings the outer
 -- list back with its selection.
 local outer_src = basic({ "outer1", "outer2" })

@@ -175,7 +175,7 @@ end
 local function draw(s)
   local face = faces.id(s.error and "error" or "minibuffer_prompt")
   local label = s.label
-  if s.source and not s.exclusive then
+  if s.source then
     local count = s.result and #s.result.items or 0
     local left
     if count == 0 then
@@ -223,7 +223,7 @@ end
 
 -- What Enter would take now: the selected candidate completed, or the typed text.
 local function answer_of(s)
-  if s.source and not s.exclusive and s.index > 0 and s.result then
+  if s.source and s.index > 0 and s.result then
     local cand = s.result.items[s.index]
     if cand then return completion.full(s.result, cand) end
   end
@@ -247,7 +247,7 @@ local function changed(s)
   if text == s.notified then return end
   s.notified = text
   drop_message()
-  if s.source and not s.exclusive then refresh_source(s, text) end
+  if s.source then refresh_source(s, text) end
   if not s.on_change or s.in_change then
     if not s.in_change then
       draw(s)
@@ -314,7 +314,7 @@ function finish(s, value)
   if outer then
     view.set_current(outer.view)
     if outer.buf.alive then buffer.set_current(outer.buf) end
-    if outer.source and not outer.exclusive and outer.result and #outer.result.items > 0 then
+    if outer.source and outer.result and #outer.result.items > 0 then
       completion_list.show(outer, outer.result)
     end
   else
@@ -464,20 +464,19 @@ function M.read(label, opts)
     buf = buf,
     view = view.new(buf),
     co = co,
-    source = opts.source,
+    source = not opts.exclusive and opts.source or nil,
     on_change = opts.on_change,
     on_select = opts.on_select,
-    exclusive = opts.exclusive and true or false,
     error = false,
     prev_view = view.current(),
     prev_buf = prev_buf,
     origin_buf = outer and outer.origin_buf or prev_buf,
     persist_history = opts.keep_history ~= false and not opts.exclusive,
   }
-  local hist = s.exclusive and {} or history_for(s.history_label, s.persist_history)
+  local hist = opts.exclusive and {} or history_for(s.history_label, s.persist_history)
   local hist_i, draft
   local function older()
-    if s.exclusive or #hist == 0 or hist_i == 1 then return end
+    if #hist == 0 or hist_i == 1 then return end
     if hist_i == nil then
       draft = s.buf:text()
       hist_i = #hist + 1
@@ -486,7 +485,7 @@ function M.read(label, opts)
     set_text(s, hist[hist_i])
   end
   local function newer()
-    if s.exclusive or hist_i == nil then return end
+    if hist_i == nil then return end
     hist_i = hist_i + 1
     if hist_i > #hist then
       hist_i = nil
@@ -529,7 +528,7 @@ function M.read(label, opts)
   edit.insert(buf, 0, initial, { undo = false })
   s.view:set_point(#initial)
   s.notified = initial
-  if s.source and not s.exclusive then
+  if s.source then
     s.rank = {}
     for i = 1, #hist do s.rank[hist[i]] = i end
   end
@@ -549,7 +548,7 @@ function M.read(label, opts)
   view.set_current(s.view)
   buffer.set_current(buf)
   require("window").set_minibuffer(s.view)
-  if s.source and not s.exclusive then refresh_source(s, initial) end
+  if s.source then refresh_source(s, initial) end
   echo.clear()
   draw(s)
   notify_select(s)
