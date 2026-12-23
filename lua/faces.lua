@@ -314,4 +314,9 @@ end
 
 M.define("strong", { bold = true }, "Strongly emphasised text.")
 
+M.define("diagnostic_error", { underline = "wavy", ul_color = 0xf06c75 }, "Text a language server finds an error in.")
+M.define("diagnostic_warning", { underline = "wavy", ul_color = 0xe6b450 }, "Text a language server warns about.")
+M.define("diagnostic_info", { underline = "wavy", ul_color = 0x61afef }, "Text a language server has information about.")
+M.define("diagnostic_hint", { underline = true, ul_color = 0x56b6c2 }, "Text a language server has a hint about.")
+
 return M

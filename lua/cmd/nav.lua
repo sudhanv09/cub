@@ -208,7 +208,8 @@ commands.define("backward_paragraph", function()
 end, "Move to the previous blank line")
 
 commands.define("jump_back", function()
-  if not basic.go_back() then echo.show("Mark ring empty") end
+  -- Places left by following a reference (lua/xref.lua) come first.
+  if not require("xref").back() and not basic.go_back() then echo.show("Mark ring empty") end
 end, "Return to the position before the last jump")
 
 local recenter_state = 0

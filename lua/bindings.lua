@@ -44,6 +44,10 @@ local MODULES = {
   "cmd.tabs",    -- tabs and the tab bar
   "winner",      -- undo and redo of window layouts
   "lsp",         -- language servers (lsp_info, lsp_restart, lsp_stop, lsp_answer)
+  "lsp.diagnostics", -- underlines, counts, next/previous and lists
+  "lsp.navigate",    -- definition, references, symbols
+  "lsp.hover",       -- documentation popup, signature help
+  "lsp.refactor",    -- rename, code actions, format
 }
 
 for _, name in ipairs(MODULES) do
