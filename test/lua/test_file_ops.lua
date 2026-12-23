@@ -202,7 +202,7 @@ do
   open_via_keys(path)
   local buf = H.buf()
   commands.run("delete_file_and_buffer")
-  H.ok(H.minibuffer() and H.minibuffer():find("Delete file and buffer%?", 1), "delete asks")
+  H.ok(H.minibuffer() and H.minibuffer():find("del_me.txt and kill its buffer", 1, true), "delete asks")
   H.type("n")
   H.eq(exists(path), true, "n keeps file")
   H.eq(buf.alive, true, "n keeps buffer")

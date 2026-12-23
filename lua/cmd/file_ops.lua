@@ -14,8 +14,9 @@
 --                                   path/name; a directory as target takes the file, as mv
 --                                   does; an existing target asks "File <to> exists; overwrite?"
 --                                   first, and a failed move leaves buffer and disk unchanged
---   delete_file_and_buffer          asks "Delete file and buffer?" then deletes the current
---                                   buffer's file with fileops.delete and kills the buffer; a
+--   delete_file_and_buffer          asks "Delete <path> and kill its buffer?" (adding ", losing
+--                                   its unsaved changes"), then deletes the current buffer's
+--                                   file with fileops.delete and kills the buffer; a
 --                                   failure keeps both
 --   copy_buffer_path                copy the current buffer's absolute file path to the clipboard
 --   recent_files          C-x C-r   prompt "Recent files" with completion over the recent files
@@ -533,7 +534,9 @@ commands.define("delete_file_and_buffer", function()
     return
   end
   local path = buf.path
-  if not prompt.yes_no("Delete file and buffer?") then
+  local question = "Delete " .. buffer.normalize_path(path) .. " and kill its buffer"
+  if buf:is_dirty() then question = question .. ", losing its unsaved changes" end
+  if not prompt.yes_no(question .. "?") then
     echo.show("Delete cancelled")
     return
   end

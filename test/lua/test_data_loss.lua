@@ -242,6 +242,19 @@ local function run()
   ffi.C.umask(old_mask)
   reset()
 
+  -- The delete question names the file and says when changes go with it.
+  spit("doomed", "d\n")
+  open("doomed")
+  commands.run("delete_file_and_buffer")
+  H.ok(H.minibuffer():find(dir .. "/doomed", 1, true), H.minibuffer())
+  H.ok(not H.minibuffer():find("unsaved", 1, true), H.minibuffer())
+  H.type("n")
+  H.type("!")
+  commands.run("delete_file_and_buffer")
+  H.ok(H.minibuffer():find("unsaved changes", 1, true), H.minibuffer())
+  H.type("n")
+  H.eq(slurp("doomed"), "d\n")
+  reset()
 end
 
 local ok, err = xpcall(run, debug.traceback)
