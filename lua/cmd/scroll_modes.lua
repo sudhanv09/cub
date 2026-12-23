@@ -147,21 +147,20 @@ local function sync_follow(buf, leader)
     local prev = leader_view
     for i = leader_idx - 1, 1, -1 do
       local cur = wins[i].view
-      local cvr = core.ui.visible_range(cur.id)
-      local vis = math.max(1, cur:visible_lines())
-      local step = (cvr.row_count > vis) and cvr.row_count or vis
+      local step = math.max(1, cur:visible_lines())
       local a = core.ui.scroll_by_rows(prev.id, -step)
       apply_anchor(cur, a, false)
       prev = cur
     end
     -- Always walk forward from wins[1] so clamping at the top of the buffer never
-    -- leaves overlapping windows.
+    -- leaves overlapping windows. Step by fully-visible rows (visible_lines) so a
+    -- row partially clipped in the bottom padding of window i is shown in full at
+    -- the top of window i+1 instead of being unreadable in both.
     prev = wins[1].view
     prev:push()
     for i = 2, #wins do
       local cur = wins[i].view
-      local vr = core.ui.visible_range(prev.id)
-      local step = (vr.row_count > 0) and vr.row_count or math.max(1, prev:visible_lines())
+      local step = math.max(1, prev:visible_lines())
       local a = core.ui.scroll_by_rows(prev.id, step)
       apply_anchor(cur, a, cur == leader_view)
       prev = cur
