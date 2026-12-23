@@ -656,13 +656,6 @@ fn bool LineIter.next(&self)
     self.prev = -1;
     return true;
   }
-  if (is_control(cp))
-  {
-    self.cell_x = self.rx;
-    self.rx += self.r.control_width_in(&self.run, cp);
-    self.prev = -1;
-    return true;
-  }
   if (self.has_run)
   {
     Composed* c = self.sc.at((long)self.start);
@@ -672,6 +665,13 @@ fn bool LineIter.next(&self)
       self.run = run;
       self.prev = -1;
     }
+  }
+  if (is_control(cp))
+  {
+    self.cell_x = self.rx;
+    self.rx += self.r.control_width_in(&self.run, cp);
+    self.prev = -1;
+    return true;
   }
   self.rx += self.r.kern_run(&self.run, self.prev, (CInt)cp);
   self.cell_x = self.rx;
@@ -1143,19 +1143,26 @@ fn void Renderer.draw_text_rect(&self, int x, int y, int w, char[3] rgb, UiLayou
 // A block or bar, or a hollow box for either style while the window lacks focus.
 // `run` is the font of the character under the cursor (its own height when
 // given, else the row's); `baseline` is the row baseline.
-fn void Renderer.draw_cursor(&self, int x, int y_top, int cell_w, UiConfig* cfg, UiLayout* layout, int h, int baseline, int min_cell_w)
+fn void Renderer.draw_cursor(&self, int x, int y_top, int cell_w, UiConfig* cfg, UiLayout* layout, int h, int baseline, int min_cell_w, int run_ascent = -1)
 {
   int cell = cell_w > 2 ? cell_w : min_cell_w;
   int box_h = h > 0 ? h : self.line_h;
+  // Place the box on the shared baseline: its top is the run's ascent
+  // above the baseline, clamped into the row.
+  int cy = run_ascent >= 0 ? baseline - run_ascent : y_top;
+  int row_bottom = baseline + (h > 0 ? h : self.line_h) - (run_ascent >= 0 ? run_ascent : 0);
+  if (cy < y_top) cy = y_top;
+  if (cy + box_h > row_bottom) cy = row_bottom - box_h;
+  if (cy < y_top) cy = y_top;
   if (self.unfocused)
   {
-    self.draw_rect(x, y_top, cell, 1, cfg.cursor, layout.clip_text);
-    self.draw_rect(x, y_top + box_h - 1, cell, 1, cfg.cursor, layout.clip_text);
-    self.draw_text_rect_h(x, y_top, 1, box_h, cfg.cursor, layout);
-    self.draw_text_rect_h(x + cell - 1, y_top, 1, box_h, cfg.cursor, layout);
+    self.draw_rect(x, cy, cell, 1, cfg.cursor, layout.clip_text);
+    self.draw_rect(x, cy + box_h - 1, cell, 1, cfg.cursor, layout.clip_text);
+    self.draw_text_rect_h(x, cy, 1, box_h, cfg.cursor, layout);
+    self.draw_text_rect_h(x + cell - 1, cy, 1, box_h, cfg.cursor, layout);
     return;
   }
-  self.draw_text_rect_h(x, y_top, cfg.cursor_style == BLOCK ? cell : 2, box_h, cfg.cursor, layout);
+  self.draw_text_rect_h(x, cy, cfg.cursor_style == BLOCK ? cell : 2, box_h, cfg.cursor, layout);
 }
 
 // Underline under one cell, kept inside the row. LINE is a 1 px row 2 px below
@@ -2162,7 +2169,7 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
       }
       if (is_cursor)
       {
-        self.draw_cursor(cell_x, y_top, self.space_adv_px, cfg, layout, cursor_h, row_baseline, self.space_adv_px);
+        self.draw_cursor(cell_x, y_top, self.space_adv_px, cfg, layout, cursor_h, row_baseline, self.space_adv_px, run_ptr.ascent);
         cursor_drawn = true;
       }
     }
@@ -2170,7 +2177,7 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
     {
       int first_w = control ? self.run_advance(&it.run, '^') : w;
       bool solid = is_cursor && cfg.cursor_style == BLOCK && !self.unfocused;
-      if (solid) self.draw_cursor(cell_x, y_top, first_w, cfg, layout, cursor_h, row_baseline, self.space_adv_px);
+      if (solid) self.draw_cursor(cell_x, y_top, first_w, cfg, layout, cursor_h, row_baseline, self.space_adv_px, run_ptr.ascent);
       if (glyphs)
       {
         // Draw with the same run LineIter measured with, plus the paint
@@ -2195,7 +2202,7 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
         int ds = (trailing_ws && start >= trail_start) ? 3 : 2;
         self.draw_rect(dx, dy, ds, ds, ws_fg, layout.clip_text);
       }
-      if (is_cursor && !solid) self.draw_cursor(cell_x, y_top, first_w, cfg, layout, cursor_h, row_baseline, self.space_adv_px);
+      if (is_cursor && !solid) self.draw_cursor(cell_x, y_top, first_w, cfg, layout, cursor_h, row_baseline, self.space_adv_px, run_ptr.ascent);
       if (is_cursor) cursor_drawn = true;
     }
 
@@ -2223,7 +2230,7 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
       if (cursor_on && !cursor_drawn && point == row_end)
       {
         int eh = it.run.height > 0 ? it.run.height : row_h;
-        self.draw_cursor(eol_x, y_top, self.space_adv_px, cfg, layout, eh, row_baseline, self.space_adv_px);
+        self.draw_cursor(eol_x, y_top, self.space_adv_px, cfg, layout, eh, row_baseline, self.space_adv_px, it.run.ascent);
         cursor_drawn = true;
       }
       if (row.is_folded)
