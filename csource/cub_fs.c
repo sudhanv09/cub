@@ -553,6 +553,14 @@ int cub_fs_hash(const char* path, long* out)
   return 0;
 }
 
+// Replaces the (empty) temp file by one made with the permissions of an ordinary new file:
+// 0666 less the umask, or what a default ACL says. Returns its descriptor, or -1.
+int cub_fs_create_plain(const char* path)
+{
+  if (unlink(path) != 0) return -1;
+  return open(path, O_WRONLY | O_CREAT | O_EXCL, 0666);
+}
+
 // 1 when the effective user may write `path` (for a directory: create entries in it),
 // 0 otherwise, including a missing path and a read-only filesystem.
 int cub_fs_writable(const char* path)

@@ -2,6 +2,7 @@
 jit.off()
 local H = dofile("test/lua/helpers.lua")
 local core = require "core"
+local ffi = core.ffi
 local echo = require "echo"
 local prompt = require "prompt"
 local buffer = require "buffer"
@@ -215,6 +216,32 @@ local function run()
     H.ok(not name:find("backup"), "nothing left behind: " .. name)
   end
   reset()
+
+  -- New files respect the umask; existing files keep their mode.
+  pcall(ffi.cdef, "unsigned int umask(unsigned int mask);")
+  local function mode(name) return bit.band(core.file.stat(dir .. "/" .. name).mode, 511) end
+  local function write_new(name)
+    buf = buffer.new()
+    window.set_buffer(window.current(), buf)
+    buf:visit_new(dir .. "/" .. name)
+    H.type("x")
+    commands.run("save")
+  end
+  spit("kept", "k\n")
+  sh("chmod 664 kept")
+  local old_mask = ffi.C.umask(63) -- 0077
+  write_new("private")
+  H.eq(mode("private"), 384, "0600 under umask 077")
+  open("kept")
+  H.type("x")
+  commands.run("save")
+  H.eq(mode("kept"), 436, "an existing file keeps its mode")
+  ffi.C.umask(2) -- 0002
+  write_new("shared")
+  H.eq(mode("shared"), 436, "0664 under umask 002")
+  ffi.C.umask(old_mask)
+  reset()
+
 end
 
 local ok, err = xpcall(run, debug.traceback)

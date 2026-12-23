@@ -8,6 +8,7 @@ extern fn CInt cub_mkstemp(char* tmpl) @cname("mkstemp");
 extern fn ZString cub_realpath(ZString path, char* resolved) @cname("realpath");
 extern fn CInt cub_get_file_mode(ZString path) @cname("cub_get_file_mode");
 extern fn CInt cub_fsync_path(ZString path) @cname("cub_fsync_path");
+extern fn CInt cub_fs_create_plain(ZString path) @cname("cub_fs_create_plain");
 
 // A file is CRLF when it has a line ending and every '\n' follows a '\r'. Those '\r' are
 // then removed in place, *bytes is shortened and true is returned; otherwise the bytes are
@@ -50,7 +51,7 @@ fn bool decode_crlf(char[]* bytes)
 
 // Atomically replaces the file at path with the text: temp file in the same directory,
 // fsync, rename, directory fsync. Symlinks are resolved. mode >= 0 sets the file mode;
-// mode < 0 keeps the existing file's mode (0644 for a new file). The '\n' of a CRLF text
+// mode < 0 keeps the existing file's mode (a new file gets 0666 less the umask). The '\n' of a CRLF text
 // are written as "\r\n".
 fn void? write_text_atomic(TextBuf* text, String path, int mode = -1) => @pool()
 {
@@ -81,8 +82,16 @@ fn void? write_text_atomic(TextBuf* text, String path, int mode = -1) => @pool()
   bool moved = false;
   defer if (!moved)(void)libc::remove((ZString)tmpl_buf.ptr);
 
-  posix::Mode_t new_mode = mode >= 0 ? (posix::Mode_t)mode : orig_mode >= 0 ? (posix::Mode_t)orig_mode : 0o644;
-  (void)posix::fchmod(fd, new_mode);
+  if (mode >= 0 || orig_mode >= 0)
+  {
+    (void)posix::fchmod(fd, (posix::Mode_t)(mode >= 0 ? mode : orig_mode));
+  }
+  else
+  {
+    (void)libc::close(fd);
+    fd = cub_fs_create_plain((ZString)tmpl_buf.ptr);
+    if (fd < 0) return io::GENERAL_ERROR~;
+  }
 
   CFile cf = libc::fdopen(fd, "wb");
   if (cf == null)
