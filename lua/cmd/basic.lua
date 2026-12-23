@@ -228,29 +228,25 @@ define("next_line", function() vertical(commands.numeric_prefix()) end, "Move to
 define("previous_line", function() vertical(-commands.numeric_prefix()) end, "Move to the previous line")
 define("page_down", function()
   local v = view.current()
-  if v.family and v.family ~= 0 then
-    v:push()
-    local goal = v.goal_x
-    local dst, out_x = core.ui.visual_move(v.id, v:point(), v:page_rows(1), goal or -1)
-    local lo, hi = narrow_bounds(v.buf)
-    move(math.max(lo, math.min(dst, hi)), { keep_goal = true })
-    v.goal_x = goal or out_x
-    return
-  end
-  vertical(commands.numeric_prefix() * math.max(1, v:visible_lines()))
+  local n = commands.numeric_prefix()
+  if n < 0 then n = -n end
+  v:push()
+  local goal = v.goal_x
+  local dst, out_x = core.ui.visual_move(v.id, v:point(), n * v:page_rows(1), goal or -1)
+  local lo, hi = narrow_bounds(v.buf)
+  move(math.max(lo, math.min(dst, hi)), { keep_goal = true })
+  v.goal_x = goal or out_x
 end, "Move one page down")
 define("page_up", function()
   local v = view.current()
-  if v.family and v.family ~= 0 then
-    v:push()
-    local goal = v.goal_x
-    local dst, out_x = core.ui.visual_move(v.id, v:point(), -v:page_rows(-1), goal or -1)
-    local lo, hi = narrow_bounds(v.buf)
-    move(math.max(lo, math.min(dst, hi)), { keep_goal = true })
-    v.goal_x = goal or out_x
-    return
-  end
-  vertical(-commands.numeric_prefix() * math.max(1, v:visible_lines()))
+  local n = commands.numeric_prefix()
+  if n < 0 then n = -n end
+  v:push()
+  local goal = v.goal_x
+  local dst, out_x = core.ui.visual_move(v.id, v:point(), -n * v:page_rows(-1), goal or -1)
+  local lo, hi = narrow_bounds(v.buf)
+  move(math.max(lo, math.min(dst, hi)), { keep_goal = true })
+  v.goal_x = goal or out_x
 end, "Move one page up")
 
 define("line_start", function()
