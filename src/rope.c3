@@ -1121,61 +1121,18 @@ fn char ascii_lower(char c) @inline => (c >= 'A' && c <= 'Z') ? c + 32 : c;
 // time proportional to its distance from `from`, not to the size of the text.
 fn bool TextBuf.find_flags(&self, char[] needle, sz from, int flags, sz* out_pos)
 {
-  if (needle.len == 0 || self.root == null || from < 0) return false;
+  if (needle.len == 0 || self.root == null) return false;
   sz total      = self.root.summary.bytes;
   bool backward = (flags & CUB_FIND_BACKWARD) != 0;
-  bool fold     = (flags & CUB_FIND_CASE_FOLD) != 0;
-
   if (backward)
   {
     if (from == 0) return false;
+    sz stop = total; // scan ends before this byte
+    if (from < total) stop = from + needle.len - 1 < total ? from + needle.len - 1 : total;
+    return self.find_range(needle, 0, stop, flags, out_pos);
   }
-  else if (from >= total)
-  {
-    return false;
-  }
-  sz stop = total; // scan ends before this byte
-  if (backward && from < total) stop = from + needle.len - 1 < total ? from + needle.len - 1 : total;
-  if (needle.len > stop - (backward ? 0 : from)) return false;
-
-  bool found = false;
-  @pool()
-  {
-    char[] pat = mem::temp_array(char, needle.len);
-    for (sz i = 0; i < needle.len; i++) pat[i] = fold ? ascii_lower(needle[i]) : needle[i];
-
-    sz[] lps  = mem::temp_array(sz, needle.len);
-    sz prefix = 0;
-    for (sz i = 1; i < pat.len; i++)
-    {
-      while (prefix > 0 && pat[i] != pat[prefix]) prefix = lps[prefix - 1];
-      if (pat[i] == pat[prefix]) prefix += 1;
-      lps[i] = prefix;
-    }
-
-    if (!backward)
-    {
-      found = self.scan(pat, lps, fold, from, stop, false, out_pos);
-    }
-    else
-    {
-      sz size = BACKWARD_WINDOW;
-      if (size < 2 * needle.len) size = 2 * needle.len;
-      while (true)
-      {
-        sz lo = stop > size ? stop - size : 0;
-        if (self.scan(pat, lps, fold, lo, stop, true, out_pos))
-        {
-          found = true;
-          break;
-        }
-        if (lo == 0) break;
-        stop = lo + needle.len - 1; // overlap: a match may straddle `lo`
-        size *= 2;
-      }
-    }
-  };
-  return found;
+  if (from >= total) return false;
+  return self.find_range(needle, from, total, flags, out_pos);
 }
 
 // Bounded search inside byte range [lo, hi): match [m, m + needle.len) must lie
