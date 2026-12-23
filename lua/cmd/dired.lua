@@ -161,14 +161,20 @@ end
 -- Buffer / point / target helpers
 ---------------------------------------------------------------------------
 
+local function require_dired_buf()
+  local buf = buffer.current()
+  if not buf or not buf.dired then
+    echo.show("Not in a Dired buffer")
+    return nil
+  end
+  return buf
+end
+
 -- Registers a command that needs a Dired buffer; echoes the standard message otherwise.
 local function dired_command(name, fn, doc)
   commands.define(name, function()
-    local buf = buffer.current()
-    if not buf or not buf.dired then
-      echo.show("Not in a Dired buffer")
-      return
-    end
+    local buf = require_dired_buf()
+    if not buf then return end
     return fn(buf)
   end, doc)
 end
@@ -185,7 +191,9 @@ end
 local function marked_command(name, fn, doc)
   dired_command(name, function(buf)
     local targets = marked_targets(buf)
-    if not targets then return end
+    if not targets then
+      return
+    end
     return fn(buf, targets)
   end, doc)
 end
@@ -302,20 +310,26 @@ local function describe_targets(targets)
   for i = 1, limit do
     names[i] = targets[i].name
   end
-  return string.format("%d files (%s%s)", #targets, table.concat(names, ", "),
-    #targets > 5 and ", ..." or "")
+  if #targets <= 5 then
+    return string.format("%d files (%s)", #targets, table.concat(names, ", "))
+  end
+  return string.format("%d files (%s, ...)", #targets, table.concat(names, ", "))
+end
+
+local function dired_prompt_initial()
+  local buf = buffer.current()
+  if buf and buf.dired then
+    return trailing_slash(buf.dired.dir)
+  end
+  if buf and buf.path then
+    return split_path(buf.path)
+  end
+  return ""
 end
 
 local function prompt_dired_dir()
-  local buf = buffer.current()
-  local initial = ""
-  if buf and buf.dired then
-    initial = trailing_slash(buf.dired.dir)
-  elseif buf and buf.path then
-    initial = split_path(buf.path)
-  end
   return prompt.read("Dired (directory)", {
-    initial = initial,
+    initial = dired_prompt_initial(),
     source = sources.files({ dirs_only = true }),
   })
 end
@@ -341,7 +355,9 @@ end
 
 local function refresh_dir(dir)
   local b = dired.buffer_for(dir)
-  if b and b.alive then dired.refresh(b) end
+  if b and b.alive then
+    dired.refresh(b)
+  end
 end
 
 local function summarize_results(verb, count, errors)
@@ -394,19 +410,26 @@ local function apply_simple_plan(buf, targets, op_name, to, verb, fn)
     plan[i] = { op = op_name, from = targets[i].path, to = to }
   end
   plan = run_before_apply(plan)
-  if not plan then return end
+  if not plan then
+    return
+  end
   local count, errors, results = run_file_ops(plan, op_name, fn)
   run_after_apply(results)
   dired.refresh(buf)
   summarize_results(verb, count, errors)
 end
 
+local function has_dired_marks(buf)
+  return buf and buf.dired and buf.dired.marks and next(buf.dired.marks) ~= nil
+end
+
 local function maybe_kill_dired(old_buf, target)
   if not old_buf or old_buf == target or not old_buf.alive then return end
   if buffer_shown_in_window(old_buf) then return end
-  if old_buf.dired and old_buf.dired.marks and next(old_buf.dired.marks) ~= nil
-    and not prompt.yes_no("Dired buffer " .. old_buf.name .. " has marks; kill anyway?") then
-    return
+  if has_dired_marks(old_buf) then
+    if not prompt.yes_no("Dired buffer " .. old_buf.name .. " has marks; kill anyway?") then
+      return
+    end
   end
   buffer.kill(old_buf)
 end
@@ -551,7 +574,9 @@ dired_command("dired_goto_file", function(buf)
     end),
   })
   if name == nil or name == "" then return end
-  if not move_point_to_name(buf, name) then echo.show("No such file: " .. name) end
+  if not move_point_to_name(buf, name) then
+    echo.show("No such file: " .. name)
+  end
 end, "Jump to a file entry by name")
 
 dired_command("dired_up_directory", function(buf)
@@ -568,11 +593,17 @@ dired_command("dired_up_directory", function(buf)
 end, "Open the parent directory in Dired")
 
 dired_command("dired_find_file", function(buf)
-  open_entry_at_point(buf, { kill_dired = vars.get("dired_kill_on_open"), old_buf = buf })
+  open_entry_at_point(buf, {
+    kill_dired = vars.get("dired_kill_on_open"),
+    old_buf = buf,
+  })
 end, "Visit the file or directory at point")
 
 dired_command("dired_find_alternate_file", function(buf)
-  open_entry_at_point(buf, { kill_dired_always = true, old_buf = buf })
+  open_entry_at_point(buf, {
+    kill_dired_always = true,
+    old_buf = buf,
+  })
 end, "Visit the file or directory at point and kill the current Dired buffer")
 
 local FIND_MARKED_CONFIRM_LIMIT = 10
@@ -670,7 +701,9 @@ local function mark_and_step(buf, mark_char, count)
   for _ = 1, n do
     local line = current_line(buf)
     local entry = buf.dired.lines and buf.dired.lines[line]
-    if entry then dired.set_mark(buf, entry, mark_char) end
+    if entry then
+      dired.set_mark(buf, entry, mark_char)
+    end
     local nxt = step_entry_line(buf, line, 1)
     if nxt then move_point_to_line(buf, nxt) end
   end
@@ -707,7 +740,9 @@ mark_step_command("dired_unmark", nil, "Remove mark from the current entry and m
 dired_command("dired_unmark_backward", function(buf)
   local count = commands.numeric_prefix(1)
   if count == 0 then return end
-  unmark_steps(buf, count > 0 and -1 or 1, math.abs(count))
+  local step = count > 0 and -1 or 1
+  local n = math.abs(count)
+  unmark_steps(buf, step, n)
 end, "Move to the previous entry and remove its mark")
 
 dired_command("dired_unmark_all_marks", function(buf)
@@ -721,8 +756,10 @@ dired_command("dired_toggle_marks", function(buf)
   for i = 1, #entries do
     local e = entries[i]
     local m = marks[e.name]
-    if m == "*" or m == nil then
-      dired.set_mark(buf, e, m == nil and "*" or nil)
+    if m == "*" then
+      dired.set_mark(buf, e, nil)
+    elseif m == nil then
+      dired.set_mark(buf, e, "*")
     end
   end
 end, "Toggle '*' marks on all entries (leaving other marks untouched)")
@@ -732,8 +769,9 @@ dired_command("dired_mark_directories", function(buf)
 end, "Mark all directory entries with '*'")
 
 dired_command("dired_mark_executables", function(buf)
-  mark_report(buf, function(e) return e.type == "file" and bit.band(e.mode or 0, 0x49) ~= 0 end,
-    "*", "Marked", "executable", "executables")
+  mark_report(buf, function(e)
+    return e.type == "file" and bit.band(e.mode or 0, 0x49) ~= 0
+  end, "*", "Marked", "executable", "executables")
 end, "Mark all executable files with '*'")
 
 dired_command("dired_mark_symlinks", function(buf)
@@ -795,7 +833,8 @@ local function perform_deletes(buf, targets)
     echo.show("No file on this line")
     return
   end
-  if not prompt.yes_no("Delete " .. describe_targets(targets) .. "?") then
+  local label = "Delete " .. describe_targets(targets) .. "?"
+  if not prompt.yes_no(label) then
     echo.show("Cancelled")
     return
   end
@@ -805,7 +844,9 @@ local function perform_deletes(buf, targets)
     orig_plan[i] = { op = "delete", from = targets[i].path, to = nil, name = targets[i].name, type = targets[i].type }
   end
   local plan = run_before_apply(orig_plan)
-  if not plan then return end
+  if not plan then
+    return
+  end
   if #plan == 0 then
     echo.show("Cancelled")
     return
@@ -853,12 +894,17 @@ local function perform_deletes(buf, targets)
       if ok then
         deleted = deleted + 1
         add_result(results, "delete", target_path, nil, true)
-        local visiting = fileops.visiting(target_path)
-        for j = 1, #visiting do
-          local vb = visiting[j]
-          if vb.alive and vb ~= buf and prompt.yes_no("Kill buffer of " .. vb.name .. ", too?")
-            and (not vb:is_dirty() or prompt.yes_no("Buffer " .. vb.name .. " is modified; kill anyway?")) then
-            buffer.kill(vb)
+        if fileops.visiting then
+          local visiting = fileops.visiting(target_path)
+          for j = 1, #visiting do
+            local vb = visiting[j]
+            if vb.alive and vb ~= buf then
+              if prompt.yes_no("Kill buffer of " .. vb.name .. ", too?") then
+                if not vb:is_dirty() or prompt.yes_no("Buffer " .. vb.name .. " is modified; kill anyway?") then
+                  buffer.kill(vb)
+                end
+              end
+            end
           end
         end
       else
@@ -900,7 +946,9 @@ end, "Flag auto-save files (#...#) for deletion")
 
 dired_command("dired_do_flagged_delete", function(buf)
   local targets = marked_targets(buf, "D", { fallback = false }, "No files flagged for deletion")
-  if not targets then return end
+  if not targets then
+    return
+  end
   perform_deletes(buf, targets)
 end, "Delete all entries flagged with 'D'")
 
@@ -955,7 +1003,9 @@ end
 
 local function do_transfer(buf, op_name, prompt_verb, done_verb, fn)
   local targets = marked_targets(buf)
-  if not targets then return end
+  if not targets then
+    return
+  end
   local default_dir = trailing_slash(other_dired_dir(buf))
   local raw = prompt_path(default_dir, prompt_verb .. " " .. describe_targets(targets) .. " to")
   if raw == nil or raw == "" then return end
@@ -971,13 +1021,17 @@ local function do_transfer(buf, op_name, prompt_verb, done_verb, fn)
     plan[i] = { op = op_name, from = mapping[i].entry.path, to = mapping[i].to }
   end
   plan = run_before_apply(plan)
-  if not plan then return end
+  if not plan then
+    return
+  end
 
   local count, errors, results = run_file_ops(plan, op_name, fn)
 
   run_after_apply(results)
   dired.refresh(buf)
-  if dest_dir and dest_dir ~= buf.dired.dir then refresh_dir(dest_dir) end
+  if dest_dir and dest_dir ~= buf.dired.dir then
+    refresh_dir(dest_dir)
+  end
   summarize_results(done_verb, count, errors)
 end
 
@@ -993,7 +1047,7 @@ local function unique_dired_temp(path, used, reserved)
   local p = parent_of(path)
   local n = 1
   while true do
-    local cand = dired.join(p, ".dired-tmp-" .. n)
+    local cand = dired.join(p, ".dired-tmp-" .. tostring(n))
     if not used[cand] and not reserved[cand] and not fileops.exists(cand) then
       used[cand] = true
       return cand
@@ -1029,14 +1083,20 @@ local function preflight_rename_plan(plan, base_dir)
   end
   for i = 1, #norm_plan do
     local m = norm_plan[i]
-    if dest_counts[m.to] > 1 then return nil, "Duplicate destination: " .. m.to end
+    if dest_counts[m.to] > 1 then
+      return nil, "Duplicate destination: " .. m.to
+    end
     local lst = core.file.lstat(m.from)
     if lst and lst.type == "dir" and is_same_or_under(m.to, m.from) then
       return nil, "Cannot rename directory into itself: " .. basename_of(m.from)
     end
-    if not sources[m.to] and fileops.exists(m.to) then return nil, "File already exists: " .. m.to end
+    if not sources[m.to] and fileops.exists(m.to) then
+      return nil, "File already exists: " .. m.to
+    end
     local anc = renamed_ancestor(m.to, sources, norm_base)
-    if anc then return nil, "Parent directory is being renamed: " .. anc end
+    if anc then
+      return nil, "Parent directory is being renamed: " .. anc
+    end
   end
   return norm_plan, nil
 end
@@ -1056,7 +1116,9 @@ local function run_rename_plan(buf, plan, errors, extra_dirs)
     return
   end
   plan = run_before_apply(checked)
-  if not plan then return end
+  if not plan then
+    return
+  end
   checked, perr = preflight_rename_plan(plan, buf.dired.dir)
   if not checked then
     echo.error(perr)
@@ -1175,7 +1237,9 @@ end, "Rename marked entries (or the entry at point) using a Lua pattern")
 
 local function do_case_rename(buf, transform_fn)
   local targets = marked_targets(buf)
-  if not targets then return end
+  if not targets then
+    return
+  end
   local plan = {}
   local errors = {}
   for i = 1, #targets do
@@ -1204,7 +1268,9 @@ end
 
 local function execute_create_plan(buf, default_op, path)
   local plan = run_before_apply({ { op = default_op, from = path, to = nil } })
-  if not plan then return end
+  if not plan then
+    return
+  end
   local results = {}
   local errors = {}
   local last_created = nil
@@ -1330,7 +1396,10 @@ dired_command("dired_sort_toggle", function(buf)
   local cur = buf.dired.options and buf.dired.options.sort or vars.get("dired_sort") or "name"
   local idx = 1
   for i = 1, #SORT_CYCLE do
-    if SORT_CYCLE[i] == cur then idx = i end
+    if SORT_CYCLE[i] == cur then
+      idx = i
+      break
+    end
   end
   local nxt = SORT_CYCLE[(idx % #SORT_CYCLE) + 1]
   dired.set_option(buf, "sort", nxt)

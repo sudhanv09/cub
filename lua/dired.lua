@@ -97,7 +97,8 @@ faces.define("dired_details", { inherit = "shadow" },
 ---------------------------------------------------------------------------
 
 function M.normalize(dir)
-  return buffer.normalize_path(dir == nil and "" or dir)
+  local path = dir == nil and "" or dir
+  return buffer.normalize_path(path)
 end
 
 function M.join(dir, name)
@@ -265,13 +266,17 @@ local cached_size = cached(format_size)
 local cached_mtime = cached(function(secs, fmt) return os.date(fmt, secs) end)
 local cached_nlink = cached(tostring)
 local function entry_face(entry)
-  local t = entry.type
-  if t == "symlink" then
-    return entry.target_is_dir == nil and "dired_broken_symlink" or "dired_symlink"
+  if entry.type == "symlink" then
+    if entry.target_is_dir == nil then return "dired_broken_symlink" end
+    return "dired_symlink"
+  elseif entry.type == "dir" then
+    return "dired_directory"
+  elseif entry.type == "file" and (bit.band(entry.mode or 0, 0x49) ~= 0) then
+    return "dired_executable"
+  elseif entry.hidden then
+    return "dired_hidden"
   end
-  if t == "dir" then return "dired_directory" end
-  if t == "file" and bit.band(entry.mode or 0, 0x49) ~= 0 then return "dired_executable" end
-  if entry.hidden then return "dired_hidden" end
+  return nil
 end
 
 local function sort_by_name(a, b) return a.name < b.name end
@@ -283,7 +288,8 @@ end
 M.columns = {
   mark = function(entry, ctx)
     local state = ctx.buf.dired
-    return (state and state.marks[entry.name]) or " "
+    local ch = state and state.marks[entry.name]
+    return ch or " "
   end,
   mode = function(entry) return mode_string(entry) end,
   nlink = function(entry) return cached_nlink(entry.nlink or 0) end,
@@ -330,7 +336,8 @@ M.sorters = {
 
 M.filters = {
   hidden = function(entry, options)
-    return options.show_hidden or not entry.hidden
+    if options.show_hidden then return true end
+    return not entry.hidden
   end,
 }
 
@@ -424,6 +431,13 @@ local function current_view_for(buf)
   if not view then return nil end
   local v = view.current()
   if v and v.buf == buf then return v end
+  return nil
+end
+
+local function point_of(buf)
+  local v = current_view_for(buf)
+  if v then return v:point() end
+  return buf.saved_point or 0
 end
 
 local function set_point(buf, pos)
@@ -472,6 +486,25 @@ local function raw_replace(buf, start, stop, text)
   end)
 end
 
+local function restore_line(state, old_name, old_line, max_line)
+  local target_line = old_name and state.line_by_name[old_name]
+  if not target_line then
+    target_line = math.min(old_line, max_line)
+  end
+  return target_line
+end
+
+-- Which columns to render for the current options.
+local function shown_columns(options)
+  local shown = {}
+  for _, name in ipairs(options.columns or {}) do
+    if not (options.hide_details and DETAIL_COLUMNS[name]) then
+      shown[#shown + 1] = name
+    end
+  end
+  return shown
+end
+
 local function render(buf)
   local state = buf.dired
   local options = state.options
@@ -492,12 +525,7 @@ local function render(buf)
   for _, v in ipairs(views_showing(buf)) do remember(v, v:point()) end
   remember(nil, buf.saved_point or 0)
 
-  local cols = {}
-  for _, name in ipairs(options.columns or {}) do
-    if not (options.hide_details and DETAIL_COLUMNS[name]) then
-      cols[#cols + 1] = name
-    end
-  end
+  local cols = shown_columns(options)
   local ncols = #cols
   local ctx = { buf = buf, now_ns = os.time() * 1e9, options = options }
 
@@ -555,7 +583,7 @@ local function render(buf)
       local cell_len = #text
       local pad = 0
       if ci < ncols then pad = col_max[ci] - col_widths[ci][i] end
-      local padded = text
+      local padded
       if pad > 0 then
         local spaces = pad_cache[pad]
         if not spaces then
@@ -563,6 +591,8 @@ local function render(buf)
           pad_cache[pad] = spaces
         end
         padded = text .. spaces
+      else
+        padded = text
       end
       parts[ci] = padded
       local colname = cols[ci]
@@ -578,7 +608,7 @@ local function render(buf)
         else
           local sp = { start = abs_start, finish = finish, face = face }
           spans[#spans + 1] = sp
-          detail_span = face == "dired_details" and sp or nil
+          if face == "dired_details" then detail_span = sp else detail_span = nil end
         end
       elseif face and face ~= "dired_details" then
         detail_span = nil
@@ -625,11 +655,7 @@ local function render(buf)
 
   local max_line = math.max(0, buf:line_count() - 1)
   for _, t in ipairs(targets) do
-    local target_line = t.old_name and state.line_by_name[t.old_name]
-    if not target_line then
-      target_line = math.min(t.old_line, max_line)
-    end
-    local pos = buf:line_to_byte(target_line)
+    local pos = buf:line_to_byte(restore_line(state, t.old_name, t.old_line, max_line))
     if t.view then
       t.view:set_point(pos)
     else
@@ -680,7 +706,8 @@ function M.open(dir, opts)
   if buf then
     refresh_with(buf, entries)
   else
-    local name = abs == "/" and "/" or (abs:match("([^/]+)$") .. "/")
+    local base = abs == "/" and "/" or (abs:match("([^/]+)$") or "/")
+    local name = abs == "/" and "/" or (base .. "/")
     buf = buffer.new(name, { special = true, read_only = true })
     buf.dired = {
       dir = abs,
@@ -700,12 +727,7 @@ function M.open(dir, opts)
   end
   if opts.select then
     local line = M.line_of(buf, opts.select)
-    if line then
-      local pos = buf:line_to_byte(line)
-      buf.saved_point = pos
-      local v = current_view_for(buf)
-      if v then v:set_point(pos) end
-    end
+    if line then set_point(buf, buf:line_to_byte(line)) end
   end
   hooks.run("dired_after_readin", buf)
   return buf
@@ -729,10 +751,7 @@ end
 function M.entry_at(buf, pos)
   local state = buf and buf.dired
   if not state then return nil end
-  if pos == nil then
-    local v = current_view_for(buf)
-    pos = v and v:point() or (buf.saved_point or 0)
-  end
+  if pos == nil then pos = point_of(buf) end
   if pos < 0 then pos = 0 elseif pos > buf:len() then pos = buf:len() end
   local line = buf:byte_to_line(pos)
   return state.lines[line], line
@@ -764,7 +783,8 @@ function M.marked(buf, char, opts)
   for _, entry in ipairs(state.entries) do
     if state.marks[entry.name] == char then out[#out + 1] = entry end
   end
-  if #out == 0 and not (opts and opts.fallback == false) then
+  local fallback = not (opts and opts.fallback == false)
+  if #out == 0 and fallback then
     local entry = M.entry_at(buf)
     if entry then out[1] = entry end
   end
@@ -788,13 +808,14 @@ function M.set_mark(buf, entry, char)
   if not state then return end
   local name = entry_name(entry)
   if not name then return end
-  local mark = (char ~= " " and char) or nil
+  local mark = char
+  if mark == " " then mark = nil end
   local old = state.marks[name]
   if old == mark then return end
   state.marks[name] = mark
 
   local line = state.line_by_name[name]
-  local meta = line and state.line_meta[line]
+  local meta = line and state.line_meta and state.line_meta[line]
   if not meta then return end
 
   local mark_face = mark_face_for(mark)
@@ -837,11 +858,15 @@ function M.hide(buf, entry)
   local saved_hit = buf:byte_to_line(saved) == line
 
   local line_start = buf:line_to_byte(line)
-  local line_len = #buf:line_text(line)
+  local line_text = buf:line_text(line)
+  local line_len = #line_text
   local line_count = buf:line_count()
-  local last = line == line_count - 1
-  local dstart = line_start - (last and 1 or 0)
-  local dfinish = line_start + line_len + (last and 0 or 1)
+  local dstart, dfinish
+  if line == line_count - 1 then
+    dstart, dfinish = line_start - 1, line_start + line_len
+  else
+    dstart, dfinish = line_start, line_start + line_len + 1
+  end
   local removed = dfinish - dstart
   raw_replace(buf, dstart, dfinish, "")
 
@@ -853,7 +878,9 @@ function M.hide(buf, entry)
     state.line_by_name[e.name] = l
     local m = state.line_meta[l + 1]
     if m then
-      if m[1] then m[1], m[2] = m[1] - removed, m[2] - removed end
+      if m[1] then
+        m[1], m[2] = m[1] - removed, m[2] - removed
+      end
       if m.mark_start then m.mark_start = m.mark_start - removed end
       if m.name_start then m.name_start = m.name_start - removed end
     end
