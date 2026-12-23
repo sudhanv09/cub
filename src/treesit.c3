@@ -75,7 +75,6 @@ fn String ts_canonical_lang(String name)
 struct TsBadPattern
 {
   uint line;
-  uint offset;
   CInt error_type;
   String snippet;
 }
@@ -130,7 +129,6 @@ struct TsBuf
   TSParser* parser;
   TSTree* tree;
   ulong gen;               // bumped whenever `tree` is replaced by a new parse result
-  ulong edits_at_gen;      // text.edits when `tree` was last completed
   bool dirty;              // true when text changed since last completed parse
   bool parsing;            // true when parser holds a paused incremental parse
   bool too_large;          // true when text.len() > g_ts.max_bytes
@@ -169,7 +167,6 @@ struct TsState
   bool inited;
   // Global face ids resolved by Lua for @heading, @emphasis, @strong, @code and syntax_*
   int[23] face_ids;        // indexed by TsCaptureKind
-  bool faces_ready;
   uint face_gen;
   ulong span_gen;          // bumped on attach/detach so cached view spans never outlive a mode change
   ulong query_bytes;       // total bytes covered by highlight queries (tests/diagnostics)
@@ -472,7 +469,6 @@ fn TSQuery* ts_compile_query(TSLanguage* lang, String src, List{TsBadPattern}* b
       sz abs_off = p.start + (sz)pe;
       TsBadPattern bp = {
         .line = ts_count_lines_up_to(src, abs_off),
-        .offset = (uint)abs_off,
         .error_type = pt,
         .snippet = ts_snippet_at(src, p.start).copy(mem),
       };
@@ -1281,6 +1277,31 @@ fn void ts_apply_limit(TsBuf* tb)
   }
 }
 
+// Applies a text edit to the buffer's tree and its injections.
+fn void ts_tree_edit_range(TsBuf* tb, TextBuf* text, sz start, sz old_end, sz new_end, char[] inserted)
+{
+  if (tb.tree == null) return;
+  LineCol slc = text.byte_to_line_col(start);
+  TSPoint start_pt = { (uint)slc.line, (uint)slc.col };
+  TSPoint old_end_pt = start_pt;
+  if (old_end != start)
+  {
+    LineCol elc = text.byte_to_line_col(old_end);
+    old_end_pt = { (uint)elc.line, (uint)elc.col };
+  }
+  TSPoint new_end_pt = inserted.len > 0 ? ts_advance_point(start_pt, inserted) : start_pt;
+  TSInputEdit edit = {
+    .start_byte = (uint)start,
+    .old_end_byte = (uint)old_end,
+    .new_end_byte = (uint)new_end,
+    .start_point = start_pt,
+    .old_end_point = old_end_pt,
+    .new_end_point = new_end_pt,
+  };
+  ts_tree_edit(tb.tree, &edit);
+  ts_injections_edit(tb, &edit);
+}
+
 fn void ts_on_insert(TextBuf* text, sz byte_pos, char[] inserted)
 {
   TsBuf* tb = (TsBuf*)text.ts;
@@ -1299,22 +1320,7 @@ fn void ts_on_insert(TextBuf* text, sz byte_pos, char[] inserted)
   }
   tb.too_large = false;
 
-  if (tb.tree != null)
-  {
-    LineCol lc = text.byte_to_line_col(byte_pos);
-    TSPoint start_pt = { (uint)lc.line, (uint)lc.col };
-    TSPoint new_end_pt = ts_advance_point(start_pt, inserted);
-    TSInputEdit edit = {
-      .start_byte = (uint)byte_pos,
-      .old_end_byte = (uint)byte_pos,
-      .new_end_byte = (uint)(byte_pos + inserted.len),
-      .start_point = start_pt,
-      .old_end_point = start_pt,
-      .new_end_point = new_end_pt,
-    };
-    ts_tree_edit(tb.tree, &edit);
-    ts_injections_edit(tb, &edit);
-  }
+  ts_tree_edit_range(tb, text, byte_pos, byte_pos, byte_pos + inserted.len, inserted);
 
   ts_after_edit(tb);
 }
@@ -1340,23 +1346,7 @@ fn void ts_on_delete(TextBuf* text, sz start, sz end)
   }
   tb.too_large = false;
 
-  if (tb.tree != null)
-  {
-    LineCol slc = text.byte_to_line_col(start);
-    LineCol elc = text.byte_to_line_col(end);
-    TSPoint start_pt = { (uint)slc.line, (uint)slc.col };
-    TSPoint old_end_pt = { (uint)elc.line, (uint)elc.col };
-    TSInputEdit edit = {
-      .start_byte = (uint)start,
-      .old_end_byte = (uint)end,
-      .new_end_byte = (uint)start,
-      .start_point = start_pt,
-      .old_end_point = old_end_pt,
-      .new_end_point = start_pt,
-    };
-    ts_tree_edit(tb.tree, &edit);
-    ts_injections_edit(tb, &edit);
-  }
+  ts_tree_edit_range(tb, text, start, end, start, "");
 
   ts_after_edit(tb);
 }
@@ -1460,7 +1450,6 @@ fn bool ts_parse_slice_buf(TsBuf* tb, ulong slice_us)
     if (tb.tree != null) ts_tree_delete(tb.tree);
     tb.tree = new_tree;
     tb.gen += 1;
-    tb.edits_at_gen = text.edits;
     tb.dirty = false;
     tb.parsing = false;
     tb.budget_exceeded = false;
@@ -2292,7 +2281,6 @@ fn int cub_ts_set_face_id(char* name_ptr, long name_len, int face_id) @export("c
     if (n == name)
     {
       st.face_ids[i] = face_id;
-      st.faces_ready = true;
       st.face_gen += 1;
       ts_update_all_grammar_faces();
       ui_state().redraw = true;
