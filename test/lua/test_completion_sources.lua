@@ -40,6 +40,12 @@ local function direct_candidate(cands, text)
   end
   return nil
 end
+local function index_of(cands, text)
+  for i = 1, #cands do
+    if cands[i].text == text then return i end
+  end
+  return nil
+end
 
 local root = "build/test_completion_sources_tmp"
 sh("rm -rf " .. root)
@@ -109,14 +115,12 @@ end
 do
   local src = sources.commands()
   H.eq(src.category, "command")
-  H.eq(src.words, true)
   local r = completion.matches(src, "open_fil")
   H.ok(candidate(r, "open_file") ~= nil, "commands() completes command names")
   H.eq(completion.step(src, "open_fil"), "open_file")
 
   local vsrc = sources.variables()
   H.eq(vsrc.category, "variable")
-  H.eq(vsrc.words, true)
   local vr = completion.matches(vsrc, "completion_ignore")
   H.ok(candidate(vr, "completion_ignored_extensions") ~= nil, "variables() completes variable names")
   local info = vars.info("completion_ignored_extensions")
@@ -140,7 +144,26 @@ do
   H.ok(direct_candidate(raw, "zz_comp_alpha") ~= nil, "buffers() includes normal buffers")
   H.eq(direct_candidate(raw, " zz_minibuf"), nil, "buffers() excludes minibuffer buffers")
   H.eq(direct_candidate(raw, "*Completions*"), nil, "buffers() excludes *Completions*")
-  buffer.kill(b1); buffer.kill(b2); buffer.kill(hidden); buffer.kill(completions)
+  H.eq(bsrc.sort, "none", "buffers keep MRU order")
+  H.eq(bsrc.preselect, "first", "buffers preselect the first candidate")
+
+  -- most recently used first, current buffer last
+  local prev = buffer.current()
+  buffer.set_current(b1)
+  local raw1 = bsrc.candidates("", "", match_all)
+  H.ok(index_of(raw1, "zz_comp_beta") < index_of(raw1, "zz_comp_alpha"),
+    "current buffer moves to the end of buffers()")
+  buffer.set_current(b2)
+  local raw2 = bsrc.candidates("", "", match_all)
+  H.ok(index_of(raw2, "zz_comp_alpha") < index_of(raw2, "zz_comp_beta"),
+    "MRU order is kept before the current buffer")
+  local minibuf = buffer.new(" *zz_prompt_minibuf*", { special = true })
+  buffer.set_current(minibuf)
+  local raw3 = bsrc.candidates("", "", match_all)
+  H.ok(index_of(raw3, "zz_comp_alpha") < index_of(raw3, "zz_comp_beta"),
+    "the buffer a hidden minibuffer was opened from stays last")
+  buffer.set_current(prev)
+  buffer.kill(minibuf); buffer.kill(b1); buffer.kill(b2); buffer.kill(hidden); buffer.kill(completions)
 
   local nsrc = sources.names(function() return { "one.txt", "two.txt" } end)
   H.eq(nsrc.category, "name")
@@ -171,6 +194,11 @@ end
 local files = sources.files()
 local dirs = sources.files({ dirs_only = true })
 
+H.eq(files.sort, "alpha", "files sort alphabetically")
+H.eq(files.preselect, nil, "files default preselect")
+H.eq(files.styles, nil, "files use the default styles")
+H.eq(sources.files({ preselect = "prompt" }).preselect, "prompt", "opts.preselect is passed through")
+
 ---------------------------------------------------------------------------
 -- files(): substitution, tilde, root, empty input
 ---------------------------------------------------------------------------
@@ -198,12 +226,13 @@ do
   H.eq(completion.step(files, "/a/~/homef"), "~/homefile.txt", "shadowed home completes to ~/")
 
   -- shadowed absolute path carries the substituted prefix
-  local shadow = "/a//" .. abs_root .. "/fi"
+  spit(root .. "/shadow_unique.txt", "shadow\n")
+  local shadow = "/a//" .. abs_root .. "/shadow"
   local shr = completion.matches(files, shadow)
-  local shc = candidate(shr, "file.txt")
+  local shc = candidate(shr, "shadow_unique.txt")
   H.ok(shc ~= nil, "shadowed absolute path lists entries")
   H.eq(shc.prefix, abs_root .. "/", "shadowed candidates carry the substituted prefix")
-  H.eq(completion.step(files, shadow), abs_root .. "/file.txt")
+  H.eq(completion.step(files, shadow), abs_root .. "/shadow_unique.txt")
 
   -- "//" and root "/" list the root directory
   local rr = completion.matches(files, "//")
@@ -265,7 +294,7 @@ do
   -- the fake partial style matches abbreviated directory components
   local input = root .. "/walk/l/c/d.l"
   local r = completion.matches(files, input)
-  H.eq(r.style, "partial", "component walk uses the partial style")
+  H.eq(r.style, "orderless", "component walk uses the default orderless style")
   local walked = candidate(r, "dired.lua")
   H.ok(walked ~= nil, "component walk finds dired.lua")
   H.eq(walked.prefix, root .. "/walk/lua/cmd/")
@@ -279,6 +308,22 @@ do
     local c = multi.items[i]
     H.ok(set[c.prefix .. c.text], "multi-directory candidate path: " .. tostring(c.prefix .. c.text))
   end
+
+  -- missing directory components use partial even when the last component is orderless
+  local ow = completion.matches(files, root .. "/walk/l/c/red lua")
+  H.eq(ow.style, "orderless", "last component matched by orderless")
+  local owc = candidate(ow, "dired.lua")
+  H.ok(owc ~= nil, "orderless walk finds dired.lua")
+  H.eq(owc.prefix, root .. "/walk/lua/cmd/", "orderless walk resolves directories with partial")
+
+  -- and when the last component is basic
+  local basic_only = sources.files()
+  basic_only.styles = { "basic" }
+  local bw = completion.matches(basic_only, root .. "/walk/l/c/dired.lua")
+  H.eq(bw.style, "basic", "last component matched by basic")
+  local bwc = candidate(bw, "dired.lua")
+  H.ok(bwc ~= nil, "basic walk finds dired.lua")
+  H.eq(bwc.prefix, root .. "/walk/lua/cmd/", "basic walk resolves directories with partial")
 end
 
 ---------------------------------------------------------------------------
@@ -317,9 +362,79 @@ do
   vars.set("completion_ignored_extensions", old_ignored)
 
   -- names with spaces and UTF-8 bytes
-  H.eq(completion.step(files, root .. "/with"), root .. "/with space.txt", "name with space completes")
+  H.eq(completion.step(files, root .. "/with space.t"), root .. "/with space.txt", "name with space completes")
   H.eq(completion.step(files, root .. "/caf\xc3\xa9"), root .. "/caf\xc3\xa9.txt", "UTF-8 name completes")
   H.eq(completion.step(files, root .. "/na\xc3\xafve"), root .. "/na\xc3\xafve file.txt", "UTF-8 name with space completes")
+end
+
+---------------------------------------------------------------------------
+-- files(): exact foo/, ranking, and per-source caches
+---------------------------------------------------------------------------
+
+do
+  mkdirp(root .. "/exact/foo")
+  spit(root .. "/exact/foo.txt", "x\n")
+  local exact = completion.matches(sources.files(), root .. "/exact/foo")
+  H.eq(exact.items[1].text, "foo/", "field foo puts foo/ first")
+  local ranked = completion.matches(sources.files(), root .. "/exact/foo",
+    { [root .. "/exact/foo.txt"] = 10 })
+  H.eq(ranked.items[1].text, "foo/", "foo/ stays first although foo.txt ranks higher")
+  H.eq(ranked.items[2].text, "foo.txt", "ranked candidate follows the exact one")
+
+  mkdirp(root .. "/case")
+  spit(root .. "/case/README", "readme\n")
+  spit(root .. "/case/reader.lua", "-- reader\n")
+  spit(root .. "/case/area.txt", "area\n")
+  local cr = completion.matches(sources.files(), root .. "/case/rea")
+  H.eq(#cr.items, 3, "files default styles list all matches")
+  H.eq(cr.items[1].text, "README", "README starts with rea ignoring case")
+  H.eq(cr.items[2].text, "reader.lua", "reader.lua starts with rea")
+  H.eq(cr.items[3].text, "area.txt", "area.txt comes after the starts-with matches")
+end
+
+do
+  local orig_list = core.file.list
+  local counts = {}
+  core.file.list = function(path)
+    counts[path] = (counts[path] or 0) + 1
+    return orig_list(path)
+  end
+  local src = sources.files()
+  local r1 = completion.matches(src, root .. "/")
+  local r2 = completion.matches(src, root .. "/")
+  local walked1 = completion.matches(src, root .. "/multi/foo_/r")
+  local walked2 = completion.matches(src, root .. "/multi/foo_/r")
+  core.file.list = orig_list
+  H.ok(#r1.items > 0 and #r2.items == #r1.items, "same files source returns the same listing")
+  H.ok(#walked1.items == 2 and #walked2.items == 2, "same files source walks the same directories")
+  H.eq(counts[root .. "/"], 1, "root listed once across calls of one source")
+  H.eq(counts["./" .. root .. "/multi"], 1, "missing component directory listed once")
+  H.eq(counts["./" .. root .. "/multi/foo_a"], 1, "walk target foo_a listed once")
+  H.eq(counts["./" .. root .. "/multi/foo_b"], 1, "walk target foo_b listed once")
+  for path, n in pairs(counts) do
+    H.eq(n, 1, "each directory listed once: " .. path)
+  end
+end
+
+do
+  local orig_stat = core.file.stat
+  local file_path = root .. "/file.txt"
+  local count = 0
+  core.file.stat = function(path)
+    if path == file_path then count = count + 1 end
+    return orig_stat(path)
+  end
+  local src = sources.files()
+  completion.matches(src, root .. "/nomatch")
+  local before = count
+  completion.matches(src, root .. "/file")
+  local first = count
+  completion.matches(src, root .. "/file")
+  local second = count
+  core.file.stat = orig_stat
+  H.eq(before, 0, "entry is not stat'ed when its name does not match")
+  H.eq(first, 1, "entry directory check runs when needed")
+  H.eq(second, 1, "entry directory check is cached per source")
 end
 
 ---------------------------------------------------------------------------

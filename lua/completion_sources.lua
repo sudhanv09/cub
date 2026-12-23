@@ -1,9 +1,15 @@
 -- completion_sources: the built-in completion sources (contract: lua/completion.lua).
 --
--- Frozen interface (0.4.2 contract)
+-- Frozen interface (0.4.2 contract, 0.5.1 additions)
 --   sources.commands() / sources.variables() / sources.buffers() -> source
 --   sources.names(fn) -> source           fn() -> array of strings (Dired "j")
 --   sources.files(opts?) -> source        opts.dirs_only: directories only
+--                                         opts.preselect: passed through as source.preselect
+--                                         sort "alpha", default styles { "orderless", "partial" };
+--                                         lists each directory and checks each symlink for being
+--                                         a directory at most once per source (per prompt).
+--   sources.buffers()                     sort "none", preselect "first": most recently used
+--                                         first (order of buffer.list()), the current buffer last.
 --   sources.substitute(input) -> string   what a typed file name means: text before the last "//"
 --                                         or "/~/" (also a final "/~") is dropped:
 --                                         "/a//etc" -> "/etc", "/a/~/x" -> "~/x". "~" is kept.
@@ -27,7 +33,6 @@ end
 function M.commands()
   return {
     category = "command",
-    words = true,
     candidates = function()
       return from_names(commands.list())
     end,
@@ -37,7 +42,6 @@ end
 function M.variables()
   return {
     category = "variable",
-    words = true,
     candidates = function()
       return from_names(vars.list())
     end,
@@ -52,12 +56,18 @@ local function live_buffer_names()
       names[#names + 1] = name
     end
   end
+  if #names > 1 then
+    local first = table.remove(names, 1)
+    names[#names + 1] = first
+  end
   return names
 end
 
 function M.buffers()
   return {
     category = "buffer",
+    sort = "none",
+    preselect = "first",
     styles = { "basic", "partial", "substring" },
     candidates = function()
       return from_names(live_buffer_names())
@@ -142,37 +152,31 @@ end
 
 -- Lists fs_dir as candidates for `field`, keeping only entries accepted by match.
 -- display_prefix replaces the input prefix of every returned candidate.
-local function list_dir_candidates(fs_dir, field, match, dirs_only, display_prefix)
-  local names = core.file.list(fs_dir)
+local function list_dir_candidates(fs_dir, field, match, dirs_only, display_prefix, list_dir, is_dir)
+  local names = list_dir(fs_dir)
   if not names then return nil end
   local ignored = vars.get("completion_ignored_extensions") or {}
   local out = {}
   for i = 1, #names do
     local entry = names[i]
-    local is_dir = entry:sub(-1) == "/"
-    local text = entry
-    local keep = false
-    if is_dir then
+    local is_directory = entry:sub(-1) == "/"
+    local text, keep = entry, false
+    if is_directory then
       keep = match(field, text)
-    elseif match(field, entry) then
-      local st = core.file.stat(join_path(fs_dir, entry))
-      if st and st.is_dir then
-        text = entry .. "/"
-        is_dir = true
-        keep = match(field, text)
-      else
-        keep = true
-      end
-    elseif match(field, entry .. "/") then
-      local st = core.file.stat(join_path(fs_dir, entry))
-      if st and st.is_dir then
-        text = entry .. "/"
-        is_dir = true
-        keep = true
+    else
+      local matched = match(field, entry)
+      if matched or match(field, entry .. "/") then
+        if is_dir(join_path(fs_dir, entry)) then
+          text = entry .. "/"
+          is_directory = true
+          keep = true
+        else
+          keep = matched
+        end
       end
     end
-    if keep and (not dirs_only or is_dir) then
-      local low = not is_dir and has_ignored_extension(entry, ignored)
+    if keep and (not dirs_only or is_directory) then
+      local low = not is_directory and has_ignored_extension(entry, ignored)
       out[#out + 1] = { text = text, prefix = display_prefix, low = low or nil }
     end
   end
@@ -185,8 +189,10 @@ local function join_display(base, name)
 end
 
 -- Walks a directory part that does not exist: existing components are kept as typed,
--- missing ones are matched against subdirectory names with match().
-local function walk_candidates(dir_display, field, match, dirs_only)
+-- missing ones are matched against subdirectory names with the partial style. The last
+-- component (the field) uses match, whatever style is being tried.
+local function walk_candidates(dir_display, field, match, dirs_only, list_dir, is_dir)
+  local partial = require("completion").styles.partial
   local absolute = dir_display:sub(1, 1) == "/"
   local rest = absolute and dir_display:sub(2) or dir_display
   if rest:sub(-1) == "/" then rest = rest:sub(1, -2) end
@@ -205,20 +211,19 @@ local function walk_candidates(dir_display, field, match, dirs_only)
         }
       else
         local path = join_path(st.fs, comp)
-        local pst = core.file.stat(path)
-        if pst and pst.is_dir then
+        if is_dir(path) then
           next_states[#next_states + 1] = {
             display = join_display(st.display, comp),
             fs = path,
           }
         else
-          local names = core.file.list(st.fs)
+          local names = list_dir(st.fs)
           if names then
             for k = 1, #names do
               local entry = names[k]
               if entry:sub(-1) == "/" then
                 local name = entry:sub(1, -2)
-                if match(comp, name) then
+                if partial(comp, name) then
                   next_states[#next_states + 1] = {
                     display = join_display(st.display, name),
                     fs = join_path(st.fs, name),
@@ -237,7 +242,7 @@ local function walk_candidates(dir_display, field, match, dirs_only)
   for i = 1, #states do
     local st = states[i]
     local prefix = st.display == "/" and "/" or (st.display .. "/")
-    local cands = list_dir_candidates(st.fs, field, match, dirs_only, prefix)
+    local cands = list_dir_candidates(st.fs, field, match, dirs_only, prefix, list_dir, is_dir)
     if cands then
       for k = 1, #cands do out[#out + 1] = cands[k] end
     end
@@ -254,6 +259,25 @@ end
 function M.files(opts)
   opts = opts or {}
   local dirs_only = opts.dirs_only and true or false
+  local list_cache, stat_cache = {}, {}
+  local function list_dir(path)
+    local v = list_cache[path]
+    if not v then
+      local names, err = core.file.list(path)
+      v = { names = names, err = err }
+      list_cache[path] = v
+    end
+    return v.names, v.err
+  end
+  local function is_dir(path)
+    local v = stat_cache[path]
+    if v == nil then
+      local st = core.file.stat(path)
+      v = st ~= nil and st.is_dir
+      stat_cache[path] = v
+    end
+    return v
+  end
   local function candidates(raw_prefix, field, match)
     local sub = M.substitute(raw_prefix .. field)
     local dir, base = split_dir(sub)
@@ -261,17 +285,19 @@ function M.files(opts)
       return { { text = "~/", prefix = "" } }
     end
     local fs_dir = dir == "" and "." or M.expand(dir)
-    local names, err = core.file.list(fs_dir)
+    local names, err = list_dir(fs_dir)
     if names then
-      return list_dir_candidates(fs_dir, field, match, dirs_only, dir)
+      return list_dir_candidates(fs_dir, field, match, dirs_only, dir, list_dir, is_dir)
     end
     if err == "not_found" and dir ~= "" and dir ~= "~/" then
-      return walk_candidates(dir, field, match, dirs_only)
+      return walk_candidates(dir, field, match, dirs_only, list_dir, is_dir)
     end
     return {}
   end
   return {
     category = "file",
+    sort = "alpha",
+    preselect = opts.preselect,
     boundary = file_boundary,
     candidates = candidates,
   }

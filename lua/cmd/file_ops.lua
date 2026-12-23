@@ -470,7 +470,10 @@ commands.define("rename_file_and_buffer", function()
     return
   end
   local from = buf.path
-  local text = prompt.read("Rename file", { initial = from, source = sources.files() })
+  local text = prompt.read("Rename file", {
+    initial = from,
+    source = sources.files({ preselect = "prompt" }),
+  })
   if text == nil or text == "" then
     echo.show("Rename cancelled")
     return

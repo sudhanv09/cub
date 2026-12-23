@@ -1048,7 +1048,7 @@ local function do_transfer(buf, op_name, prompt_verb, done_verb, fn)
   local default_dir = trailing_slash(other_dired_dir(buf))
   local raw = prompt.read(prompt_verb .. " " .. describe_targets(targets) .. " to", {
     initial = default_dir,
-    source = sources.files({ dirs_only = true }),
+    source = sources.files({ dirs_only = true, preselect = "prompt" }),
   })
   if raw == nil or raw == "" then return end
 
@@ -1396,7 +1396,7 @@ commands.define("dired_create_empty_file", function()
   if not buf then return end
   local raw = prompt.read("Create empty file", {
     initial = trailing_slash(buf.dired.dir),
-    source = sources.files({ dirs_only = true }),
+    source = sources.files({ dirs_only = true, preselect = "prompt" }),
   })
   if raw == nil or raw == "" then return end
   local path = resolve_dest(buf.dired.dir, sources.expand(raw))
@@ -1412,7 +1412,7 @@ commands.define("dired_create_directory", function()
   if not buf then return end
   local raw = prompt.read("Create directory", {
     initial = trailing_slash(buf.dired.dir),
-    source = sources.files({ dirs_only = true }),
+    source = sources.files({ dirs_only = true, preselect = "prompt" }),
   })
   if raw == nil or raw == "" then return end
   local path = resolve_dest(buf.dired.dir, sources.expand(raw))
