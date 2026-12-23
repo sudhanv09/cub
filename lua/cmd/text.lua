@@ -1547,15 +1547,22 @@ commands.define("change_pair", function()
   local pos = v:point()
   local open, close = pair_at_point(buf, pos)
   if not open then return end
-  local old = buf:read(open, 1)
-  local new_open, new_close = read_pair(buf, "Change " .. old .. " to: ")
+  local new_open, new_close = read_pair(buf, "Change " .. buf:read(open, 1) .. " to: ")
   if not new_open then return end
+  -- Again: a paste or a click may have changed the text or moved point during the wait.
+  buf, v = buffer.current(), view.current()
+  pos = v:point()
+  open, close = pair_at_point(buf, pos)
+  if not open then return end
   edit.replace(buf, close, close + 1, new_close)
   edit.replace(buf, open, open + 1, new_open)
   v:set_point(pos)
 end, "Change the brackets or quotes around point to others; with C-u N the Nth ones out")
 
 commands.define("wrap_pair", function()
+  local open, close = read_pair(buffer.current(), "Wrap in: ")
+  if not open then return end
+  -- After the wait: a paste or a click may have changed the text or moved point.
   local buf, v = buffer.current(), view.current()
   local pos = v:point()
   local s, e = v:selection()
@@ -1564,8 +1571,6 @@ commands.define("wrap_pair", function()
     s, e = things.symbol(buf, pos)
     if not s then s, e = pos, pos end
   end
-  local open, close = read_pair(buf, "Wrap in: ")
-  if not open then return end
   edit.insert(buf, e, close)
   edit.insert(buf, s, open)
   v:deactivate_mark()

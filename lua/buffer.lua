@@ -487,10 +487,17 @@ function Buffer:save(path)
   local settings = path ~= old and require "editorconfig"
   if settings then settings.apply(self, path) end
   require("undo").boundary(self) -- hook edits (trim, final newline) get their own undo step
+  local before = core.file.stat(path)
   self.saving = true
   hooks.run("before_save", self)
   self.saving = nil
-  local ok, err = core.file.write(self.id, path)
+  -- A hook may wait for a program: what another one wrote meanwhile is not overwritten.
+  local now, ok, err = core.file.stat(path), false, "the file changed on disk while saving"
+  if (before and before.mtime_ns) == (now and now.mtime_ns)
+      and (before and before.size) == (now and now.size)
+      and (before and before.ino) == (now and now.ino) then
+    ok, err = core.file.write(self.id, path)
+  end
   if not ok then
     if settings then settings.apply(self, old) end
     return nil, err

@@ -1075,7 +1075,21 @@ H.keys("C-c s c C-g")
 check("(a)", 1, "change pair cancelled")
 change("(a)", 1, "x", "(a)", "a letter is no bracket")
 
+-- The text changes while the new character is awaited: the pair is found again.
+reset("aaa (foo) bbb", 6)
+H.keys("C-c s c")
+require("edit").insert(H.buf(), 0, "ZZ")
+H.view():set_point(8)
+H.type("[")
+check("ZZaaa [foo] bbb", 8, "change pair after an edit during the wait")
+
 -- wrap_pair
+reset("one two", 5)
+H.keys("C-c s w")
+require("edit").insert(H.buf(), 0, "ZZ")
+H.view():set_point(7)
+H.type("(")
+check("ZZone (two)", 8, "wrap after an edit during the wait")
 reset("one two", 5)
 H.keys("C-c s w")
 H.type("(")

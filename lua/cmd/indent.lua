@@ -562,7 +562,7 @@ local function base_text(buf)
   local r = require("proc").run {
     cmd = kind == "git" and { "git", "--no-pager", "show", "HEAD:" .. rel }
       or { "jj", "--ignore-working-copy", "--no-pager", "--color=never", "file", "show",
-        "-r", "@-", "--", rel },
+        "-r", "@-", "--", require("vcs.jj").fileset(rel) },
     cwd = root,
   }
   if not r then return nil end
@@ -577,7 +577,8 @@ local function changed_lines(buf)
   local base, set = base_text(buf), {}
   if not base then return set end
   local text = buf:text()
-  base = base:gsub("\r\n", "\n")
+  -- Line endings are not a change; a file with both kinds keeps its "\r" in the buffer.
+  base, text = base:gsub("\r\n", "\n"), text:gsub("\r\n", "\n")
   -- A last line that only gained its newline is the same line.
   if base ~= "" and base:sub(-1) ~= "\n" then base = base .. "\n" end
   if text ~= "" and text:sub(-1) ~= "\n" then text = text .. "\n" end

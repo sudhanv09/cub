@@ -78,6 +78,23 @@ if os.execute("command -v git >/dev/null 2>&1") == 0 then
   H.type("z")
   save()
   H.eq(read(repo .. "/u.txt"), "zuntracked\n")
+
+  -- Both kinds of line ending: only the new line is changed.
+  write(repo .. "/mixed.txt", "a  \r\nb  \nc  \r\nd\n")
+  assert(os.execute(git .. "add . && " .. git .. "commit -qm two") == 0)
+  open(repo .. "/mixed.txt")
+  require("edit").insert(H.buf(), H.buf():len(), "e  \n")
+  save()
+  H.eq(read(repo .. "/mixed.txt"), "a  \r\nb  \nc  \r\nd\ne\n")
+
+  -- Another program writes while the save waits for git.
+  open(repo .. "/u.txt")
+  H.type("y")
+  H.keys("C-x C-s")
+  write(repo .. "/u.txt", "theirs, written meanwhile\n")
+  assert(proc.wait(nil, 5000))
+  H.eq(read(repo .. "/u.txt"), "theirs, written meanwhile\n", "not overwritten")
+  H.ok(H.buf():is_dirty() and H.echo():find("changed on disk", 1, true) ~= nil, H.echo())
 end
 
 if os.execute("command -v jj >/dev/null 2>&1") == 0 then
@@ -93,5 +110,13 @@ if os.execute("command -v jj >/dev/null 2>&1") == 0 then
   H.type("z")
   save()
   H.eq(read(repo .. "/f.txt"), "zcommitted\ntwo\n", "since the parent of the working copy")
+
+  -- A name jj would read as a pattern.
+  write(repo .. "/[id].md", "one  \ntwo  \n")
+  assert(os.execute(jj .. "commit -m two >/dev/null 2>&1") == 0)
+  open(repo .. "/[id].md")
+  require("edit").insert(H.buf(), H.buf():len(), "three  \n")
+  save()
+  H.eq(read(repo .. "/[id].md"), "one  \ntwo  \nthree\n", "committed lines stay")
 end
 os.execute("rm -rf '" .. dir .. "'")

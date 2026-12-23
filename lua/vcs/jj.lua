@@ -122,15 +122,15 @@ end
 
 local ESCAPES = { ["\\"] = "\\\\", ['"'] = '\\"', ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t" }
 
-local function fileset(path)
+function M.fileset(path)
   return 'root-file:"' .. path:gsub('[%c\\"]', function(c)
     return ESCAPES[c] or string.format("\\x%02x", c:byte())
   end) .. '"'
 end
 
 function M.diff(job, _, entry, cb)
-  local argv = read("diff", "--git", "-r", "@", "--", fileset(entry.path))
-  if entry.orig then argv[#argv + 1] = fileset(entry.orig) end
+  local argv = read("diff", "--git", "-r", "@", "--", M.fileset(entry.path))
+  if entry.orig then argv[#argv + 1] = M.fileset(entry.orig) end
   job:run(argv, PARSE, function(r)
     if r.code ~= 0 then return cb(nil, failure(r)) end
     cb(r.out)
@@ -521,7 +521,7 @@ local function commit_chosen(job, message, info, choice, cb)
   end
 
   local function parent_content(path, done)
-    job:run(read("file", "show", "-r", "@-", "--", fileset(path)), PARSE, function(r)
+    job:run(read("file", "show", "-r", "@-", "--", M.fileset(path)), PARSE, function(r)
       if r.code == 0 then return done(r.out) end
       if r.err:find("No such path", 1, true) then return done(nil) end
       return done(nil, failure(r))
@@ -837,7 +837,7 @@ function M.history(job, opts, emit, done)
   end
   if opts.path then
     argv[#argv + 1] = "--"
-    argv[#argv + 1] = fileset(opts.path)
+    argv[#argv + 1] = M.fileset(opts.path)
   end
   local fields, nfields = {}, 0
   local matched, emitted, stopped = 0, 0, false
