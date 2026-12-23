@@ -320,6 +320,13 @@ local function prompt_dired_dir()
   })
 end
 
+local function prompt_path(initial, label)
+  return prompt.read(label, {
+    initial = initial,
+    source = sources.files({ dirs_only = true, preselect = "prompt" }),
+  })
+end
+
 local function other_dired_dir(buf)
   local cur_win = window.current()
   local wins = window.list()
@@ -662,9 +669,7 @@ local function mark_and_step(buf, mark_char, count)
   for _ = 1, n do
     local line = current_line(buf)
     local entry = buf.dired.lines and buf.dired.lines[line]
-    if entry then
-      dired.set_mark(buf, entry, mark_char)
-    end
+    if entry then dired.set_mark(buf, entry, mark_char) end
     local nxt = step_entry_line(buf, line, 1)
     if nxt then move_point_to_line(buf, nxt) end
   end
@@ -833,9 +838,7 @@ local function perform_deletes(buf, targets)
     if lst and lst.type == "dir" then
       if rec_mode == "always" then
         del_opts = { recursive = true }
-      elseif rec_mode == "never" then
-        del_opts = { recursive = false }
-      else
+      elseif rec_mode ~= "never" then
         if prompt.yes_no("Recursively delete directory " .. basename_of(target_path) .. "?") then
           del_opts = { recursive = true }
         else
@@ -954,10 +957,7 @@ local function do_transfer(buf, op_name, prompt_verb, done_verb, fn)
   local targets = marked_targets(buf)
   if not targets then return end
   local default_dir = trailing_slash(other_dired_dir(buf))
-  local raw = prompt.read(prompt_verb .. " " .. describe_targets(targets) .. " to", {
-    initial = default_dir,
-    source = sources.files({ dirs_only = true, preselect = "prompt" }),
-  })
+  local raw = prompt_path(default_dir, prompt_verb .. " " .. describe_targets(targets) .. " to")
   if raw == nil or raw == "" then return end
 
   local mapping, err, dest_dir = compute_dest_paths(buf, targets, sources.expand(raw), op_name)
@@ -977,9 +977,7 @@ local function do_transfer(buf, op_name, prompt_verb, done_verb, fn)
 
   run_after_apply(results)
   dired.refresh(buf)
-  if dest_dir and dest_dir ~= buf.dired.dir then
-    refresh_dir(dest_dir)
-  end
+  if dest_dir and dest_dir ~= buf.dired.dir then refresh_dir(dest_dir) end
   summarize_results(done_verb, count, errors)
 end
 
@@ -1042,9 +1040,7 @@ local function preflight_rename_plan(plan, base_dir)
       return nil, "File already exists: " .. m.to
     end
     local anc = renamed_ancestor(m.to, sources, norm_base)
-    if anc then
-      return nil, "Parent directory is being renamed: " .. anc
-    end
+    if anc then return nil, "Parent directory is being renamed: " .. anc end
   end
   return norm_plan, nil
 end
@@ -1205,10 +1201,7 @@ dired_command("dired_downcase", function(buf)
 end, "Rename marked entries (or the entry at point) to lowercase")
 
 local function prompt_create_path(buf, label)
-  local raw = prompt.read(label, {
-    initial = trailing_slash(buf.dired.dir),
-    source = sources.files({ dirs_only = true, preselect = "prompt" }),
-  })
+  local raw = prompt_path(trailing_slash(buf.dired.dir), label)
   if raw == nil or raw == "" then return nil end
   return resolve_dest(buf.dired.dir, sources.expand(raw))
 end
