@@ -78,17 +78,20 @@ local function buffer_shown_in_window(buf, exclude_win)
   return false
 end
 
+local function clear_view_ro(buf)
+  buf._dired_view_restore_ro = nil
+  view_ro_buffers[buf] = nil
+end
+
 local function restore_view_ro_if_hidden(buf)
   if not buf or buf._dired_view_restore_ro == nil then return end
   if not buf.alive then
-    buf._dired_view_restore_ro = nil
-    view_ro_buffers[buf] = nil
+    clear_view_ro(buf)
     return
   end
   if not buffer_shown_in_window(buf) then
     buf.read_only = buf._dired_view_restore_ro
-    buf._dired_view_restore_ro = nil
-    view_ro_buffers[buf] = nil
+    clear_view_ro(buf)
   end
 end
 
@@ -106,10 +109,7 @@ end
 hooks.add("window_buffer_hidden", restore_view_ro_if_hidden)
 hooks.add("post_command", check_all_view_ro)
 hooks.add("buffer_killed", function(buf)
-  if buf then
-    buf._dired_view_restore_ro = nil
-    view_ro_buffers[buf] = nil
-  end
+  if buf then clear_view_ro(buf) end
 end)
 
 if not commands.get("quit_window") then
@@ -139,7 +139,7 @@ end
 local function basename_of(dir)
   local stripped = dir:gsub("/+$", "")
   if stripped == "" then return "/" end
-  return stripped:match("([^/]+)$") or stripped
+  return stripped:match("([^/]+)$")
 end
 
 local function parent_of(dir)
@@ -247,6 +247,17 @@ local function ensure_point_on_entry(buf, select_name)
   end
 end
 
+local function jump_dirline(buf, from, to, step, message)
+  local lines = buf.dired.lines
+  for l = from, to, step do
+    if is_dir_entry(lines and lines[l]) then
+      move_point_to_line(buf, l)
+      return
+    end
+  end
+  echo.show(message)
+end
+
 local function step_entry_line(buf, start_line, delta)
   local first_l, last_l = entry_bounds(buf)
   if not first_l then return nil end
@@ -282,10 +293,8 @@ local function describe_targets(targets)
   for i = 1, limit do
     names[i] = targets[i].name
   end
-  if #targets <= 5 then
-    return string.format("%d files (%s)", #targets, table.concat(names, ", "))
-  end
-  return string.format("%d files (%s, ...)", #targets, table.concat(names, ", "))
+  return string.format("%d files (%s%s)", #targets, table.concat(names, ", "),
+    #targets > 5 and ", ..." or "")
 end
 
 local function dired_prompt_initial()
@@ -313,9 +322,7 @@ end
 
 local function refresh_dir(dir)
   local b = dired.buffer_for(dir)
-  if b and b.alive then
-    dired.refresh(b)
-  end
+  if b and b.alive then dired.refresh(b) end
 end
 
 local function summarize_results(verb, count, errors)
@@ -328,7 +335,10 @@ end
 
 local function run_before_apply(plan)
   local res = hooks.run_filter("dired_before_apply", plan)
-  if res == false or (type(res) == "table" and res.cancel) then return nil end
+  if res == false or (type(res) == "table" and res.cancel) then
+    echo.show("Cancelled")
+    return nil
+  end
   return type(res) == "table" and res or plan
 end
 
@@ -444,6 +454,7 @@ function M.open_dir(dir, opts)
     window.display_buffer(dbuf, { select = opts.select_window ~= false })
   else
     window.set_buffer(window.current(), dbuf)
+    if opts.kill_dired then maybe_kill_dired(opts.old_buf, dbuf) end
   end
   ensure_point_on_entry(dbuf, opts.select)
   return dbuf
@@ -506,30 +517,12 @@ dired_command("dired_previous_line", function(buf)
 end, "Move up to the previous Dired entry (supports prefix argument)")
 
 dired_command("dired_prev_dirline", function(buf)
-  local line = current_line(buf)
-  local lines = buf.dired.lines
-  for l = line - 1, 2, -1 do
-    local e = lines and lines[l]
-    if is_dir_entry(e) then
-      move_point_to_line(buf, l)
-      return
-    end
-  end
-  echo.show("No previous directory")
+  jump_dirline(buf, current_line(buf) - 1, 2, -1, "No previous directory")
 end, "Jump to the previous directory entry")
 
 dired_command("dired_next_dirline", function(buf)
-  local line = current_line(buf)
-  local last = buf:line_count() - 1
-  local lines = buf.dired.lines
-  for l = math.max(2, line + 1), last do
-    local e = lines and lines[l]
-    if is_dir_entry(e) then
-      move_point_to_line(buf, l)
-      return
-    end
-  end
-  echo.show("No next directory")
+  jump_dirline(buf, math.max(2, current_line(buf) + 1), buf:line_count() - 1, 1,
+    "No next directory")
 end, "Jump to the next directory entry")
 
 dired_command("dired_goto_file", function(buf)
@@ -553,18 +546,11 @@ dired_command("dired_up_directory", function(buf)
     echo.show("Already at root directory")
     return
   end
-  local parent = parent_of(dir)
-  local sel = basename_of(dir)
-  local dbuf, err = dired.open(parent, { select = sel })
-  if not dbuf then
-    echo.error(err or ("Cannot open directory: " .. parent))
-    return
-  end
-  window.set_buffer(window.current(), dbuf)
-  if vars.get("dired_kill_on_open") then
-    maybe_kill_dired(buf, dbuf)
-  end
-  ensure_point_on_entry(dbuf, sel)
+  M.open_dir(parent_of(dir), {
+    select = basename_of(dir),
+    kill_dired = vars.get("dired_kill_on_open"),
+    old_buf = buf,
+  })
 end, "Open the parent directory in Dired")
 
 dired_command("dired_find_file", function(buf)
@@ -656,19 +642,23 @@ end, "Re-read the directory listing")
 -- Mark commands
 ---------------------------------------------------------------------------
 
+local function unmark_steps(buf, step, n)
+  for _ = 1, n do
+    local nxt = step_entry_line(buf, current_line(buf), step)
+    if nxt then
+      move_point_to_line(buf, nxt)
+      local entry = buf.dired.lines and buf.dired.lines[nxt]
+      if entry then dired.set_mark(buf, entry, nil) end
+    end
+  end
+end
+
 local function mark_and_step(buf, mark_char, count)
   if count == 0 then return end
   local n = math.abs(count)
   if count < 0 then
     -- Emacs semantics: negative prefix to m/u/d steps backward and unmarks.
-    for _ = 1, n do
-      local nxt = step_entry_line(buf, current_line(buf), -1)
-      if nxt then
-        move_point_to_line(buf, nxt)
-        local entry = buf.dired.lines and buf.dired.lines[nxt]
-        if entry then dired.set_mark(buf, entry, nil) end
-      end
-    end
+    unmark_steps(buf, -1, n)
     return
   end
   for _ = 1, n do
@@ -680,24 +670,6 @@ local function mark_and_step(buf, mark_char, count)
     local nxt = step_entry_line(buf, line, 1)
     if nxt then move_point_to_line(buf, nxt) end
   end
-end
-
-local function mark_matching(buf, pred, mark_char)
-  local entries = dired.entries(buf)
-  local count = 0
-  for i = 1, #entries do
-    local e = entries[i]
-    if pred(e) then
-      dired.set_mark(buf, e, mark_char)
-      count = count + 1
-    end
-  end
-  return count
-end
-
-local function mark_report(buf, pred, mark_char, verb, singular, plural)
-  local n = mark_matching(buf, pred, mark_char)
-  echo.show(string.format("%s %d %s", verb, n, n == 1 and singular or plural))
 end
 
 local function change_marks(buf, pred, new_mark)
@@ -714,6 +686,11 @@ local function change_marks(buf, pred, new_mark)
   return count
 end
 
+local function mark_report(buf, pred, mark_char, verb, singular, plural)
+  local n = change_marks(buf, pred, mark_char)
+  echo.show(string.format("%s %d %s", verb, n, n == 1 and singular or plural))
+end
+
 dired_command("dired_mark", function(buf)
   mark_and_step(buf, "*", commands.numeric_prefix(1))
 end, "Mark the current entry with '*' and move to the next line")
@@ -725,18 +702,7 @@ end, "Remove mark from the current entry and move to the next line")
 dired_command("dired_unmark_backward", function(buf)
   local count = commands.numeric_prefix(1)
   if count == 0 then return end
-  local step = count > 0 and -1 or 1
-  local n = math.abs(count)
-  for _ = 1, n do
-    local nxt = step_entry_line(buf, current_line(buf), step)
-    if nxt then
-      move_point_to_line(buf, nxt)
-      local entry = buf.dired.lines and buf.dired.lines[nxt]
-      if entry then
-        dired.set_mark(buf, entry, nil)
-      end
-    end
-  end
+  unmark_steps(buf, count > 0 and -1 or 1, math.abs(count))
 end, "Move to the previous entry and remove its mark")
 
 dired_command("dired_unmark_all_marks", function(buf)
@@ -838,10 +804,7 @@ local function perform_deletes(buf, targets)
     orig_plan[i] = { op = "delete", from = targets[i].path, to = nil, name = targets[i].name, type = targets[i].type }
   end
   local plan = run_before_apply(orig_plan)
-  if not plan then
-    echo.show("Cancelled")
-    return
-  end
+  if not plan then return end
   if #plan == 0 then
     echo.show("Cancelled")
     return
@@ -1019,10 +982,7 @@ local function do_transfer(buf, op_name, prompt_verb, done_verb, fn)
     plan[i] = { op = op_name, from = mapping[i].entry.path, to = mapping[i].to }
   end
   plan = run_before_apply(plan)
-  if not plan then
-    echo.show("Cancelled")
-    return
-  end
+  if not plan then return end
 
   local count, errors, results = run_file_ops(plan, op_name, fn)
 
@@ -1046,7 +1006,7 @@ local function unique_dired_temp(path, used, reserved)
   local p = parent_of(path)
   local n = 1
   while true do
-    local cand = dired.join(p, ".dired-tmp-" .. tostring(n))
+    local cand = dired.join(p, ".dired-tmp-" .. n)
     if not used[cand] and not reserved[cand] and not fileops.exists(cand) then
       used[cand] = true
       return cand
@@ -1057,12 +1017,10 @@ end
 
 local function renamed_ancestor(path, sources, base_dir)
   local p = parent_of(path)
-  while p ~= nil do
+  while true do
     if sources[p] then return p end
     if p == "/" or p == base_dir then break end
-    local nextp = parent_of(p)
-    if nextp == p then break end
-    p = nextp
+    p = parent_of(p)
   end
   return nil
 end
@@ -1117,10 +1075,7 @@ local function run_rename_plan(buf, plan, errors, extra_dirs)
     return
   end
   plan = run_before_apply(checked)
-  if not plan then
-    echo.show("Cancelled")
-    return
-  end
+  if not plan then return end
   checked, perr = preflight_rename_plan(plan, buf.dired.dir)
   if not checked then
     echo.error(perr)
@@ -1162,10 +1117,7 @@ local function run_rename_plan(buf, plan, errors, extra_dirs)
 
   local count = 0
   local results = {}
-  local refresh_dirs = {}
-  if extra_dirs then
-    for dir in pairs(extra_dirs) do refresh_dirs[dir] = true end
-  end
+  local refresh_dirs = extra_dirs or {}
   for i = 1, #checked do
     local m = checked[i]
     local ok, oerr
@@ -1267,10 +1219,7 @@ end, "Rename marked entries (or the entry at point) to lowercase")
 
 local function execute_create_plan(buf, default_op, path)
   local plan = run_before_apply({ { op = default_op, from = path, to = nil } })
-  if not plan then
-    echo.show("Cancelled")
-    return
-  end
+  if not plan then return end
   local results = {}
   local errors = {}
   local last_created = nil
@@ -1352,10 +1301,7 @@ dired_command("dired_do_chmod", function(buf)
     plan[i] = { op = "chmod", from = targets[i].path, to = spec }
   end
   plan = run_before_apply(plan)
-  if not plan then
-    echo.show("Cancelled")
-    return
-  end
+  if not plan then return end
 
   local count, errors, results = run_file_ops(plan, "chmod", fileops.chmod)
   run_after_apply(results)
@@ -1375,10 +1321,7 @@ dired_command("dired_do_touch", function(buf)
     plan[i] = { op = "touch", from = targets[i].path, to = nil }
   end
   plan = run_before_apply(plan)
-  if not plan then
-    echo.show("Cancelled")
-    return
-  end
+  if not plan then return end
   local count, errors, results = run_file_ops(plan, "touch", fileops.touch)
   run_after_apply(results)
   dired.refresh(buf)
@@ -1438,10 +1381,7 @@ dired_command("dired_sort_toggle", function(buf)
   local cur = buf.dired.options and buf.dired.options.sort or vars.get("dired_sort") or "name"
   local idx = 1
   for i = 1, #SORT_CYCLE do
-    if SORT_CYCLE[i] == cur then
-      idx = i
-      break
-    end
+    if SORT_CYCLE[i] == cur then idx = i end
   end
   local nxt = SORT_CYCLE[(idx % #SORT_CYCLE) + 1]
   dired.set_option(buf, "sort", nxt)
@@ -1465,75 +1405,48 @@ end, "Toggle showing hidden dotfiles in the current Dired buffer")
 -- Keybindings (dired-mode)
 ---------------------------------------------------------------------------
 
-local bind = keymap.bind
-local map = M.map
+local BINDINGS = {
+  -- Navigation
+  { "n", "dired_next_line" }, { "space", "dired_next_line" },
+  { "C-n", "dired_next_line" }, { "down", "dired_next_line" },
+  { "p", "dired_previous_line" }, { "S-space", "dired_previous_line" },
+  { "C-p", "dired_previous_line" }, { "up", "dired_previous_line" },
+  { "<", "dired_prev_dirline" }, { ">", "dired_next_dirline" },
+  { "j", "dired_goto_file" }, { "^", "dired_up_directory" }, { "-", "dired_up_directory" },
+  { "enter", "dired_find_file" }, { "e", "dired_find_file" }, { "f", "dired_find_file" },
+  { "a", "dired_find_alternate_file" }, { "S-f", "dired_do_find_marked_files" },
+  { "o", "dired_find_file_other_window" }, { "C-o", "dired_display_file" },
+  { "v", "dired_view_file" }, { "g", "dired_revert" }, { "q", "quit_window" },
 
--- Navigation
-bind(map, "n", "dired_next_line")
-bind(map, "space", "dired_next_line")
-bind(map, "C-n", "dired_next_line")
-bind(map, "down", "dired_next_line")
-bind(map, "p", "dired_previous_line")
-bind(map, "S-space", "dired_previous_line")
-bind(map, "C-p", "dired_previous_line")
-bind(map, "up", "dired_previous_line")
-bind(map, "<", "dired_prev_dirline")
-bind(map, ">", "dired_next_dirline")
-bind(map, "j", "dired_goto_file")
-bind(map, "^", "dired_up_directory")
-bind(map, "-", "dired_up_directory")
-bind(map, "enter", "dired_find_file")
-bind(map, "e", "dired_find_file")
-bind(map, "f", "dired_find_file")
-bind(map, "a", "dired_find_alternate_file")
-bind(map, "S-f", "dired_do_find_marked_files")
-bind(map, "o", "dired_find_file_other_window")
-bind(map, "C-o", "dired_display_file")
-bind(map, "v", "dired_view_file")
-bind(map, "g", "dired_revert")
-bind(map, "q", "quit_window")
+  -- Marks
+  { "m", "dired_mark" }, { "u", "dired_unmark" },
+  { "backspace", "dired_unmark_backward" }, { "delete", "dired_unmark_backward" },
+  { "S-u", "dired_unmark_all_marks" }, { "t", "dired_toggle_marks" },
+  { "* /", "dired_mark_directories" }, { "* *", "dired_mark_executables" },
+  { "* @", "dired_mark_symlinks" }, { "* .", "dired_mark_extension" },
+  { "% m", "dired_mark_files_regexp" }, { "* c", "dired_change_marks" },
 
--- Marks
-bind(map, "m", "dired_mark")
-bind(map, "u", "dired_unmark")
-bind(map, "backspace", "dired_unmark_backward")
-bind(map, "delete", "dired_unmark_backward")
-bind(map, "S-u", "dired_unmark_all_marks")
-bind(map, "t", "dired_toggle_marks")
-bind(map, "* /", "dired_mark_directories")
-bind(map, "* *", "dired_mark_executables")
-bind(map, "* @", "dired_mark_symlinks")
-bind(map, "* .", "dired_mark_extension")
-bind(map, "% m", "dired_mark_files_regexp")
-bind(map, "* c", "dired_change_marks")
+  -- Flagging & deletion
+  { "d", "dired_flag_file_deletion" }, { "~", "dired_flag_backup_files" },
+  { "#", "dired_flag_auto_save_files" }, { "x", "dired_do_flagged_delete" },
+  { "S-d", "dired_do_delete" },
 
--- Flagging & deletion
-bind(map, "d", "dired_flag_file_deletion")
-bind(map, "~", "dired_flag_backup_files")
-bind(map, "#", "dired_flag_auto_save_files")
-bind(map, "x", "dired_do_flagged_delete")
-bind(map, "S-d", "dired_do_delete")
+  -- File operations
+  { "S-c", "dired_do_copy" }, { "S-r", "dired_do_rename" },
+  { "% S-r", "dired_do_rename_regexp" }, { "% u", "dired_upcase" },
+  { "% l", "dired_downcase" }, { "+", "dired_create_directory" },
+  { "S-m", "dired_do_chmod" }, { "S-s", "dired_do_symlink" },
+  { "S-t", "dired_do_touch" }, { "w", "dired_copy_filename_as_kill" },
+  { "k", "dired_do_kill_lines" }, { "y", "dired_show_file_type" },
 
--- File operations
-bind(map, "S-c", "dired_do_copy")
-bind(map, "S-r", "dired_do_rename")
-bind(map, "% S-r", "dired_do_rename_regexp")
-bind(map, "% u", "dired_upcase")
-bind(map, "% l", "dired_downcase")
-bind(map, "+", "dired_create_directory")
-bind(map, "S-m", "dired_do_chmod")
-bind(map, "S-s", "dired_do_symlink")
-bind(map, "S-t", "dired_do_touch")
-bind(map, "w", "dired_copy_filename_as_kill")
-bind(map, "k", "dired_do_kill_lines")
-bind(map, "y", "dired_show_file_type")
+  -- View toggles
+  { "s", "dired_sort_toggle" }, { "(", "dired_hide_details_mode" },
+  { ".", "dired_toggle_hidden" },
 
--- View toggles
-bind(map, "s", "dired_sort_toggle")
-bind(map, "(", "dired_hide_details_mode")
-bind(map, ".", "dired_toggle_hidden")
+  -- wdired
+  { "C-x C-q", "wdired_change_to_wdired_mode" },
+}
 
--- wdired
-bind(map, "C-x C-q", "wdired_change_to_wdired_mode")
+for _, b in ipairs(BINDINGS) do keymap.bind(M.map, b[1], b[2]) end
 
 return M
