@@ -118,18 +118,20 @@ end, "rename what is at point everywhere")
 -- Code actions
 ---------------------------------------------------------------------------
 
-local function execute(c, command)
+local function execute(c, buf, command)
+  local guard = lsp.command_started(c)
   c:request("workspace/executeCommand", { command = command.command, arguments = command.arguments },
     function(err)
+      lsp.command_ended(c, guard)
       if err then failed(err) end
     end)
 end
 
-local function run_action(c, action)
-  if type(action.command) == "string" then return execute(c, action) end
+local function run_action(buf, c, action)
+  if type(action.command) == "string" then return execute(c, buf, action) end
   local function perform(a)
     local function command()
-      if a.command then execute(c, a.command) end
+      if a.command then execute(c, buf, a.command) end
     end
     if not a.edit then return command() end
     lsp.apply_workspace_edit(a.edit, { client = c, done = function(applied)
@@ -137,8 +139,13 @@ local function run_action(c, action)
     end })
   end
   if action.edit or action.command or not c:supports("codeAction/resolve") then return perform(action) end
+  local gen = buf.gen
   c:request("codeAction/resolve", action, function(err, resolved)
     if not resolved then return failed(err, "The server has nothing to do for this action") end
+    if not buf.alive or buf.gen ~= gen then
+      echo.show("The buffer changed: the action was dropped")
+      return
+    end
     perform(resolved)
   end)
 end
@@ -166,7 +173,7 @@ local function choose(buf, gen, actions)
     echo.show("The buffer changed: ask for the actions again")
     return
   end
-  run_action(choice.entry.c, choice.entry.action)
+  run_action(buf, choice.entry.c, choice.entry.action)
 end
 
 commands.define("lsp_code_action", function()

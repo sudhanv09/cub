@@ -28,6 +28,7 @@ HOVER_DELAY = float(option("--hover-delay", "0")) / 1000
 IGNORE_SHUTDOWN = "--ignore-shutdown" in sys.argv
 NO_HOVER = "--no-hover" in sys.argv
 CR_LINES = "--cr-lines" in sys.argv
+COMMAND_DELAY = float(option("--command-delay", "0")) / 1000
 
 docs = {}  # uri -> [text, version]
 errors = []
@@ -282,6 +283,8 @@ def ui_answer(rid, method, params):
         params["edit"] = {"changes": {params["data"]: [{"range": {"start": start, "end": start}, "newText": "resolved\n"}]}}
         return params
     if method == "workspace/executeCommand":
+        if COMMAND_DELAY:
+            time.sleep(COMMAND_DELAY)
         target = params["arguments"][0]
         content = docs[target][0]
         end = position(content, len(content))

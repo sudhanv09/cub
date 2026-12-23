@@ -107,6 +107,7 @@ local missing = {} -- server name -> why it cannot be started
 local tracked = {}
 local asking       -- the server's question waiting for lsp_answer
 local exiting = false
+local command_guards = {} -- client -> { { gens = { [buf] = gen } } } for executeCommand
 
 ---------------------------------------------------------------------------
 -- Server requests and notifications
@@ -151,7 +152,7 @@ local REQUESTS = {
   end,
   ["workspace/applyEdit"] = function(c, params, reply)
     M.apply_workspace_edit(params.edit or {}, {
-      client = c,
+      client = c, server_request = true,
       done = function(applied, reason) reply { applied = applied, failureReason = reason } end,
     })
   end,
@@ -921,6 +922,29 @@ function M.apply_workspace_edit(workspace_edit, opts)
     return applied, message
   end
   local ops = operations(workspace_edit)
+  if opts.server_request and c and command_guards[c] then
+    local stale
+    for _, op in ipairs(ops) do
+      if not op.kind then
+        local okp, path = pcall(local_path, op.uri)
+        if okp then
+          local buf = buffer.find_by_path(path)
+          if buf then
+            for _, guard in ipairs(command_guards[c]) do
+              local gen = guard.gens[buf]
+              if gen and buf.gen ~= gen then stale = buf break end
+            end
+          end
+        end
+      end
+      if stale then break end
+    end
+    if stale then
+      local reason = "the buffer changed since the command was run"
+      echo.show("Edit not applied: " .. reason)
+      return finished(false, reason)
+    end
+  end
   local file_ops = {}
   local ok, err = pcall(function()
     for _, op in ipairs(ops) do
@@ -943,6 +967,30 @@ function M.apply_workspace_edit(workspace_edit, opts)
 end
 
 ---------------------------------------------------------------------------
+function M.command_started(c, bufs)
+  local gens = {}
+  for _, b in ipairs(bufs or buffer.list()) do
+    if b.alive and b.path then gens[b] = b.gen end
+  end
+  local guard = { gens = gens }
+  local list = command_guards[c]
+  if not list then
+    list = {}
+    command_guards[c] = list
+  end
+  list[#list + 1] = guard
+  return guard
+end
+
+function M.command_ended(c, guard)
+  local list = command_guards[c]
+  if not list then return end
+  for i = #list, 1, -1 do
+    if list[i] == guard then table.remove(list, i) end
+  end
+  if #list == 0 then command_guards[c] = nil end
+end
+
 -- Commands and leaving
 ---------------------------------------------------------------------------
 
