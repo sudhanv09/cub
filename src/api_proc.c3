@@ -274,7 +274,12 @@ fn bool proc_deliverable()
 // on Wayland (the reply may be dispatched before its listener is in place).
 fn void proc_notify(double now)
 {
-  if (g_proc_signal == SEEN || !proc_deliverable()) return;
+  if (g_proc_signal == SEEN) return;
+  if (!proc_deliverable())
+  {
+    g_proc_signal = IDLE; // a kill dropped what was announced
+    return;
+  }
   if (g_proc_signal == IDLE)
   {
     g_proc_signal = SENT;
@@ -315,6 +320,9 @@ fn int proc_thread_main(void* arg)
   ProcWatch[1 + 4 * MAX_PROCS] watch;
 
   g_proc_mu.lock();
+  // One reading for the housekeeping and the timeout after it: a deadline that
+  // passed in between would be neither acted on nor waited for.
+  double now = proc_now();
   while (!g_proc_stop)
   {
     fds[0] = { .fd = g_proc_ctl[0], .events = os::POLLIN };
@@ -340,14 +348,14 @@ fn int proc_thread_main(void* arg)
         watch[n++] = { slot, s + 1 };
       }
     }
-    int timeout = proc_poll_timeout(proc_now());
+    int timeout = proc_poll_timeout(now);
 
     g_proc_mu.unlock();
     int ready = os::poll(&fds, (Posix_nfds_t)n, timeout);
     g_proc_mu.lock();
     if (g_proc_stop) break;
 
-    double now = proc_now();
+    now = proc_now();
     if (ready > 0)
     {
       if (fds[0].revents != 0) proc_drain_pipe(g_proc_ctl[0]);

@@ -40,6 +40,7 @@ local view = require "view"
 local window = require "window"
 local timer = require "timer"
 local basic = require "cmd.basic"
+local proc = require "proc"
 
 local M = {
   SLICE_MS = 10,
@@ -88,7 +89,11 @@ local function cancel_running_job()
   running_job = nil
   queued_events = {}
   if j.timer_h then timer.cancel(j.timer_h) end
-  if j.events then active[j.events] = nil end
+  -- A job left during a proc.run is dropped in the middle of a repetition.
+  for buf, mark in pairs(marks or {}) do
+    if buf.alive then undo.amalgamate(buf, mark) end
+  end
+  marks, in_region_step, active = nil, false, {}
   if j.origin then edit.release(j.origin) end
   if j.limit then edit.release(j.limit) end
   if j.upcoming then edit.release(j.upcoming) end
@@ -227,14 +232,48 @@ local function failing_search()
   return s ~= nil and s.state.error == true
 end
 
+-- A replayed command waiting in proc.run takes no keys: the replay leaves until it
+-- has gone on. Meanwhile it counts as not replaying, so real input is held.
+local function await_runs()
+  while proc.busy() do
+    local depth = replaying
+    replaying = 0
+    coroutine.yield()
+    replaying = depth
+  end
+end
+
+-- Runs one slice of job `j`, in a coroutine of its own unless it is part of an
+-- enclosing slice, so that await_runs can leave it.
+local function drive(j, slice)
+  if replaying > 0 or in_region_step then return slice() end
+  local co = coroutine.create(slice)
+  local function resume()
+    local ok, err = coroutine.resume(co)
+    if not ok then error(err, 0) end
+    if coroutine.status(co) == "suspended" then
+      running_job = j
+      proc.when_idle(function()
+        if running_job ~= j then return end -- cancelled
+        running_job = nil
+        resume()
+      end)
+    end
+  end
+  resume()
+  return true
+end
+
 local function replay_once(events)
   for i = 1, #events do
+    await_runs()
     local ev = events[i]
     -- A search fails for good once the next key is not more of the query.
     if not is_typing(ev) and failing_search() then return false end
     echo.last_error, keymap.dinged = false, false
     local quit = keymap.key_of(ev) == "C-g"
     cub_dispatch(ev)
+    await_runs()
     if aborted or quit or echo.last_error or keymap.dinged then return false end
   end
   return not failing_search()
@@ -378,12 +417,12 @@ local function run(events, count, after)
 
     running_job = j
     j.timer_h = timer.after(1, function()
-      if running_job == j then step_job() end
+      if running_job == j then drive(j, step_job) end
     end)
     return true
   end
 
-  return step_job()
+  return drive(j, step_job)
 end
 
 local function queue(events, count, after)
@@ -547,7 +586,7 @@ local function apply_to_lines(events, buf, first, finish)
             and (slice_reps >= M.SLICE_REPS or (core.sys.now() - t0) >= M.SLICE_MS) then
           running_job = j
           j.timer_h = timer.after(1, function()
-            if running_job == j then step_region() end
+            if running_job == j then drive(j, step_region) end
           end)
           break
         end
@@ -572,7 +611,7 @@ local function apply_to_lines(events, buf, first, finish)
     release_markers()
     drain_queue()
   end
-  step_region()
+  drive(j, step_region)
 end
 
 commands.define("apply_macro_to_region_lines", function()
