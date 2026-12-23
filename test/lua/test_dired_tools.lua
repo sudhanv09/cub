@@ -390,6 +390,30 @@ local function run()
   ffi.C.setenv("PATH", path, 1)
   has(echo.last, "program tar not found")
 
+  -- A long batch refreshes the listing only now and then, and once at the end.
+  local zfiles = {}
+  for i = 1, 100 do zfiles[string.format("r%03d.txt", i)] = "data " .. i .. "\n" end
+  local zbuf, zdir = fresh("zrefresh", zfiles)
+  for _, e in ipairs(dired.entries(zbuf)) do dired.set_mark(zbuf, e, "*") end
+  local orig_refresh, refreshes = dired.refresh, 0
+  dired.refresh = function(buf)
+    refreshes = refreshes + 1
+    return orig_refresh(buf)
+  end
+  local zok, zerr = pcall(function()
+    H.type("Z")
+    wait()
+  end)
+  dired.refresh = orig_refresh
+  H.ok(zok, tostring(zerr))
+  H.ok(refreshes <= 10, "bounded refreshes: " .. refreshes)
+  for i = 1, 100 do
+    local name = string.format("r%03d.txt", i)
+    H.ok(exists(zdir .. "/" .. name .. ".gz") and not exists(zdir .. "/" .. name), "compressed " .. name)
+    H.ok(dired.line_of(zbuf, name .. ".gz"), "listing shows " .. name .. ".gz")
+  end
+  no_temps(zdir)
+
   -------------------------------------------------------------------------
   -- Search
   local files = {}

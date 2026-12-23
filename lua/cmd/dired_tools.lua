@@ -883,11 +883,23 @@ local function carry_out(task, plan)
 end
 
 local DONE = { compress = "Compressed", decompress = "Uncompressed", pack = "Packed", unpack = "Unpacked" }
+local REFRESH_MS = 300
 
 local function run_plans(dir, plans, errors)
   spawn(function(task)
     local done, verb = 0, nil
-    for _, plan in ipairs(plans) do
+    local dirty, touched = {}, { [dir] = true }
+    local last_refresh, handle = core.sys.now(), nil
+    local function refresh_set(set)
+      for d in pairs(set) do refresh(d) end
+    end
+    local function flush()
+      if handle then timer.cancel(handle); handle = nil end
+      refresh_set(dirty)
+      dirty = {}
+      last_refresh = core.sys.now()
+    end
+    for i, plan in ipairs(plans) do
       if task.stopped then break end
       echo.show(DONE[plan.op]:sub(1, -3) .. "ing " .. visible(basename(plan.src or plan.dest)) .. "...")
       local tmp, terr = make_temp(plan.dir)
@@ -905,9 +917,22 @@ local function run_plans(dir, plans, errors)
       elseif not task.stopped then
         errors[#errors + 1] = visible(basename(plan.src or plan.dest)) .. ": " .. tostring(err)
       end
-      refresh(plan.dir)
-      if plan.dir ~= dir then refresh(dir) end
+      dirty[plan.dir] = true
+      touched[plan.dir] = true
+      if i < #plans and not task.stopped then
+        local now = core.sys.now()
+        if now - last_refresh >= REFRESH_MS then
+          flush()
+        elseif not handle then
+          handle = timer.after(REFRESH_MS - (now - last_refresh), function()
+            handle = nil
+            if tasks[task] then flush() end
+          end)
+        end
+      end
     end
+    if handle then timer.cancel(handle); handle = nil end
+    refresh_set(touched)
     if task.stopped then
       echo.show("Stopped")
     elseif errors[1] then
