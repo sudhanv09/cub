@@ -255,17 +255,13 @@ local mtime_cached_secs, mtime_cached_fmt, mtime_cached_text
 local size_cached_n, size_cached_fmt, size_cached_text
 local nlink_cache = {}
 local function entry_face(entry)
-  if entry.type == "symlink" then
-    if entry.target_is_dir == nil then return "dired_broken_symlink" end
-    return "dired_symlink"
-  elseif entry.type == "dir" then
-    return "dired_directory"
-  elseif entry.type == "file" and (bit.band(entry.mode or 0, 0x49) ~= 0) then
-    return "dired_executable"
-  elseif entry.hidden then
-    return "dired_hidden"
+  local t = entry.type
+  if t == "symlink" then
+    return entry.target_is_dir == nil and "dired_broken_symlink" or "dired_symlink"
   end
-  return nil
+  if t == "dir" then return "dired_directory" end
+  if t == "file" and bit.band(entry.mode or 0, 0x49) ~= 0 then return "dired_executable" end
+  if entry.hidden then return "dired_hidden" end
 end
 
 local function sort_by_name(a, b) return a.name < b.name end
@@ -441,12 +437,6 @@ local function current_view_for(buf)
   return nil
 end
 
-local function point_of(buf)
-  local v = current_view_for(buf)
-  if v then return v:point() end
-  return buf.saved_point or 0
-end
-
 local function set_point(buf, pos)
   buf.saved_point = pos
   local v = current_view_for(buf)
@@ -492,17 +482,6 @@ local function display_width(s)
   return w
 end
 
--- Which columns to render for the current options.
-local function shown_columns(options)
-  local shown = {}
-  for _, name in ipairs(options.columns or {}) do
-    if not (options.hide_details and DETAIL_COLUMNS[name]) then
-      shown[#shown + 1] = name
-    end
-  end
-  return shown
-end
-
 local function render(buf)
   local state = buf.dired
   local options = state.options
@@ -523,7 +502,12 @@ local function render(buf)
   for _, v in ipairs(views_showing(buf)) do remember(v, v:point()) end
   remember(nil, buf.saved_point or 0)
 
-  local cols = shown_columns(options)
+  local cols = {}
+  for _, name in ipairs(options.columns or {}) do
+    if not (options.hide_details and DETAIL_COLUMNS[name]) then
+      cols[#cols + 1] = name
+    end
+  end
   local ncols = #cols
   local ctx = { buf = buf, now_ns = os.time() * 1e9, options = options }
 
@@ -757,7 +741,10 @@ end
 function M.entry_at(buf, pos)
   local state = buf and buf.dired
   if not state then return nil end
-  if pos == nil then pos = point_of(buf) end
+  if pos == nil then
+    local v = current_view_for(buf)
+    pos = v and v:point() or (buf.saved_point or 0)
+  end
   if pos < 0 then pos = 0 elseif pos > buf:len() then pos = buf:len() end
   local line = buf:byte_to_line(pos)
   return state.lines[line], line
@@ -790,8 +777,7 @@ function M.marked(buf, char, opts)
   for _, entry in ipairs(state.entries) do
     if state.marks[entry.name] == char then out[#out + 1] = entry end
   end
-  local fallback = not (opts and opts.fallback == false)
-  if #out == 0 and fallback then
+  if #out == 0 and not (opts and opts.fallback == false) then
     local entry = M.entry_at(buf)
     if entry then out[1] = entry end
   end
@@ -822,7 +808,7 @@ function M.set_mark(buf, entry, char)
   state.marks[name] = mark
 
   local line = state.line_by_name[name]
-  local meta = line and state.line_meta and state.line_meta[line]
+  local meta = line and state.line_meta[line]
   if not meta then return end
 
   local mark_face = mark_face_for(mark)
