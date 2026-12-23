@@ -2259,7 +2259,10 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
   // O(1) scrollbar from logical unfolded lines within the narrowed range.
   sz hidden = folds != null ? folds.hidden_count_in((long)nb.start_line, (long)nb.end_line, (long)nb.start_line) : 0;
   sz vis_total = nb.line_count > hidden ? nb.line_count - hidden : 1;
-  if (layout.scrollbar_w > 0 && vis_total > layout.visible_lines && layout.viewport_h > 0)
+  bool rows_overflow = rows.len > 0 && (rows[0].line > nb.start_line
+    || rows[rows.len - 1].line < nb.end_line
+    || rows[rows.len - 1].y_top + rows[rows.len - 1].height > layout.text_y1);
+  if (layout.scrollbar_w > 0 && (vis_total > layout.visible_lines || rows_overflow) && layout.viewport_h > 0)
   {
     sz top_line = rows.len > 0 ? rows[0].line : nb.start_line;
     sz hidden_above = folds != null ? folds.hidden_count_in((long)nb.start_line, (long)top_line, (long)nb.start_line) : 0;
@@ -2379,8 +2382,10 @@ fn bool append_mode_position(char[] out, sz* w, TextBuf* text, long scroll_line,
 
   bool at_top = top == 0 && scroll_row_byte == 0 && scroll_y_px == 0;
   bool at_bot = top + visible_lines >= total;
-  if (rows.len > 0 && text != null && (wrapped || scroll_row_byte > 0 || scroll_y_px > 0))
+  if (rows.len > 0 && text != null)
   {
+    // Tall rows can overflow the viewport even in an unwrapped view:
+    // trust the actual row geometry over the line count.
     at_top = rows[0].line == start_line && rows[0].byte_start == start_byte && rows[0].y_top >= text_y;
     sz last_vis_line = folds != null ? (sz)folds.visible_header((long)end_line, (long)start_line) : end_line;
     at_bot = false;
@@ -2414,7 +2419,7 @@ fn bool append_mode_position(char[] out, sz* w, TextBuf* text, long scroll_line,
     *w += word.len;
     return true;
   }
-  sz top_byte = (rows.len > 0 && (wrapped || scroll_row_byte > 0))
+  sz top_byte = rows.len > 0
     ? rows[0].byte_start
     : text.line_to_byte(clamped_line);
   if (top_byte < start_byte) top_byte = start_byte;

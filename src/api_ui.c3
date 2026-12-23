@@ -1043,7 +1043,10 @@ fn int cub_view_scrollbar(long view, int* out) @export("cub_view_scrollbar")
 
   sz hidden = v.folds.hidden_count_in((long)nb.start_line, (long)nb.end_line, (long)nb.start_line);
   sz vis_total = nb.line_count > hidden ? nb.line_count - hidden : 1;
-  if (layout.scrollbar_w <= 0 || vis_total <= layout.visible_lines || layout.viewport_h <= 0) return 0;
+  bool rows_overflow = v.rows_len > 0 && (v.rows[0].line > nb.start_line
+    || v.rows[v.rows_len - 1].line < nb.end_line
+    || v.rows[v.rows_len - 1].y_top + v.rows[v.rows_len - 1].height > layout.text_y1);
+  if (layout.scrollbar_w <= 0 || (vis_total <= layout.visible_lines && !rows_overflow) || layout.viewport_h <= 0) return 0;
 
   sz top_line = v.rows_len > 0 ? v.rows[0].line : nb.start_line;
   sz hidden_above = v.folds.hidden_count_in((long)nb.start_line, (long)top_line, (long)nb.start_line);
