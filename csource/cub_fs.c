@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <grp.h>
+#include <stdint.h>
 #include <pwd.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -504,6 +505,51 @@ int cub_fs_group_name(int gid, char* out, long cap, long* len)
   *len = (long)n;
   if (out != NULL && cap >= *len && n > 0) memcpy(out, gr.gr_name, n);
   free(buf);
+  return 0;
+}
+
+// A 64-bit hash of a regular file's bytes, to tell whether its content changed. Returns 0,
+// or -1 when it cannot be read or is not a regular file.
+int cub_fs_hash(const char* path, long* out)
+{
+  // O_NONBLOCK: a FIFO must not block the open.
+  int fd = open(path, O_RDONLY | O_NONBLOCK);
+  if (fd < 0) return -1;
+  struct stat st;
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
+  {
+    close(fd);
+    return -1;
+  }
+  uint64_t buf[8192];
+  uint64_t h = 0xcbf29ce484222325ULL, total = 0;
+  for (;;)
+  {
+    size_t have = 0;
+    while (have < sizeof buf)
+    {
+      ssize_t n = read(fd, (char*)buf + have, sizeof buf - have);
+      if (n < 0 && errno == EINTR) continue;
+      if (n < 0)
+      {
+        close(fd);
+        return -1;
+      }
+      if (n == 0) break;
+      have += (size_t)n;
+    }
+    if (have == 0) break;
+    total += have;
+    memset((char*)buf + have, 0, (8 - have % 8) % 8);
+    for (size_t i = 0; i < (have + 7) / 8; i++)
+    {
+      h ^= buf[i];
+      h = ((h << 27) | (h >> 37)) * 0x9e3779b97f4a7c15ULL;
+    }
+    if (have < sizeof buf) break;
+  }
+  close(fd);
+  *out = (long)((h ^ total) * 0x9e3779b97f4a7c15ULL);
   return 0;
 }
 

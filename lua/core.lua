@@ -203,6 +203,7 @@ int     cub_file_write(int64_t buf, const char* path, int64_t path_len, int mode
 int     cub_file_stat(const char* path, int64_t path_len, CubStat* out);
 int     cub_file_remove(const char* path, int64_t path_len);
 int     cub_file_writable(const char* path, int64_t len);
+int     cub_file_hash(const char* path, int64_t len, int64_t* hash);
 int64_t cub_file_realpath(const char* path, int64_t len, char* out, int64_t cap);
 int64_t cub_dir_list(const char* path, int64_t path_len, char* out, int64_t cap);
 int     cub_file_lstat(const char* path, int64_t len, CubLstat* out);
@@ -473,6 +474,13 @@ function file.load(b, path) return status(C.cub_file_load(b, path, #path)) end
 function file.write(b, path, mode) return status(C.cub_file_write(b, path, #path, mode or -1)) end
 function file.remove(path) return status(C.cub_file_remove(path, #path)) end
 function file.writable(path) return C.cub_file_writable(path, #path) == 1 end
+
+local hash_out = ffi.new("int64_t[1]")
+-- A hash (int64 cdata) of a regular file's bytes; nil when it cannot be read.
+function file.hash(path)
+  if C.cub_file_hash(path, #path, hash_out) ~= 0 then return nil end
+  return hash_out[0] + 0LL
+end
 -- Canonical name (symlinks resolved; the last component may be missing), or nil, err.
 function file.realpath(path)
   local s, rc = copy_out(function(out, cap) return C.cub_file_realpath(path, #path, out, cap) end)

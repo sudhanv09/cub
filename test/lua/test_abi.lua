@@ -296,6 +296,23 @@ local checks = {
     eq(n(C.cub_group_name(st.gid, small, 2)), len)
     eq(n(C.cub_group_name(2147483647, out, 64)), -4)
   end,
+  cub_file_hash = function()
+    local p = tmp .. "/hash_file"
+    local function hash(text)
+      local f = assert(io.open(p, "wb"))
+      f:write(text)
+      f:close()
+      local out = ffi.new("int64_t[1]")
+      eq(C.cub_file_hash(p, #p, out), 0)
+      return out[0]
+    end
+    local long = string.rep("x", 70000)
+    assert(hash("abc") == hash("abc"))
+    assert(hash("abc") ~= hash("abd"))
+    assert(hash("abc") ~= hash("abc\0"))
+    assert(hash(long .. "a") ~= hash(long .. "b"))
+    assert(C.cub_file_hash(tmp, #tmp, ffi.new("int64_t[1]")) ~= 0)
+  end,
   cub_file_writable = function()
     local missing = tmp .. "/no-such-file"
     eq(C.cub_file_writable(tmp, #tmp), 1)
@@ -758,7 +775,7 @@ local run_order = {
   "cub_view_set_layout_spans", "cub_view_page_rows",
   "cub_view_free",
   "cub_buf_delete", "cub_buf_crlf", "cub_buf_set_crlf", "cub_file_write", "cub_file_load", "cub_file_stat", "cub_dir_list",
-  "cub_file_writable", "cub_file_realpath",
+  "cub_file_writable", "cub_file_realpath", "cub_file_hash",
   "cub_file_remove", "cub_file_lstat", "cub_file_readlink", "cub_file_rename", "cub_file_copy",
   "cub_dir_create", "cub_dir_remove", "cub_file_chmod", "cub_file_symlink", "cub_file_touch",
   "cub_user_name", "cub_group_name",

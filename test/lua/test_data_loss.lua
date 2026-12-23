@@ -164,6 +164,36 @@ local function run()
     H.eq(slurp("other"), "changed elsewhere\n")
   end
   reset()
+
+  -- A change that keeps size and modification time is still a change.
+  spit("s", "one\n")
+  buf = open("s")
+  sh("cp -p s ref")
+  for _, change in ipairs {
+    "printf 'two\\n' > new && touch -r ref new && mv new s", -- replaced by another file
+    "printf 'six\\n' > s && touch -r ref s",                 -- rewritten in place
+  } do
+    sh(change)
+    H.eq((buf:disk_state()), "changed", change)
+    assert(buf:load(buf.path))
+    sh("cp -p s ref")
+  end
+  -- What leaves the content alone is not one.
+  for _, harmless in ipairs { "chmod 600 s && chmod 644 s", "ln s s2 && rm s2", "mv s s3 && mv s3 s",
+      "cp -p s copy && mv copy s" } do
+    sh(harmless)
+    H.eq((buf:disk_state()), "same", harmless)
+  end
+  H.type("!")
+  commands.run("save")
+  H.ok(not prompt.active())
+  H.eq((buf:disk_state()), "same", "cub's own save")
+  H.type("!")
+  to_path("rename_file_and_buffer", "renamed")
+  H.eq((buf:disk_state()), "same", "cub's own rename")
+  commands.run("save")
+  H.ok(not prompt.active(), "no question after a rename")
+  reset()
 end
 
 local ok, err = xpcall(run, debug.traceback)

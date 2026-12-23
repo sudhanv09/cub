@@ -63,6 +63,7 @@ import std;
 //   int     cub_buf_set_crlf(int64_t buf, int crlf);
 //   int     cub_file_stat(const char* path, int64_t path_len, CubStat* out);
 //   int     cub_file_writable(const char* path, int64_t len);            1 | 0
+//   int     cub_file_hash(const char* path, int64_t len, int64_t* hash); of a regular file's bytes
 //   int64_t cub_file_realpath(const char* path, int64_t len, char* out, int64_t cap);
 //           canonical name; a missing last component is kept under its resolved directory
 //   int     cub_file_remove(const char* path, int64_t path_len);

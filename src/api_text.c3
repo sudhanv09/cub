@@ -24,6 +24,7 @@ extern fn CInt cub_fs_touch(ZString path) @cname("cub_fs_touch");
 extern fn CInt cub_fs_user_name(CInt uid, char* out, long cap, long* len) @cname("cub_fs_user_name");
 extern fn CInt cub_fs_group_name(CInt gid, char* out, long cap, long* len) @cname("cub_fs_group_name");
 extern fn CInt cub_fs_writable(ZString path) @cname("cub_fs_writable");
+extern fn CInt cub_fs_hash(ZString path, long* hash) @cname("cub_fs_hash");
 extern fn CInt cub_fs_realpath(ZString path, char* out, long cap, long* len) @cname("cub_fs_realpath");
 
 // Maps a C helper's portable cub_fs_error_code status to CUB_E_* per the contract.
@@ -416,6 +417,16 @@ fn int cub_file_writable(char* path, long len) @export("cub_file_writable")
   CInt rc;
   @pool() { rc = cub_fs_writable(p.zstr_tcopy()); };
   return rc;
+}
+
+// CUB_E_IO when the path is not a readable regular file.
+fn int cub_file_hash(char* path, long len, long* out) @export("cub_file_hash")
+{
+  if (path == null || len <= 0 || out == null) return CUB_E_INVALID;
+  String p = (String)api_bytes(path, len);
+  CInt rc;
+  @pool() { rc = cub_fs_hash(p.zstr_tcopy(), out); };
+  return rc == 0 ? CUB_OK : CUB_E_IO;
 }
 
 // Full length of the canonical name; copies only when it fits in cap.
