@@ -225,13 +225,6 @@ fn void SpanSet.free(&self)
 
 fn bool SpanSet.is_empty(&self) @inline => self.spans.len == 0;
 
-fn void rgb3(char[3]* out, uint c) @inline
-{
-  (*out)[0] = (char)(c >> 16);
-  (*out)[1] = (char)(c >> 8);
-  (*out)[2] = (char)c;
-}
-
 fn uint face_style(uint flags) @inline
 {
   return ((flags & CUB_FACE_BOLD) != 0 ? FONT_BOLD : 0) | ((flags & CUB_FACE_ITALIC) != 0 ? FONT_ITALIC : 0);
@@ -245,18 +238,18 @@ fn void Composed.overlay(&self, Face* f)
   if ((f.flags & CUB_FACE_HAS_FG) != 0 && !(self.has_fg && self.has_bg))
   {
     self.has_fg = true;
-    rgb3(&self.fg, f.fg);
+    self.fg = rgb_of(f.fg);
   }
   if ((f.flags & CUB_FACE_HAS_BG) != 0 && !self.has_bg)
   {
     self.has_bg = true;
-    rgb3(&self.bg, f.bg);
+    self.bg = rgb_of(f.bg);
   }
   if (self.underline == NONE && (f.flags & (CUB_FACE_UNDERLINE | CUB_FACE_WAVY)) != 0)
   {
     self.underline = (f.flags & CUB_FACE_WAVY) != 0 ? UlStyle.WAVY : UlStyle.LINE;
     self.has_ul_color = (f.flags & CUB_FACE_HAS_UL_COLOR) != 0;
-    rgb3(&self.ul_color, f.ul_color);
+    self.ul_color = rgb_of(f.ul_color);
   }
   if ((f.flags & CUB_FACE_INVERSE) != 0) self.inverse = true;
     if (self.family == 0) self.family = f.family;
@@ -337,14 +330,14 @@ fn void SpanCursor.advance(&self, long pos)
     if (!c.has_fg && (f.flags & CUB_FACE_HAS_FG))
     {
       c.has_fg = true;
-      rgb3(&c.fg, f.fg);
+      c.fg = rgb_of(f.fg);
     }
     if (!c.has_bg && (f.flags & CUB_FACE_HAS_BG))
     {
       c.has_bg = true;
       c.bg_priority = s.priority;
       c.bg_extend = (f.flags & CUB_FACE_EXTEND) != 0;
-      rgb3(&c.bg, f.bg);
+      c.bg = rgb_of(f.bg);
     }
     if (!has_ul && (f.flags & (CUB_FACE_UNDERLINE | CUB_FACE_WAVY)))
     {
@@ -353,7 +346,7 @@ fn void SpanCursor.advance(&self, long pos)
       if (f.flags & CUB_FACE_HAS_UL_COLOR)
       {
         c.has_ul_color = true;
-        rgb3(&c.ul_color, f.ul_color);
+        c.ul_color = rgb_of(f.ul_color);
       }
     }
   }
