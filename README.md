@@ -14,7 +14,7 @@ Requires the C3 compiler (`c3c`), a C compiler, `make`, and Wayland/X11 client d
 ```sh
 scripts/build_luajit.sh                       # once: builds vendor/luajit/src/libluajit.a
 c3c build                                     # -> build/cub
-c3c test                                      # C3 unit, oracle, span, UI, Lua and stress tests
+c3c test                                      # C3 unit, oracle, grapheme, span, UI, golden, Lua and stress tests
 for f in test/lua/test_*.lua; do ./build/cub --batch "$f" || echo "FAIL $f"; done
 ```
 
@@ -28,8 +28,20 @@ The font is `cub.config.font_family` (default `monospace`, resolved with `fc-mat
 `cub.config.font_path`; `M-x set_font` picks an installed family. Bold and italic faces use the
 family's real variants, and glyphs the font lacks come from fallback fonts. Faces take `bold`,
 `italic` and `family`, where extra families are defined with
-`require("fonts").define("serif", { family = "Noto Serif" })`. All text keeps the cell width of
+`require("fonts").define("serif", { family = "Noto Serif" })`. All text keeps the cell grid of
 the main font. Control characters show as `^L`, `^?` in the `escape` face.
+
+Text moves and edits by **grapheme cluster** (UAX #29): `C-f`, `C-b`, `C-d` and Backspace step
+over one visible character, so a family emoji, a flag, a decomposed accent, a Hangul syllable or
+an Indic conjunct is never split. Display width follows Unicode: ASCII, Latin and most marks are
+one cell, East Asian wide and fullwidth characters and emoji presentation are two cells, and
+combining marks, joiners, variation selectors and skin-tone modifiers take no cell of their own;
+tabs advance to the next tab stop. One generated table
+(`src/unicode_tables.c3`, from the Unicode 17.0.0 UCD, ASCII on a fast path) is the single source
+for both the C3 renderer and the Lua layer; regenerate it with
+`python3 scripts/gen_unicode.py [UCD_DIR]`. There is no shaping, no right-to-left layout and no
+colour emoji: a ZWJ sequence shows its first glyph in its two cells, but still moves and deletes
+as one character.
 
 ## Keybindings
 `C-` is Ctrl, `M-` is Alt (left Alt; AltGr types characters), `S-` is Shift. Emacs bindings are the default; set `cub.config.keys = "cua"` in `init.lua` to use the `0.2` CUA bindings instead. Arrow keys and Shift-selection work in both schemes.
