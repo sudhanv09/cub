@@ -114,6 +114,7 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | `modes`, `keymap`, `commands`, `minibuffer`, `prompt`, `hooks`, `timer`, `echo` | Major/minor modes, layered keymaps & introspection, coroutine command loop & `C-u` prefix arg, real nestable minibuffer, hooks (`run` + `run_filter`), timers, echo + `*Messages*` |
 | `bindings`, `keys/{emacs,cua}` | Swappable Emacs (default) and CUA (opt-in) keymap presets |
 | `json`, `lsp/text` | Pure-LuaJIT JSON; LSP positions and records of edits (§11) |
+| `vcs`, `vcs/{git,jj}` | Git and jj (§13) |
 | `cmd/*` | Commands: `basic`, `indent`, `kill`, `word`, `line`, `search`, `nav`, `files`, `buffers`, `windows`, `help`, `dired`, `wdired`, `wrap`, `scroll_modes` |
 
 ---
@@ -258,6 +259,18 @@ family draws text with per-run fonts.
 - **End:** the exit is delivered once, after all output. After the program ended its pipes stay open for 100 ms for others that hold them (grandchildren); what was in them at the end is always delivered, however late Lua takes it.
 - **Kill** sends `TERM` to the group and `KILL` 2 s later if the group still has members; output is discarded from then on. Leaving cub (`cub_sys_quit`, window closed, script finished or failed) sends `TERM`, waits up to 200 ms, sends `KILL`, reaps and joins the thread; `os.exit` still kills the groups. A signal that ends cub itself does not.
 - **`proc.run`** suspends the command like a prompt. Keys and clicks that arrive meanwhile are held and handled afterwards, so the command acts on the state it started with and typing is not lost; `C-g` kills the program and ends the command with `commands.QUIT`.
+
+---
+
+## 13. Git and jj (0.6.1)
+
+`lua/vcs.lua` finds the repository (the nearest parent with `.jj`, else `.git`) and runs programs; `lua/vcs/git.lua` and `lua/vcs/jj.lua` are the two backends behind one interface (in the header of `vcs.lua`); `lua/cmd/vcs.lua` owns the views. Everything goes through `proc.start`; nothing waits.
+
+- **One queue per repository** for whatever writes: stage, unstage, commit, pull, push, and jj's snapshot reads. Git's reads take no locks (`--no-optional-locks`) and run beside it; while the queue is busy jj is read with `--ignore-working-copy`. `k` kills the running action and drops the waiting ones.
+- **Parsing** never depends on the user's configuration: `status --porcelain=v2 -z` and jj templates with NUL separators, `LC_ALL=C`, `--no-pager`, `--no-ext-diff`, `--no-color`, `--literal-pathspecs`; path lists go through stdin, commit messages too. jj has no `commit` that reads stdin, so it is `describe --stdin` and `new`.
+- **The view** is one line per thing, each with a key (group, group and path, diff line), so the cursor and the unfolded files survive a new read; a file that moved away leaves the cursor on the next one of its group. Diffs are read when unfolded and cut after 5,000 lines.
+- **Safety:** pull is `--no-rebase --ff-only --no-autostash`; push names its refspec without `+`; a jj bookmark is pushed only when the tracked remote one has no commit it lacks, and a deleted bookmark is not pushed at all.
+- **Passwords:** stdin is `/dev/null`, `GIT_TERMINAL_PROMPT=0`; with an `SSH_ASKPASS` file ssh is told to use it (`SSH_ASKPASS_REQUIRE=force`), otherwise the user's ssh command gets `-o BatchMode=yes`.
 
 ---
 
