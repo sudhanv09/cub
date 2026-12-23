@@ -121,9 +121,10 @@ struct TsState
   bool faces_ready;
   uint face_gen;
   TSParser* inj_parser;    // reused for one-level visible-range injections
-  // One-shot global message queue (from grammar load, budget, etc.)
+  // One-shot global message queue (from grammar load, config, etc.)
   String last_msg;
   bool has_last_msg;
+  bool warned_relative;
 }
 
 const sz TS_CAP_COMMENT      = 0;
@@ -677,15 +678,39 @@ fn void ts_grammar_free(TsGrammar* g)
 //   1. treesit_extra_load_path (g_ts.extra_path)
 //   2. $XDG_DATA_HOME/cub/grammars (or $HOME/.local/share/cub/grammars)
 //   3. /usr/lib64
-fn TsGrammar* ts_load_grammar(String name)
+fn bool ts_dir_valid(TsState* st, String raw, String* out)
+{
+  String dir = raw;
+  if (dir.len > 0 && dir[0] == '~' && (dir.len == 1 || dir[1] == '/'))
+  {
+    ZString home = libc::getenv("HOME");
+    if (home == null || home.str_view().len == 0) return false;
+    String h = home.str_view();
+    dir = dir.len == 1 ? h : string::tformat("%s%s", h, dir[1..]);
+  }
+  if (dir.len == 0 || dir[0] != '/')
+  {
+    if (!st.warned_relative)
+    {
+      st.warned_relative = true;
+      ts_set_msg(null, string::tformat("treesit: ignoring relative grammar directory '%s'", raw));
+    }
+    return false;
+  }
+  *out = dir;
+  return true;
+}
+
+fn TsGrammar* ts_load_grammar(String name, bool retry_failed)
 {
   if (name.len == 0) return null;
   TsState* st = ts_state();
   TsGrammar* existing = ts_find_grammar_cached(name);
   if (existing != null)
   {
-    // Re-check failed entries if extra_path changed since lookup.
-    if (!existing.failed || existing.extra_path_used == st.extra_path) return existing;
+    if (!existing.failed) return existing;
+    // Re-check failed entries on an explicit attach or when extra_path changed.
+    if (!retry_failed && existing.extra_path_used == st.extra_path) return existing;
     // Drop stale negative entry and try again.
     for (sz i = 0; i < st.grammar_count; i++)
     {
@@ -722,16 +747,17 @@ fn TsGrammar* ts_load_grammar(String name)
 
     String[4] dirs;
     int nd = 0;
-    if (st.extra_path.len > 0) dirs[nd++] = st.extra_path;
+    String ndir;
+    if (st.extra_path.len > 0 && ts_dir_valid(st, st.extra_path, &ndir)) dirs[nd++] = ndir;
     ZString xdg = libc::getenv("XDG_DATA_HOME");
-    if (xdg != null && xdg.str_view().len > 0)
+    if (xdg != null && xdg.str_view().len > 0 && ts_dir_valid(st, xdg.str_view(), &ndir))
     {
-      dirs[nd++] = string::tformat("%s/cub/grammars", xdg.str_view());
+      dirs[nd++] = string::tformat("%s/cub/grammars", ndir);
     }
     ZString home = libc::getenv("HOME");
-    if (home != null && home.str_view().len > 0)
+    if (home != null && home.str_view().len > 0 && ts_dir_valid(st, home.str_view(), &ndir))
     {
-      dirs[nd++] = string::tformat("%s/.local/share/cub/grammars", home.str_view());
+      dirs[nd++] = string::tformat("%s/.local/share/cub/grammars", ndir);
     }
     dirs[nd++] = "/usr/lib64";
 
@@ -822,6 +848,7 @@ fn void ts_reset_all()
   st.max_bytes = TS_MAX_BYTES_DEFAULT;
   st.slice_us = TS_SLICE_US_DEFAULT;
   st.total_budget_us = TS_TOTAL_BUDGET_US_DEFAULT;
+  st.warned_relative = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -1786,7 +1813,7 @@ fn void ts_collect_injections(TextBuf* text, TsGrammar* parent_g, TSTree* parent
     lang_name = ts_normalize_inj_lang(lang_name);
     if (lang_name.len == 0 || lang_name == parent_g.name) continue;
 
-    TsGrammar* inj_g = ts_load_grammar(lang_name);
+    TsGrammar* inj_g = ts_load_grammar(lang_name, false);
     if (inj_g == null || inj_g.failed || inj_g.hl_query == null) continue;
 
     uint rs = ts_node_start_byte(content_node);
@@ -1905,7 +1932,7 @@ fn int cub_ts_attach(long buf, char* lang_ptr, long lang_len) @export("cub_ts_at
   if (lang_ptr == null || lang_len <= 0) return CUB_E_INVALID;
   String lang = (String)api_bytes(lang_ptr, lang_len);
 
-  TsGrammar* g = ts_load_grammar(lang);
+  TsGrammar* g = ts_load_grammar(lang, true);
   if (g == null || g.failed)
   {
     if (text.ts != null) ts_buf_detach(text);
@@ -2150,7 +2177,7 @@ fn long cub_ts_grammar_status(char* lang_ptr, long lang_len, char* out, long cap
 {
   if (lang_ptr == null || lang_len <= 0 || cap < 0) return CUB_E_INVALID;
   String lang = (String)api_bytes(lang_ptr, lang_len);
-  TsGrammar* g = ts_load_grammar(lang);
+  TsGrammar* g = ts_load_grammar(lang, false);
   String status = (g == null) ? "missing" : (g.failed ? g.fail_reason : "ok");
   long len = (long)status.len;
   if (len <= cap && out != null && len > 0) mem::copy(out, status.ptr, (sz)len);

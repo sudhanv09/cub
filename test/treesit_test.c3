@@ -333,7 +333,7 @@ fn void test_treesit_compile_skips_bad_patterns() @test
 {
   defer ts_reset_all();
   ts_set_test_extra_dir();
-  TsGrammar* g = ts_load_grammar("lua");
+  TsGrammar* g = ts_load_grammar("lua", false);
   if (g == null || g.failed)
   {
     ts_test_skip("lua", "grammar not found for query compile test");

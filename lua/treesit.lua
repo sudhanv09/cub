@@ -122,6 +122,7 @@ function M.attach(buf, lang)
         echo.show("treesit: grammar '" .. lang .. "' not found (install with: scripts/build_grammars.sh " .. lang:gsub("_", "-") .. ")")
       end
     end
+    drain_messages(buf)
     buf.treesit_lang = nil
     return nil, err
   end
