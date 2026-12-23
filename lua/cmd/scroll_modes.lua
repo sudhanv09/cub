@@ -107,10 +107,21 @@ local function buf_windows(buf)
   return out
 end
 
-local function apply_anchor(v, a)
-  if v.scroll_line ~= a.line or v.scroll_row_byte ~= a.row_byte or v.scroll_y_px ~= a.y_px or v.follow then
+local function apply_anchor(v, a, keep_follow)
+  local changed = v.scroll_line ~= a.line or v.scroll_row_byte ~= a.row_byte or v.scroll_y_px ~= a.y_px
+  if changed or (not keep_follow and v.follow) then
     v:set_anchor(a)
-    v.follow = false
+    if not keep_follow then v.follow = false end
+    v:push()
+  end
+end
+
+local function clamp_point_to_visible(v)
+  local vr = core.ui.visible_range(v.id)
+  if vr.row_count <= 0 then return end
+  local pt = v:point()
+  if pt < vr.first_byte or pt > vr.last_byte then
+    v._point.pos = vr.first_byte
     v:push()
   end
 end
@@ -130,26 +141,62 @@ local function sync_follow(buf, leader)
   end
   in_follow = true
   local ok, err = pcall(function()
-    local prev = wins[leader_idx].view
-    prev:push()
-    for i = leader_idx + 1, #wins do
-      local cur = wins[i].view
-      local vr = core.ui.visible_range(prev.id)
-      local step = (vr.row_count > 0) and vr.row_count or math.max(1, prev:visible_lines())
-      local a = core.ui.scroll_by_rows(prev.id, step)
-      apply_anchor(cur, a)
-      prev = cur
-    end
-    prev = wins[leader_idx].view
-    prev:push()
+    local leader_view = wins[leader_idx].view
+    leader_view:push()
+    -- Walk backward from leader to position wins[1..leader_idx-1].
+    local prev = leader_view
     for i = leader_idx - 1, 1, -1 do
       local cur = wins[i].view
-      local cvr = core.ui.visible_range(cur.id)
-      local vis = math.max(1, cur:visible_lines())
-      local step = (cvr.row_count > vis) and cvr.row_count or vis
+      local step = math.max(1, cur:visible_lines())
       local a = core.ui.scroll_by_rows(prev.id, -step)
-      apply_anchor(cur, a)
+      apply_anchor(cur, a, false)
       prev = cur
+    end
+    -- Always walk forward from wins[1] so clamping at the top of the buffer never
+    -- leaves overlapping windows. Step by fully-visible rows (visible_lines) so a
+    -- row partially clipped in the bottom padding of window i is shown in full at
+    -- the top of window i+1 instead of being unreadable in both.
+    prev = wins[1].view
+    prev:push()
+    for i = 2, #wins do
+      local cur = wins[i].view
+      local step = math.max(1, prev:visible_lines())
+      local a = core.ui.scroll_by_rows(prev.id, step)
+      apply_anchor(cur, a, cur == leader_view)
+      prev = cur
+    end
+    -- If the active window's point is no longer visible in it (e.g. a later window
+    -- tried to show lines near the top of the buffer that belong to an earlier sibling),
+    -- switch to the sibling displaying point so point stays visible without overlap.
+    local cur_win = window.current()
+    local cur_v = cur_win and cur_win.view or nil
+    if cur_v and cur_v.buf == buf then
+      local cvr = core.ui.visible_range(cur_v.id)
+      local pt = cur_v:point()
+      if cvr.row_count > 0 and (pt < cvr.first_byte or pt > cvr.last_byte) then
+        for i = 1, #wins do
+          local w = wins[i]
+          if w.view ~= cur_v then
+            local wvr = core.ui.visible_range(w.view.id)
+            if wvr.row_count > 0 and pt >= wvr.first_byte and pt <= wvr.last_byte then
+              window.select(w)
+              w.view._point.pos = pt
+              w.view:push()
+              follow_leader[buf] = w.view
+              cur_v = w.view
+              break
+            end
+          end
+        end
+      end
+    end
+    -- Keep every non-active follower window's point inside its own visible range so
+    -- switching to it (C-x o) lands on text visible in that window.
+    for i = 1, #wins do
+      local wv = wins[i].view
+      if wv ~= cur_v then
+        clamp_point_to_visible(wv)
+      end
     end
   end)
   in_follow = false
@@ -273,8 +320,10 @@ hooks.add("view_before_sync", function(v)
 end)
 
 hooks.add("view_set_point", function(v)
-  if v.buf and modes.is_minor_enabled(v.buf, "follow_mode") then
-    follow_leader[v.buf] = v
+  if not in_follow and v.buf and modes.is_minor_enabled(v.buf, "follow_mode") then
+    if v == view.current() or not follow_leader[v.buf] then
+      follow_leader[v.buf] = v
+    end
   end
 end)
 
@@ -294,18 +343,22 @@ hooks.add("post_command", function(name)
   if not win then return end
   local v = win.view
   if v and v.buf and modes.is_minor_enabled(v.buf, "follow_mode") then
-    local leader = follow_leader[v.buf]
-    if not leader
-      or name == "other_window"
+    local switched = name == "other_window"
       or name == "windmove_left"
       or name == "windmove_right"
       or name == "windmove_up"
       or name == "windmove_down"
-    then
+    local leader = follow_leader[v.buf]
+    if not leader or switched then
       follow_leader[v.buf] = v
       leader = v
     end
-    if leader == v and v.follow then v:ensure_visible() end
+    if switched then
+      v:push()
+      clamp_point_to_visible(v)
+    elseif leader == v and v.follow then
+      v:ensure_visible()
+    end
     sync_follow(v.buf, leader)
   end
 end)

@@ -299,10 +299,12 @@ local function show_help(builder, orig_buf)
   if orig_buf and orig_buf ~= help_buf then
     help_buf._help_prev_buf = orig_buf
   end
+  local narrow = package.loaded.narrow
+  if narrow and narrow.widen then narrow.widen(help_buf) end
   local text = builder:text()
   in_help_render = true
   local ok, err = pcall(buffer.with_writable, help_buf, function()
-    edit.replace(help_buf, 0, help_buf:len(), text, { undo = false })
+    edit.replace(help_buf, 0, help_buf:len(), text, { undo = false, force = true })
   end)
   in_help_render = false
   if not ok then error(err, 0) end
@@ -875,9 +877,11 @@ local function render_buffer_list(menu_buf, keep_line)
       r.flags, r.name, r.size, r.mode, r.path)
   end
 
+  local narrow = package.loaded.narrow
+  if narrow and narrow.widen then narrow.widen(menu_buf) end
   local text = table.concat(lines, "\n") .. "\n"
   buffer.with_writable(menu_buf, function()
-    edit.replace(menu_buf, 0, menu_buf:len(), text, { undo = false })
+    edit.replace(menu_buf, 0, menu_buf:len(), text, { undo = false, force = true })
   end)
   undo.reset(menu_buf)
   menu_buf._menu_entries = entries

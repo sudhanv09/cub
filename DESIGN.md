@@ -209,3 +209,61 @@ To unify rendering, hit-testing, cursor placement, visual motion, folding, narro
 +  every sync (memoized on the view's generation, so an unchanged view pushes nothing). A monospace
 +  view with no scaled spans runs the same code as before: one predictable branch per character,
 +  no allocation, no span walk. A scaled run changes only where `LineIter` branches.
+
+## Headless Screen Driver (for Agents and Scripts)
+
+`require("screen")` drives `cub` headlessly through the real event path (`cub_dispatch`), the real software renderer (`ui_draw`), and a real font, under a deterministic script-controlled clock. Nothing in normal windowed runs executes it or pays per-frame cost.
+
+### Example
+
+```lua
+local S = require("screen").open { width = 1000, height = 640, font_px = 20 }
+S.keys("C-x 3")
+S.type("hello world")
+S.click(400, 300)
+S.drag(996, 40, 996, 500, { steps = 8, delay_ms = 16 })
+S.wheel(400, 300, -3)
+S.step(16)
+S.resize(800, 600)
+S.shot("/tmp/a.png")
+print(S.dump())
+```
+
+Run with `./build/cub --batch script.lua`.
+
+### Lua API (`require("screen")`)
+
+- `screen.open(opts?) -> S`: opens an offscreen BGRA framebuffer with a real font and enables the deterministic virtual clock. Options: `width` (800), `height` (600), `font_px` (16), `font` / `font_path` (explicit font file), `font_family` (fontconfig family, default `"monospace"`), `load_init` (false; user `~/.config/cub/init.lua` is skipped unless true), `start_ms` (1000). Raises a clear error if the requested font file or family is missing.
+- `S.keys(seq)`: dispatches space-separated key chords (`"C-x 3"`, `"M-x"`, `"enter"`).
+- `S.type(text)`: dispatches UTF-8 `TEXT` events character by character.
+- `S.move(x, y, mods?)`: dispatches a hover `MOUSE_MOVE` event (`button = 0`).
+- `S.click(x, y, button?, mods?)`: dispatches `MOUSE_DOWN` + `MOUSE_UP` (default left button 1).
+- `S.drag(x0, y0, x1, y1, opts?)`: presses, interpolates `steps` (6) motion events with optional `delay_ms` (0) clock advances, and releases (`button`, `mods`).
+- `S.wheel(x, y, dy, dx?, mods?)`: dispatches `SCROLL` (positive `dy` = up, negative = down).
+- `S.resize(w, h)`: reallocates the framebuffer and dispatches `RESIZE`.
+- `S.step(ms)`: advances the virtual clock by `ms`, firing every due timer at its exact scheduled timestamp via `EV.TIMER`, then redraws. No timers or animations run outside `step`.
+- `S.shot(path, opts?)`: renders via `ui_draw` and writes a PNG (zero external dependencies). Options: `x`, `y`, `w`, `h` (crop region), `zoom` (integer pixel scale 1..16).
+- `S.dump(opts?)`: returns a compact, deterministic text representation read directly from the rendered `UiView.rows`, layout rects, cursor, selection, scrollbar, expanded mode line, and echo area (respects variable row heights). Option: `faces = true` appends per-row face span ranges.
+- `S.diff(path_a, path_b, opts?)`: compares two same-size PNGs and returns `{ width, height, x, y, w, h, total_pixels, diff_pixels, diff_ratio, out }`. Options: `out` (write a cropped magenta-highlighted difference PNG), `zoom` (scale factor, default 2 when pixels differ).
+- `S.now()`: current virtual clock in milliseconds.
+- `S.close()`: restores the real system clock.
+
+### Live Session (`cub --screen`)
+
+For step-by-step interactive control from an external process without restarting `cub`:
+
+- `./build/cub --screen [files...]` — reads one command per line from stdin, writes `OK <bytes>\n<payload>\n` or `ERR <bytes>\n<msg>\n` to stdout.
+- `./build/cub --screen --socket /tmp/cub.sock [files...]` — listens on a local Unix socket (`chmod 0600`, unlinked on `quit`).
+
+Supported commands: `open [w] [h] [font_px] [font_or_family]`, `keys <seq>`, `type <text>`, `move <x> <y> [mods]`, `click <x> <y> [btn] [mods]`, `drag <x0> <y0> <x1> <y1> [steps] [delay_ms]`, `wheel <x> <y> <dy> [dx] [mods]`, `resize <w> <h>`, `step <ms>`, `shot <path> [x y w h zoom]`, `dump [faces]`, `diff <a> <b> [out] [zoom]`, `eval <lua>`, `quit`.
+
+### Off-Screen Wayland (`scripts/offscreen.sh`)
+
+For features that require a real compositor (keyboard layouts, HiDPI scaling, fullscreen, drag-and-drop, touchpad gestures):
+
+```sh
+scripts/offscreen.sh --out /tmp/cub.png -- README.md
+scripts/offscreen.sh --driver 'python3 my_ei_driver.py' -- README.md
+```
+
+Runs `kwin_wayland --virtual` inside an isolated temporary `XDG_RUNTIME_DIR`, `HOME`, `XDG_CONFIG_HOME`, and `dbus-run-session` with `DISPLAY` unset, captures PNGs via KWin `ScreenShot2`, and cleans up processes and temporary files on exit.

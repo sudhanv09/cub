@@ -4,7 +4,7 @@ A spiritual successor to Emacs built around **simplicity**, **performance**, and
 
 **cub** pairs a small, fast **C3 core** (text storage, files, window, multi-view rendering, faces/spans) with a hackable **LuaJIT layer** that owns everything with a name: buffers, windows, modes, keymaps, commands, the minibuffer, undo, the kill ring, hooks, variables, faces and configuration.
 
-> **Status:** `v0.4.5`: themes (Gruber Darker, Doom One, Catppuccin, Gruvbox and your own), font families with bold, italic and fallback fonts, tabs, window layout undo, header lines, full mouse support; keyboard macros, registers, bookmarks, rectangles, themes, safe saving and quitting, auto-revert, `.editorconfig`, remembered positions and history; auto pairs, indentation, comments, bracket motion, `occur`, live Lua eval and which-key; classic minibuffer completion with `*Completions*`, `dabbrev` (`M-/`), native **Dired** and **wdired** (`C-x d`, `C-x C-j`, `C-x C-q` inline batch file renaming), true multi-buffer `find-file` (`C-x C-f`, `C-x 4 f/b/d`), live font zoom (`C-x C-+`/`C--`/`C-0`), basic mouse support (click-to-focus/place point, drag-to-select, shift-click, wheel scroll on hovered window), Wayland + X11 windowing, plus all `0.3` Emacs fundamentals (splits, nestable minibuffer, major/minor modes, faces & decorations, `M-x`, `C-h` introspection, isearch/query-replace, autosave/recovery).
+> **Status:** `v0.4.6`: smooth scrolling, soft wrap, code folding, narrowing, follow and scroll-all modes, fill-column ruler and visible whitespace; themes (Gruber Darker, Doom One, Catppuccin, Gruvbox and your own), font families with bold, italic and fallback fonts, tabs, window layout undo, header lines, full mouse support; keyboard macros, registers, bookmarks, rectangles, themes, safe saving and quitting, auto-revert, `.editorconfig`, remembered positions and history; auto pairs, indentation, comments, bracket motion, `occur`, live Lua eval and which-key; classic minibuffer completion with `*Completions*`, `dabbrev` (`M-/`), native **Dired** and **wdired** (`C-x d`, `C-x C-j`, `C-x C-q` inline batch file renaming), true multi-buffer `find-file` (`C-x C-f`, `C-x 4 f/b/d`), live font zoom (`C-x C-+`/`C--`/`C-0`), basic mouse support (click-to-focus/place point, drag-to-select, shift-click, wheel scroll on hovered window), Wayland + X11 windowing, plus all `0.3` Emacs fundamentals (splits, nestable minibuffer, major/minor modes, faces & decorations, `M-x`, `C-h` introspection, isearch/query-replace, autosave/recovery).
 
 See [DESIGN.md](DESIGN.md) for the architecture, the C3 ↔ Lua boundary and the roadmap.
 
@@ -93,6 +93,9 @@ keeps the pixel x in a proportional view and the display column in a monospace v
 | Top, middle, bottom of the window | `M-r` |
 | Wrap in parentheses / insert character by code | `M-(` / `C-x 8 Enter` |
 | Join next kill to the last one | `C-M-w` |
+| Fold at point: toggle / close / open | `C-c f f` or `C-c Tab` / `C-c f c` / `C-c f o` |
+| Close / open every fold | `C-c f M` / `C-c f R` |
+| Narrow to the region / show the whole buffer again | `C-x n n` / `C-x n w` |
 | Tutorial | `C-h t` |
 | Find file / other window / save / save as | `C-x C-f` / `C-x 4 f` / `C-x C-s` / `C-x C-w` |
 | Switch buffer / other window / kill / buffer list / read-only | `C-x b` / `C-x 4 b` / `C-x k` / `C-x C-b` / `C-x C-q` |
@@ -123,7 +126,9 @@ On by default; turn one off with `M-x electric_pair_mode`, or in `init.lua` with
 - `show_paren_mode`: highlights the bracket matching the one at point.
 - which-key: pausing after a prefix such as `C-x` lists the keys that can follow (`which_key_delay`, `false` turns it off).
 
-More modes, off by default: `M-x subword_mode` (stop inside `camelCase`), `auto_fill_mode` (break long lines while typing), `view_mode` (read with `SPC` / `DEL`, leave with `q`). `M-x load_theme` switches [color themes](#themes).
+Soft wrap (`M-x visual_line_mode`) breaks long lines at word boundaries, and `C-n` `C-p` `C-a` `C-e` `C-k` then work on the lines you see. It is on in Markdown, `*Help*` and `*Messages*`.
+
+More modes, off by default: `M-x follow_mode` (windows on one buffer show consecutive parts), `scroll_all_mode` (all windows scroll together), `display_fill_column_indicator_mode` (line at `fill_column`), `whitespace_mode` (show tabs and trailing spaces), `subword_mode` (stop inside `camelCase`), `auto_fill_mode` (break long lines while typing), `view_mode` (read with `SPC` / `DEL`, leave with `q`). `M-x load_theme` switches [color themes](#themes).
 
 ### Completion in prompts
 `M-x`, `C-h f/v/w`, `C-x b`, `C-x C-f`, `C-x C-w` and the Dired prompts complete with the same keys. A name can be typed by the starts of its parts: `e_c` finds `execute_extended_command`, `l/c/d.l` finds `lua/cmd/dired.lua`.
@@ -326,7 +331,13 @@ cub.hook("after_save", function(buf) cub.echo.show("wrote " .. buf.path) end)
 | `large_file_warning_bytes` | `52428800` | Ask before opening a larger file (`0` = never) |
 | `find_file_at_point` | `false` | Start `C-x C-f` with the file named at point (otherwise `M-n` inserts it) |
 | `editorconfig` / `dir_locals` | `true` / `true` | Apply `.editorconfig` / `.dir-locals.lua` files |
-| `tab_width` | `nil` | Buffer-local: columns indent commands count a tab as (`nil`: `ui.tab_width`) |
+| `tab_width` | `nil` | Buffer-local: columns per tab stop, for display and indenting (`nil`: `ui.tab_width`) |
+| `smooth_scroll` / `smooth_scroll_lines` | `true` / `3` | Animate wheel and touchpad scrolling / lines per wheel notch |
+| `scroll_margin` | `0` | Rows kept visible above and below point |
+| `scroll_conservatively` | `10000` | Scroll just far enough when point leaves the window by at most this many rows (`0`: always recenter) |
+| `fill_column` | `80` | Column for `fill_paragraph` and the ruler |
+| `whitespace_style` | `{ "tabs", "trailing" }` | What `whitespace_mode` shows; also `"spaces"` |
+| `fold_provider` | `nil` | How folds are found: `"marker"`, `"delimiter"` or `"indent"` (`nil`: try them in that order) |
 | `ui.pad_x` / `ui.pad_y` | `16` / `12` | Text padding in pixels |
 | `ui.tab_width` | `2` | Columns per tab stop |
 | `ui.line_numbers`, `ui.cursor_style` | `"relative"`, `"bar"` | Gutter and cursor |
@@ -345,7 +356,7 @@ All variables are registered in `cub.vars` and inspectable with `C-h v` (includi
 - A file you cannot write opens read-only (`C-x C-q` overrides). A file with NUL bytes opens read-only, is never autosaved, and is saved byte for byte.
 - A symlink and its target share one buffer.
 - `M-x write_region` writes the region (or the buffer) to another file without changing what the buffer visits.
-- `.editorconfig` sets `indent_style`, `indent_size`, `tab_width`, `trim_trailing_whitespace`, `insert_final_newline` and `end_of_line` per file (the displayed tab width stays `ui.tab_width`). `.dir-locals.lua`, a table such as `{ indent_width = 4 }`, sets buffer-local variables for the files below it; it is read as data and never run.
+- `.editorconfig` sets `indent_style`, `indent_size`, `tab_width`, `trim_trailing_whitespace`, `insert_final_newline` and `end_of_line` per file. `.dir-locals.lua`, a table such as `{ indent_width = 4 }`, sets buffer-local variables for the files below it; it is read as data and never run.
 
 ## Limitations in `0.4`
-No Vertico/Orderless/Consult completion UI, async subprocesses, LSP, syntax highlighting, regular expressions (Lua patterns instead), or soft wrap yet.
+No Vertico/Orderless/Consult completion UI, async subprocesses, LSP, syntax highlighting, or regular expressions (Lua patterns instead) yet.

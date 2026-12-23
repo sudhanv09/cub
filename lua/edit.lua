@@ -63,7 +63,7 @@ end
 local function record(buf, kind, pos, text, opts)
   if opts and opts.undo == false then return end
   -- Lazy: undo applies its inverse edits through this module.
-  require("undo").record(buf, kind, pos, text)
+  require("undo").record(buf, kind, pos, text, opts)
 end
 
 local function check_writable(buf, opts)
@@ -81,12 +81,12 @@ local function check_narrow(buf, opts, insert_pos, del_s, del_e)
   local lo, hi = narrow.bounds(buf)
   if insert_pos then
     if insert_pos < lo or insert_pos > hi then
-      error("Text is outside the narrowed part", 3)
+      error("Text is outside the narrowed part", 0)
     end
   else
     if del_s > del_e then del_s, del_e = del_e, del_s end
     if del_s < lo or del_e > hi then
-      error("Text is outside the narrowed part", 3)
+      error("Text is outside the narrowed part", 0)
     end
   end
 end

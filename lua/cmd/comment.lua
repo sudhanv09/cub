@@ -146,11 +146,13 @@ commands.define("comment_dwim", function()
   end
   v:deactivate_mark()
   local lo, hi = narrow_bounds(buf)
-  local text, ls, le = line_text(buf, buf:byte_to_line(v:point()))
-  if ls < lo or le > hi then
+  local line_s, line_e = buf:line_bounds(buf:byte_to_line(v:point()))
+  local ls, le = math.max(line_s, lo), math.min(line_e, hi)
+  if ls > le then
     echo.show("Text is outside the narrowed part")
     return
   end
+  local text = buf:read(ls, le - ls)
   local tail = finish ~= "" and " " .. finish or ""
   if not text:find("%S") then
     edit.insert(buf, le, start .. " " .. tail)

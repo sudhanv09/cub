@@ -1606,13 +1606,9 @@ fn int cub_view_visual_line_bounds(long view, long pos, long* start_out, long* e
   sz row_end = cur.row_end;
   if (!cur.is_last && cur.row_end > cur.row_start)
   {
-    // Word-wrapped rows ending with whitespace stay before the break (idempotent C-e / C-e C-a);
-    // hard-split words return the full row_end so C-e / C-k cover the last character of the row.
-    char last_b = buf_byte_at(text, cur.row_end - 1);
-    if (last_b == ' ' || last_b == '\t')
-    {
-      row_end = prev_char_in_row(text, cur.row_start, cur.row_end);
-    }
+    // Non-last wrapped rows end on the row's last character so C-e stays on the
+    // current row (idempotent C-e and C-e C-a) for both word-wrapped and hard-split rows.
+    row_end = prev_char_in_row(text, cur.row_start, cur.row_end);
   }
   if (start_out != null) *start_out = (long)cur.row_start;
   if (end_out != null) *end_out = (long)row_end;

@@ -103,7 +103,7 @@ local function check_visual_row_motion()
   H.ok(we0 < #giant_word, "long word splits across visual rows")
   H.keys("C-n")
   local wp1 = H.point()
-  H.eq(wp1, we0, "C-n steps into split continuation row")
+  H.ok(wp1 > we0, "C-n steps into split continuation row")
   H.keys("C-a")
   H.eq(H.point(), core.ui.visual_line_bounds(v.id, wp1), "C-a at split row start")
   H.keys("C-p")
@@ -372,12 +372,55 @@ local function check_visual_paging_and_m6()
   H.eq(keymap.lookup("C-v"), "visual_page_down", "Emacs C-v remaps to visual_page_down")
   H.eq(keymap.lookup("M-v"), "visual_page_up", "Emacs M-v remaps to visual_page_up")
 
-  -- Hard-split word: C-k removes the full visual row (no single trailing character left).
+  -- Hard-split word: C-e stays on row's last char (idempotent), C-e C-a stays on row 0,
+  -- and C-k removes the full visual row (no single trailing character left).
+  H.set_text(string.rep("x", 400), 10)
+  v:sync()
+  local _, ce_end = core.ui.visual_line_bounds(v.id, 10)
+  for i = 1, 4 do
+    H.keys("C-e")
+    v:sync()
+    H.eq(H.point(), ce_end, "repeated C-e #" .. i .. " stays on row 0 last char")
+  end
+  H.keys("C-a")
+  H.eq(H.point(), 0, "C-e C-a on hard-split row returns to row 0 start")
+
+  -- Same for unbroken CJK text (multi-byte UTF-8).
+  local cjk = string.rep("漢", 200)
+  H.set_text(cjk, 3)
+  v:sync()
+  local _, cjk_end = core.ui.visual_line_bounds(v.id, 3)
+  H.ok(cjk_end > 0 and cjk_end % 3 == 0, "CJK row end is on UTF-8 char boundary")
+  H.keys("C-e C-e C-e")
+  H.eq(H.point(), cjk_end, "repeated C-e on CJK stays on row 0 last char")
+  H.keys("C-a")
+  H.eq(H.point(), 0, "C-e C-a on CJK returns to row 0 start")
+
+  -- C-k on hard-split word kills full row from start, or last char from C-e.
   H.set_text(string.rep("x", 400), 0)
   v:push()
   local next_s = core.ui.visual_line_bounds(v.id, core.ui.visual_move(v.id, 0, 1, 0))
   H.keys("C-k")
   H.eq(400 - buf:len(), next_s, "C-k kills full hard-split visual row")
+  H.set_text(string.rep("x", 400), 0)
+  v:sync()
+  H.keys("C-e C-k")
+  H.eq(buf:len(), 399, "C-e C-k on hard-split row kills its last char")
+
+  -- LOW 1: long prose line (> 4096 bytes) never splits words at wrap segment boundaries.
+  local prose = string.rep("alphabet soup ", 1500)
+  H.set_text(prose, 0)
+  v:sync()
+  local q, mid = 0, 0
+  while q < #prose do
+    local a = core.ui.visual_line_bounds(v.id, q)
+    local d = core.ui.visual_move(v.id, q, 1, 0)
+    local b = core.ui.visual_line_bounds(v.id, d)
+    if b == a then break end
+    if prose:sub(b, b) ~= " " then mid = mid + 1 end
+    q = d
+  end
+  H.eq(mid, 0, "no mid-word breaks across wrap segments on long prose line")
 
   -- Narrow clamping: kill_visual_line never deletes past narrowed bounds.
   H.set_text("visible alpha\nSECRET\n", 13)

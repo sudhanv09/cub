@@ -433,8 +433,14 @@ do
   H.keys("C-c f S-m")
   H.eq(ranges_str(), "1-3,4-6", "M8b: marker pair does not suppress delimiter fold outside it")
 
-  -- M8c: braces inside line comments, block comments, and apostrophes inside comments are ignored.
-  local src_comments = table.concat({
+  -- M8c & item 3: comments follow major mode comment_start (operators of other languages stay code).
+  local modes = require "modes"
+  modes.define_major("fold-py-test-mode", { comment_start = "#" })
+  local orig_mode = H.buf().major_mode
+
+  -- c3-mode (// and /* */): ignores // and /* */, does NOT treat -- or # as comments.
+  modes.set_major(H.buf(), "c3-mode")
+  local src_c = table.concat({
     "int f() {",           -- 0
     "  // closes }",       -- 1
     "  /* block } */",     -- 2
@@ -445,19 +451,66 @@ do
     "int g() {",           -- 7
     "  z; // don't {",     -- 8
     "}",                   -- 9
-    "function h() {",      -- 10
-    "  -- don't }",        -- 11
-    "  --[[ lua } ]]",     -- 12
-    "  return 1",          -- 13
-    "}",                   -- 14
-    "def py() {",          -- 15
-    "  # comment }",       -- 16
-    "  pass",              -- 17
-    "}",                   -- 18
   }, "\n")
-  H.set_text(src_comments, 0)
+  H.set_text(src_c, 0)
   H.keys("C-c f S-m")
-  H.eq(ranges_str(), "0-6,7-9,10-14,15-18", "M8c: comments and apostrophes in comments ignored")
+  H.eq(ranges_str(), "0-6,7-9", "c3-mode skips // and /* */ comments")
+
+  fold.open_all(H.view())
+  H.set_text("void f(int n) {\n  while (n--) {\n    a();\n    b();\n  }\n}\n", 0)
+  H.keys("C-c f S-m")
+  H.eq(ranges_str(), "0-5", "c3-mode: while (n--) { is not treated as a Lua comment")
+  fold.open_all(H.view())
+  H.view():set_point(H.buf():line_to_byte(2))
+  H.keys("C-c f c")
+  H.eq(ranges_str(), "1-4", "c3-mode: inner while (n--) { } block folds cleanly")
+
+  fold.open_all(H.view())
+  H.set_text("int f() {\n  for (;i;--i) { x(); }\n  if (x) { y = --z; }\n  return 0;\n}\nint g() {\n  b();\n}\n", 0)
+  H.keys("C-c f S-m")
+  H.eq(ranges_str(), "0-4,5-7", "c3-mode: --i and --z do not swallow braces")
+
+  -- lua-mode (-- and --[[ ]]): ignores Lua comments, does NOT treat # or // as comments.
+  fold.open_all(H.view())
+  modes.set_major(H.buf(), "lua-mode")
+  local src_lua_c = table.concat({
+    "local x = {",         -- 0
+    "  -- don't }",        -- 1
+    "  --[[ lua } ]]",     -- 2
+    "  a = #list, b = {",  -- 3
+    "    1,",              -- 4
+    "  },",                -- 5
+    "  c = 2,",            -- 6
+    "}",                   -- 7
+    "z = 1",               -- 8
+  }, "\n")
+  H.set_text(src_lua_c, 0)
+  H.keys("C-c f S-m")
+  H.eq(ranges_str(), "0-7", "lua-mode skips --/--[[ ]] and keeps #list as code")
+
+  -- #-comment mode: ignores #, does NOT treat // or -- as comments.
+  fold.open_all(H.view())
+  modes.set_major(H.buf(), "fold-py-test-mode")
+  local src_py = table.concat({
+    "d = {",               -- 0
+    "  # comment }",       -- 1
+    "  a: n // 2, b: {",   -- 2
+    "    1,",              -- 3
+    "  },",                -- 4
+    "}",                   -- 5
+    "z = 1",               -- 6
+  }, "\n")
+  H.set_text(src_py, 0)
+  H.keys("C-c f S-m")
+  H.eq(ranges_str(), "0-5", "#-comment mode skips # and keeps // floor division as code")
+
+  -- fundamental-mode (no comment_start): none of --, //, # swallow braces.
+  fold.open_all(H.view())
+  modes.set_major(H.buf(), orig_mode or "fundamental-mode")
+  H.set_text("void f(int n) {\n  while (n--) {\n    a();\n    b();\n  }\n}\n", 0)
+  H.keys("C-c f S-m")
+  H.eq(ranges_str(), "0-5", "fundamental-mode does not treat -- as comment")
+  fold.open_all(H.view())
 
   -- M7: revert drops folds across views.
   local path = os.tmpname()
@@ -510,4 +563,28 @@ do
   vars.set_local(buf, "tab_width", nil)
   vars.set_local(buf, "fold_provider", nil)
   fold.open_all(v)
+
+  -- LOW 8: C-c f f / C-c f S-m ignore folds whose header is outside the narrowed part.
+  local narrow = require "narrow"
+  H.set_text("f() {\n  a1;\n  a2;\n  a3;\n  a4;\n}\n", 0)
+  narrow.narrow(buf, buf:line_to_byte(1), buf:line_to_byte(4) + 5)
+  v:set_point(buf:line_to_byte(2))
+  H.keys("C-c f f")
+  v:sync()
+  H.eq(ranges_str(v), "", "C-c f f refuses fold whose header is outside narrow")
+  H.eq(cur_line(), 2, "point stays on line 2 when fold header is outside narrow")
+  H.keys("C-c f S-m")
+  H.eq(ranges_str(v), "", "C-c f S-m refuses folds whose headers are outside narrow")
+  narrow.widen(buf)
+
+  -- An inner fold whose header IS inside the narrowed part still folds cleanly.
+  H.set_text("outer() {\n  inner() {\n    x();\n    y();\n  }\n}\n", 0)
+  narrow.narrow(buf, buf:line_to_byte(1), buf:line_to_byte(4) + 3)
+  v:set_point(buf:line_to_byte(2))
+  H.keys("C-c f f")
+  v:sync()
+  H.eq(ranges_str(v), "1-4", "inner fold with header inside narrow still folds")
+  H.eq(cur_line(), 1, "point snaps to visible inner header line 1")
+  fold.open_all(v)
+  narrow.widen(buf)
 end
