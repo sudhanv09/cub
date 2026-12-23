@@ -51,27 +51,33 @@ fn void desktop_sync(GfxWindow* win, int shape)
   wl_hook_input(); // the seat may have gained a pointer or keyboard
   platform_sync(win);
   // gfx sets its own cursor whenever the pointer enters; ours goes on top of it.
-  if (g_wl_cursor_serial != wl::ctx.mouse_enter_serial) wl_set_cursor(shape);
+  if (g_wl_cursor_serial != wl::ctx.mouse_enter_serial) wl_set_cursor(POINTER_SHAPES[shape].cursor_name);
 }
+
+struct PointerShape
+{
+  GfxMouseIcon icon;
+  ZString cursor_name;
+}
+
+const PointerShape[5] POINTER_SHAPES = {
+  { ARROW, "left_ptr" },
+  { IBEAM, "xterm" },
+  { POINTING_HAND, "hand2" },
+  { RESIZE_EW, "sb_h_double_arrow" },
+  { RESIZE_NS, "sb_v_double_arrow" },
+};
 
 // `shape` is a CUB_POINTER_* value.
 fn void desktop_pointer(GfxWindow* win, int shape)
 {
+  PointerShape s = POINTER_SHAPES[shape];
   if (on_wayland())
   {
-    wl_set_cursor(shape);
+    wl_set_cursor(s.cursor_name);
     return;
   }
-  GfxMouseIcon icon = ARROW;
-  switch (shape)
-  {
-    case CUB_POINTER_TEXT:     icon = IBEAM;
-    case CUB_POINTER_HAND:     icon = POINTING_HAND;
-    case CUB_POINTER_RESIZE_H: icon = RESIZE_EW;
-    case CUB_POINTER_RESIZE_V: icon = RESIZE_NS;
-    default:
-  }
-  win.set_mouse_standard(icon);
+  win.set_mouse_standard(s.icon);
   x11::xFlush(x11::ctx.display);
 }
 
@@ -235,18 +241,9 @@ fn void wl_on_keymap(void* data, wl::WlProxy* keyboard, uint format, int fd, uin
   platform_repeat_clear();
 }
 
-fn void wl_set_cursor(int shape)
+fn void wl_set_cursor(ZString name)
 {
   if (wl::ctx.wl_pointer == null || wl::ctx.wl_cursor_theme == null) return;
-  ZString name = "left_ptr";
-  switch (shape)
-  {
-    case CUB_POINTER_TEXT:     name = "xterm";
-    case CUB_POINTER_HAND:     name = "hand2";
-    case CUB_POINTER_RESIZE_H: name = "sb_h_double_arrow";
-    case CUB_POINTER_RESIZE_V: name = "sb_v_double_arrow";
-    default:
-  }
   wl::WlCursor* cursor = wl::wl_cursor_theme_get_cursor(wl::ctx.wl_cursor_theme, name);
   if (cursor == null) return;
   wl::WlCursorImage* image = cursor.images[0];
