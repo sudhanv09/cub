@@ -205,11 +205,26 @@ fn UiConfig view_cfg(UiState* u, UiView* v) @inline
   return cfg;
 }
 
-fn UiLayout ui_view_layout(UiState* u, UiView* v, TextBuf* text)
+struct ViewFrame
 {
+  CubViewRect rect;
+  NarrowBounds nb;
+  UiLayout layout;
+  int wrap_w;
+}
+
+fn ViewFrame view_frame(UiState* u, UiView* v, TextBuf* text)
+{
+  UiConfig vcfg = view_cfg(u, v);
   CubViewRect rect = ui_view_rect(u, v);
   NarrowBounds nb = compute_narrow_bounds(text, v.narrowed, v.narrow_start, v.narrow_end);
-  return u.r.view_layout(&u.cfg, &rect, nb.line_count, v.prompt);
+  UiLayout layout = u.r.view_layout(&vcfg, &rect, nb.line_count, v.prompt);
+  return { .rect = rect, .nb = nb, .layout = layout, .wrap_w = u.r.wrap_width(&layout) };
+}
+
+fn UiLayout ui_view_layout(UiState* u, UiView* v, TextBuf* text)
+{
+  return view_frame(u, v, text).layout;
 }
 
 // Logical anchor helper shared by row building, scrolling, motion, and recenter.
@@ -428,7 +443,6 @@ fn void ensure_rows(UiState* u, UiView* v, TextBuf* text, CubViewRect* rect, UiL
   RowCacheKey key = make_row_key(u, v, text, rect);
   if (row_key_eq(&v.row_key, &key)) return;
 
-  u.r.ensure_glyph_cache(u.cfg.font_px);
   v.rows_len = 0;
 
   int wrap_w = u.r.wrap_width(layout);
@@ -942,23 +956,21 @@ fn long cub_view_pos_at(long view, int x, int y) @export("cub_view_pos_at")
   UiView* v = ui_view_text(view, &text);
   if (v == null) return CUB_E_BAD_HANDLE;
 
-  UiState* u       = ui_state();
-  CubViewRect rect = ui_view_rect(u, v);
-  NarrowBounds nb  = compute_narrow_bounds(text, v.narrowed, v.narrow_start, v.narrow_end);
-  UiLayout layout  = u.r.view_layout(&u.cfg, &rect, nb.line_count, v.prompt);
-  ensure_rows(u, v, text, &rect, &layout, &nb);
+  UiState* u = ui_state();
+  ViewFrame f = view_frame(u, v, text);
+  ensure_rows(u, v, text, &f.rect, &f.layout, &f.nb);
 
-  if (v.rows_len == 0) return (long)nb.start_byte;
+  if (v.rows_len == 0) return (long)f.nb.start_byte;
 
   int cy = y;
-  if (layout.text_y1 > layout.text_y)
+  if (f.layout.text_y1 > f.layout.text_y)
   {
-    if (cy < layout.text_y) cy = layout.text_y;
-    if (cy >= layout.text_y1) cy = layout.text_y1 - 1;
+    if (cy < f.layout.text_y) cy = f.layout.text_y;
+    if (cy >= f.layout.text_y1) cy = f.layout.text_y1 - 1;
   }
   else
   {
-    cy = layout.text_y;
+    cy = f.layout.text_y;
   }
 
   // Find the VisualRow containing cy.
@@ -980,11 +992,11 @@ fn long cub_view_pos_at(long view, int x, int y) @export("cub_view_pos_at")
     }
     else
     {
-      return (long)nb.end_byte;
+      return (long)f.nb.end_byte;
     }
   }
 
-  if (x < layout.text_x) return (long)hit.byte_start;
+  if (x < f.layout.text_x) return (long)hit.byte_start;
   UiConfig vcfg = view_cfg(u, v);
   int scroll_x = v.state.wrap != 0 ? 0 : (v.state.scroll_x < 0 ? 0 : v.state.scroll_x);
   return (long)u.r.pos_in_row(
@@ -992,7 +1004,7 @@ fn long cub_view_pos_at(long view, int x, int y) @export("cub_view_pos_at")
     hit.byte_start,
     hit.byte_end,
     hit.is_last,
-    (long)x - (long)layout.text_x + (long)scroll_x,
+    (long)x - (long)f.layout.text_x + (long)scroll_x,
     &vcfg,
     u.layout_gen,
     v.layout_gen,
@@ -1137,19 +1149,17 @@ fn int cub_view_scrollbar(long view, int* out) @export("cub_view_scrollbar")
   if (v == null) return CUB_E_BAD_HANDLE;
 
   UiState* u = ui_state();
-  CubViewRect rect = ui_view_rect(u, v);
-  NarrowBounds nb = compute_narrow_bounds(text, v.narrowed, v.narrow_start, v.narrow_end);
-  UiLayout layout = u.r.view_layout(&u.cfg, &rect, nb.line_count, v.prompt);
-  ensure_rows(u, v, text, &rect, &layout, &nb);
+  ViewFrame f = view_frame(u, v, text);
+  ensure_rows(u, v, text, &f.rect, &f.layout, &f.nb);
 
   int thumb_y;
   int thumb_h;
-  if (!scrollbar_thumb(v.rows[:v.rows_len], &nb, &v.folds, &layout, &thumb_y, &thumb_h)) return 0;
+  if (!scrollbar_thumb(v.rows[:v.rows_len], &f.nb, &v.folds, &f.layout, &thumb_y, &thumb_h)) return 0;
 
-  out[0] = layout.scrollbar_x;
-  out[1] = layout.scrollbar_w;
-  out[2] = layout.y0;
-  out[3] = layout.viewport_h;
+  out[0] = f.layout.scrollbar_x;
+  out[1] = f.layout.scrollbar_w;
+  out[2] = f.layout.y0;
+  out[3] = f.layout.viewport_h;
   out[4] = thumb_y;
   out[5] = thumb_h;
   return 1;
@@ -1194,15 +1204,11 @@ fn int cub_view_page_rows(long view, int dir) @export("cub_view_page_rows")
   if (v == null) return CUB_E_BAD_HANDLE;
   if (dir != 1 && dir != -1) return CUB_E_INVALID;
 
-  UiState* u       = ui_state();
-  CubViewRect rect = ui_view_rect(u, v);
-  NarrowBounds nb  = compute_narrow_bounds(text, v.narrowed, v.narrow_start, v.narrow_end);
-  UiLayout layout  = u.r.view_layout(&u.cfg, &rect, nb.line_count, v.prompt);
-  u.r.ensure_glyph_cache(u.cfg.font_px);
-  int wrap_w = u.r.wrap_width(&layout);
-  int avail = clamp_int((long)layout.text_y1 - (long)layout.text_y);
+  UiState* u = ui_state();
+  ViewFrame f = view_frame(u, v, text);
+  int avail = clamp_int((long)f.layout.text_y1 - (long)f.layout.text_y);
   if (avail < 1) avail = 1;
-  RowCursor cur = row_cursor_for_pos(u, v, text, &nb, wrap_w, v.state.point);
+  RowCursor cur = row_cursor_for_pos(u, v, text, &f.nb, f.wrap_w, v.state.point);
   int rows = 0;
   if (dir > 0)
   {
@@ -1211,7 +1217,7 @@ fn int cub_view_page_rows(long view, int dir) @export("cub_view_page_rows")
     while (true)
     {
       RowCursor nxt = p;
-      if (!next_row_cursor(u, v, text, &nb, wrap_w, &nxt)) break;
+      if (!next_row_cursor(u, v, text, &f.nb, f.wrap_w, &nxt)) break;
       if (used + nxt.height > avail) break;
       used += nxt.height;
       rows += 1;
@@ -1224,7 +1230,7 @@ fn int cub_view_page_rows(long view, int dir) @export("cub_view_page_rows")
     while (true)
     {
       RowCursor prev = p;
-      if (!prev_row_cursor(u, v, text, &nb, wrap_w, &prev)) break;
+      if (!prev_row_cursor(u, v, text, &f.nb, f.wrap_w, &prev)) break;
       if (prev.height > avail) break;
       avail -= prev.height;
       rows += 1;
@@ -1283,15 +1289,11 @@ fn int cub_view_scroll_by_px(long view, int delta_px, CubScrollAnchor* out) @exp
   if (v == null) return CUB_E_BAD_HANDLE;
   if (out == null) return CUB_E_INVALID;
 
-  UiState* u       = ui_state();
-  CubViewRect rect = ui_view_rect(u, v);
-  NarrowBounds nb  = compute_narrow_bounds(text, v.narrowed, v.narrow_start, v.narrow_end);
-  UiLayout layout  = u.r.view_layout(&u.cfg, &rect, nb.line_count, v.prompt);
-  u.r.ensure_glyph_cache(u.cfg.font_px);
-  int wrap_w = u.r.wrap_width(&layout);
+  UiState* u = ui_state();
+  ViewFrame f = view_frame(u, v, text);
 
   int y_px;
-  RowCursor cur = normalize_anchor(u, v, text, &nb, wrap_w, v.state.scroll_line, v.state.scroll_row_byte, v.state.scroll_y_px, &y_px);
+  RowCursor cur = normalize_anchor(u, v, text, &f.nb, f.wrap_w, v.state.scroll_line, v.state.scroll_row_byte, v.state.scroll_y_px, &y_px);
   long rem = (long)y_px + (long)delta_px;
   if (delta_px > 0)
   {
@@ -1299,7 +1301,7 @@ fn int cub_view_scroll_by_px(long view, int delta_px, CubScrollAnchor* out) @exp
     {
       long step = (long)cur.height;
       RowCursor next = cur;
-      if (!next_row_cursor(u, v, text, &nb, wrap_w, &next))
+      if (!next_row_cursor(u, v, text, &f.nb, f.wrap_w, &next))
       {
         rem = 0;
         break;
@@ -1313,7 +1315,7 @@ fn int cub_view_scroll_by_px(long view, int delta_px, CubScrollAnchor* out) @exp
     while (rem < 0)
     {
       RowCursor prev = cur;
-      if (!prev_row_cursor(u, v, text, &nb, wrap_w, &prev))
+      if (!prev_row_cursor(u, v, text, &f.nb, f.wrap_w, &prev))
       {
         rem = 0;
         break;
@@ -1330,10 +1332,10 @@ fn int cub_view_scroll_by_px(long view, int delta_px, CubScrollAnchor* out) @exp
     // (e.g. a 1-row minibuffer or short buffer), so it can never stay half-hidden.
     RowCursor probe = cur;
     int h_sum = probe.height;
-    int vis_h = clamp_int((long)layout.text_y1 - (long)layout.text_y);
+    int vis_h = clamp_int((long)f.layout.text_y1 - (long)f.layout.text_y);
     if (vis_h < cur.height) vis_h = cur.height;
     bool overflows = false;
-    while (next_row_cursor(u, v, text, &nb, wrap_w, &probe))
+    while (next_row_cursor(u, v, text, &f.nb, f.wrap_w, &probe))
     {
       h_sum += probe.height;
       if (h_sum > vis_h)
@@ -1344,7 +1346,7 @@ fn int cub_view_scroll_by_px(long view, int delta_px, CubScrollAnchor* out) @exp
     }
     if (!overflows) rem = 0;
   }
-  *out = cursor_to_anchor(text, &nb, &cur, (int)rem);
+  *out = cursor_to_anchor(text, &f.nb, &cur, (int)rem);
   return CUB_OK;
 }
 
@@ -1355,29 +1357,25 @@ fn int cub_view_scroll_by_rows(long view, int delta_rows, CubScrollAnchor* out) 
   if (v == null) return CUB_E_BAD_HANDLE;
   if (out == null) return CUB_E_INVALID;
 
-  UiState* u       = ui_state();
-  CubViewRect rect = ui_view_rect(u, v);
-  NarrowBounds nb  = compute_narrow_bounds(text, v.narrowed, v.narrow_start, v.narrow_end);
-  UiLayout layout  = u.r.view_layout(&u.cfg, &rect, nb.line_count, v.prompt);
-  u.r.ensure_glyph_cache(u.cfg.font_px);
-  int wrap_w = u.r.wrap_width(&layout);
+  UiState* u = ui_state();
+  ViewFrame f = view_frame(u, v, text);
 
-  RowCursor cur = normalize_anchor(u, v, text, &nb, wrap_w, v.state.scroll_line, v.state.scroll_row_byte, 0, null);
+  RowCursor cur = normalize_anchor(u, v, text, &f.nb, f.wrap_w, v.state.scroll_line, v.state.scroll_row_byte, 0, null);
   if (delta_rows > 0)
   {
     for (int i = 0; i < delta_rows; i++)
     {
-      if (!next_row_cursor(u, v, text, &nb, wrap_w, &cur)) break;
+      if (!next_row_cursor(u, v, text, &f.nb, f.wrap_w, &cur)) break;
     }
   }
   else if (delta_rows < 0)
   {
     for (int i = 0; i < -delta_rows; i++)
     {
-      if (!prev_row_cursor(u, v, text, &nb, wrap_w, &cur)) break;
+      if (!prev_row_cursor(u, v, text, &f.nb, f.wrap_w, &cur)) break;
     }
   }
-  *out = cursor_to_anchor(text, &nb, &cur, 0);
+  *out = cursor_to_anchor(text, &f.nb, &cur, 0);
   return CUB_OK;
 }
 
@@ -1401,13 +1399,11 @@ fn int view_ensure_visible_anchor(UiState* u, UiView* v, TextBuf* text, long pos
 {
   if (out == null) return CUB_E_INVALID;
 
-  CubViewRect rect = ui_view_rect(u, v);
-  NarrowBounds nb  = compute_narrow_bounds(text, v.narrowed, v.narrow_start, v.narrow_end);
-  UiLayout layout  = u.r.view_layout(&u.cfg, &rect, nb.line_count, v.prompt);
-  u.r.ensure_glyph_cache(u.cfg.font_px);
-  int wrap_w = u.r.wrap_width(&layout);
+  ViewFrame f = view_frame(u, v, text);
+  NarrowBounds nb = f.nb;
+  int wrap_w = f.wrap_w;
 
-  int vis_rows = (int)layout.visible_lines;
+  int vis_rows = (int)f.layout.visible_lines;
   if (vis_rows < 1) vis_rows = 1;
   int margin = margin_rows < 0 ? 0 : margin_rows;
   int max_margin = (vis_rows - 1) / 2;
@@ -1580,14 +1576,10 @@ fn int cub_view_recenter_anchor(long view, long pos, int where, CubScrollAnchor*
   if (v == null) return CUB_E_BAD_HANDLE;
   if (out == null || where < 0 || where > 2) return CUB_E_INVALID;
 
-  UiState* u       = ui_state();
-  CubViewRect rect = ui_view_rect(u, v);
-  NarrowBounds nb  = compute_narrow_bounds(text, v.narrowed, v.narrow_start, v.narrow_end);
-  UiLayout layout  = u.r.view_layout(&u.cfg, &rect, nb.line_count, v.prompt);
-  u.r.ensure_glyph_cache(u.cfg.font_px);
-  int wrap_w = u.r.wrap_width(&layout);
+  UiState* u = ui_state();
+  ViewFrame f = view_frame(u, v, text);
 
-  int vis_rows = (int)layout.visible_lines;
+  int vis_rows = (int)f.layout.visible_lines;
   if (vis_rows < 1) vis_rows = 1;
   // Step back by pixel height, not row count: the anchor's distance
   // above the target is (avail - target.height) / 2 for center and
@@ -1595,7 +1587,7 @@ fn int cub_view_recenter_anchor(long view, long pos, int where, CubScrollAnchor*
   // vis_rows / 2 and vis_rows - 1 rows, as before.
   int avail = vis_rows * u.r.line_h;
   if (avail < 1) avail = 1;
-  RowCursor anchor = row_cursor_for_pos(u, v, text, &nb, wrap_w, pos);
+  RowCursor anchor = row_cursor_for_pos(u, v, text, &f.nb, f.wrap_w, pos);
   if (where != 1 && anchor.height <= avail)
   {
     // Center: half the viewport above the target; bottom: the whole
@@ -1606,13 +1598,13 @@ fn int cub_view_recenter_anchor(long view, long pos, int where, CubScrollAnchor*
     while (above_h < budget)
     {
       RowCursor prev = anchor;
-      if (!prev_row_cursor(u, v, text, &nb, wrap_w, &prev)) break;
+      if (!prev_row_cursor(u, v, text, &f.nb, f.wrap_w, &prev)) break;
       if (above_h + prev.height > budget) break;
       above_h += prev.height;
       anchor = prev;
     }
   }
-  *out = cursor_to_anchor(text, &nb, &anchor, 0);
+  *out = cursor_to_anchor(text, &f.nb, &anchor, 0);
   return CUB_OK;
 }
 
@@ -1623,16 +1615,12 @@ fn long cub_view_visual_move(long view, long pos, int delta_rows, int goal_x, in
   if (v == null) return CUB_E_BAD_HANDLE;
   if (pos < 0 || pos > (long)text.len()) return CUB_E_RANGE;
 
-  UiState* u       = ui_state();
-  UiConfig vcfg    = view_cfg(u, v);
-  CubViewRect rect = ui_view_rect(u, v);
-  NarrowBounds nb  = compute_narrow_bounds(text, v.narrowed, v.narrow_start, v.narrow_end);
-  UiLayout layout  = u.r.view_layout(&vcfg, &rect, nb.line_count, v.prompt);
-  u.r.ensure_glyph_cache(vcfg.font_px);
-  int wrap_w = u.r.wrap_width(&layout);
+  UiState* u    = ui_state();
+  UiConfig vcfg = view_cfg(u, v);
+  ViewFrame f   = view_frame(u, v, text);
 
-  sz cpos = clamp_sz(pos, nb.start_byte, nb.end_byte);
-  RowCursor cur = row_cursor_for_pos(u, v, text, &nb, wrap_w, (long)cpos);
+  sz cpos = clamp_sz(pos, f.nb.start_byte, f.nb.end_byte);
+  RowCursor cur = row_cursor_for_pos(u, v, text, &f.nb, f.wrap_w, (long)cpos);
   bool mono = v.state.family == 0 || v.state.family == CUB_FAMILY_DEFAULT || g_families[v.state.family].fonts[0] == 0;
   int eff_x;
   if (mono)
@@ -1648,14 +1636,14 @@ fn long cub_view_visual_move(long view, long pos, int delta_rows, int goal_x, in
     {
       for (int i = 0; i < delta_rows; i++)
       {
-        if (!next_row_cursor(u, v, text, &nb, wrap_w, &cur)) break;
+        if (!next_row_cursor(u, v, text, &f.nb, f.wrap_w, &cur)) break;
       }
     }
     else if (delta_rows < 0)
     {
       for (int i = 0; i < -delta_rows; i++)
       {
-        if (!prev_row_cursor(u, v, text, &nb, wrap_w, &cur)) break;
+        if (!prev_row_cursor(u, v, text, &f.nb, f.wrap_w, &cur)) break;
       }
     }
     sz dst = u.r.pos_in_row(
@@ -1672,14 +1660,14 @@ fn long cub_view_visual_move(long view, long pos, int delta_rows, int goal_x, in
   {
     for (int i = 0; i < delta_rows; i++)
     {
-      if (!next_row_cursor(u, v, text, &nb, wrap_w, &cur)) break;
+      if (!next_row_cursor(u, v, text, &f.nb, f.wrap_w, &cur)) break;
     }
   }
   else if (delta_rows < 0)
   {
     for (int i = 0; i < -delta_rows; i++)
     {
-      if (!prev_row_cursor(u, v, text, &nb, wrap_w, &cur)) break;
+      if (!prev_row_cursor(u, v, text, &f.nb, f.wrap_w, &cur)) break;
     }
   }
 
@@ -1706,15 +1694,10 @@ fn int cub_view_visual_line_bounds(long view, long pos, long* start_out, long* e
   if (v == null) return CUB_E_BAD_HANDLE;
   if (pos < 0 || pos > (long)text.len()) return CUB_E_RANGE;
 
-  UiState* u       = ui_state();
-  UiConfig vcfg    = view_cfg(u, v);
-  CubViewRect rect = ui_view_rect(u, v);
-  NarrowBounds nb  = compute_narrow_bounds(text, v.narrowed, v.narrow_start, v.narrow_end);
-  UiLayout layout  = u.r.view_layout(&vcfg, &rect, nb.line_count, v.prompt);
-  u.r.ensure_glyph_cache(vcfg.font_px);
-  int wrap_w = u.r.wrap_width(&layout);
+  UiState* u = ui_state();
+  ViewFrame f = view_frame(u, v, text);
 
-  RowCursor cur = row_cursor_for_pos(u, v, text, &nb, wrap_w, pos);
+  RowCursor cur = row_cursor_for_pos(u, v, text, &f.nb, f.wrap_w, pos);
   sz row_end = cur.row_end;
   if (!cur.is_last && cur.row_end > cur.row_start)
   {
@@ -1734,11 +1717,9 @@ fn int cub_view_visible_range(long view, CubVisibleRange* out) @export("cub_view
   if (v == null) return CUB_E_BAD_HANDLE;
   if (out == null) return CUB_E_INVALID;
 
-  UiState* u       = ui_state();
-  CubViewRect rect = ui_view_rect(u, v);
-  NarrowBounds nb  = compute_narrow_bounds(text, v.narrowed, v.narrow_start, v.narrow_end);
-  UiLayout layout  = u.r.view_layout(&u.cfg, &rect, nb.line_count, v.prompt);
-  ensure_rows(u, v, text, &rect, &layout, &nb);
+  UiState* u = ui_state();
+  ViewFrame f = view_frame(u, v, text);
+  ensure_rows(u, v, text, &f.rect, &f.layout, &f.nb);
 
   if (v.rows_len == 0)
   {
