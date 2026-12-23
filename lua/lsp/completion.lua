@@ -7,6 +7,9 @@
 -- are there at once and the server's items join when they arrive, which then replace the
 -- words they offer too.
 --
+-- An answer of more than SLICE items is joined in an event of its own, after the one that
+-- decoded it.
+--
 -- A candidate shows the label (with labelDetails), the kind and the detail; deprecated ones
 -- are dimmed. Documentation is that of the item, asked for with completionItem/resolve when
 -- the server resolves. Taking one applies its textEdit (InsertReplaceEdit: the insert
@@ -20,6 +23,7 @@ local json = require "json"
 local lsp = require "lsp"
 local popup = require "completion_popup"
 local text = require "lsp.text"
+local timer = require "timer"
 local undo = require "undo"
 local words = require "completion_words"
 
@@ -28,6 +32,7 @@ local M = {}
 local METHOD = "textDocument/completion"
 local RESOLVE = "completionItem/resolve"
 local RESOLVE_MS = 500
+local SLICE = 1000
 
 local KINDS = {
   "text", "method", "fn", "ctor", "field", "var", "class", "iface", "module", "prop", "unit",
@@ -311,12 +316,20 @@ popup.register("lsp", {
       params.context = context
       return params
     end, function(result, c, pending)
-      if tbl(result) and buf.alive then
-        if result.isIncomplete == true then incomplete = true end
-        local _, character = text.position(buf, start, c.encoding)
-        convert(all, result, c, { buf = buf, character = character })
+      local function join()
+        if tbl(result) and buf.alive then
+          if result.isIncomplete == true then incomplete = true end
+          local _, character = text.position(buf, start, c.encoding)
+          convert(all, result, c, { buf = buf, character = character })
+        end
+        done(all, incomplete, pending > 0)
       end
-      done(all, incomplete, pending > 0)
+      local items = tbl(result) and (tbl(result.items) or result)
+      if items and #items > SLICE then
+        timer.after(0, join)
+      else
+        join()
+      end
     end)
     if not handle then return {} end
   end,

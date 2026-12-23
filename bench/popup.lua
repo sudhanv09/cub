@@ -96,8 +96,8 @@ for _, n in ipairs { 1000, 10000, 50000 } do
   buffer.kill(buf)
 end
 
--- A language server's answer of 5,000 items: the one event that reads it, decodes it and
--- joins it to the list (test/lua/fake_lsp.py answers).
+-- A language server's answer of 5,000 items: the longest of the events that read it, decode
+-- it and join it to the list (test/lua/fake_lsp.py answers).
 do
   local commands = require "commands"
   local lsp = require "lsp"
@@ -171,7 +171,7 @@ do
   table.sort(joins)
   table.sort(keys)
   print(string.format("\n== a server answer of %d items (%d KB) ==", ITEMS, math.floor(size / 1024)))
-  print(string.format("decode and join, one event: median %.2f ms, worst %.2f ms", joins[5], joins[#joins]))
+  print(string.format("decode and join, the longest event: median %.2f ms, worst %.2f ms", joins[5], joins[#joins]))
   print(string.format("keystrokes with it on screen: median %.3f ms, worst %.3f ms",
     keys[math.floor(#keys / 2)], keys[#keys]))
   require("undo").mark_saved(buf)
