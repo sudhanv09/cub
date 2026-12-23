@@ -321,16 +321,20 @@ do
   local timer = require "timer"
   local core = require "core"
 
+  -- Clear path/timers left by the save test above so timer counts are exact.
+  H.buf():set_path(nil)
+  timer.fire(core.sys.now() + 600000)
+
   text_of("")
   record(function() H.type("a") end)
   H.eq(H.text(), "a")
   H.eq(macro.running(), false)
-  local base_timers = timer.pending()
+  H.eq(timer.pending(), 0)
 
   times(0)
   H.keys("C-x e")
   H.ok(macro.running(), "C-u 0 macro yields after first slice")
-  H.eq(timer.pending(), base_timers + 1, "slice timer armed for running macro")
+  H.eq(timer.pending(), 1, "slice timer armed for running macro")
   local after_slice1 = #H.text()
   H.ok(after_slice1 >= 2 and after_slice1 <= 1 + macro.SLICE_REPS,
     "first slice ran bounded repetitions: " .. after_slice1)
@@ -343,7 +347,7 @@ do
 
   H.keys("C-g")
   H.eq(macro.running(), false, "C-g stopped the running macro")
-  H.eq(timer.pending(), base_timers, "C-g cancelled the macro timer")
+  H.eq(timer.pending(), 0, "C-g cancelled the macro timer")
 
   -- Firing timers again does not resume the stopped macro.
   timer.fire(core.sys.now() + 10)
@@ -363,17 +367,129 @@ do
   text_of(table.concat(lines, "\n") .. "\n", 0)
   record(function() H.type(">") end)
   text_of(table.concat(lines, "\n") .. "\n", 0)
-  base_timers = timer.pending()
   H.keys("C-space M-> C-x C-k r")
   H.ok(macro.running(), "apply_macro_to_region_lines yields on many lines")
-  H.eq(timer.pending(), base_timers + 1)
+  H.eq(timer.pending(), 1)
   local before_cancel = H.text()
   H.keys("C-g")
   H.eq(macro.running(), false, "C-g stopped apply_macro_to_region_lines")
-  H.eq(timer.pending(), base_timers)
+  H.eq(timer.pending(), 0)
   timer.fire(core.sys.now() + 10)
   H.eq(H.text(), before_cancel, "no further lines modified after C-g")
   H.keys("C-/")
   H.ok(H.text() ~= before_cancel, "undo works after C-g on apply_macro_to_region_lines")
+  macro.SLICE_REPS = orig_reps
+
+  -- Input typed while a sliced macro runs is held and replayed in order after the macro finishes.
+  local function drain_macro()
+    local guard = 0
+    while macro.running() do
+      guard = guard + 1
+      H.ok(guard < 500, "macro did not finish")
+      timer.fire(core.sys.now() + 10)
+    end
+  end
+
+  -- Case 1: 3000 repetitions of 'm', then typing "HELLO" while running -> 3000 'm' + "HELLO" at end.
+  -- Also include the text twin "e" of C-x e to verify twin de-duplication survives slicing.
+  text_of("")
+  record(function() H.type("m") end)
+  text_of("")
+  H.keys("M-3 M-0 M-0 M-0 C-x e")
+  H.type("e") -- text twin of C-x e on a real keyboard
+  H.ok(macro.running(), "3000-rep macro yields")
+  H.type("HELLO")
+  drain_macro()
+  H.eq(H.text(), string.rep("m", 3000) .. "HELLO", "queued typing lands after all 3000 reps")
+
+  -- Case 2: 3000 repetitions, then C-x b other RET while running -> all 3000 in first buffer.
+  text_of("")
+  local first_buf = H.buf()
+  H.keys("M-3 M-0 M-0 M-0 C-x e")
+  H.ok(macro.running())
+  H.keys("C-x b")
+  H.type("other-queued")
+  H.keys("enter")
+  drain_macro()
+  H.eq(#first_buf:text(), 3000, "all 3000 reps went to first buffer")
+  H.eq(buffer.current().name, "other-queued", "buffer switch ran after macro finished")
+  H.eq(buffer.current():text(), "", "other buffer was not edited by the macro")
+  H.keys("C-x b")
+  H.type(first_buf.name)
+  H.keys("enter")
+
+  -- Case 3: a half-typed C-x prefix held during the macro does not mix with macro keys,
+  -- and completes after the macro ends.
+  text_of("")
+  H.keys("M-3 M-0 M-0 M-0 C-x e")
+  H.ok(macro.running())
+  H.keys("C-x")
+  drain_macro()
+  H.eq(#H.text(), 3000, "macro finished cleanly despite held C-x")
+  H.ok(require("keymap").pending(), "C-x prefix is active after macro finished")
+  H.keys("C-g")
+
+  -- Case 4: mouse click in another window while macro runs is held until macro ends.
+  window.delete_others()
+  text_of("")
+  local left_buf = H.buf()
+  local right_buf = buffer.new("right-win-target")
+  H.keys("C-x 3")
+  local wins = window.list()
+  H.eq(#wins, 2)
+  window.select(wins[2])
+  window.set_buffer(wins[2], right_buf)
+  window.select(wins[1])
+  window.layout()
+  local r2 = wins[2].rect
+  local ev_down = core.ffi.new("CubEvent")
+  ev_down.kind = core.EV.MOUSE_DOWN
+  ev_down.button = 1
+  ev_down.x = r2.x + math.floor(r2.w / 2)
+  ev_down.y = r2.y + 4
+  local ev_up = core.ffi.new("CubEvent")
+  ev_up.kind = core.EV.MOUSE_UP
+  ev_up.button = 1
+  ev_up.x = ev_down.x
+  ev_up.y = ev_down.y
+  H.keys("M-6 M-0 M-0 C-x e")
+  H.ok(macro.running())
+  cub_dispatch(ev_down)
+  cub_dispatch(ev_up)
+  H.eq(window.current(), wins[1], "window did not switch mid-macro")
+  drain_macro()
+  H.eq(#left_buf:text(), 600, "all 600 reps stayed in left window's buffer")
+  H.eq(right_buf:text(), "", "right window's buffer untouched")
+  H.eq(window.current(), wins[2], "queued mouse click switched to right window after macro")
+  window.select(wins[1])
+  window.delete_others()
+
+  -- Case 5: C-g stops the macro and drops the queued events.
+  text_of("")
+  H.keys("M-3 M-0 M-0 M-0 C-x e")
+  H.ok(macro.running())
+  H.type("SHOULD_DROP")
+  H.keys("C-x")
+  H.keys("C-g")
+  H.eq(macro.running(), false)
+  H.ok(not require("keymap").pending(), "C-g dropped held C-x prefix")
+  H.ok(H.text():find("SHOULD_DROP", 1, true) == nil, "C-g dropped held typing")
+  H.ok(#H.text() >= 1 and #H.text() <= macro.SLICE_REPS,
+    "only slice 1 ran before C-g: " .. #H.text())
+
+  -- Case 6: apply_macro_to_region_lines also holds input and replays it after all lines.
+  macro.SLICE_REPS = 10
+  local rlines = {}
+  for i = 1, 25 do rlines[i] = "r" .. i end
+  text_of(table.concat(rlines, "\n") .. "\n", 0)
+  record(function() H.type(">") end)
+  text_of(table.concat(rlines, "\n") .. "\n", 0)
+  H.keys("C-space M-> C-x C-k r")
+  H.ok(macro.running())
+  H.type("AFTER")
+  drain_macro()
+  local got_text = H.text()
+  H.ok(got_text:sub(-10) == ">r25\nAFTER", "queued typing ran at restored origin after all lines: " .. got_text:sub(-20))
+  H.ok(got_text:sub(1, 3) == ">r1", "all 25 lines were processed before queued typing")
   macro.SLICE_REPS = orig_reps
 end

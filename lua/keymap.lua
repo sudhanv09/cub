@@ -699,16 +699,23 @@ function M.shift_held() return band(last_mods, MOD_SHIFT) ~= 0 end
 
 -- A deferred job may dispatch events of its own; the keystroke de-duplication of the real
 -- input around it is set aside meanwhile.
+function M.with_saved_twin(fn)
+  local saved_twin, saved_mods = twin, last_mods
+  twin = nil
+  local ok, err = pcall(fn)
+  twin, last_mods = saved_twin, saved_mods
+  if not ok then error(err, 0) end
+end
+
 local function run_deferred()
   local jobs = deferred
   deferred = {}
-  local saved_twin, saved_mods = twin, last_mods
-  twin = nil
-  for i = 1, #jobs do
-    local ok, err = pcall(jobs[i])
-    if not ok then echo.error(tostring(err)) end
-  end
-  twin, last_mods = saved_twin, saved_mods
+  M.with_saved_twin(function()
+    for i = 1, #jobs do
+      local ok, err = pcall(jobs[i])
+      if not ok then echo.error(tostring(err)) end
+    end
+  end)
 end
 
 function M.handle(ev)

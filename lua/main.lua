@@ -61,6 +61,10 @@ function cub_dispatch(ev)
     if not ok then echo.error(tostring(err)) end
     return
   end
+  local macro = package.loaded["cmd.macro"]
+  if macro and macro.intercept and macro.intercept(ev) then
+    return
+  end
   hooks.run("pre_event", ev)
   local ok, err = pcall(route, ev)
   if not ok then echo.error(tostring(err)) end

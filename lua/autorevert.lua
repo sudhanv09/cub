@@ -187,8 +187,11 @@ local function check(buf)
 end
 
 function M.check_all()
-  -- A suspended command may hold positions in any buffer.
-  if not vars.get("auto_revert_mode") or commands.busy() then return end
+  -- A suspended command or running macro may hold positions in any buffer.
+  local macro = package.loaded["cmd.macro"]
+  if not vars.get("auto_revert_mode") or commands.busy() or (macro and macro.running()) then
+    return
+  end
   for _, buf in ipairs(buffer.list()) do
     if buf.alive then check(buf) end
   end
