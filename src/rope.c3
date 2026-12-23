@@ -1194,6 +1194,60 @@ fn bool TextBuf.find_flags(&self, char[] needle, sz from, int flags, sz* out_pos
   return found;
 }
 
+// Bounded search inside byte range [lo, hi): match [m, m + needle.len) must lie
+// entirely inside [lo, hi). Forward returns first match; backward returns last match.
+fn bool TextBuf.find_range(&self, char[] needle, sz lo, sz hi, int flags, sz* out_pos)
+{
+  if (needle.len == 0 || self.root == null) return false;
+  sz total = self.root.summary.bytes;
+  if (hi > total) hi = total;
+  if (lo >= hi || needle.len > hi - lo) return false;
+
+  bool backward = (flags & CUB_FIND_BACKWARD) != 0;
+  bool fold     = (flags & CUB_FIND_CASE_FOLD) != 0;
+  bool found    = false;
+
+  @pool()
+  {
+    char[] pat = mem::temp_array(char, needle.len);
+    for (sz i = 0; i < needle.len; i++) pat[i] = fold ? ascii_lower(needle[i]) : needle[i];
+
+    sz[] lps  = mem::temp_array(sz, needle.len);
+    sz prefix = 0;
+    for (sz i = 1; i < pat.len; i++)
+    {
+      while (prefix > 0 && pat[i] != pat[prefix]) prefix = lps[prefix - 1];
+      if (pat[i] == pat[prefix]) prefix += 1;
+      lps[i] = prefix;
+    }
+
+    if (!backward)
+    {
+      found = self.scan(pat, lps, fold, lo, hi, false, out_pos);
+    }
+    else
+    {
+      sz stop = hi;
+      sz size = BACKWARD_WINDOW;
+      if (size < 2 * needle.len) size = 2 * needle.len;
+      while (true)
+      {
+        sz win_lo = stop > lo + size ? stop - size : lo;
+        if (self.scan(pat, lps, fold, win_lo, stop, true, out_pos))
+        {
+          found = true;
+          break;
+        }
+        if (win_lo <= lo) break;
+        stop = win_lo + needle.len - 1;
+        if (stop > hi) stop = hi;
+        size *= 2;
+      }
+    }
+  };
+  return found;
+}
+
 const sz BACKWARD_WINDOW = 64 * 1024;
 
 // KMP over bytes [first, stop) of the text: the first match (or the last one when

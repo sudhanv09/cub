@@ -72,7 +72,7 @@ as one character.
 | Set mark (active region; `C-u C-SPC` pops mark; `C-SPC C-SPC` toggles off) | `C-SPC` |
 | Jump through the global mark ring (marks in other buffers) | `C-x C-SPC` |
 | Exchange point and mark / select all | `C-x C-x` / `C-x h` |
-| Cancel prefix, region, minibuffer or search | `C-g` or `Esc` |
+| Cancel prefix, region, minibuffer or search; stop a running macro (`C-g` only) | `C-g` or `Esc` |
 | Kill region / copy region / yank / yank-pop | `C-w` / `M-w` / `C-y` / `M-y` |
 | Undo / redo | `C-/` or `C-_` or `C-x u` / `C-?` or `M-_` |
 | Delete char forward / backward | `C-d` or `Delete` / `Backspace` |

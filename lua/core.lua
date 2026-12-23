@@ -166,6 +166,7 @@ int     cub_buf_insert(int64_t buf, int64_t pos, const char* text, int64_t len);
 int     cub_buf_delete(int64_t buf, int64_t start, int64_t end);
 int64_t cub_buf_read(int64_t buf, int64_t start, int64_t len, char* out);
 int64_t cub_buf_find(int64_t buf, const char* needle, int64_t len, int64_t from, int flags);
+int64_t cub_buf_find_range(int64_t buf, const char* needle, int64_t len, int64_t lo, int64_t hi, int flags);
 
 int     cub_buf_crlf(int64_t buf);
 int     cub_buf_set_crlf(int64_t buf, int crlf);
@@ -346,6 +347,18 @@ function buf.find(b, needle, from, opts)
   local rc = tonumber(C.cub_buf_find(b, needle, #needle, from, flags))
   if rc == -4 then return nil end
   return check(rc, "buf.find")
+end
+
+-- Bounded search within [lo, hi). Returns match start or nil.
+function buf.find_range(b, needle, lo, hi, opts)
+  local flags = 0
+  if opts then
+    if opts.backward then flags = flags + 1 end
+    if opts.case_fold then flags = flags + 2 end
+  end
+  local rc = tonumber(C.cub_buf_find_range(b, needle, #needle, lo, hi, flags))
+  if rc == -4 then return nil end
+  return check(rc, "buf.find_range")
 end
 
 -- Start and end (excluding the newline) of a line.

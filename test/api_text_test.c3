@@ -296,6 +296,52 @@ fn void test_api_text_find() @test
   assert(t_find(u, "\u00c9X", 0, CUB_FIND_CASE_FOLD) == 0);
 }
 
+fn long t_find_range(long b, String needle, long lo, long hi, int flags) =>
+  cub_buf_find_range(b, needle.ptr, (long)needle.len, lo, hi, flags);
+
+fn void test_api_text_find_range() @test
+{
+  assert(t_find_range(77, "x", 0, 1, 0) == CUB_E_BAD_HANDLE);
+  long b = cub_buf_new();
+  defer cub_buf_free(b);
+  assert(t_ins(b, 0, "xxNeEdLexxneedlexxneedle") == CUB_OK);
+  // 0..1: xx, 2..7: NeEdLe, 8..9: xx, 10..15: needle, 16..17: xx, 18..23: needle
+
+  assert(t_find_range(b, "", 0, 10, 0) == CUB_E_INVALID);
+  assert(t_find_range(b, "a", -1, 5, 0) == CUB_E_RANGE);
+  assert(t_find_range(b, "a", 5, 4, 0) == CUB_E_RANGE);
+  assert(t_find_range(b, "needle", 5, 5, 0) == CUB_E_NOT_FOUND);
+  assert(t_find_range(b, "needle", 100, 200, 0) == CUB_E_NOT_FOUND);
+
+  // Match must lie strictly inside [lo, hi): partial overlap at either edge is rejected.
+  assert(t_find_range(b, "needle", 2, 8, CUB_FIND_CASE_FOLD) == 2);
+  assert(t_find_range(b, "needle", 3, 8, CUB_FIND_CASE_FOLD) == CUB_E_NOT_FOUND);
+  assert(t_find_range(b, "needle", 2, 7, CUB_FIND_CASE_FOLD) == CUB_E_NOT_FOUND);
+  assert(t_find_range(b, "needle", 2, 16, 0) == 10);
+  assert(t_find_range(b, "needle", 2, 15, 0) == CUB_E_NOT_FOUND);
+
+  // Backward returns last match fully inside [lo, hi).
+  assert(t_find_range(b, "needle", 0, 24, CUB_FIND_BACKWARD) == 18);
+  assert(t_find_range(b, "needle", 0, 23, CUB_FIND_BACKWARD) == 10);
+  assert(t_find_range(b, "needle", 0, 15, CUB_FIND_BACKWARD) == CUB_E_NOT_FOUND);
+  assert(t_find_range(b, "needle", 0, 15, CUB_FIND_BACKWARD | CUB_FIND_CASE_FOLD) == 2);
+  assert(t_find_range(b, "needle", 3, 15, CUB_FIND_BACKWARD | CUB_FIND_CASE_FOLD) == CUB_E_NOT_FOUND);
+  assert(t_find_range(b, "needle", 10, 999, CUB_FIND_BACKWARD) == 18, "hi clamps to len");
+
+  // Backward search crossing multiple 64 KiB windows inside a bounded sub-range.
+  long big = cub_buf_new();
+  defer cub_buf_free(big);
+  DString d = dstring::new(mem);
+  defer d.free();
+  for (int i = 0; i < 150000; i++) d.append_char('.');
+  assert(cub_buf_insert(big, 0, d.str_view().ptr, (long)d.len()) == CUB_OK);
+  assert(t_ins(big, 1000, "TARGET") == CUB_OK);
+  assert(t_ins(big, 140000, "TARGET") == CUB_OK);
+  assert(t_find_range(big, "TARGET", 500, 139999, CUB_FIND_BACKWARD) == 1000);
+  assert(t_find_range(big, "TARGET", 1001, 139999, CUB_FIND_BACKWARD) == CUB_E_NOT_FOUND);
+  assert(t_find_range(big, "TARGET", 500, 140006, CUB_FIND_BACKWARD) == 140000);
+}
+
 fn void test_api_files() @test
 {
   String dir = "build/api_text_test_tmp";

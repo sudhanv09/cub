@@ -377,6 +377,7 @@ function Buffer:at_column(line, col, tw) return cbuf.at_column(self.id, line, co
 function Buffer:cluster_count(s, e) return cbuf.cluster_count(self.id, s, e) end
 function Buffer:cluster_start(p) return cbuf.cluster_start(self.id, p) end
 function Buffer:find(needle, from, opts) return cbuf.find(self.id, needle, from, opts) end
+function Buffer:find_range(needle, lo, hi, opts) return cbuf.find_range(self.id, needle, lo, hi, opts) end
 
 -- Gives the buffer a name of the user's choice, kept until it gets another path.
 function Buffer:rename(name)
