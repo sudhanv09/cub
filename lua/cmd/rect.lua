@@ -406,7 +406,11 @@ end, "Toggle the region being a rectangle")
 
 local function invalidate(buf)
   for _, w in ipairs(window.list()) do
-    if w.view.buf == buf then w.view:invalidate() end
+    if w.view.buf == buf then
+      -- The goal column counts inline text outside a rectangle, buffer columns inside.
+      w.view.goal_col = nil
+      w.view:invalidate()
+    end
   end
 end
 

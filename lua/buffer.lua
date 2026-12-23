@@ -434,6 +434,7 @@ function Buffer:load(path)
   require("edit").reset_markers(self)
   require("undo").reset(self)
   self.gen = (self.gen or 0) + 1
+  require("hooks").run("buffer_loaded", self)
   self:apply_file_properties()
   return true
 end

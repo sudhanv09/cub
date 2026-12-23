@@ -22,6 +22,7 @@
 --                                              timers ...), before the views are synced
 --   before_save(buf) / after_save(buf)
 --   buffer_opened(buf)
+--   buffer_loaded(buf)                         buf:load replaced the text without change hooks
 --   theme_changed(name)                        a theme was applied anew (lua/themes.lua)
 local M = {}
 local lists = {}
