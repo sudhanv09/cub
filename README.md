@@ -4,7 +4,7 @@ A spiritual successor to Emacs built around **simplicity**, **performance**, and
 
 **cub** pairs a small, fast **C3 core** (text storage, files, window, multi-view rendering, faces/spans) with a hackable **LuaJIT layer** that owns everything with a name: buffers, windows, modes, keymaps, commands, the minibuffer, undo, the kill ring, hooks, variables, faces and configuration.
 
-> **Status:** `v0.4.8`: sharp text at any display scale, keyboard layouts and dead keys, emoji and wide characters, `F11` fullscreen, file drops; prose mode with proportional fonts, larger headings and monospace code; smooth scrolling, soft wrap, code folding, narrowing, follow and scroll-all modes, fill-column ruler and visible whitespace; themes (Gruber Darker, Doom One, Catppuccin, Gruvbox and your own), font families with bold, italic and fallback fonts, tabs, window layout undo, header lines, full mouse support; keyboard macros, registers, bookmarks, rectangles, themes, safe saving and quitting, auto-revert, `.editorconfig`, remembered positions and history; auto pairs, indentation, comments, bracket motion, `occur`, live Lua eval and which-key; classic minibuffer completion with `*Completions*`, `dabbrev` (`M-/`), native **Dired** and **wdired** (`C-x d`, `C-x C-j`, `C-x C-q` inline batch file renaming), true multi-buffer `find-file` (`C-x C-f`, `C-x 4 f/b/d`), live font zoom (`C-x C-+`/`C--`/`C-0`), basic mouse support (click-to-focus/place point, drag-to-select, shift-click, wheel scroll on hovered window), Wayland + X11 windowing, plus all `0.3` Emacs fundamentals (splits, nestable minibuffer, major/minor modes, faces & decorations, `M-x`, `C-h` introspection, isearch/query-replace, autosave/recovery).
+> **Status:** `v0.5.0`: syntax highlighting with Tree-sitter for Lua, C3, C, JSON, TOML, YAML, Markdown, Python, Rust and Go, with folding and selection by syntax; sharp text at any display scale, keyboard layouts and dead keys, emoji and wide characters, `F11` fullscreen, file drops; prose mode with proportional fonts, larger headings and monospace code; smooth scrolling, soft wrap, code folding, narrowing, follow and scroll-all modes, fill-column ruler and visible whitespace; themes (Gruber Darker, Doom One, Catppuccin, Gruvbox and your own), font families with bold, italic and fallback fonts, tabs, window layout undo, header lines, full mouse support; keyboard macros, registers, bookmarks, rectangles, themes, safe saving and quitting, auto-revert, `.editorconfig`, remembered positions and history; auto pairs, indentation, comments, bracket motion, `occur`, live Lua eval and which-key; classic minibuffer completion with `*Completions*`, `dabbrev` (`M-/`), native **Dired** and **wdired** (`C-x d`, `C-x C-j`, `C-x C-q` inline batch file renaming), true multi-buffer `find-file` (`C-x C-f`, `C-x 4 f/b/d`), live font zoom (`C-x C-+`/`C--`/`C-0`), basic mouse support (click-to-focus/place point, drag-to-select, shift-click, wheel scroll on hovered window), Wayland + X11 windowing, plus all `0.3` Emacs fundamentals (splits, nestable minibuffer, major/minor modes, faces & decorations, `M-x`, `C-h` introspection, isearch/query-replace, autosave/recovery).
 
 See [DESIGN.md](DESIGN.md) for the architecture, the C3 ↔ Lua boundary and the roadmap.
 
@@ -136,6 +136,14 @@ as one character.
 | Follow a `*Help*` link, pick a completion | Click it |
 | Scroll sideways | Shift+wheel |
 
+### Syntax highlighting
+Lua, C3, C, JSON, TOML, YAML, Markdown, Python, Rust and Go are coloured from a syntax tree that follows every edit, in Markdown also the code inside fences. The colours come from the [theme](#themes). The tree also drives folding (`C-c f`), `C-M-f` and its relatives, and `C-=` / `C--`, which grow and shrink the selection by syntax.
+
+Each language needs its grammar, a library named `libtree-sitter-<language>.so`. Distributions package most of them; `scripts/build_grammars.sh` builds C3 and Markdown, or the languages you name, into `~/.local/share/cub/grammars`. Without its grammar a file is shown as plain text. `M-x treesit_inspect` shows what is loaded and the node at point.
+
+- `cub.config.treesit_max_bytes`: larger files stay plain text (2 MB); `0` turns highlighting off.
+- `cub.config.treesit_extra_load_path`: one more directory to look for grammars, searched first.
+
 ### Typing aids
 On by default; turn one off with `M-x electric_pair_mode`, or in `init.lua` with `cub.modes.disable_minor(nil, "electric_pair_mode")`.
 
@@ -239,7 +247,7 @@ A palette value is `0xRRGGBB` or the name of another palette entry (`bg_dim = "b
     colors = { cursor = "green", mode_line_border = 0x333333 },
 ```
 
-- `syntax` names: `comment`, `doc_comment`, `keyword`, `string`, `escape`, `number`, `constant`, `function`, `builtin`, `type`, `variable`, `parameter`, `property`, `operator`, `punctuation`, `module`, `attribute`, `tag`, `label`. Each is the face `syntax_<name>`; code is not colored by them until syntax highlighting arrives.
+- `syntax` names: `comment`, `doc_comment`, `keyword`, `string`, `escape`, `number`, `constant`, `function`, `builtin`, `type`, `variable`, `parameter`, `property`, `operator`, `punctuation`, `module`, `attribute`, `tag`, `label`. Each is the face `syntax_<name>`.
 - `faces` names (`M-x list_faces` shows them all): `default`, `mode_line`, `mode_line_inactive`, `minibuffer_prompt`, `match`, `isearch`, `link`, `heading`, `error`, `warning`, `code`, `shadow`, `completions_highlight`, `rectangle`, `escape`, `show_paren_match`, `show_paren_mismatch`, `hi_lock_1` to `hi_lock_4`, `header_line`, `tab_bar`, `tab_bar_tab`, `dired_header`, `dired_directory`, `dired_symlink`, `dired_broken_symlink`, `dired_executable`, `dired_hidden`, `dired_marked`, `dired_flagged`, `dired_details`, `wdired_edited`.
 - `colors` names: `bg`, `fg`, `cursor`, `selection`, `current_line_bg`, `gutter_fg`, `gutter_active_fg`, `mode_line_bg`, `mode_line_fg`, `mode_line_border`, `echo_bg`, `echo_fg`, `echo_error_fg`, `scrollbar_fg`, `match_bg`.
 
@@ -379,5 +387,5 @@ All variables are registered in `cub.vars` and inspectable with `C-h v` (includi
 - `M-x write_region` writes the region (or the buffer) to another file without changing what the buffer visits.
 - `.editorconfig` sets `indent_style`, `indent_size`, `tab_width`, `trim_trailing_whitespace`, `insert_final_newline` and `end_of_line` per file. `.dir-locals.lua`, a table such as `{ indent_width = 4 }`, sets buffer-local variables for the files below it; it is read as data and never run.
 
-## Limitations in `0.4`
-No Vertico/Orderless/Consult completion UI, async subprocesses, LSP, syntax highlighting, or regular expressions (Lua patterns instead) yet.
+## Limitations in `0.5`
+No Vertico/Orderless/Consult completion UI, async subprocesses, LSP, or regular expressions (Lua patterns instead) yet.
