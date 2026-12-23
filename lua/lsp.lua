@@ -736,7 +736,8 @@ local function describe(op)
   return ("%s %s"):format(op.kind, local_path(op.uri))
 end
 
--- The buffer a text edit goes to, opening the file without showing it.
+-- The buffer a text edit goes to, opening the file without showing it and giving it
+-- to the servers so that they see it before any later request.
 local function edit_target(path, opened)
   local buf = buffer.find_by_path(path)
   if not buf then
@@ -750,7 +751,29 @@ local function edit_target(path, opened)
     opened[#opened + 1] = buf
   end
   if buf.read_only then error(buf.name .. " is read-only", 0) end
+  evaluate(buf)
   return buf
+end
+
+-- A client that sends an edit has to hold the target, or it computes from another text.
+local function adopt(c, buf)
+  if not c or c.docs[buf] then return end
+  if not enabled(buf) or buf:len() > vars.get("lsp_max_file_bytes") then return end
+  local language = buf.major_mode and buf.major_mode:gsub("%-mode$", "") or "plaintext"
+  c:attach(buf, language)
+end
+
+-- Refuses a target the client has no document for when applying the edit could lose
+-- text the server did not see.
+local function check_open(c, buf)
+  local doc = c and c.docs[buf]
+  if doc and doc.open then return end
+  if buf:is_dirty() then
+    error(buf.name .. " is modified and the server does not hold it", 0)
+  end
+  if buf:disk_state() ~= "same" then
+    error(buf.name .. " changed on disk and the server does not hold it", 0)
+  end
 end
 
 local function check_version(c, buf, version)
@@ -770,6 +793,8 @@ local function run_operations(ops, c, encoding, has_file_ops)
     if not has_file_ops then
       for _, op in ipairs(ops) do
         local buf = edit_target(local_path(op.uri), opened)
+        adopt(c, buf)
+        check_open(c, buf)
         check_version(c, buf, op.version)
         local list, message = plan(buf, op.edits, encoding)
         if not list then error(buf.name .. ": " .. message, 0) end
@@ -781,6 +806,8 @@ local function run_operations(ops, c, encoding, has_file_ops)
         do_file_op(op)
       else
         local buf = edit_target(local_path(op.uri), opened)
+        adopt(c, buf)
+        check_open(c, buf)
         -- Our own edits move the version on: only the first of a buffer compares.
         if not versions_checked[buf] then
           check_version(c, buf, op.version)

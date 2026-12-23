@@ -703,6 +703,36 @@ test("workspace edits: unopened files, versions, file operations asked first", f
   close_all()
 end)
 
+test("a server edit refuses a target modified or changed on disk without an open document", function()
+  local dir = project()
+  use(fake("fake"))
+  local vars = require "vars"
+  write_file(dir .. "/dirty.txt", "one\n")
+  write_file(dir .. "/disk.txt", "two\n")
+  local dirty = open(dir .. "/dirty.txt")
+  local c = ready(dirty)
+  local disk = open(dir .. "/disk.txt")
+  H.eq(ready(disk), c)
+  assert(vars.set_local(dirty, "lsp", false))
+  assert(vars.set_local(disk, "lsp", false))
+  H.keys("left")
+  pump(function() return #lsp.clients(dirty) == 0 and #lsp.clients(disk) == 0 end, "lsp off")
+  edit.insert(dirty, 0, "x")
+  write_file(dir .. "/disk.txt", "changed size\n")
+  local function edit_at(path, new)
+    return lsp.apply_workspace_edit({ changes = { [lsp.uri(path)] = { te(0, 0, 0, 0, new) } } }, { client = c })
+  end
+  local applied, why = edit_at(dir .. "/dirty.txt", "X")
+  H.eq(applied, false)
+  H.ok(why:match("dirty%.txt"), why)
+  H.eq(dirty:text(), "xone\n", "the modified buffer is untouched")
+  applied, why = edit_at(dir .. "/disk.txt", "Y")
+  H.eq(applied, false)
+  H.ok(why:match("disk%.txt"), why)
+  H.eq(disk:text(), "two\n", "the stale buffer is untouched")
+  close_all()
+end)
+
 ---------------------------------------------------------------------------
 -- Off, and leaving
 ---------------------------------------------------------------------------

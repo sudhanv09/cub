@@ -635,6 +635,53 @@ end)
 -- A real server
 ---------------------------------------------------------------------------
 
+test("clangd: two renames in a row over files the first opened", function()
+  local probe = proc.start { cmd = { "clangd", "--version" } }
+  if not probe then
+    print("SKIP clangd is not installed")
+    return
+  end
+  proc.wait(probe, 10000)
+  local dir = project {
+    ["h.h"] = "int foo(int x);\nextern int total;\n",
+    ["a.c"] = "#include \"h.h\"\nint foo(int x) { return x + 1; }\nint total = 0;\n",
+    ["b.c"] = "#include \"h.h\"\nint use(void) {\n  total = foo(1) + foo(2) + total;\n  return total;\n}\n",
+  }
+  write_file(dir .. "/compile_commands.json", ([[
+[
+  {"directory": "%s", "command": "clang -xc a.c", "file": "a.c"},
+  {"directory": "%s", "command": "clang -xc b.c", "file": "b.c"}
+]
+]]):format(dir, dir))
+  cub.config.lsp_servers = { ["c-mode"] = { { name = "clangd", cmd = { "clangd", "--enable-config=false" } } } }
+  local buf = ready(open(dir .. "/a.c"))
+  idle(1000)
+  local function rename(needle, to)
+    at(needle)
+    H.keys("C-c l r")
+    prompt("rename to")
+    H.keys("C-a C-k")
+    H.type(to)
+    H.keys("enter")
+  end
+  rename("foo", "compute_checksum_value")
+  pump(function()
+    local b = buffer.find_by_path(dir .. "/b.c")
+    return b and b:find("compute_checksum_value", 0)
+  end, "the first rename", 20000)
+  rename("total", "sum")
+  local b = assert(buffer.find_by_path(dir .. "/b.c"))
+  local h = assert(buffer.find_by_path(dir .. "/h.h"))
+  pump(function()
+    return b:find("sum = compute_checksum_value(1) + compute_checksum_value(2) + sum;", 0)
+      and h:find("extern int sum;", 0)
+  end, "the second rename", 20000)
+  H.ok(b:find("return sum;", 0), b:text())
+  H.ok(b:is_dirty() and h:is_dirty())
+  H.ok(not read_file(dir .. "/h.h"):find("compute_checksum", 1, true), "disk untouched")
+  close_all()
+end)
+
 test("clangd: diagnostics, definition, hover, symbols, rename", function()
   local probe = proc.start { cmd = { "clangd", "--version" } }
   if not probe then
