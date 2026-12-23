@@ -397,12 +397,26 @@ local function transpose_zero(buf, v, mover)
   v:set_mark(adjust_boundary(buf, old_point), true)
 end
 
+-- Generic Emacs transpose-subr for word/line movers.
+local function transpose_subr(buf, v, n, mover, pos)
+  if n == 0 then
+    transpose_zero(buf, v, mover)
+    return
+  end
+  pos = pos or v:point()
+  local p1, p2 = aux_move(buf, pos, -1, mover)
+  if not p1 then error("Don't have two things to transpose", 0) end
+  local q1, q2 = aux_move(buf, n > 0 and p2 or p1, n, mover)
+  if not q1 then error("Don't have two things to transpose", 0) end
+  swap_regions(buf, { p1, p2 }, { q1, q2 })
+  v:set_point(n > 0 and q1 or q1 + (p2 - p1))
+end
+
 commands.define("transpose_chars", function()
   local buf, v = buffer.current(), view.current()
   local n = commands.numeric_prefix(1)
-  local mover = char_mover
   if n == 0 then
-    transpose_zero(buf, v, mover)
+    transpose_zero(buf, v, char_mover)
     return
   end
   local lo, hi = narrow_bounds(buf)
@@ -415,44 +429,8 @@ commands.define("transpose_chars", function()
   elseif pos == hi and pos > lo then
     pos = buf:prev_char(pos)
   end
-  if n > 0 then
-    local p1, p2, cur = aux_move(buf, pos, -1, mover)
-    if not p1 then error("Don't have two things to transpose", 0) end
-    local q1, q2 = aux_move(buf, cur, n, mover)
-    if not q1 then error("Don't have two things to transpose", 0) end
-    swap_regions(buf, { p1, p2 }, { q1, q2 })
-    v:set_point(q1)
-  else
-    local p1, p2 = aux_move(buf, pos, -1, mover)
-    if not p1 then error("Don't have two things to transpose", 0) end
-    local q1, q2 = aux_move(buf, p1, n, mover)
-    if not q1 then error("Don't have two things to transpose", 0) end
-    swap_regions(buf, { p1, p2 }, { q1, q2 })
-    v:set_point(q1 + math.abs(p2 - p1))
-  end
+  transpose_subr(buf, v, n, char_mover, pos)
 end, "Transpose characters around point")
-
--- Generic Emacs transpose-subr for word/line movers.
-local function transpose_subr(buf, v, n, mover)
-  local pos = v:point()
-  if n > 0 then
-    local p1, p2, cur = aux_move(buf, pos, -1, mover)
-    if not p1 then error("Don't have two things to transpose", 0) end
-    local q1, q2 = aux_move(buf, cur, n, mover)
-    if not q1 then error("Don't have two things to transpose", 0) end
-    swap_regions(buf, { p1, p2 }, { q1, q2 })
-    v:set_point(q1)
-  elseif n < 0 then
-    local p1, p2 = aux_move(buf, pos, -1, mover)
-    if not p1 then error("Don't have two things to transpose", 0) end
-    local q1, q2 = aux_move(buf, p1, n, mover)
-    if not q1 then error("Don't have two things to transpose", 0) end
-    swap_regions(buf, { p1, p2 }, { q1, q2 })
-    v:set_point(q1 + (p2 - p1))
-  else
-    transpose_zero(buf, v, mover)
-  end
-end
 
 local function forward_word_pos(buf, pos)
   return word_mod.word_end(buf, pos)
@@ -661,7 +639,7 @@ end, "Kill up to, not including, the next occurrence of a character")
 -- Region
 ---------------------------------------------------------------------------
 
-local function case_region(fn)
+local function case_region(pat, rep)
   local buf, v = buffer.current(), view.current()
   local s, e = v:selection()
   if not s then
@@ -669,19 +647,16 @@ local function case_region(fn)
     return
   end
   local old = buf:read(s, e - s)
-  local new = fn(old)
+  local new = old:gsub(pat, rep)
   replace_preserving(buf, v, s, e, new)
 end
 
-local function upper(s) return (s:gsub("[a-z]", string.upper)) end
-local function lower(s) return (s:gsub("[A-Z]", string.lower)) end
-
 commands.define("upcase_region", function()
-  case_region(upper)
+  case_region("[a-z]", string.upper)
 end, "Upper-case the active region")
 
 commands.define("downcase_region", function()
-  case_region(lower)
+  case_region("[A-Z]", string.lower)
 end, "Lower-case the active region")
 
 commands.define("sort_lines", function()
@@ -1051,21 +1026,11 @@ commands.define("mark_word", function()
     else
       step = old_mark < pos and -1 or 1
     end
-    local target = old_mark
-    if step > 0 then
-      for _ = 1, step do target = forward_word_pos(buf, target) end
-    else
-      for _ = 1, -step do target = backward_word_pos(buf, target) end
-    end
+    local target = word_mover(buf, old_mark, step)
     v:set_mark(target, true)
   else
     local n = commands.numeric_prefix(1)
-    local target = pos
-    if n >= 0 then
-      for _ = 1, n do target = forward_word_pos(buf, target) end
-    else
-      for _ = 1, -n do target = backward_word_pos(buf, target) end
-    end
+    local target = word_mover(buf, pos, n)
     push_old_mark(buf, v, v:raw_mark(), pos)
     v:set_mark(target, true)
     echo.show("Mark set")
@@ -1391,20 +1356,9 @@ commands.define("count_words", function()
   local chars, lines_count, words = 0, 0, 0
   local last_byte = nil
   local in_word = false
-  local ascii_sym = {}
   local char_sym = {}
   local pending = ""
   local function sym_of(ch)
-    local n = #ch
-    if n == 1 then
-      local b = ch:byte()
-      local cached = ascii_sym[b]
-      if cached == nil then
-        cached = config.word_char(ch) and true or false
-        ascii_sym[b] = cached
-      end
-      return cached
-    end
     local cached = char_sym[ch]
     if cached == nil then
       cached = config.word_char(ch) and true or false
