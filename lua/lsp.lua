@@ -21,7 +21,13 @@
 --       opts.stale = "edit": an answer arriving after the buffer changed is dropped
 --       (cb not called); "point": also after point of the current view moved.
 --       opts.timeout in ms (default cub.config.lsp_timeout_ms). Errors go to *lsp-log*.
+--       opts.only = c: that server alone.
 --       handle:cancel()             tells the servers; cb is not called again
+--   lsp.gather(buf, method, make_params, done, opts?) -> handle | nil, message
+--       as request, but done(answers, err) once, when all have answered: answers =
+--       { { c = client, result = ... } } of those with a result, in the servers' order;
+--       err: the first error.
+--   lsp.unavailable(buf)            says why a request could not be made
 --   lsp.position_params(c, buf, pos) -> { textDocument = { uri }, position = ... }
 --   lsp.uri(path) -> uri            lsp.path(uri) -> path | nil
 --   lsp.buffer_of(uri) -> buf | nil
@@ -63,6 +69,7 @@ local commands = require "commands"
 local prompt = require "prompt"
 local proc = require "proc"
 local text = require "lsp.text"
+local diff = require "diff"
 local client = require "lsp.client"
 local servers = require "lsp.servers"
 
@@ -135,6 +142,10 @@ local REQUESTS = {
   ["client/registerCapability"] = function(_, _, reply) reply(nil) end,
   ["client/unregisterCapability"] = function(_, _, reply) reply(nil) end,
   ["window/workDoneProgress/create"] = function(_, _, reply) reply(nil) end,
+  ["workspace/diagnostic/refresh"] = function(c, _, reply)
+    reply(nil)
+    hooks.run("lsp_diagnostic_refresh", c)
+  end,
   ["workspace/workspaceFolders"] = function(c, _, reply)
     reply { { uri = M.uri(c.root), name = c.root:match("[^/]*$") } }
   end,
@@ -383,7 +394,13 @@ hooks.add("post_event", function()
       r.gen = buf.gen
       if r.clients[1] then
         last_edit = core.sys.now()
-        if not flush_timer then flush_timer = timer.after(vars.get("lsp_sync_delay_ms"), flush_all) end
+        local delay = vars.get("lsp_sync_delay_ms")
+        -- One already waiting is moved only when the delay has been shortened since.
+        if flush_timer and flush_timer.due > last_edit + delay then
+          timer.cancel(flush_timer)
+          flush_timer = nil
+        end
+        flush_timer = flush_timer or timer.after(delay, flush_all)
       end
     end
     if outdated(buf, r) and not scan_timer then
@@ -459,7 +476,10 @@ function M.request(buf, method, make_params, cb, opts)
   evaluate(buf)
   local list = {}
   for _, c in ipairs(M.clients(buf)) do
-    if (c.state == "ready" and c:supports(method)) or c.state == "starting" then list[#list + 1] = c end
+    if (not opts.only or c == opts.only)
+      and ((c.state == "ready" and c:supports(method)) or c.state == "starting") then
+      list[#list + 1] = c
+    end
   end
   if #list == 0 then return nil, "no language server here can answer " .. method end
 
@@ -495,6 +515,27 @@ function M.request(buf, method, make_params, cb, opts)
   return handle
 end
 
+function M.gather(buf, method, make_params, done, opts)
+  local answers, failed = {}, nil
+  local order = {}
+  for i, c in ipairs(M.clients(buf)) do order[c] = i end
+  return M.request(buf, method, make_params, function(result, c, pending, err)
+    if result ~= nil then answers[#answers + 1] = { c = c, result = result } end
+    failed = failed or err
+    if pending > 0 then return end
+    table.sort(answers, function(a, b) return (order[a.c] or 0) < (order[b.c] or 0) end)
+    done(answers, failed)
+  end, opts)
+end
+
+function M.unavailable(buf)
+  if #M.clients(buf) == 0 then
+    echo.show("No language server for this buffer")
+  else
+    echo.show("The language server cannot do that here")
+  end
+end
+
 ---------------------------------------------------------------------------
 -- Edits from a server
 ---------------------------------------------------------------------------
@@ -526,6 +567,64 @@ end
 
 local EDIT_OPTS = { allow_outside_narrow = true }
 
+local function continuation(s, i)
+  local b = s:byte(i)
+  return b and b >= 0x80 and b < 0xC0
+end
+
+-- Replaces [s, f), which holds `old`, leaving alone what is the same at both ends (never
+-- cutting a character).
+local function replace_within(buf, s, f, old, new)
+  local most = math.min(#old, #new)
+  local head = 0
+  while head < most and old:byte(head + 1) == new:byte(head + 1) do head = head + 1 end
+  while head > 0 and (continuation(old, head + 1) or continuation(new, head + 1)) do head = head - 1 end
+  most = most - head
+  local tail = 0
+  while tail < most and old:byte(#old - tail) == new:byte(#new - tail) do tail = tail + 1 end
+  while tail > 0 and continuation(old, #old - tail + 1) do tail = tail - 1 end
+  s, f, new = s + head, f - tail, new:sub(head + 1, #new - tail)
+  if s ~= f or new ~= "" then edit.replace(buf, s, f, new, EDIT_OPTS) end
+end
+
+-- starts[i]: the byte offset of line i of s; one past the last line, #s.
+local function line_starts(s)
+  local starts, at = { 0 }, s:find("\n", 1, true)
+  while at do
+    starts[#starts + 1] = at
+    at = s:find("\n", at + 1, true)
+  end
+  if starts[#starts] < #s then starts[#starts + 1] = #s end
+  return starts
+end
+
+-- One edit, changing no more than differs, so that point and marks stay where they are:
+-- a formatter may send the whole text for a few spaces.
+local function replace(buf, e)
+  local s, f, new = e.s, e.f, e.text
+  if s == f or new == "" then
+    edit.replace(buf, s, f, new, EDIT_OPTS)
+    return
+  end
+  local old = buf:read(s, f - s)
+  if not old:find("\n", 1, true) then return replace_within(buf, s, f, old, new) end
+  local a, b = line_starts(old), line_starts(new)
+  local hunks = diff.lines(old, new)
+  local function part(i, n, j, m)
+    local from, to = a[i], a[i + n]
+    replace_within(buf, s + from, s + to, old:sub(from + 1, to), new:sub(b[j] + 1, b[j + m]))
+  end
+  for i = #hunks, 1, -1 do
+    local h = hunks[i]
+    if h[2] == h[4] then
+      -- As many lines as before: each for itself.
+      for k = h[2] - 1, 0, -1 do part(h[1] + k, 1, h[3] + k, 1) end
+    else
+      part(h[1], h[2], h[3], h[4])
+    end
+  end
+end
+
 function M.apply_text_edits(buf, edits, encoding)
   if not buf.alive then return nil, "the buffer is gone" end
   if buf.read_only then return nil, buf.name .. " is read-only" end
@@ -534,10 +633,7 @@ function M.apply_text_edits(buf, edits, encoding)
   local mark = undo.mark(buf)
   local ok, err = pcall(function()
     -- From the end, so that the positions of the earlier ones stay right.
-    for i = #list, 1, -1 do
-      local e = list[i]
-      edit.replace(buf, e.s, e.f, e.text, EDIT_OPTS)
-    end
+    for i = #list, 1, -1 do replace(buf, list[i]) end
   end)
   undo.amalgamate(buf, mark)
   if not ok then return nil, tostring(err) end
