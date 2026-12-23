@@ -372,6 +372,22 @@ local function check_visual_paging_and_m6()
   H.eq(keymap.lookup("C-v"), "visual_page_down", "Emacs C-v remaps to visual_page_down")
   H.eq(keymap.lookup("M-v"), "visual_page_up", "Emacs M-v remaps to visual_page_up")
 
+  -- A negative prefix pages the other way by a whole page, also where little text is left ahead.
+  do
+    local lines = {}
+    for i = 1, 300 do lines[i] = "line " .. i end
+    H.set_text(table.concat(lines, "\n"), 0)
+    local near_end = buf:line_to_byte(296)
+    v:set_point(near_end)
+    v:sync()
+    H.keys("M-v")
+    local up = H.point()
+    v:set_point(near_end)
+    v:sync()
+    H.keys("C-u"); H.type("-1"); H.keys("C-v")
+    H.eq(H.point(), up, "C-u -1 C-v moves like M-v")
+  end
+
   -- Hard-split word: C-e stays on row's last char (idempotent), C-e C-a stays on row 0,
   -- and C-k removes the full visual row (no single trailing character left).
   H.set_text(string.rep("x", 400), 10)
