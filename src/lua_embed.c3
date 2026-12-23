@@ -48,6 +48,7 @@ const LuaModule[*] LUA_MODULES = {
   { "completion_list", $embed("../lua/completion_list.lua") },
   { "completion_sources", $embed("../lua/completion_sources.lua") },
   { "state", $embed("../lua/state.lua") },
+  { "window_state", $embed("../lua/window_state.lua") },
   { "editorconfig", $embed("../lua/editorconfig.lua") },
   { "autorevert", $embed("../lua/autorevert.lua") },
   { "config", $embed("../lua/config.lua") },

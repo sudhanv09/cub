@@ -260,4 +260,38 @@ if #opened > 0 or #large > 0 then
 end
 view.current():sync()
 
+-- Opens paths dropped on the window: the same path as files opened from the command line
+-- (directories go to Dired, large files ask first). While a prompt is active the open is
+-- queued as the next command so the prompt is not disturbed.
+local dropped_pending = {}
+local dropped_scheduled = false
+
+local function open_dropped_now(paths)
+  local files_cmd = require "cmd.files"
+  for i = 1, #paths do
+    files_cmd.visit(paths[i])
+  end
+end
+
+function M.open_dropped(paths)
+  if not paths or #paths == 0 then return end
+  for i = 1, #paths do dropped_pending[#dropped_pending + 1] = paths[i] end
+  local prompting = commands.busy() or require("minibuffer").active() ~= nil
+  if prompting then
+    if not dropped_scheduled then
+      dropped_scheduled = true
+      commands.run_after(function()
+        dropped_scheduled = false
+        local list = dropped_pending
+        dropped_pending = {}
+        open_dropped_now(list)
+      end)
+    end
+    return
+  end
+  local list = dropped_pending
+  dropped_pending = {}
+  commands.run(function() open_dropped_now(list) end)
+end
+
 return M

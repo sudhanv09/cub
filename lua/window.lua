@@ -639,7 +639,7 @@ local function place_header(win, line, x, y, w, h, ids)
     head.text:set_buffer(line)
   end
   head.cells = nil -- the gutter padding is pushed again by the next sync
-  local pad_x = vars.get("ui.pad_x")
+  local pad_x = core.ui.scale_px(vars.get("ui.pad_x"))
   core.ui.set_rect(head.fill.id, { x = x - pad_x, y = y, w = w + pad_x, h = h, flags = 0 })
   core.ui.set_rect(head.text.id,
     { x = x, y = y, w = w, h = h, flags = x > 0 and VIEW.DIVIDER_LEFT or 0 })
@@ -768,7 +768,7 @@ local function divider_search(node, x, y, mode_h, found)
   local r, b = node.rect, node.b.rect
   if x >= r.x and x < r.x + r.w and y >= r.y and y < r.y + r.h then
     if node.dir == "right" then
-      if math.abs(x - b.x) <= DIVIDER_SLACK then return node end
+      if math.abs(x - b.x) <= core.ui.scale_px(DIVIDER_SLACK) then return node end
     elseif y >= b.y - mode_h and y < b.y then
       found[1] = node
     end

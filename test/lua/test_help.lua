@@ -223,8 +223,8 @@ do
 
   -- Unbound key
   commands.run("describe_key")
-  H.keys("f11")
-  H.eq(echo.last, "f11 is undefined", "unbound key echoed")
+  H.keys("f12")
+  H.eq(echo.last, "f12 is undefined", "unbound key echoed")
   H.ok(buffer.current() == b, "unbound key stays in orig buffer")
 
   -- Cancel on first key (C-h k C-g)

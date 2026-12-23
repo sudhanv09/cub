@@ -29,8 +29,9 @@
 --                                       commands.run: no hooks, no undo step (prompts)
 --     map.default = function(key)      called for unbound keys of an exclusive map (not for
 --                                       printable keys, whose TEXT event arrives anyway)
---   keymap.key_of(ev) -> string|nil    CubEvent* -> "C-S-x" (nil for non-KEY events); resolves
---                                       US shifted symbols under Ctrl/Alt ("M-S-," -> "M-<")
+--   keymap.key_of(ev) -> string|nil    CubEvent* -> "C-S-x" (nil for non-KEY events); the key
+--                                       name comes from C3 already translated for the active
+--                                       layout ("M-<", "C-/", "C-x (" on any layout)
 --   keymap.lookup(keys) -> cmd|map|nil looks up a sequence through overlay stack, mode maps,
 --                                       global (user), then preset; a prefix gives its map
 --   keymap.active_bindings(buf?) -> list  flat list of { keys, cmd, source } respecting shadowing
@@ -95,17 +96,6 @@ for i = 1, 12 do NAMED["f" .. i] = true end
 
 local MOD_ORDER = { "C", "M", "S", "s" }
 
--- US keyboard shift table: resolves shifted punctuation/digits under Ctrl/Alt
--- (C3 drops KEY_CHAR when Ctrl or Alt is held, so M-< arrives as M-S-,).
-local US_SHIFT = {
-  [","] = "<", ["."] = ">", ["5"] = "%", ["-"] = "_",
-  ["1"] = "!", ["2"] = "@", ["3"] = "#", ["4"] = "$",
-  ["6"] = "^", ["7"] = "&", ["8"] = "*", ["9"] = "(",
-  ["0"] = ")", ["="] = "+", ["["] = "{", ["]"] = "}",
-  ["\\"] = "|", [";"] = ":", ["'"] = '"', ["/"] = "?",
-  ["`"] = "~",
-}
-
 local function valid_name(name)
   if NAMED[name] then return true end
   if #name ~= 1 then return false end
@@ -113,7 +103,7 @@ local function valid_name(name)
   return b > 32 and b < 127 and not (b >= 65 and b <= 90)
 end
 
--- "S-C-x" -> "C-S-x"; "M-S-," -> "M-<"; nil, message for an invalid key spec.
+-- "S-C-x" -> "C-S-x"; nil, message for an invalid key spec.
 local function parse_key(spec)
   local mods, name = {}, spec
   while true do
@@ -124,10 +114,6 @@ local function parse_key(spec)
     name = rest
   end
   if not valid_name(name) then return nil, "invalid key name '" .. name .. "' in key '" .. spec .. "'" end
-  if mods.S and (mods.C or mods.M) and US_SHIFT[name] then
-    name = US_SHIFT[name]
-    mods.S = nil
-  end
   local out = {}
   for _, m in ipairs(MOD_ORDER) do
     if mods[m] then out[#out + 1] = m .. "-" end
@@ -221,10 +207,6 @@ function M.key_of(ev)
   local has_alt = band(mods, MOD_ALT) ~= 0
   local has_shift = band(mods, MOD_SHIFT) ~= 0
   local has_super = band(mods, MOD_SUPER) ~= 0
-  if has_shift and (has_ctrl or has_alt) and US_SHIFT[name] then
-    name = US_SHIFT[name]
-    has_shift = false
-  end
   local out = {}
   if has_ctrl then out[#out + 1] = "C-" end
   if has_alt then out[#out + 1] = "M-" end

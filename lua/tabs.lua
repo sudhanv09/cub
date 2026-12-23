@@ -193,7 +193,7 @@ window.set_bar({
       bar_view = view.new(buffer.new(NAME, { special = true }))
     end
     -- The view starts pad_x left of the frame, so its text origin is the frame's left edge.
-    local pad_x = vars.get("ui.pad_x")
+    local pad_x = core.ui.scale_px(vars.get("ui.pad_x"))
     core.ui.set_rect(bar_view.id, { x = -pad_x, y = 0, w = w + pad_x, h = h, flags = 0 })
     bar_view:invalidate()
     ids[#ids + 1] = bar_view.id

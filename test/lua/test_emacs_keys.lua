@@ -35,10 +35,10 @@ H.eq(H.point(), 11, "M-f second word")
 H.keys("M-b")
 H.eq(H.point(), 6, "M-b backward word")
 
--- Buffer start/end via shifted symbols: M-S-. -> M->, M-S-, -> M-<.
-H.keys("M-S-.")
+-- Buffer start/end via shifted symbols (C3 translates M-S-. to M->, M-S-, to M-<).
+H.keys("M->")
 H.eq(H.point(), #H.text(), "M-S-. (M->) jumps to buffer end")
-H.keys("M-S-,")
+H.keys("M-<")
 H.eq(H.point(), 0, "M-S-, (M-<) jumps to buffer start")
 
 -- Page motion: C-v / M-v.
@@ -156,14 +156,14 @@ H.set_text("foo bar", 7)
 H.keys("M-backspace")
 H.eq(H.text(), "foo ", "M-backspace kills word backward")
 
--- Undo: C-/, C-_ (via C-S--), C-x u.
+-- Undo: C-/, C-_, C-x u.
 H.set_text("", 0)
 H.type("abc")
 H.keys("C-/")
 H.eq(H.text(), "", "C-/ undoes")
 H.type("def")
-H.keys("C-S--")
-H.eq(H.text(), "", "C-S-- (C-_) undoes")
+H.keys("C-_")
+H.eq(H.text(), "", "C-_ undoes")
 H.type("ghi")
 H.keys("C-x u")
 H.eq(H.text(), "", "C-x u undoes")
