@@ -39,8 +39,9 @@
 -- incremental or full as the server asks. Malformed UTF-8 is sent as one U+FFFD per
 -- byte to utf-16 servers and as "?" to utf-8 ones, so that positions stay those of cub.
 --
--- Hooks: lsp_attach(buf, c) after didOpen, lsp_detach(buf, c) when the server no
--- longer holds the buffer (closed, killed, or the server ended).
+-- Hooks: lsp_attach(buf, c) after didOpen, lsp_sync(buf, c) after it and after every
+-- didChange, lsp_detach(buf, c, uri) when the server no longer holds the buffer
+-- (closed, killed, or the server ended), lsp_exit(c) when its process has ended.
 local ffi = require "ffi"
 local bit = require "bit"
 local proc = require "proc"
@@ -170,6 +171,7 @@ M.capabilities = {
     didChangeConfiguration = {},
     -- Servers learn of changes on disk from didSave and the open buffers only.
     didChangeWatchedFiles = { dynamicRegistration = false },
+    diagnostics = { refreshSupport = true },
     workspaceEdit = {
       documentChanges = true,
       resourceOperations = { "create", "rename", "delete" },
@@ -205,6 +207,7 @@ M.capabilities = {
     documentHighlight = {},
     documentSymbol = { hierarchicalDocumentSymbolSupport = true, symbolKind = { valueSet = symbol_kinds() } },
     publishDiagnostics = { relatedInformation = true, versionSupport = true },
+    diagnostic = { relatedDocumentSupport = false },
     rename = { prepareSupport = true },
     formatting = {},
     rangeFormatting = {},
@@ -237,6 +240,7 @@ local METHODS = {
   ["textDocument/prepareRename"] = { "renameProvider", "rename", "prepareProvider" },
   ["textDocument/codeAction"] = { "codeActionProvider", "code_action" },
   ["codeAction/resolve"] = { "codeActionProvider", "code_action", "resolveProvider" },
+  ["workspace/executeCommand"] = { "executeCommandProvider", "code_action" },
 }
 
 ---------------------------------------------------------------------------
@@ -488,6 +492,7 @@ function Client:exited(code, signal)
   for _, w in ipairs(waiting) do
     if w[2] then call(self, "when_ready", w[2], err) end
   end
+  hooks.run("lsp_exit", self)
   if self.on_exit then call(self, "on_exit", self.on_exit, self, expected, code, signal) end
   changed(self)
 end
@@ -590,12 +595,13 @@ function Client:open(doc)
   local buf = doc.buf
   if not buf.alive then return end
   doc.watch = text.watch(buf, self.encoding)
-  doc.version, doc.open = 1, true
+  doc.version, doc.gen, doc.open = 1, buf.gen, true
   self:send {
     jsonrpc = "2.0", method = "textDocument/didOpen",
     params = { textDocument = { uri = doc.uri, languageId = doc.language, version = 1, text = self:clean(buf:text()) } },
   }
   hooks.run("lsp_attach", buf, self)
+  hooks.run("lsp_sync", buf, self)
 end
 
 local function close_doc(c, doc)
@@ -603,7 +609,7 @@ local function close_doc(c, doc)
   doc.open = false
   doc.watch:close()
   doc.watch = nil
-  hooks.run("lsp_detach", doc.buf, c)
+  hooks.run("lsp_detach", doc.buf, c, doc.uri)
 end
 
 function Client:close_docs()
@@ -630,6 +636,7 @@ function Client:sync(doc)
   local buf = doc.buf
   if not doc.open or not buf.alive then return end
   local changes = doc.watch:take()
+  doc.gen = buf.gen
   if (changes and #changes == 0) or self.sync_change == 0 then return end
   if self.sync_change == 1 or not changes then
     changes = { { text = self:clean(buf:text()) } }
@@ -641,6 +648,7 @@ function Client:sync(doc)
     jsonrpc = "2.0", method = "textDocument/didChange",
     params = { textDocument = { uri = doc.uri, version = doc.version }, contentChanges = changes },
   }
+  hooks.run("lsp_sync", buf, self)
 end
 
 function Client:flush()

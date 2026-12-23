@@ -5,7 +5,8 @@
 -- or edit (minibuffer.lua).
 local core = require "core"
 
-local M = { last = "", last_error = false }
+-- `count` goes up with every message shown: has one come since?
+local M = { last = "", last_error = false, count = 0 }
 
 local MAX_LINES = 1000
 local logging = false
@@ -29,12 +30,14 @@ local function log_message(text)
   logging = false
 end
 
-function M.show(text, is_error)
+-- quiet: not kept in *Messages* (what only describes the place of point).
+function M.show(text, is_error, quiet)
   text = text or ""
   M.last = text
   M.last_error = is_error and true or false
+  M.count = M.count + 1
   core.ui.echo(text, is_error)
-  if text ~= "" then log_message(text) end
+  if text ~= "" and not quiet then log_message(text) end
 end
 
 function M.error(text)
