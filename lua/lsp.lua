@@ -202,7 +202,12 @@ local function forget(c)
   end
 end
 
+local function clear_asking(c)
+  if asking and asking.client == c then asking = nil end
+end
+
 local function give_up(c, message)
+  clear_asking(c)
   c.failed, c.state = message, "failed"
   M.log(("[%s] %s"):format(c.name, message))
   echo.error(c.name .. ": " .. message)
@@ -214,7 +219,7 @@ local function start(c)
 end
 
 local function on_exit(c, expected)
-  if asking and asking.client == c then asking = nil end
+  clear_asking(c)
   if exiting or clients[c.key] ~= c then return end
   if c.failed then
     c.state = "failed"
@@ -244,6 +249,7 @@ end
 
 -- Ends the process (and a pending restart) of c.
 local function halt(c)
+  clear_asking(c)
   timer.cancel(c.retry)
   c.restart_wanted = false
   if c.process then
@@ -254,6 +260,7 @@ local function halt(c)
 end
 
 local function restart(c)
+  clear_asking(c)
   timer.cancel(c.retry)
   c.user_stopped, c.failed, c.crashes = false, nil, {}
   if c.process then
@@ -864,14 +871,26 @@ end
 -- Refuses a target the client did not hold when the request was sent if applying the
 -- edit could lose text the server did not see; only then gives it to the servers.
 local function prepare(c, buf, known)
-  local doc = c and c.docs[buf]
-  local had = doc and doc.open and (not known or known[buf])
-  if not had then
-    if buf:is_dirty() then
+  if known then
+    local gen = known[buf]
+    if gen then
+      if buf.gen ~= gen then
+        error(buf.name .. " changed since the server computed the edit", 0)
+      end
+    elseif buf:is_dirty() then
       error(buf.name .. " is modified and the server does not hold it", 0)
-    end
-    if buf:disk_state() ~= "same" then
+    elseif buf:disk_state() ~= "same" then
       error(buf.name .. " changed on disk and the server does not hold it", 0)
+    end
+  else
+    local doc = c and c.docs[buf]
+    if not (doc and doc.open) then
+      if buf:is_dirty() then
+        error(buf.name .. " is modified and the server does not hold it", 0)
+      end
+      if buf:disk_state() ~= "same" then
+        error(buf.name .. " changed on disk and the server does not hold it", 0)
+      end
     end
   end
   evaluate(buf)
@@ -890,7 +909,7 @@ end
 
 local function run_operations(ops, c, encoding, has_file_ops, known)
   local opened, marks = {}, {}
-  local checked = {}
+  local checked, before = {}, {}
   local function check(buf)
     if checked[buf] then return end
     prepare(c, buf, known)
@@ -919,6 +938,7 @@ local function run_operations(ops, c, encoding, has_file_ops, known)
           check_version(c, buf, op.version)
           versions_checked[buf] = true
         end
+        before[buf] = before[buf] or buf.gen
         marks[buf] = marks[buf] or undo.mark(buf)
         local done, message = M.apply_text_edits(buf, op.edits, encoding)
         if not done then error(message, 0) end
@@ -927,6 +947,15 @@ local function run_operations(ops, c, encoding, has_file_ops, known)
   end)
   for buf, mark in pairs(marks) do
     if buf.alive then undo.amalgamate(buf, mark) end
+  end
+  if ok and c then
+    for buf, old in pairs(before) do
+      if buf.alive and buf.gen ~= old then
+        for _, guard in ipairs(command_guards[c] or {}) do
+          if guard[buf] == old then guard[buf] = buf.gen end
+        end
+      end
+    end
   end
   local unsaved = 0
   for _, buf in ipairs(opened) do
@@ -953,30 +982,31 @@ function M.apply_workspace_edit(workspace_edit, opts)
   end
   local ops = operations(workspace_edit)
   local known = opts.known
-  if opts.server_request and c and command_guards[c] then
-    local stale
+  local asked = known ~= nil
+  if opts.server_request and c then
+    local guards = command_guards[c]
+    if guards and #guards > 0 then
+      known = guards[#guards]
+      asked = true
+    elseif not known then
+      known = M.open_docs(c)
+    end
+  end
+  if opts.server_request and c and not asked then
     for _, op in ipairs(ops) do
-      if not op.kind then
+      if not op.kind and type(op.version) ~= "number" then
         local okp, path = pcall(local_path, op.uri)
         if okp then
           local buf = buffer.find_by_path(path)
-          if buf then
-            for _, guard in ipairs(command_guards[c]) do
-              local gen = guard.gens[buf]
-              if gen and buf.gen ~= gen then stale = buf break end
-            end
+          local doc = buf and c.docs[buf]
+          if doc and doc.open and buf.alive and doc.gen ~= buf.gen then
+            local reason = buf.name .. " has changes not sent to the server"
+            echo.show("Edit not applied: " .. reason)
+            return finished(false, reason)
           end
         end
       end
-      if stale then break end
     end
-    if stale then
-      local reason = "the buffer changed since the command was run"
-      echo.show("Edit not applied: " .. reason)
-      return finished(false, reason)
-    end
-    local guards = command_guards[c]
-    known = guards[#guards].known
   end
   local root = c and c.root
   local file_ops = {}
@@ -987,7 +1017,12 @@ function M.apply_workspace_edit(workspace_edit, opts)
   end)
   if not ok then return finished(false, err) end
   if #file_ops == 0 then return finished(run_operations(ops, c, encoding, false, known)) end
-  if asking then return finished(false, "another question is pending") end
+  if asking then
+    local reason = "another question is pending"
+    echo.show("Another question is pending; answer it with M-x lsp_answer")
+    return finished(false, reason)
+  end
+  known = known or (c and M.open_docs(c))
   local titles = { "Yes", "No" }
   local name = c and c.name or "language server"
   local text = ("%s wants to %s. Apply?"):format(name, table.concat(file_ops, ", "))
@@ -1009,17 +1044,13 @@ end
 function M.open_docs(c)
   local set = {}
   for buf, doc in pairs(c.docs) do
-    if doc.open then set[buf] = true end
+    if doc.open and buf.alive then set[buf] = buf.gen end
   end
   return set
 end
 
-function M.command_started(c, bufs)
-  local gens = {}
-  for _, b in ipairs(bufs or buffer.list()) do
-    if b.alive and b.path then gens[b] = b.gen end
-  end
-  local guard = { gens = gens, known = M.open_docs(c) }
+function M.command_started(c)
+  local guard = M.open_docs(c)
   local list = command_guards[c]
   if not list then
     list = {}
