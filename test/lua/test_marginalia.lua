@@ -273,14 +273,15 @@ require("modes").set_major(pb, "lua-mode")
 edit.insert(pb, 0, "hello")
 -- Another suite in the same process may have moved HOME away from this path.
 local home = os.getenv("HOME"):gsub("/+$", "")
-local under_home = abs_sample:sub(1, #home + 1) == home .. "/"
-local shown_path = under_home and "~" .. abs_sample:sub(#home + 1) or abs_sample
+local function shown(path)
+  return path:sub(1, #home + 1) == home .. "/" and "~" .. path:sub(#home + 1) or path
+end
 local function buffer_note(flags, size, mode, path)
   local text = pad(flags, 2) .. "  " .. pad(size, 7, true) .. "  " .. pad(mode, 18)
   if path then text = text .. "  " .. path end
   return trimmed(text)
 end
-H.eq(note("buffer", pb.name, 200), buffer_note("*", "5", "lua-mode", shown_path))
+H.eq(note("buffer", pb.name, 200), buffer_note("*", "5", "lua-mode", shown(abs_sample)))
 
 local nob = buffer.new("zz_marg_nopath")
 edit.insert(nob, 0, "12345")
@@ -298,7 +299,7 @@ local pb3 = buffer.new("sample3.lua", {
   path = buffer.normalize_path(dir .. "/sample3.lua"), read_only = true,
 })
 for _, buf in ipairs { pb, pb2, pb3 } do
-  local path = "~" .. buf.path:sub(#home + 1)
+  local path = shown(buf.path)
   H.eq(column_of(note("buffer", buf.name, 300), path), 33,
     "the buffer path column lines up")
 end
@@ -327,7 +328,7 @@ H.eq(note("file", "broken", 80, dir .. "/broken"), nil, "a dangling symlink has 
 H.eq(note("file", "missing", 80, dir .. "/missing"), nil, "a missing file has no note")
 
 local abs_file = buffer.normalize_path(file_path)
-local tilde = "~" .. abs_file:sub(#home + 1)
+local tilde = shown(abs_file)
 H.eq(note("file", "a.txt", 80, tilde), pad("5", 7, true) .. "  " .. date,
   "file paths are expanded from ~")
 
