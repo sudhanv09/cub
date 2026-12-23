@@ -372,7 +372,7 @@ fn int cub_screen_diff(char* path_a, long len_a, char* path_b, long len_b,
   {
     return CUB_E_INVALID;
   }
-  if (out_len < 0 || (out_len > 0 && out_path == null)) return CUB_E_INVALID;
+  if (!valid_out(out_path, out_len)) return CUB_E_INVALID;
 
   int wa, ha, wb, hb;
   char[] ra, rb;
@@ -655,7 +655,7 @@ fn void dump_one_view(DString* ds, UiState* u, int slot, CubViewRect* rc,
 
 fn long cub_screen_dump(int include_faces, char* out, long cap) @export("cub_screen_dump")
 {
-  if (cap < 0 || (cap > 0 && out == null)) return CUB_E_INVALID;
+  if (!valid_out(out, cap)) return CUB_E_INVALID;
   ui_draw(null);
 
   UiState* u = ui_state();

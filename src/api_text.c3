@@ -170,7 +170,7 @@ fn long cub_buf_cluster_count(long buf, long start, long end) @export("cub_buf_c
 // Display columns of a string from column 0.
 fn long cub_text_width(char* s, long len, long tab_width) @export("cub_text_width")
 {
-  if (len < 0 || (len > 0 && s == null)) return CUB_E_INVALID;
+  if (!valid_text(s, len)) return CUB_E_INVALID;
   if (tab_width < 0) return CUB_E_INVALID;
   if (len == 0) return 0;
   return (long)text_width_slice(api_bytes(s, len), (sz)(tab_width > 0 ? tab_width : 1));
@@ -179,7 +179,7 @@ fn long cub_text_width(char* s, long len, long tab_width) @export("cub_text_widt
 // Byte length of the longest prefix of s whose display width is at most cols.
 fn long cub_text_fit(char* s, long len, long cols, long tab_width) @export("cub_text_fit")
 {
-  if (len < 0 || (len > 0 && s == null)) return CUB_E_INVALID;
+  if (!valid_text(s, len)) return CUB_E_INVALID;
   if (cols < 0 || tab_width < 0) return CUB_E_RANGE;
   if (len == 0) return 0;
   return (long)text_fit_slice(api_bytes(s, len), (sz)cols, (sz)(tab_width > 0 ? tab_width : 1));
@@ -188,7 +188,7 @@ fn long cub_text_fit(char* s, long len, long cols, long tab_width) @export("cub_
 // Number of grapheme clusters in a string.
 fn long cub_text_clusters(char* s, long len) @export("cub_text_clusters")
 {
-  if (len < 0 || (len > 0 && s == null)) return CUB_E_INVALID;
+  if (!valid_text(s, len)) return CUB_E_INVALID;
   if (len == 0) return 0;
   return (long)text_clusters_slice(api_bytes(s, len));
 }

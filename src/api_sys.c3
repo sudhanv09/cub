@@ -119,7 +119,7 @@ fn void cub_sys_set_timer(double ms) @export("cub_sys_set_timer")
 
 fn int cub_sys_set_title(char* text, long len) @export("cub_sys_set_title")
 {
-  if (len < 0 || (text == null && len > 0)) return CUB_E_INVALID;
+  if (!valid_text(text, len)) return CUB_E_INVALID;
   if (g_win == null) return CUB_OK;
   g_win.set_name((String)text[:len]);
   return CUB_OK;
@@ -132,7 +132,7 @@ fn int cub_sys_headless() @export("cub_sys_headless")
 
 fn int cub_clip_set(char* text, long len) @export("cub_clip_set")
 {
-  if (len < 0 || (text == null && len > 0)) return CUB_E_INVALID;
+  if (!valid_text(text, len)) return CUB_E_INVALID;
   g_clip.store(text, len);
   if (!g_headless)
   {
@@ -145,7 +145,7 @@ fn int cub_clip_set(char* text, long len) @export("cub_clip_set")
 // Returns the full clipboard length; copies only when it fits in `cap`.
 fn long cub_clip_get(char* out, long cap) @export("cub_clip_get")
 {
-  if (cap < 0 || (out == null && cap > 0)) return CUB_E_INVALID;
+  if (!valid_out(out, cap)) return CUB_E_INVALID;
   if (!g_headless && g_clip.stale(cub_sys_now_ms()))
   {
     @pool()
@@ -162,10 +162,8 @@ fn long cub_clip_get(char* out, long cap) @export("cub_clip_get")
 
 fn int cub_primary_set(char* text, long len) @export("cub_primary_set")
 {
-  if (len < 0 || (text == null && len > 0)) return CUB_E_INVALID;
+  if (!valid_text(text, len)) return CUB_E_INVALID;
   g_primary.store(text, len);
-  if (g_primary.read.len > 0) free(g_primary.read);
-  g_primary.read = {};
   if (g_win != null) desktop_primary_claim();
   return CUB_OK;
 }
@@ -173,7 +171,7 @@ fn int cub_primary_set(char* text, long len) @export("cub_primary_set")
 // Returns the full length of the primary selection; copies only when it fits in `cap`.
 fn long cub_primary_get(char* out, long cap) @export("cub_primary_get")
 {
-  if (cap < 0 || (out == null && cap > 0)) return CUB_E_INVALID;
+  if (!valid_out(out, cap)) return CUB_E_INVALID;
   if (g_win != null && g_primary.stale(cub_sys_now_ms())) g_primary.read = desktop_primary_read();
   return g_primary.copy_out(out, cap);
 }
@@ -212,14 +210,14 @@ fn int cub_sys_window_set_state(int state) @export("cub_sys_window_set_state")
 
 fn int cub_sys_drop_put(char* data, long len) @export("cub_sys_drop_put")
 {
-  if (len < 0 || (data == null && len > 0)) return CUB_E_INVALID;
+  if (!valid_text(data, len)) return CUB_E_INVALID;
   platform_store_drop(data, len);
   return CUB_OK;
 }
 
 fn long cub_sys_drop_get(char* out, long cap) @export("cub_sys_drop_get")
 {
-  if (cap < 0 || (out == null && cap > 0)) return CUB_E_INVALID;
+  if (!valid_out(out, cap)) return CUB_E_INVALID;
   return platform_drop_get(out, cap);
 }
 
@@ -232,7 +230,7 @@ fn int cub_key_translate(uint keysym, uint base, uint latin, uint mods, uint com
 
 fn long cub_uri_list_parse(char* data, long len, char* out, long cap) @export("cub_uri_list_parse")
 {
-  if (cap < 0 || (out == null && cap > 0)) return CUB_E_INVALID;
+  if (!valid_out(out, cap)) return CUB_E_INVALID;
   return uri_list_parse(data, len, out, cap);
 }
 

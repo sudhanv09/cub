@@ -729,6 +729,8 @@ fn void store_text(String* dst, char* text, long len)
 
 fn bool valid_text(char* text, long len) @inline => len >= 0 && (len == 0 || text != null);
 
+fn bool valid_out(char* out, long cap) @inline => cap >= 0 && (cap == 0 || out != null);
+
 fn long cub_font_load(char* path, long len, int index) @export("cub_font_load")
 {
   if (!valid_text(path, len) || index < 0) return CUB_E_INVALID;
