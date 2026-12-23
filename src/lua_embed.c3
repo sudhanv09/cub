@@ -43,6 +43,7 @@ const LuaModule[*] LUA_MODULES = {
   { "winner", $embed("../lua/winner.lua") },
   { "mouse", $embed("../lua/mouse.lua") },
   { "smooth_scroll", $embed("../lua/smooth_scroll.lua") },
+  { "screen", $embed("../lua/screen.lua") },
   { "minibuffer", $embed("../lua/minibuffer.lua") },
   { "completion", $embed("../lua/completion.lua") },
   { "completion_list", $embed("../lua/completion_list.lua") },
