@@ -86,6 +86,7 @@ const LuaModule[*] LUA_MODULES = {
   { "cmd.windows", $embed("../lua/cmd/windows.lua") },
   { "cmd.fonts", $embed("../lua/cmd/fonts.lua") },
   { "cmd.dired", $embed("../lua/cmd/dired.lua") },
+  { "cmd.dired_tools", $embed("../lua/cmd/dired_tools.lua") },
   { "cmd.pairs", $embed("../lua/cmd/pairs.lua") },
   { "cmd.comment", $embed("../lua/cmd/comment.lua") },
   { "cmd.text", $embed("../lua/cmd/text.lua") },

@@ -23,6 +23,7 @@ local MODULES = {
   "cmd.eval",    -- live Lua eval, result formatting, reload_init
   "cmd.tutorial", -- C-h t tutorial and initial *scratch* text
   "cmd.dired",   -- Dired browse commands, dired-mode
+  "cmd.dired_tools", -- Dired: shell commands, diff, compress, search and replace
   "cmd.pairs",
   "cmd.comment",
   "cmd.text",
