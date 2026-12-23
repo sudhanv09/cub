@@ -623,7 +623,11 @@ local sys = {}
 M.sys = sys
 
 function sys.now() return C.cub_sys_now_ms() end
-function sys.quit() C.cub_sys_quit() end
+-- "exit" hooks run first: what has to be said to other programs before cub leaves.
+function sys.quit()
+  require("hooks").run("exit")
+  C.cub_sys_quit()
+end
 function sys.set_timer(ms) C.cub_sys_set_timer(ms) end
 function sys.set_title(s) C.cub_sys_set_title(s, #s) end
 function sys.headless() return C.cub_sys_headless() ~= 0 end
