@@ -2145,7 +2145,73 @@ fn long cub_ts_sexp(long buf, char* out, long cap) @export("cub_ts_sexp")
   return len;
 }
 
-// Compares the buffer's incremental tree against a fresh parse of the current text.
+fn bool ts_nodes_equal(TSNode a, TSNode b)
+{
+  bool an = ts_node_is_null(a);
+  bool bn = ts_node_is_null(b);
+  if (an || bn) return an && bn;
+  if (ts_node_start_byte(a) != ts_node_start_byte(b)
+    || ts_node_end_byte(a) != ts_node_end_byte(b)) return false;
+  TSPoint sa = ts_node_start_point(a);
+  TSPoint sb = ts_node_start_point(b);
+  TSPoint ea = ts_node_end_point(a);
+  TSPoint eb = ts_node_end_point(b);
+  if (sa.row != sb.row || sa.column != sb.column || ea.row != eb.row || ea.column != eb.column)
+  {
+    return false;
+  }
+  char* ta = ts_node_type(a);
+  char* tb = ts_node_type(b);
+  if (ta == null || tb == null)
+  {
+    if (ta != tb) return false;
+  }
+  else if (libc::strcmp((ZString)ta, (ZString)tb) != 0)
+  {
+    return false;
+  }
+  if (ts_node_is_named(a) != ts_node_is_named(b)) return false;
+  uint ca = ts_node_child_count(a);
+  if (ca != ts_node_child_count(b)) return false;
+  for (uint i = 0; i < ca; i++)
+  {
+    if (!ts_nodes_equal(ts_node_child(a, i), ts_node_child(b, i))) return false;
+  }
+  return true;
+}
+
+fn bool ts_node_points_ok(TSNode node, TextBuf* text)
+{
+  if (ts_node_is_null(node)) return true;
+  uint sb = ts_node_start_byte(node);
+  uint eb = ts_node_end_byte(node);
+  if (sb > eb || (sz)eb > text.len()) return false;
+  LineCol slc = text.byte_to_line_col((sz)sb);
+  LineCol elc = text.byte_to_line_col((sz)eb);
+  TSPoint sp = ts_node_start_point(node);
+  TSPoint ep = ts_node_end_point(node);
+  if ((sz)sp.row != slc.line || (sz)sp.column != slc.col) return false;
+  if ((sz)ep.row != elc.line || (sz)ep.column != elc.col) return false;
+  uint c = ts_node_child_count(node);
+  for (uint i = 0; i < c; i++)
+  {
+    if (!ts_node_points_ok(ts_node_child(node, i), text)) return false;
+  }
+  return true;
+}
+
+// Checks every node's byte range and point against the current text, without reparsing.
+fn int cub_ts_verify_points(long buf) @export("cub_ts_verify_points")
+{
+  TextBuf* text = api_buf(buf);
+  if (text == null) return CUB_E_BAD_HANDLE;
+  TsBuf* tb = (TsBuf*)text.ts;
+  if (tb == null || tb.tree == null) return CUB_E_NOT_FOUND;
+  return ts_node_points_ok(ts_tree_root_node(tb.tree), text) ? 1 : 0;
+}
+
+// Compares the buffer's incremental tree against a fresh parse of the current text,
+// including every node's type, byte range and points.
 // Returns 1 if equal, 0 if different, negative on error.
 fn int cub_ts_verify_fresh(long buf) @export("cub_ts_verify_fresh")
 {
@@ -2165,11 +2231,7 @@ fn int cub_ts_verify_fresh(long buf) @export("cub_ts_verify_fresh")
   if (fresh == null) return 0;
   defer ts_tree_delete(fresh);
 
-  char* sa = ts_node_string(ts_tree_root_node(tb.tree));
-  defer libc::free(sa);
-  char* sb = ts_node_string(ts_tree_root_node(fresh));
-  defer libc::free(sb);
-  return libc::strcmp((ZString)sa, (ZString)sb) == 0 ? 1 : 0;
+  return ts_nodes_equal(ts_tree_root_node(tb.tree), ts_tree_root_node(fresh)) ? 1 : 0;
 }
 
 // Copies the grammar failure reason ("missing", "abi", "symbol") for `lang`.

@@ -98,6 +98,7 @@ fn void test_treesit_random_edits_oracle() @test
         sz pos = cur_len == 0 ? 0 : (sz)((r >> 8) % (ulong)(cur_len + 1));
         String sn = snippets[(sz)((r >> 24) % (ulong)snippets.len)];
         (void)cub_buf_insert(buf, (long)pos, sn.ptr, (long)sn.len);
+        assert(cub_ts_verify_points(buf) == 1, "seed %d step %d: edit points diverged", seed, step);
         undo.push({ .is_insert = true, .pos = pos, .data = ((String)sn).copy(mem) });
       }
       else
@@ -107,6 +108,7 @@ fn void test_treesit_random_edits_oracle() @test
         sz b = a + span > cur_len ? cur_len : a + span;
         char[] removed = text.slice_alloc(a, b);
         (void)cub_buf_delete(buf, (long)a, (long)b);
+        assert(cub_ts_verify_points(buf) == 1, "seed %d step %d: delete points diverged", seed, step);
         undo.push({ .is_insert = false, .pos = a, .data = removed });
       }
       if (step % 4 == 3)
@@ -128,6 +130,7 @@ fn void test_treesit_random_edits_oracle() @test
       {
         (void)cub_buf_insert(buf, (long)e.pos, e.data.ptr, (long)e.data.len);
       }
+      assert(cub_ts_verify_points(buf) == 1, "seed %d undo: edit points diverged", seed);
     }
     assert(cub_ts_parse_now(buf) == CUB_OK);
     assert(cub_ts_verify_fresh(buf) == 1, "seed %d undo: incremental tree diverged", seed);
@@ -144,6 +147,7 @@ fn void test_treesit_random_edits_oracle() @test
       {
         (void)cub_buf_delete(buf, (long)e.pos, (long)(e.pos + e.data.len));
       }
+      assert(cub_ts_verify_points(buf) == 1, "seed %d redo: edit points diverged", seed);
     }
     assert(cub_ts_parse_now(buf) == CUB_OK);
     assert(cub_ts_verify_fresh(buf) == 1, "seed %d redo: incremental tree diverged", seed);
@@ -250,16 +254,19 @@ fn void test_treesit_kill_and_reload_during_parse() @test
 
   // Start a tiny slice so the parser pauses mid-parse
   (void)cub_ts_step(50);
-  // Reload while possibly parsing
+  TsBuf* tb = (TsBuf*)api_buf(buf).ts;
+  assert(tb.parsing, "expected parse running before reload");
+  // Reload while parsing
   TextBuf* text = api_buf(buf);
   text.load_bytes("local a = 1\n");
   assert(cub_ts_parse_now(buf) == CUB_OK);
   assert(cub_ts_verify_fresh(buf) == 1);
 
-  // Kill buffer while dirty/pending
-  String ins = "local b = 2\n";
-  (void)cub_buf_insert(buf, 0, ins.ptr, (long)ins.len);
+  // Kill buffer while parsing a large buffer
+  text.load_bytes((char[])s);
   (void)cub_ts_step(50);
+  tb = (TsBuf*)api_buf(buf).ts;
+  assert(tb.parsing, "expected parse running before kill");
   assert(cub_buf_free(buf) == CUB_OK);
   assert(cub_ts_has_pending() == 0);
 }
