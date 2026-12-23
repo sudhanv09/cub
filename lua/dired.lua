@@ -62,58 +62,33 @@ local M = {}
 -- Settings and faces
 ---------------------------------------------------------------------------
 
-vars.define("dired_columns", {
-  default = { "mark", "mode", "nlink", "owner", "group", "size", "mtime", "name" },
-  type = "table",
-  doc = "Columns shown in Dired listings, in order.",
-})
-vars.define("dired_hide_details", {
-  default = false,
-  type = "boolean",
-  doc = "Hide the detail columns in Dired listings.",
-})
-vars.define("dired_sort", {
-  default = "name",
-  type = "string",
-  doc = "Default Dired sort order (a key of dired.sorters).",
-})
-vars.define("dired_dirs_first", {
-  default = true,
-  type = "boolean",
-  doc = "List directories before files in Dired.",
-})
-vars.define("dired_show_hidden", {
-  default = true,
-  type = "boolean",
-  doc = "Show dotfiles in Dired listings.",
-})
-vars.define("dired_size_format", {
-  default = "human",
-  type = { enum = { "human", "bytes" } },
-  doc = "How Dired prints file sizes: human (ls -h style) or bytes.",
-})
-vars.define("dired_time_format", {
-  default = "%Y-%m-%d %H:%M",
-  type = "string",
-  doc = "strftime format for the Dired mtime column.",
-})
+local function defvar(name, default, type, doc)
+  vars.define(name, { default = default, type = type, doc = doc })
+end
 
-faces.define("dired_directory", { fg = 0x78aae6, inherit = "default" },
-  "Directories in Dired listings.")
-faces.define("dired_symlink", { fg = 0x56b6c2, inherit = "default" },
-  "Symbolic links in Dired listings.")
-faces.define("dired_broken_symlink", { fg = 0xe67878, inherit = "default" },
-  "Dangling symbolic links in Dired listings.")
-faces.define("dired_executable", { fg = 0x98c379, inherit = "default" },
-  "Executable files in Dired listings.")
-faces.define("dired_hidden", { fg = 0x626476, inherit = "default" },
-  "Hidden (dotfile) entries in Dired listings.")
-faces.define("dired_marked", { fg = 0xebbe64, inherit = "default" },
-  "Marked entries in Dired listings.")
-faces.define("dired_flagged", { fg = 0xe67878, inherit = "default" },
-  "Entries flagged for deletion in Dired listings.")
-faces.define("dired_header", { fg = 0xdcd2b4, inherit = "heading" },
-  "Directory and total header lines in Dired listings.")
+defvar("dired_columns", { "mark", "mode", "nlink", "owner", "group", "size", "mtime", "name" },
+  "table", "Columns shown in Dired listings, in order.")
+defvar("dired_hide_details", false, "boolean", "Hide the detail columns in Dired listings.")
+defvar("dired_sort", "name", "string", "Default Dired sort order (a key of dired.sorters).")
+defvar("dired_dirs_first", true, "boolean", "List directories before files in Dired.")
+defvar("dired_show_hidden", true, "boolean", "Show dotfiles in Dired listings.")
+defvar("dired_size_format", "human", { enum = { "human", "bytes" } },
+  "How Dired prints file sizes: human (ls -h style) or bytes.")
+defvar("dired_time_format", "%Y-%m-%d %H:%M", "string",
+  "strftime format for the Dired mtime column.")
+
+local function defface(name, fg, inherit, doc)
+  faces.define(name, { fg = fg, inherit = inherit }, doc)
+end
+
+defface("dired_directory", 0x78aae6, "default", "Directories in Dired listings.")
+defface("dired_symlink", 0x56b6c2, "default", "Symbolic links in Dired listings.")
+defface("dired_broken_symlink", 0xe67878, "default", "Dangling symbolic links in Dired listings.")
+defface("dired_executable", 0x98c379, "default", "Executable files in Dired listings.")
+defface("dired_hidden", 0x626476, "default", "Hidden (dotfile) entries in Dired listings.")
+defface("dired_marked", 0xebbe64, "default", "Marked entries in Dired listings.")
+defface("dired_flagged", 0xe67878, "default", "Entries flagged for deletion in Dired listings.")
+defface("dired_header", 0xdcd2b4, "heading", "Directory and total header lines in Dired listings.")
 faces.define("dired_details", { inherit = "shadow" },
   "Detail columns (mode, ownership, size, time) in Dired listings.")
 
@@ -552,14 +527,12 @@ local function render(buf)
   local ncols = #cols
   local ctx = { buf = buf, now_ns = os.time() * 1e9, options = options }
 
-  local col_fns, col_texts, col_faces, col_widths, col_max = {}, {}, {}, {}, {}
+  local col_texts, col_faces, col_widths, col_max = {}, {}, {}, {}
   local mark_ci, name_ci, name_builtin
   for ci = 1, ncols do
     local colname = cols[ci]
     local fn = M.columns[colname]
     if not fn then error("dired: unknown column " .. tostring(colname), 2) end
-    col_fns[ci] = fn
-    col_texts[ci], col_faces[ci], col_widths[ci], col_max[ci] = {}, {}, {}, 0
     if colname == "mark" then mark_ci = ci end
     if colname == "name" then
       name_ci = ci
@@ -570,7 +543,7 @@ local function render(buf)
   -- Cell values and sizes, one array per column (no per-cell structures).
   local nentries = #entries
   for ci = 1, ncols do
-    local fn = col_fns[ci]
+    local fn = M.columns[cols[ci]]
     local texts, faces, widths = {}, {}, {}
     local maxw = 0
     for i = 1, nentries do
@@ -739,8 +712,7 @@ function M.open(dir, opts)
   if buf then
     refresh_with(buf, entries)
   else
-    local base = abs == "/" and "/" or (abs:match("([^/]+)$") or "/")
-    local name = abs == "/" and "/" or (base .. "/")
+    local name = abs == "/" and "/" or (abs:match("([^/]+)$") .. "/")
     buf = buffer.new(name, { special = true, read_only = true })
     buf.dired = {
       dir = abs,
