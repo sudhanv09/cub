@@ -583,31 +583,7 @@ local function same_at(buf, pos, ch, fold)
   return s == ch
 end
 
-commands.define("zap_to_char", function()
-  local ch = read_one_key()
-  if ch == nil or ch == "" then return end
-  local n = commands.numeric_prefix(1)
-  if n == 0 then return end
-  local buf, v = buffer.current(), view.current()
-  local pos = v:point()
-  local backward = n < 0
-  local fold = not ch:find("%u")
-  local found = find_nth(buf, ch, pos, n, backward)
-  if not found then
-    echo.error("Search failed: " .. ch)
-    return
-  end
-  local s, e, prepend
-  if backward then
-    s, e, prepend = found, pos, true
-  else
-    s, e, prepend = pos, found + #ch, false
-  end
-  kill.kill(edit.delete(buf, s, e), prepend)
-  v:set_point(s)
-end, "Kill up to and including the next occurrence of a character")
-
-commands.define("zap_up_to_char", function()
+local function zap_char(up_to)
   local ch = read_one_key()
   if ch == nil or ch == "" then return end
   local n = commands.numeric_prefix(1)
@@ -617,7 +593,7 @@ commands.define("zap_up_to_char", function()
   local backward = n < 0
   local fold = not ch:find("%u")
   local from = pos
-  if not backward and same_at(buf, pos, ch, fold) then from = pos + #ch end
+  if up_to and not backward and same_at(buf, pos, ch, fold) then from = pos + #ch end
   local found = find_nth(buf, ch, from, n, backward)
   if not found then
     echo.error("Search failed: " .. ch)
@@ -625,14 +601,22 @@ commands.define("zap_up_to_char", function()
   end
   local s, e, prepend
   if backward then
-    s, e, prepend = found + #ch, pos, true
+    s, e, prepend = found + (up_to and #ch or 0), pos, true
   else
-    s, e, prepend = pos, found, false
+    s, e, prepend = pos, found + (up_to and 0 or #ch), false
   end
-  if e > s then
+  if not up_to or e > s then
     kill.kill(edit.delete(buf, s, e), prepend)
   end
   v:set_point(s)
+end
+
+commands.define("zap_to_char", function()
+  zap_char(false)
+end, "Kill up to and including the next occurrence of a character")
+
+commands.define("zap_up_to_char", function()
+  zap_char(true)
 end, "Kill up to, not including, the next occurrence of a character")
 
 ---------------------------------------------------------------------------
