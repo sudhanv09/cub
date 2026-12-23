@@ -70,6 +70,14 @@ local function dispatch(ev)
   cub_dispatch(ev)
 end
 
+local function finish_parses()
+  local guard = 0
+  while core.ts.has_pending() and guard < 100000 do
+    core.ts.step(0)
+    guard = guard + 1
+  end
+end
+
 local function parse_mods(m)
   if type(m) == "number" then return m end
   if type(m) ~= "string" then return 0 end
@@ -335,6 +343,7 @@ function M.open(opts)
       end
     end
     C.cub_screen_clock_set(target)
+    finish_parses()
     window.sync_all()
     C.cub_screen_draw()
     return target
@@ -345,6 +354,7 @@ function M.open(opts)
       error("screen.shot: expected output PNG path", 2)
     end
     shot_opts = shot_opts or {}
+    finish_parses()
     window.sync_all()
     check_rc(C.cub_screen_shot(
       path, #path,
@@ -358,6 +368,7 @@ function M.open(opts)
   function S.dump(dump_opts)
     dump_opts = dump_opts or {}
     local inc_faces = dump_opts.faces and 1 or 0
+    finish_parses()
     window.sync_all()
     local len = tonumber(C.cub_screen_dump(inc_faces, nil, 0))
     check_rc(len, "screen.dump")

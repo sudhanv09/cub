@@ -4,6 +4,7 @@ local H = dofile("test/lua/helpers.lua")
 local core = require "core"
 local ffi = require "ffi"
 ffi.cdef "int setenv(const char *name, const char *value, int overwrite);"
+local old_home = os.getenv("HOME")
 
 local home = os.tmpname()
 os.remove(home)
@@ -136,3 +137,4 @@ H.eq(#cub.themes.reload(), #problems, "reload reports the same from then on")
 
 for _, path in ipairs(files) do os.remove(path) end
 for i = #dirs, 1, -1 do core.file.rmdir(dirs[i]) end
+if old_home then ffi.C.setenv("HOME", old_home, 1) end

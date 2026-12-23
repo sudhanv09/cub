@@ -35,7 +35,7 @@ vars.define("treesit_max_bytes", {
   default = 2 * 1024 * 1024,
   type = "integer",
   min = 0,
-  doc = "Maximum buffer size in bytes for tree-sitter parsing (default 2 MB). Above this, text stays plain.",
+  doc = "Maximum buffer size in bytes for tree-sitter parsing (default 2 MB). Above this, text stays plain; 0 disables tree-sitter.",
 })
 
 vars.define("treesit_extra_load_path", {
@@ -122,6 +122,7 @@ function M.attach(buf, lang)
         echo.show("treesit: grammar '" .. lang .. "' not found (install with: scripts/build_grammars.sh " .. lang:gsub("_", "-") .. ")")
       end
     end
+    drain_messages(buf)
     buf.treesit_lang = nil
     return nil, err
   end
@@ -207,7 +208,10 @@ commands.define("expand_region", function()
     stack = {}
     expand_stacks[v] = stack
   end
-  stack[#stack + 1] = { point = pt, mark = v:mark(), active = v.mark_active }
+  stack[#stack + 1] = {
+    buf = buf, gen = buf.gen, point = pt, mark = v:mark(), active = v.mark_active,
+    s = ns, e = ne,
+  }
   v:set_mark(ns)
   v:set_point(ne)
   v.mark_active = true
@@ -215,12 +219,22 @@ end, "Expand the selected region to the enclosing syntax node.")
 
 commands.define("contract_region", function()
   local v = view.current()
+  local buf = v.buf
   local stack = expand_stacks[v]
   if not stack or #stack == 0 then return end
-  local prev = table.remove(stack)
+  local prev = stack[#stack]
+  local pt, mk = v:point(), v.mark_active and v:mark() or nil
+  if prev.buf ~= buf or not buf or prev.gen ~= buf.gen or not v.mark_active
+    or not mk or math.min(pt, mk) ~= prev.s or math.max(pt, mk) ~= prev.e
+  then
+    expand_stacks[v] = nil
+    return
+  end
+  table.remove(stack)
   v:set_point(prev.point)
   if prev.mark ~= nil then v:set_mark(prev.mark) end
   v.mark_active = prev.active
+  if #stack == 0 then expand_stacks[v] = nil end
 end, "Contract the selected region to its previous expand_region state.")
 
 commands.define("treesit_inspect", function()

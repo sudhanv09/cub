@@ -98,6 +98,7 @@ fn void test_treesit_random_edits_oracle() @test
         sz pos = cur_len == 0 ? 0 : (sz)((r >> 8) % (ulong)(cur_len + 1));
         String sn = snippets[(sz)((r >> 24) % (ulong)snippets.len)];
         (void)cub_buf_insert(buf, (long)pos, sn.ptr, (long)sn.len);
+        assert(cub_ts_verify_points(buf) == 1, "seed %d step %d: edit points diverged", seed, step);
         undo.push({ .is_insert = true, .pos = pos, .data = ((String)sn).copy(mem) });
       }
       else
@@ -107,6 +108,7 @@ fn void test_treesit_random_edits_oracle() @test
         sz b = a + span > cur_len ? cur_len : a + span;
         char[] removed = text.slice_alloc(a, b);
         (void)cub_buf_delete(buf, (long)a, (long)b);
+        assert(cub_ts_verify_points(buf) == 1, "seed %d step %d: delete points diverged", seed, step);
         undo.push({ .is_insert = false, .pos = a, .data = removed });
       }
       if (step % 4 == 3)
@@ -128,6 +130,7 @@ fn void test_treesit_random_edits_oracle() @test
       {
         (void)cub_buf_insert(buf, (long)e.pos, e.data.ptr, (long)e.data.len);
       }
+      assert(cub_ts_verify_points(buf) == 1, "seed %d undo: edit points diverged", seed);
     }
     assert(cub_ts_parse_now(buf) == CUB_OK);
     assert(cub_ts_verify_fresh(buf) == 1, "seed %d undo: incremental tree diverged", seed);
@@ -144,6 +147,7 @@ fn void test_treesit_random_edits_oracle() @test
       {
         (void)cub_buf_delete(buf, (long)e.pos, (long)(e.pos + e.data.len));
       }
+      assert(cub_ts_verify_points(buf) == 1, "seed %d redo: edit points diverged", seed);
     }
     assert(cub_ts_parse_now(buf) == CUB_OK);
     assert(cub_ts_verify_fresh(buf) == 1, "seed %d redo: incremental tree diverged", seed);
@@ -180,8 +184,52 @@ fn void test_treesit_missing_grammar_and_max_bytes() @test
   char[256] msg;
   long mlen = cub_ts_take_message(buf, &msg[0], 256);
   assert(mlen > 0, "expected one-shot too_large message");
-  // Second read must be empty (one-shot)
+  // Second read must be empty (one-shot), and it was not also queued globally.
   assert(cub_ts_take_message(buf, &msg[0], 256) == 0);
+  assert(cub_ts_take_message(0, &msg[0], 256) == 0);
+}
+
+fn void test_treesit_max_bytes_zero_and_change() @test
+{
+  defer ts_reset_all();
+  ts_set_test_extra_dir();
+  long buf = cub_buf_new();
+  defer (void)cub_buf_free(buf);
+  String lua = "lua";
+  if (cub_ts_attach(buf, lua.ptr, (long)lua.len) != CUB_OK)
+  {
+    ts_test_skip("lua", "grammar not found for max_bytes change test");
+    return;
+  }
+  defer cub_ts_set_max_bytes((long)TS_MAX_BYTES_DEFAULT);
+
+  String src = "local x = 1\n";
+  (void)cub_buf_insert(buf, 0, src.ptr, (long)src.len);
+  assert(cub_ts_parse_now(buf) == CUB_OK);
+  TsBuf* tb = (TsBuf*)api_buf(buf).ts;
+  assert(tb.tree != null);
+
+  // 0 turns tree-sitter off for all attached buffers.
+  cub_ts_set_max_bytes(0);
+  assert(tb.too_large && tb.tree == null && !tb.dirty && !tb.parsing);
+  assert(cub_ts_has_pending() == 0);
+
+  // A limit change applies in both directions without waiting for an edit.
+  cub_ts_set_max_bytes(1000);
+  assert(!tb.too_large && tb.dirty);
+  assert(cub_ts_has_pending() == 1);
+  assert(cub_ts_parse_now(buf) == CUB_OK);
+  assert(tb.tree != null);
+  ulong gen = tb.gen;
+  cub_ts_set_max_bytes(5);
+  assert(tb.tree == null && tb.too_large && tb.gen == gen + 1);
+  assert(cub_ts_has_pending() == 0);
+  char[256] msg;
+  assert(cub_ts_take_message(buf, &msg[0], 256) > 0, "expected too_large message after lowering limit");
+  cub_ts_set_max_bytes(1000);
+  assert(!tb.too_large && tb.dirty && cub_ts_has_pending() == 1);
+  assert(cub_ts_parse_now(buf) == CUB_OK);
+  assert(tb.tree != null);
 }
 
 fn void test_treesit_kill_and_reload_during_parse() @test
@@ -206,16 +254,19 @@ fn void test_treesit_kill_and_reload_during_parse() @test
 
   // Start a tiny slice so the parser pauses mid-parse
   (void)cub_ts_step(50);
-  // Reload while possibly parsing
+  TsBuf* tb = (TsBuf*)api_buf(buf).ts;
+  assert(tb.parsing, "expected parse running before reload");
+  // Reload while parsing
   TextBuf* text = api_buf(buf);
   text.load_bytes("local a = 1\n");
   assert(cub_ts_parse_now(buf) == CUB_OK);
   assert(cub_ts_verify_fresh(buf) == 1);
 
-  // Kill buffer while dirty/pending
-  String ins = "local b = 2\n";
-  (void)cub_buf_insert(buf, 0, ins.ptr, (long)ins.len);
+  // Kill buffer while parsing a large buffer
+  text.load_bytes((char[])s);
   (void)cub_ts_step(50);
+  tb = (TsBuf*)api_buf(buf).ts;
+  assert(tb.parsing, "expected parse running before kill");
   assert(cub_buf_free(buf) == CUB_OK);
   assert(cub_ts_has_pending() == 0);
 }
@@ -258,19 +309,38 @@ fn void test_treesit_budget_stops_and_idle_zero() @test
   char[256] msg;
   assert(cub_ts_take_message(buf, &msg[0], 256) > 0, "expected budget message");
   assert(cub_ts_take_message(buf, &msg[0], 256) == 0, "message must be one-shot");
+  assert(cub_ts_take_message(0, &msg[0], 256) == 0, "buffer message must not be queued globally");
 
   // Another edit while budget_exceeded waits for retry rather than spinning.
   String tail = "x";
   (void)cub_buf_insert(buf, 0, tail.ptr, 1);
   assert(cub_ts_needs_retry(buf) == 1);
   assert(cub_ts_has_pending() == 0);
+
+  // Retrying and hitting the budget again before a successful parse stays quiet.
+  assert(cub_ts_retry(buf) == CUB_OK);
+  (void)cub_ts_step(5);
+  assert(tb.budget_exceeded, "retry should fail at budget again");
+  assert(cub_ts_take_message(buf, &msg[0], 256) == 0, "budget message must not repeat");
+
+  // A successful parse re-arms the message.
+  cub_ts_set_budget_us((long)TS_SLICE_US_DEFAULT, (long)TS_TOTAL_BUDGET_US_DEFAULT);
+  TextBuf* text = api_buf(buf);
+  text.load_bytes("local ok = 1\n");
+  assert(cub_ts_parse_now(buf) == CUB_OK);
+  assert(tb.tree != null && !tb.budget_told);
+  cub_ts_set_budget_us(5, 10);
+  (void)cub_buf_insert(buf, 0, s.ptr, (long)s.len);
+  (void)cub_ts_step(5);
+  assert(tb.budget_exceeded, "expected budget_exceeded after success");
+  assert(cub_ts_take_message(buf, &msg[0], 256) > 0, "expected budget message after success");
 }
 
 fn void test_treesit_compile_skips_bad_patterns() @test
 {
   defer ts_reset_all();
   ts_set_test_extra_dir();
-  TsGrammar* g = ts_load_grammar("lua");
+  TsGrammar* g = ts_load_grammar("lua", false);
   if (g == null || g.failed)
   {
     ts_test_skip("lua", "grammar not found for query compile test");

@@ -92,6 +92,7 @@ struct TsBuf
   bool parsing;            // true when parser holds a paused incremental parse
   bool too_large;          // true when text.len() > g_ts.max_bytes
   bool budget_exceeded;    // true when the last parse stopped at total budget
+  bool budget_told;        // true once the budget message was shown for this buffer
   bool retry_armed;        // true when Lua should wait for a typing pause before retry
   ulong work_us;           // cumulative parse time for current pending parse
   ulong last_slice_us;
@@ -120,9 +121,10 @@ struct TsState
   bool faces_ready;
   uint face_gen;
   TSParser* inj_parser;    // reused for one-level visible-range injections
-  // One-shot global message queue (from grammar load, budget, etc.)
+  // One-shot global message queue (from grammar load, config, etc.)
   String last_msg;
   bool has_last_msg;
+  bool warned_relative;
 }
 
 const sz TS_CAP_COMMENT      = 0;
@@ -182,6 +184,7 @@ fn void ts_set_msg(TsBuf* tb, String msg)
     if (tb.pending_msg.len > 0) free(tb.pending_msg);
     tb.pending_msg = msg.copy(mem);
     tb.has_msg = true;
+    return;
   }
   TsState* st = ts_state();
   if (st.last_msg.len > 0) free(st.last_msg);
@@ -675,15 +678,39 @@ fn void ts_grammar_free(TsGrammar* g)
 //   1. treesit_extra_load_path (g_ts.extra_path)
 //   2. $XDG_DATA_HOME/cub/grammars (or $HOME/.local/share/cub/grammars)
 //   3. /usr/lib64
-fn TsGrammar* ts_load_grammar(String name)
+fn bool ts_dir_valid(TsState* st, String raw, String* out)
+{
+  String dir = raw;
+  if (dir.len > 0 && dir[0] == '~' && (dir.len == 1 || dir[1] == '/'))
+  {
+    ZString home = libc::getenv("HOME");
+    if (home == null || home.str_view().len == 0) return false;
+    String h = home.str_view();
+    dir = dir.len == 1 ? h : string::tformat("%s%s", h, dir[1..]);
+  }
+  if (dir.len == 0 || dir[0] != '/')
+  {
+    if (!st.warned_relative)
+    {
+      st.warned_relative = true;
+      ts_set_msg(null, string::tformat("treesit: ignoring relative grammar directory '%s'", raw));
+    }
+    return false;
+  }
+  *out = dir;
+  return true;
+}
+
+fn TsGrammar* ts_load_grammar(String name, bool retry_failed)
 {
   if (name.len == 0) return null;
   TsState* st = ts_state();
   TsGrammar* existing = ts_find_grammar_cached(name);
   if (existing != null)
   {
-    // Re-check failed entries if extra_path changed since lookup.
-    if (!existing.failed || existing.extra_path_used == st.extra_path) return existing;
+    if (!existing.failed) return existing;
+    // Re-check failed entries on an explicit attach or when extra_path changed.
+    if (!retry_failed && existing.extra_path_used == st.extra_path) return existing;
     // Drop stale negative entry and try again.
     for (sz i = 0; i < st.grammar_count; i++)
     {
@@ -720,16 +747,17 @@ fn TsGrammar* ts_load_grammar(String name)
 
     String[4] dirs;
     int nd = 0;
-    if (st.extra_path.len > 0) dirs[nd++] = st.extra_path;
+    String ndir;
+    if (st.extra_path.len > 0 && ts_dir_valid(st, st.extra_path, &ndir)) dirs[nd++] = ndir;
     ZString xdg = libc::getenv("XDG_DATA_HOME");
-    if (xdg != null && xdg.str_view().len > 0)
+    if (xdg != null && xdg.str_view().len > 0 && ts_dir_valid(st, xdg.str_view(), &ndir))
     {
-      dirs[nd++] = string::tformat("%s/cub/grammars", xdg.str_view());
+      dirs[nd++] = string::tformat("%s/cub/grammars", ndir);
     }
     ZString home = libc::getenv("HOME");
-    if (home != null && home.str_view().len > 0)
+    if (home != null && home.str_view().len > 0 && ts_dir_valid(st, home.str_view(), &ndir))
     {
-      dirs[nd++] = string::tformat("%s/.local/share/cub/grammars", home.str_view());
+      dirs[nd++] = string::tformat("%s/.local/share/cub/grammars", ndir);
     }
     dirs[nd++] = "/usr/lib64";
 
@@ -820,6 +848,7 @@ fn void ts_reset_all()
   st.max_bytes = TS_MAX_BYTES_DEFAULT;
   st.slice_us = TS_SLICE_US_DEFAULT;
   st.total_budget_us = TS_TOTAL_BUDGET_US_DEFAULT;
+  st.warned_relative = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -961,6 +990,48 @@ fn void ts_cancel_pending(TsBuf* tb)
   }
 }
 
+fn bool ts_len_over_limit(TsState* st, sz len) @inline
+{
+  return st.max_bytes == 0 || len > st.max_bytes || len > (sz)uint::max;
+}
+
+fn void ts_drop_tree(TsBuf* tb)
+{
+  if (tb.tree != null)
+  {
+    ts_tree_delete(tb.tree);
+    tb.tree = null;
+    tb.gen += 1;
+  }
+}
+
+// Re-evaluates one attached buffer after treesit_max_bytes changed.
+fn void ts_apply_limit(TsBuf* tb)
+{
+  TsState* st = ts_state();
+  if (ts_len_over_limit(st, tb.text.len()))
+  {
+    ts_cancel_pending(tb);
+    bool had_tree = tb.tree != null;
+    ts_drop_tree(tb);
+    if (!tb.too_large)
+    {
+      tb.too_large = true;
+      if (st.max_bytes > 0) { ts_set_msg(tb, "treesit: buffer exceeds treesit_max_bytes; syntax highlighting disabled"); }
+    }
+    tb.dirty = false;
+    tb.work_us = 0;
+    if (had_tree) ui_state().redraw = true;
+  }
+  else if (tb.too_large)
+  {
+    tb.too_large = false;
+    tb.dirty = tb.grammar != null && !tb.grammar.failed;
+    tb.work_us = 0;
+    ui_state().redraw = true;
+  }
+}
+
 fn void ts_on_insert(TextBuf* text, sz byte_pos, char[] inserted)
 {
   TsBuf* tb = (TsBuf*)text.ts;
@@ -971,18 +1042,13 @@ fn void ts_on_insert(TextBuf* text, sz byte_pos, char[] inserted)
 
   sz new_len = text.len() + inserted.len;
   TsState* st = ts_state();
-  if (new_len > st.max_bytes || new_len > (sz)uint::max)
+  if (ts_len_over_limit(st, new_len))
   {
-    if (tb.tree != null)
-    {
-      ts_tree_delete(tb.tree);
-      tb.tree = null;
-      tb.gen += 1;
-    }
+    ts_drop_tree(tb);
     if (!tb.too_large)
     {
       tb.too_large = true;
-      ts_set_msg(tb, "treesit: buffer exceeds treesit_max_bytes; syntax highlighting disabled");
+      if (st.max_bytes > 0) { ts_set_msg(tb, "treesit: buffer exceeds treesit_max_bytes; syntax highlighting disabled"); }
     }
     tb.dirty = false;
     tb.work_us = 0;
@@ -1030,14 +1096,9 @@ fn void ts_on_delete(TextBuf* text, sz start, sz end)
   sz old_len = text.len();
   sz new_len = old_len > (end - start) ? old_len - (end - start) : 0;
   TsState* st = ts_state();
-  if (new_len > st.max_bytes || old_len > (sz)uint::max)
+  if (ts_len_over_limit(st, new_len) || old_len > (sz)uint::max)
   {
-    if (tb.tree != null)
-    {
-      ts_tree_delete(tb.tree);
-      tb.tree = null;
-      tb.gen += 1;
-    }
+    ts_drop_tree(tb);
     tb.too_large = true;
     tb.dirty = false;
     tb.work_us = 0;
@@ -1142,19 +1203,14 @@ fn bool ts_parse_slice_buf(TsBuf* tb, ulong slice_us)
   TsState* st = ts_state();
   TextBuf* text = tb.text;
   sz len = text.len();
-  if (len > st.max_bytes || len > (sz)uint::max)
+  if (ts_len_over_limit(st, len))
   {
     ts_cancel_pending(tb);
-    if (tb.tree != null)
-    {
-      ts_tree_delete(tb.tree);
-      tb.tree = null;
-      tb.gen += 1;
-    }
+    ts_drop_tree(tb);
     if (!tb.too_large)
     {
       tb.too_large = true;
-      ts_set_msg(tb, "treesit: buffer exceeds treesit_max_bytes; syntax highlighting disabled");
+      if (st.max_bytes > 0) { ts_set_msg(tb, "treesit: buffer exceeds treesit_max_bytes; syntax highlighting disabled"); }
     }
     tb.dirty = false;
     return false;
@@ -1204,6 +1260,7 @@ fn bool ts_parse_slice_buf(TsBuf* tb, ulong slice_us)
     tb.dirty = false;
     tb.parsing = false;
     tb.budget_exceeded = false;
+    tb.budget_told = false;
     tb.retry_armed = false;
     tb.work_us = 0;
     tb.parse_count += 1;
@@ -1218,9 +1275,10 @@ fn bool ts_parse_slice_buf(TsBuf* tb, ulong slice_us)
     tb.dirty = false;
     tb.work_us = 0;
     tb.budget_drops += 1;
-    if (!tb.budget_exceeded)
+    tb.budget_exceeded = true;
+    if (!tb.budget_told)
     {
-      tb.budget_exceeded = true;
+      tb.budget_told = true;
       ts_set_msg(tb, "treesit: parse budget exceeded; keeping previous highlights");
     }
     return false;
@@ -1755,7 +1813,7 @@ fn void ts_collect_injections(TextBuf* text, TsGrammar* parent_g, TSTree* parent
     lang_name = ts_normalize_inj_lang(lang_name);
     if (lang_name.len == 0 || lang_name == parent_g.name) continue;
 
-    TsGrammar* inj_g = ts_load_grammar(lang_name);
+    TsGrammar* inj_g = ts_load_grammar(lang_name, false);
     if (inj_g == null || inj_g.failed || inj_g.hl_query == null) continue;
 
     uint rs = ts_node_start_byte(content_node);
@@ -1874,7 +1932,7 @@ fn int cub_ts_attach(long buf, char* lang_ptr, long lang_len) @export("cub_ts_at
   if (lang_ptr == null || lang_len <= 0) return CUB_E_INVALID;
   String lang = (String)api_bytes(lang_ptr, lang_len);
 
-  TsGrammar* g = ts_load_grammar(lang);
+  TsGrammar* g = ts_load_grammar(lang, true);
   if (g == null || g.failed)
   {
     if (text.ts != null) ts_buf_detach(text);
@@ -1897,11 +1955,11 @@ fn int cub_ts_attach(long buf, char* lang_ptr, long lang_len) @export("cub_ts_at
   ts_list_add(tb);
 
   TsState* st = ts_state();
-  if (text.len() > st.max_bytes || text.len() > (sz)uint::max)
+  if (ts_len_over_limit(st, text.len()))
   {
     tb.too_large = true;
     tb.dirty = false;
-    ts_set_msg(tb, "treesit: buffer exceeds treesit_max_bytes; syntax highlighting disabled");
+    if (st.max_bytes > 0) { ts_set_msg(tb, "treesit: buffer exceeds treesit_max_bytes; syntax highlighting disabled"); }
   }
   return CUB_OK;
 }
@@ -1920,13 +1978,21 @@ fn int cub_ts_set_extra_path(char* path_ptr, long path_len) @export("cub_ts_set_
   if (path_len < 0) return CUB_E_INVALID;
   if (st.extra_path.len > 0) free(st.extra_path);
   st.extra_path = (path_ptr != null && path_len > 0) ? ((String)api_bytes(path_ptr, path_len)).copy(mem) : "";
+  st.warned_relative = false;
   return CUB_OK;
 }
 
 fn void cub_ts_set_max_bytes(long max_bytes) @export("cub_ts_set_max_bytes")
 {
   TsState* st = ts_state();
-  st.max_bytes = max_bytes > 0 ? (sz)max_bytes : TS_MAX_BYTES_DEFAULT;
+  st.max_bytes = max_bytes > 0 ? (sz)max_bytes : 0;
+  TsBuf* tb = st.active_head;
+  while (tb != null)
+  {
+    TsBuf* next = tb.next;
+    ts_apply_limit(tb);
+    tb = next;
+  }
 }
 
 fn void cub_ts_set_budget_us(long slice_us, long total_us) @export("cub_ts_set_budget_us")
@@ -2079,7 +2145,73 @@ fn long cub_ts_sexp(long buf, char* out, long cap) @export("cub_ts_sexp")
   return len;
 }
 
-// Compares the buffer's incremental tree against a fresh parse of the current text.
+fn bool ts_nodes_equal(TSNode a, TSNode b)
+{
+  bool an = ts_node_is_null(a);
+  bool bn = ts_node_is_null(b);
+  if (an || bn) return an && bn;
+  if (ts_node_start_byte(a) != ts_node_start_byte(b)
+    || ts_node_end_byte(a) != ts_node_end_byte(b)) return false;
+  TSPoint sa = ts_node_start_point(a);
+  TSPoint sb = ts_node_start_point(b);
+  TSPoint ea = ts_node_end_point(a);
+  TSPoint eb = ts_node_end_point(b);
+  if (sa.row != sb.row || sa.column != sb.column || ea.row != eb.row || ea.column != eb.column)
+  {
+    return false;
+  }
+  char* ta = ts_node_type(a);
+  char* tb = ts_node_type(b);
+  if (ta == null || tb == null)
+  {
+    if (ta != tb) return false;
+  }
+  else if (libc::strcmp((ZString)ta, (ZString)tb) != 0)
+  {
+    return false;
+  }
+  if (ts_node_is_named(a) != ts_node_is_named(b)) return false;
+  uint ca = ts_node_child_count(a);
+  if (ca != ts_node_child_count(b)) return false;
+  for (uint i = 0; i < ca; i++)
+  {
+    if (!ts_nodes_equal(ts_node_child(a, i), ts_node_child(b, i))) return false;
+  }
+  return true;
+}
+
+fn bool ts_node_points_ok(TSNode node, TextBuf* text)
+{
+  if (ts_node_is_null(node)) return true;
+  uint sb = ts_node_start_byte(node);
+  uint eb = ts_node_end_byte(node);
+  if (sb > eb || (sz)eb > text.len()) return false;
+  LineCol slc = text.byte_to_line_col((sz)sb);
+  LineCol elc = text.byte_to_line_col((sz)eb);
+  TSPoint sp = ts_node_start_point(node);
+  TSPoint ep = ts_node_end_point(node);
+  if ((sz)sp.row != slc.line || (sz)sp.column != slc.col) return false;
+  if ((sz)ep.row != elc.line || (sz)ep.column != elc.col) return false;
+  uint c = ts_node_child_count(node);
+  for (uint i = 0; i < c; i++)
+  {
+    if (!ts_node_points_ok(ts_node_child(node, i), text)) return false;
+  }
+  return true;
+}
+
+// Checks every node's byte range and point against the current text, without reparsing.
+fn int cub_ts_verify_points(long buf) @export("cub_ts_verify_points")
+{
+  TextBuf* text = api_buf(buf);
+  if (text == null) return CUB_E_BAD_HANDLE;
+  TsBuf* tb = (TsBuf*)text.ts;
+  if (tb == null || tb.tree == null) return CUB_E_NOT_FOUND;
+  return ts_node_points_ok(ts_tree_root_node(tb.tree), text) ? 1 : 0;
+}
+
+// Compares the buffer's incremental tree against a fresh parse of the current text,
+// including every node's type, byte range and points.
 // Returns 1 if equal, 0 if different, negative on error.
 fn int cub_ts_verify_fresh(long buf) @export("cub_ts_verify_fresh")
 {
@@ -2099,11 +2231,7 @@ fn int cub_ts_verify_fresh(long buf) @export("cub_ts_verify_fresh")
   if (fresh == null) return 0;
   defer ts_tree_delete(fresh);
 
-  char* sa = ts_node_string(ts_tree_root_node(tb.tree));
-  defer libc::free(sa);
-  char* sb = ts_node_string(ts_tree_root_node(fresh));
-  defer libc::free(sb);
-  return libc::strcmp((ZString)sa, (ZString)sb) == 0 ? 1 : 0;
+  return ts_nodes_equal(ts_tree_root_node(tb.tree), ts_tree_root_node(fresh)) ? 1 : 0;
 }
 
 // Copies the grammar failure reason ("missing", "abi", "symbol") for `lang`.
@@ -2111,7 +2239,7 @@ fn long cub_ts_grammar_status(char* lang_ptr, long lang_len, char* out, long cap
 {
   if (lang_ptr == null || lang_len <= 0 || cap < 0) return CUB_E_INVALID;
   String lang = (String)api_bytes(lang_ptr, lang_len);
-  TsGrammar* g = ts_load_grammar(lang);
+  TsGrammar* g = ts_load_grammar(lang, false);
   String status = (g == null) ? "missing" : (g.failed ? g.fail_reason : "ok");
   long len = (long)status.len;
   if (len <= cap && out != null && len > 0) mem::copy(out, status.ptr, (sz)len);
@@ -2157,8 +2285,106 @@ fn long cub_ts_node_info(long buf, long pos, char* out, long cap) @export("cub_t
   return len;
 }
 
+fn bool ts_type_is_text(String t)
+{
+  return t.contains("comment") || t.contains("string") || t.contains("char_literal")
+      || t.contains("scalar");
+}
+
+fn bool ts_type_is_block(String t)
+{
+  return t == "block" || t == "compound_stmt" || t == "compound_statement"
+      || t == "statement_block";
+}
+
+fn bool ts_bracket_at(TextBuf* text, uint pos)
+{
+  if ((sz)pos >= text.len()) return false;
+  char[1] b;
+  (void)text.read((sz)pos, b[..]);
+  return b[0] == '(' || b[0] == '[' || b[0] == '{';
+}
+
+fn bool ts_type_is_content(String t)
+{
+  return t.contains("string_content") || t.contains("comment_content")
+      || t.contains("escape_sequence");
+}
+
+// True when a forward/backward move may cross `node` as a whole. Leaves
+// (words, numbers) stay with the bracket scan; comments do too.
+fn bool ts_motion_use_node(TSNode node, String t)
+{
+  if (t.contains("comment")) return false;
+  if (t.contains("string") && !t.contains("content")) return true;
+  return ts_node_named_child_count(node) > 0;
+}
+
+fn bool ts_point_in_text(TSNode node, uint p)
+{
+  for (TSNode cur = node; !ts_node_is_null(cur); cur = ts_node_parent(cur))
+  {
+    if (ts_type_is_text(ts_node_type_string(cur))
+      && ts_node_start_byte(cur) <= p && p < ts_node_end_byte(cur)) return true;
+  }
+  return false;
+}
+
+// A node that brackets its content or has a block among its children.
+fn bool ts_node_is_container(TSNode node, TextBuf* text)
+{
+  if (ts_bracket_at(text, ts_node_start_byte(node))) return true;
+  String t = ts_node_type_string(node);
+  if (ts_type_is_block(t)) return false;
+  uint nc = ts_node_named_child_count(node);
+  for (uint i = 0; i < nc; i++)
+  {
+    TSNode ch = ts_node_named_child(node, i);
+    if (ts_type_is_block(ts_node_type_string(ch))) return true;
+    if (ts_bracket_at(text, ts_node_start_byte(ch))) return true;
+  }
+  return false;
+}
+
+fn bool ts_motion_boundary(TSNode root, uint p, bool forward, TSNode* out_node)
+{
+  if (forward)
+  {
+    TSNode d = ts_node_named_descendant_for_byte_range(root, p, p);
+    if (ts_node_is_null(d)) return false;
+    for (TSNode cur = d; !ts_node_is_null(cur) && cur.id != root.id; cur = ts_node_parent(cur))
+    {
+      uint sb = ts_node_start_byte(cur);
+      if (sb < p) return false;
+      if (sb == p && ts_node_end_byte(cur) > p)
+      {
+        if (ts_type_is_content(ts_node_type_string(cur))) continue;
+        *out_node = cur;
+        return true;
+      }
+    }
+    return false;
+  }
+  if (p == 0) return false;
+  TSNode d = ts_node_named_descendant_for_byte_range(root, p - 1, p - 1);
+  if (ts_node_is_null(d)) return false;
+    for (TSNode cur = d; !ts_node_is_null(cur) && cur.id != root.id; cur = ts_node_parent(cur))
+    {
+      uint eb = ts_node_end_byte(cur);
+      if (eb > p) return false;
+      if (eb == p && ts_node_start_byte(cur) < p)
+      {
+        if (ts_type_is_content(ts_node_type_string(cur))) continue;
+        *out_node = cur;
+        return true;
+      }
+    }
+  return false;
+}
+
 // Node movement for C-M-f (0), C-M-b (1), C-M-u (2), C-M-d (3).
-// Returns 1 if moved, 0 if no tree or nowhere to move, negative on error.
+// Returns 1 if moved, 2 if the tree handled the case with no move (up/down),
+// 0 if the bracket scan should decide, negative on error.
 fn int cub_ts_node_motion(long buf, long pos, int kind, long* out_pos) @export("cub_ts_node_motion")
 {
   TextBuf* text = api_buf(buf);
@@ -2176,104 +2402,93 @@ fn int cub_ts_node_motion(long buf, long pos, int kind, long* out_pos) @export("
   switch (kind)
   {
     case 0: // forward
-      TSNode cur = ts_node_named_descendant_for_byte_range(root, p, p);
-      while (!ts_node_is_null(cur))
-      {
-        uint eb = ts_node_end_byte(cur);
-        if (eb > p && ts_node_start_byte(cur) >= p && cur.id != root.id)
-        {
-          *out_pos = (long)eb;
-          return 1;
-        }
-        TSNode next = ts_node_next_named_sibling(cur);
-        if (!ts_node_is_null(next))
-        {
-          uint neb = ts_node_end_byte(next);
-          if (neb > p)
-          {
-            *out_pos = (long)neb;
-            return 1;
-          }
-        }
-        cur = ts_node_parent(cur);
-      }
-      return 0;
-
     case 1: // backward
-      TSNode cur = ts_node_named_descendant_for_byte_range(root, p > 0 ? p - 1 : 0, p > 0 ? p - 1 : 0);
-      while (!ts_node_is_null(cur))
       {
-        uint sb = ts_node_start_byte(cur);
-        if (sb < p && cur.id != root.id)
+        bool forward = kind == 0;
+        TSNode node;
+        if (!ts_motion_boundary(root, p, forward, &node)) return 0;
+        if (ts_node_has_error(node)) return 0;
+        String t = ts_node_type_string(node);
+        if (!ts_motion_use_node(node, t)) return 0;
+        *out_pos = forward ? (long)ts_node_end_byte(node) : (long)ts_node_start_byte(node);
+        return 1;
+      }
+
+    case 2: // up: start of the enclosing bracketed/block node
+      {
+        if (ts_node_has_error(root)) return 0;
+        uint q = p < (uint)len ? p : (p > 0 ? p - 1 : 0);
+        TSNode cur = ts_node_named_descendant_for_byte_range(root, q, q);
+        if (ts_node_is_null(cur)) return 0;
+        if (ts_point_in_text(cur, p)) return 2;
+        while (!ts_node_is_null(cur))
         {
-          *out_pos = (long)sb;
-          return 1;
-        }
-        TSNode prev = ts_node_prev_named_sibling(cur);
-        if (!ts_node_is_null(prev))
-        {
-          uint psb = ts_node_start_byte(prev);
-          if (psb < p)
+          TSNode par = ts_node_parent(cur);
+          if (ts_node_is_null(par) || par.id == root.id) break;
+          uint psb = ts_node_start_byte(par);
+          if (psb < p && ts_node_is_container(par, text))
           {
             *out_pos = (long)psb;
             return 1;
           }
+          cur = par;
         }
-        cur = ts_node_parent(cur);
+        return 2;
       }
-      return 0;
 
-    case 2: // up (parent start strictly before pos, or strictly larger node)
-      TSNode cur = ts_node_named_descendant_for_byte_range(root, p, p);
-      while (!ts_node_is_null(cur))
+    case 3: // down: into the next bracketed/block node
       {
-        TSNode par = ts_node_parent(cur);
-        if (ts_node_is_null(par) || par.id == root.id) break;
-        uint psb = ts_node_start_byte(par);
-        uint peb = ts_node_end_byte(par);
-        if (psb < p || (psb < ts_node_start_byte(cur) || peb > ts_node_end_byte(cur)))
+        if (ts_node_has_error(root)) return 0;
+        if (p < (uint)len)
         {
-          if (psb != p)
+          TSNode d = ts_node_named_descendant_for_byte_range(root, p, p);
+          if (!ts_node_is_null(d) && ts_point_in_text(d, p)) return 2;
+        }
+        TSTreeCursor cursor = ts_tree_cursor_new(root);
+        defer ts_tree_cursor_delete(&cursor);
+        bool done = false;
+        while (!done)
+        {
+          TSNode node = ts_tree_cursor_current_node(&cursor);
+          uint sb = ts_node_start_byte(node);
+          uint eb = ts_node_end_byte(node);
+          bool descend = false;
+          if (eb > p)
           {
-            *out_pos = (long)psb;
-            return 1;
+            String t = ts_node_type_string(node);
+            bool text_node = ts_type_is_text(t);
+            if (!text_node && node.id != root.id && sb >= p && sb < eb)
+            {
+              if (ts_bracket_at(text, sb))
+              {
+                *out_pos = (long)sb + 1;
+                return 1;
+              }
+              if (ts_type_is_block(t))
+              {
+                *out_pos = (long)sb;
+                return 1;
+              }
+              descend = true;
+            }
+            else if (!text_node && (sb < p || node.id == root.id))
+            {
+              descend = true;
+            }
+          }
+          if (descend && ts_tree_cursor_goto_first_child(&cursor)) continue;
+          while (true)
+          {
+            if (ts_tree_cursor_goto_next_sibling(&cursor)) break;
+            if (!ts_tree_cursor_goto_parent(&cursor))
+            {
+              done = true;
+              break;
+            }
           }
         }
-        cur = par;
+        return 2;
       }
-      return 0;
-
-    case 3: // down (first named child starting at/after pos)
-      TSNode cur = ts_node_named_descendant_for_byte_range(root, p, p);
-      if (ts_node_is_null(cur)) return 0;
-      uint nc = ts_node_named_child_count(cur);
-      for (uint i = 0; i < nc; i++)
-      {
-        TSNode ch = ts_node_named_child(cur, i);
-        uint csb = ts_node_start_byte(ch);
-        if (csb > p)
-        {
-          *out_pos = (long)csb;
-          return 1;
-        }
-      }
-      // If none starts strictly after pos, try first named child of next sibling.
-      TSNode next = ts_node_next_named_sibling(cur);
-      while (!ts_node_is_null(next))
-      {
-        if (ts_node_named_child_count(next) > 0)
-        {
-          TSNode ch = ts_node_named_child(next, 0);
-          uint csb = ts_node_start_byte(ch);
-          if (csb > p)
-          {
-            *out_pos = (long)csb;
-            return 1;
-          }
-        }
-        next = ts_node_next_named_sibling(next);
-      }
-      return 0;
 
     default:
       return CUB_E_INVALID;
@@ -2309,20 +2524,52 @@ fn int cub_ts_node_expand(long buf, long start, long end, long* out_start, long*
   return 0;
 }
 
+fn String ts_node_type_string(TSNode node)
+{
+  char* p = ts_node_type(node);
+  return p != null ? ((ZString)p).str_view() : "";
+}
+
 fn bool ts_is_foldable_type(String t)
 {
   return t == "function_declaration" || t == "function_definition" || t == "function_statement"
-      || t == "method_declaration" || t == "method_definition" || t == "func_declaration"
-      || t == "func_def" || t == "class_definition" || t == "struct_declaration"
-      || t == "enum_declaration" || t == "interface_declaration" || t == "impl_item"
-      || t == "struct_item" || t == "enum_item" || t == "trait_item" || t == "mod_item"
-      || t == "block" || t == "compound_statement" || t == "do_statement"
-      || t == "if_statement" || t == "for_statement" || t == "while_statement"
-      || t == "repeat_statement" || t == "match_expression" || t == "switch_statement"
-      || t == "table_constructor" || t == "object" || t == "array"
-      || t == "table" || t == "block_mapping" || t == "block_sequence"
-      || t == "fenced_code_block" || t == "section" || t == "comment"
-      || t == "field_declaration_list" || t == "declaration_list" || t == "enum_variant_list";
+      || t == "function_item" || t == "func_declaration" || t == "func_definition"
+      || t == "func_def" || t == "method_declaration" || t == "method_definition"
+      || t == "class_definition" || t == "decorated_definition"
+      || t == "struct_declaration" || t == "struct_specifier" || t == "struct_item"
+      || t == "struct_type" || t == "enum_declaration" || t == "enum_specifier"
+      || t == "enum_item" || t == "union_specifier" || t == "union_item"
+      || t == "bitstruct_declaration" || t == "interface_declaration"
+      || t == "impl_item" || t == "trait_item" || t == "mod_item"
+      || t == "macro_declaration" || t == "macro_definition"
+      || t == "struct_body" || t == "enum_body" || t == "bitstruct_body"
+      || t == "macro_func_body"
+      || t == "block" || t == "compound_statement" || t == "compound_stmt"
+      || t == "statement_block"
+      || t == "do_statement" || t == "do_stmt" || t == "if_statement"
+      || t == "if_stmt" || t == "if_expression" || t == "for_statement"
+      || t == "for_stmt" || t == "for_expression" || t == "foreach_stmt"
+      || t == "while_statement" || t == "while_stmt" || t == "while_expression"
+      || t == "repeat_statement" || t == "loop_expression"
+      || t == "match_statement" || t == "match_expression"
+      || t == "switch_statement" || t == "switch_stmt" || t == "switch_body"
+      || t == "try_statement" || t == "try_block" || t == "with_statement"
+      || t == "select_statement"
+      || t == "table_constructor" || t == "table" || t == "table_array_element"
+      || t == "inline_table" || t == "object" || t == "array"
+      || t == "initializer_list" || t == "typed_initializer_list"
+      || t == "enumerator_list" || t == "field_declaration_list"
+      || t == "declaration_list" || t == "enum_variant_list"
+      || t == "block_mapping_pair" || t == "block_sequence_item"
+      || t == "flow_mapping" || t == "flow_sequence" || t == "block_scalar"
+      || t == "fenced_code_block" || t == "indented_code_block"
+      || t == "section" || t == "block_quote" || t == "html_block"
+      || t == "comment" || t == "block_comment" || t == "doc_comment"
+      || t == "preproc_ifdef" || t == "preproc_if" || t == "preproc_elif"
+      || t == "preproc_else"
+      || t == "type_declaration" || t == "const_declaration"
+      || t == "var_declaration" || t == "func_literal"
+      || t == "composite_literal" || t == "use_declaration";
 }
 
 // Collects multi-line foldable ranges into caller buffers. Returns total count found
@@ -2342,41 +2589,41 @@ fn int cub_ts_fold_ranges(long buf, long* out_starts, long* out_ends, int max_co
   defer ts_tree_cursor_delete(&cursor);
 
   int count = 0;
-  int steps = 0;
-  const int MAX_STEPS = 50000;
-  bool reached_root = false;
-  while (!reached_root && steps < MAX_STEPS)
+  bool done = false;
+  while (!done)
   {
-    steps += 1;
     TSNode node = ts_tree_cursor_current_node(&cursor);
     uint sb = ts_node_start_byte(node);
     uint eb = ts_node_end_byte(node);
-    if (node.id != root.id && eb > sb && ts_node_is_named(node))
+    TSPoint sp = ts_node_start_point(node);
+    TSPoint ep = ts_node_end_point(node);
+    bool multi = ep.row > sp.row;
+    if (multi && node.id != root.id && eb > sb && ts_node_is_named(node))
     {
-      TSPoint sp = ts_node_start_point(node);
-      TSPoint ep = ts_node_end_point(node);
-      if (ep.row > sp.row)
+      String tname = ts_node_type_string(node);
+      if (ts_is_foldable_type(tname))
       {
-        char* tptr = ts_node_type(node);
-        String tname = tptr != null ? ((ZString)tptr).str_view() : "";
-        if (ts_is_foldable_type(tname))
+        long start_row = (long)sp.row;
+        long end_row = (long)ep.row;
+        if (ep.column == 0 && end_row > start_row) end_row -= 1;
+        if (end_row > start_row)
         {
           if (count < max_count && out_starts != null && out_ends != null)
           {
-            out_starts[count] = (long)sp.row;
-            out_ends[count] = (long)ep.row;
+            out_starts[count] = start_row;
+            out_ends[count] = end_row;
           }
           count += 1;
         }
       }
     }
-    if (eb > sb && ts_tree_cursor_goto_first_child(&cursor)) continue;
+    if (multi && ts_tree_cursor_goto_first_child(&cursor)) continue;
     while (true)
     {
       if (ts_tree_cursor_goto_next_sibling(&cursor)) break;
       if (!ts_tree_cursor_goto_parent(&cursor))
       {
-        reached_root = true;
+        done = true;
         break;
       }
     }
