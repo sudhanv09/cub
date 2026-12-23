@@ -373,6 +373,88 @@ fn void test_treesit_budget_stops_and_idle_zero() @test
   assert(cub_ts_has_pending() == 0);
 }
 
+fn DString ts_test_broken_lua(sz lines)
+{
+  DString ds;
+  ds.init(mem);
+  for (sz i = 0; i < lines; i++) ds.append("local s = \"abc\n");
+  return ds;
+}
+
+fn void test_treesit_step_visible_buffer_first() @test
+{
+  defer ts_reset_all();
+  ts_set_test_extra_dir();
+  String lua = "lua";
+  if (ts_load_grammar("lua") == null)
+  {
+    ts_test_skip("lua", "grammar not found for fairness test");
+    return;
+  }
+  ui_close();
+  ui_open_headless();
+  long small = api_buf_alloc();
+  long big = api_buf_alloc();
+  long view = cub_view_new(small);
+  defer
+  {
+    api_buf_release(big);
+    api_buf_release(small);
+    ui_close();
+  };
+  assert(view > 0);
+  assert(cub_ts_attach(small, lua.ptr, (long)lua.len) == CUB_OK);
+  assert(cub_ts_attach(big, lua.ptr, (long)lua.len) == CUB_OK);
+  api_buf(small).insert(0, "local x = 1\n");
+  DString ds = ts_test_broken_lua(50000);
+  defer ds.free();
+  String broken = ds.str_view();
+  api_buf(big).insert(0, broken);
+
+  (void)cub_ts_step(4000);
+  TsBuf* stb = (TsBuf*)api_buf(small).ts;
+  TsBuf* btb = (TsBuf*)api_buf(big).ts;
+  assert(stb.tree != null, "the visible buffer must parse before a background one");
+  assert(stb.slice_count == 1, "the visible buffer should finish in its first slice");
+  assert(btb.tree == null, "the background buffer should still be pending");
+}
+
+fn void test_treesit_step_round_robin() @test
+{
+  defer ts_reset_all();
+  ts_set_test_extra_dir();
+  String lua = "lua";
+  if (ts_load_grammar("lua") == null)
+  {
+    ts_test_skip("lua", "grammar not found for round-robin test");
+    return;
+  }
+  ui_close();
+  ui_open_headless();
+  defer ui_close();
+  long a = api_buf_alloc();
+  long b = api_buf_alloc();
+  defer
+  {
+    api_buf_release(a);
+    api_buf_release(b);
+  }
+  assert(cub_ts_attach(a, lua.ptr, (long)lua.len) == CUB_OK);
+  assert(cub_ts_attach(b, lua.ptr, (long)lua.len) == CUB_OK);
+  DString ds = ts_test_broken_lua(50000);
+  defer ds.free();
+  String broken = ds.str_view();
+  api_buf(a).insert(0, broken);
+  api_buf(b).insert(0, broken);
+
+  (void)cub_ts_step(4000);
+  (void)cub_ts_step(4000);
+  TsBuf* atb = (TsBuf*)api_buf(a).ts;
+  TsBuf* btb = (TsBuf*)api_buf(b).ts;
+  assert(atb.slice_count >= 1, "buffer A must get a turn");
+  assert(btb.slice_count >= 1, "buffer B must get a turn");
+}
+
 fn void test_treesit_unknown_fence_names_keep_slots() @test
 {
   defer ts_reset_all();

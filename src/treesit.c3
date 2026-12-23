@@ -137,6 +137,7 @@ struct TsState
   ulong slice_us;
   ulong total_budget_us;
   TsBuf* active_head;      // intrusive list of attached TsBufs
+  TsBuf* step_cursor;      // next buffer for round-robin parsing
   bool inited;
   // Global face ids resolved by Lua for @heading, @emphasis, @strong, @code and syntax_*
   int[23] face_ids;        // indexed by TsCaptureKind
@@ -1011,6 +1012,10 @@ fn void ts_list_remove(TsBuf* tb)
     st.active_head = tb.next;
   }
   if (tb.next != null) tb.next.prev = tb.prev;
+  if (st.step_cursor == tb)
+  {
+    st.step_cursor = tb.next != null ? tb.next : (st.active_head != tb ? st.active_head : null);
+  }
   tb.prev = null;
   tb.next = null;
 }
@@ -1318,25 +1323,57 @@ fn bool ts_parse_slice_buf(TsBuf* tb, ulong slice_us)
   return false;
 }
 
-// Steps pending parses up to `budget_us` total across buffers.
+fn bool ts_buf_shown(TsBuf* tb)
+{
+  UiState* u = ui_state();
+  if (u.views_set)
+  {
+    for (int i = 0; i < u.order_len; i++)
+    {
+      UiView* v = &u.views[u.order[i]];
+      if (v.used && v.state.buf == tb.buf_id) return true;
+    }
+    return false;
+  }
+  for (sz i = 0; i < MAX_VIEWS; i++)
+  {
+    if (u.views[i].used) return u.views[i].state.buf == tb.buf_id;
+  }
+  return false;
+}
+
+fn bool ts_step_pass(TsState* st, ulong slice, ulong start, bool shown)
+{
+  int count = 0;
+  for (TsBuf* b = st.active_head; b != null; b = b.next) count++;
+  if (count == 0) return false;
+  TsBuf* scan = st.step_cursor != null ? st.step_cursor : st.active_head;
+  for (int i = 0; i < count; i++)
+  {
+    TsBuf* next = scan.next != null ? scan.next : st.active_head;
+    if (ts_buf_shown(scan) == shown && ts_buf_needs_parse(scan))
+    {
+      ulong elapsed = ts_now_us() - start;
+      if (elapsed >= slice) return true;
+      st.step_cursor = next;
+      (void)ts_parse_slice_buf(scan, slice - elapsed);
+      if (ts_now_us() - start >= slice) return true;
+    }
+    scan = next;
+  }
+  return false;
+}
+
+// Steps pending parses up to `budget_us` total across buffers. Buffers shown in a
+// view go first; buffers take turns so one cannot consume another's whole budget.
 // Returns true if any buffer still has pending work.
 fn bool treesit_step(ulong budget_us)
 {
   TsState* st = ts_state();
   ulong slice = budget_us > 0 ? budget_us : st.slice_us;
   ulong start = ts_now_us();
-  TsBuf* tb = st.active_head;
-  while (tb != null)
-  {
-    if (ts_buf_needs_parse(tb))
-    {
-      ulong elapsed = ts_now_us() - start;
-      if (elapsed >= slice) break;
-      ulong rem = slice - elapsed;
-      (void)ts_parse_slice_buf(tb, rem);
-    }
-    tb = tb.next;
-  }
+  if (ts_step_pass(st, slice, start, true)) return treesit_has_pending();
+  (void)ts_step_pass(st, slice, start, false);
   return treesit_has_pending();
 }
 
