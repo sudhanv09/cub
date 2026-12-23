@@ -246,13 +246,15 @@ fn CachedGlyph* Renderer.get_glyph(&self, int slot, CInt cp)
   float scale_x = self.scale;
   float scale_y = self.scale;
   int shift = 0;
-  if (slot != self.main - 1 || cells != 1)
+  if (slot != self.main - 1)
   {
-    if (slot != self.main - 1)
-    {
-      scale_y = stbtt_scale_for_mapping_em_to_pixels(info, self.em_px);
-      scale_x = scale_y;
-    }
+    scale_y = stbtt_scale_for_mapping_em_to_pixels(info, self.em_px);
+    scale_x = scale_y;
+  }
+  // Zero-width marks keep the font's own shape at its own origin; a nonzero cell
+  // target may narrow or centre a glyph into its cells.
+  if (cells != 0 && (slot != self.main - 1 || cells != 1))
+  {
     CInt own, own_lsb;
     stbtt_get_codepoint_hmetrics(info, cp, &own, &own_lsb);
     int width = (int)((float)own * scale_y);
@@ -389,6 +391,29 @@ fn void LineIter.new_line(&self) @inline
 
 fn bool LineIter.next(&self)
 {
+  // Fast path for runs of printable ASCII: both bytes already in the chunk means
+  // this character is a whole cluster, so skip the cluster machinery entirely.
+  CharIter* ch = &self.chars.chars;
+  if (!self.chars.has_pending && ch.back_len == 0 && ch.idx + 1 < ch.chunk.len)
+  {
+    uint b = (uint)ch.chunk[ch.idx] & 0xFF;
+    uint nb = (uint)ch.chunk[ch.idx + 1] & 0xFF;
+    if (b >= 0x20 && b <= 0x7E && nb < 0x80)
+    {
+      sz at = ch.pos;
+      ch.idx += 1;
+      ch.pos = at + 1;
+      self.cp = b;
+      self.single_cp = true;
+      self.start = at;
+      self.n = 1;
+      self.rx += self.r.kern(self.prev, (CInt)b);
+      self.cell_x = self.rx;
+      self.rx += self.r.advance((CInt)b);
+      self.prev = (CInt)b;
+      return true;
+    }
+  }
   Cluster cl;
   if (!self.chars.next(&cl)) return false;
   uint cp = cl.cp;
@@ -726,8 +751,10 @@ fn bool cluster_cp_noglyph(uint cp, ushort props) @inline
 }
 
 // Draws one codepoint of a cluster: pieces that take cells draw at `x`; combining
-// marks (which take no cell) draw over the base glyph at `base_x`.
-fn void Renderer.draw_cluster_cp(&self, uint cp, ushort props, int cells, int x, int base_x, int baseline,
+// marks (which take no cell) draw over the base glyph whose cells span
+// [base_x, base_x + base_w). A mark whose ink lies left of the origin expects the
+// pen after the base; one designed around its own origin is centred over the base.
+fn void Renderer.draw_cluster_cp(&self, uint cp, ushort props, int cells, int x, int base_x, int base_w, int baseline,
   char[3] fg, Clip clip, int family, uint style)
 {
   if (cluster_cp_noglyph(cp, props)) return;
@@ -738,7 +765,20 @@ fn void Renderer.draw_cluster_cp(&self, uint cp, ushort props, int cells, int x,
   }
   if (gb_class(props) == GB_EXTEND)
   {
-    self.blit_glyph((CInt)cp, base_x, baseline, fg, clip, family, style);
+    CInt c = clamp_cp((CInt)cp);
+    CachedGlyph* g = self.get_glyph(font_source(family, style, c), c);
+    if (g.w <= 0 || g.h <= 0) return;
+    int bw = base_w > 0 ? base_w : self.cell_adv_px;
+    int mx;
+    if (g.x0 + g.w / 2 < 0)
+    {
+      mx = base_x + bw;
+    }
+    else
+    {
+      mx = base_x + (bw - g.w) / 2 - g.x0;
+    }
+    self.blit_glyph(c, mx, baseline, fg, clip, family, style);
   }
 }
 
@@ -842,6 +882,7 @@ fn void Renderer.draw_string(&self, String text, int x, int y, float pixel_size,
       continue;
     }
     int base_x = cursor_x;
+    int base_w = 0;
     int off    = 0;
     GraphemeState gs = {};
     sz j = start;
@@ -851,7 +892,8 @@ fn void Renderer.draw_string(&self, String text, int x, int y, float pixel_size,
       uint c = utf8_unit(text[j..], &u);
       ushort p = gb_props(c);
       int take = gs.has_prev ? cluster_join_cells(gs.prev, p, gs.ext) : gb_width(p);
-      self.draw_cluster_cp(c, p, take, base_x + off, base_x, baseline, fg_rgb, clip, family, style);
+      if (!gs.has_prev) base_w = take * self.cell_adv_px;
+      self.draw_cluster_cp(c, p, take, base_x + off, base_x, base_w, baseline, fg_rgb, clip, family, style);
       off += take * self.cell_adv_px;
       gs.consume(p);
       j += u;
@@ -1919,9 +1961,14 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
           }
           else if (it.single_cp)
           {
-            if (w > 0 || !cluster_cp_noglyph(cp, gb_props(cp)))
+            ushort p1 = gb_props(cp);
+            if (w > 0)
             {
               self.blit_glyph((CInt)cp, cell_x, row_baseline, draw_fg, layout.clip_text, family, style);
+            }
+            else
+            {
+              self.draw_cluster_cp(cp, p1, 0, cell_x, cell_x, 0, row_baseline, draw_fg, layout.clip_text, family, style);
             }
           }
           else
@@ -1932,12 +1979,14 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
             sz cs2;
             sz cl2;
             int off = 0;
+            int base_w = 0;
             sz end = start + it.n;
             while (ci.next(&c2, &cs2, &cl2) && cs2 < end)
             {
               ushort p2 = gb_props(c2);
               int take = gs.has_prev ? cluster_join_cells(gs.prev, p2, gs.ext) : gb_width(p2);
-              self.draw_cluster_cp(c2, p2, take, cell_x + off, cell_x, row_baseline, draw_fg, layout.clip_text, family, style);
+              if (!gs.has_prev) base_w = take * self.cell_adv_px;
+              self.draw_cluster_cp(c2, p2, take, cell_x + off, cell_x, base_w, row_baseline, draw_fg, layout.clip_text, family, style);
               off += take * self.cell_adv_px;
               gs.consume(p2);
             }

@@ -1045,6 +1045,89 @@ fn void test_visual_unicode_combining() @test
   assert_golden("unicode_combining", font_name, false, VIS_BG, checks[..]);
 }
 
+// Renders `buf` with and without the mark at [mark_pos, mark_pos + mark_len) and
+// checks that every differing pixel (the mark's ink) lies inside the base's cells
+// on its row, and that the mark does draw something.
+fn void check_mark_ink_cells(long buf, long view, sz mark_pos, sz mark_len, int line, int cell_start, int cells, String label)
+{
+  TextBuf* t = api_buf(buf);
+  UiState* u = ui_state();
+  CubViewRect rect = u.r.default_rect(&u.cfg);
+  UiLayout layout = u.r.view_layout(&u.cfg, &rect, t.line_count(), "");
+  int cellw = u.r.cell_adv_px;
+  int x_lo = layout.text_x + cell_start * cellw;
+  int x_hi = x_lo + cells * cellw;
+  int y_lo = layout.text_y + line * u.r.line_h;
+  int y_hi = y_lo + u.r.line_h;
+
+  set_view(view, buf, 0);
+  ui_draw(null);
+  sz npix = (sz)u.r.fb_w * u.r.fb_h;
+  char[] before = mem::new_array(char, npix * 4);
+  defer free(before);
+  mem::copy(before.ptr, u.r.pixels.ptr, npix * 4);
+
+  t.delete(mark_pos, mark_pos + mark_len);
+  set_view(view, buf, 0);
+  ui_draw(null);
+
+  sz count = 0;
+  int minx = u.r.fb_w;
+  int maxx = -1;
+  int miny = u.r.fb_h;
+  int maxy = -1;
+  for (int y = 0; y < u.r.fb_h; y++)
+  {
+    for (int x = 0; x < u.r.fb_w; x++)
+    {
+      sz o = ((sz)y * u.r.fb_w + x) * 4;
+      if (before[o] != u.r.pixels[o] || before[o + 1] != u.r.pixels[o + 1]
+        || before[o + 2] != u.r.pixels[o + 2] || before[o + 3] != u.r.pixels[o + 3])
+      {
+        count += 1;
+        if (x < minx) minx = x;
+        if (x > maxx) maxx = x;
+        if (y < miny) miny = y;
+        if (y > maxy) maxy = y;
+      }
+    }
+  }
+  assert(count > 0, "%s: the mark drew nothing", label);
+  assert(minx >= x_lo && maxx < x_hi, "%s: mark ink x [%d,%d) outside base cells [%d,%d)", label, minx, maxx + 1, x_lo, x_hi);
+  assert(miny >= y_lo && maxy < y_hi, "%s: mark ink y [%d,%d) outside its row [%d,%d)", label, miny, maxy + 1, y_lo, y_hi);
+}
+
+fn void test_visual_unicode_combining_cells() @test
+{
+  String font_name = open_unicode_visual(VISUAL_W, VISUAL_H, VISUAL_FONT_PX);
+  if (font_name.len == 0) return;
+  defer free(font_name);
+  if (!unicode_glyphs_available())
+  {
+    io::printfn("[visual] unicode_combining_cells skipped: glyphs not available");
+    ui_close();
+    return;
+  }
+
+  String[] texts = { "e\xCC\x81xx", "xe\xCC\x81x", "x\xE6\xB1\x89\xCC\x81x" };
+  sz[] marks = { 1, 2, 4 };
+  int[] cell_starts = { 0, 1, 1 };
+  int[] cells = { 1, 1, 2 };
+  String[] labels = { "base first column", "base in the middle", "CJK base" };
+  foreach (i, text : texts)
+  {
+    long buf = api_buf_alloc();
+    assert(buf > 0);
+    api_buf(buf).insert(0, text);
+    long view = cub_view_new(buf);
+    assert(view > 0);
+    check_mark_ink_cells(buf, view, marks[i], 2, 0, cell_starts[i], cells[i], labels[i]);
+    assert(cub_view_free(view) == CUB_OK);
+    api_buf_release(buf);
+  }
+  ui_close();
+}
+
 fn void test_visual_ruler_and_whitespace() @test
 {
   String font_name = open_real_visual(VISUAL_W, VISUAL_H, VISUAL_FONT_PX);
