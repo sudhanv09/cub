@@ -85,20 +85,19 @@ w0.view.scroll_line, w0.view.scroll_y_px = 0, 0
 w1.view.scroll_line, w1.view.scroll_y_px = 0, 0
 w0.view:sync()
 w1.view:sync()
-local vr0 = core.ui.visible_range(w0.view.id)
-local step0 = vr0.row_count
+local step0 = math.max(1, w0.view:visible_lines())
 
 commands.run("follow_mode")
 H.eq(modes.is_minor_enabled(buf, "follow_mode"), true, "follow_mode enabled")
 H.ok(modes.mode_line(buf):find("Follow", 1, true) ~= nil, "mode line has Follow lighter")
-H.eq(w1.view.scroll_line, step0, "sibling follows right after first window with no overlap or gap")
+H.eq(w1.view.scroll_line, step0, "sibling follows right after first window's fully visible rows")
 w0.view:sync()
 w1.view:sync()
 local vr0_a = core.ui.visible_range(w0.view.id)
 local vr1_a = core.ui.visible_range(w1.view.id)
-H.eq(vr1_a.first_line, vr0_a.last_line + 1, "follow_mode zero overlap and zero gap")
+H.eq(vr1_a.first_line, vr0_a.first_line + step0, "follow_mode starts w1 right after w0's fully visible rows")
 
--- Scrolling w0 pulls w1 along right after w0's last visible row.
+-- Scrolling w0 pulls w1 along right after w0's fully visible rows.
 w0.view:scroll(10)
 H.eq(w0.view.scroll_line, 10, "w0 scrolled to 10")
 H.eq(w1.view.scroll_line, 10 + step0, "w1 followed to 10 + step0")
@@ -117,14 +116,14 @@ window.sync_all()
 H.eq(w0.view.scroll_line, 15, "sync keeps w0")
 H.eq(w1.view.scroll_line, 15 + step0, "sync keeps w1")
 
--- M4 / Item 5: follow_mode in second window keeps zero overlap/gap and visible point.
+-- M4 / Item 5: follow_mode in second window keeps continuous flow and visible point.
 w0.view:set_point(0)
 w0.view.scroll_line = 0
 w1.view:set_point(0)
 window.sync_all()
 local vr0_m4 = core.ui.visible_range(w0.view.id)
 local vr1_m4 = core.ui.visible_range(w1.view.id)
-H.eq(vr1_m4.first_line, vr0_m4.last_line + 1, "start: zero overlap/gap before C-x o")
+H.eq(vr1_m4.first_line, vr0_m4.first_line + step0, "start: continuous flow before C-x o")
 local w1_start_pt = buf:byte_to_line(w1.view:point())
 H.ok(w1_start_pt >= vr1_m4.first_line and w1_start_pt <= vr1_m4.last_line,
   "w2 follower point placed inside w2 visible range")
@@ -134,7 +133,7 @@ window.sync_all()
 H.eq(window.current(), w1, "C-x o selected second window")
 vr0_m4 = core.ui.visible_range(w0.view.id)
 vr1_m4 = core.ui.visible_range(w1.view.id)
-H.eq(vr1_m4.first_line, vr0_m4.last_line + 1, "C-x o keeps zero overlap/gap")
+H.eq(vr1_m4.first_line, vr0_m4.first_line + step0, "C-x o keeps continuous flow")
 local w1_pt_line = buf:byte_to_line(w1.view:point())
 H.ok(w1_pt_line >= vr1_m4.first_line and w1_pt_line <= vr1_m4.last_line,
   "point visible in second window right after C-x o")
@@ -143,7 +142,7 @@ H.type("Z")
 window.sync_all()
 vr0_m4 = core.ui.visible_range(w0.view.id)
 vr1_m4 = core.ui.visible_range(w1.view.id)
-H.eq(vr1_m4.first_line, vr0_m4.last_line + 1, "typing Z in w2 keeps zero overlap/gap")
+H.eq(vr1_m4.first_line, vr0_m4.first_line + step0, "typing Z in w2 keeps continuous flow")
 w1_pt_line = buf:byte_to_line(w1.view:point())
 H.ok(w1_pt_line >= vr1_m4.first_line and w1_pt_line <= vr1_m4.last_line,
   "point stays visible in second window after typing Z")
@@ -154,7 +153,7 @@ for _ = 1, 43 do
 end
 vr0_m4 = core.ui.visible_range(w0.view.id)
 vr1_m4 = core.ui.visible_range(w1.view.id)
-H.eq(vr1_m4.first_line, vr0_m4.last_line + 1, "43 C-n in w2 keeps zero overlap/gap")
+H.eq(vr1_m4.first_line, vr0_m4.first_line + step0, "43 C-n in w2 keeps continuous flow")
 w1_pt_line = buf:byte_to_line(w1.view:point())
 H.ok(w1_pt_line >= vr1_m4.first_line and w1_pt_line <= vr1_m4.last_line,
   "point stays visible in w2 after 43 C-n")
@@ -166,8 +165,20 @@ H.eq(window.current(), w0, "M-< from w2 selects w0 showing line 0")
 vr0_m4 = core.ui.visible_range(w0.view.id)
 vr1_m4 = core.ui.visible_range(w1.view.id)
 H.eq(vr0_m4.first_line, 0, "w0 starts at line 0")
-H.eq(vr1_m4.first_line, vr0_m4.last_line + 1, "M-< keeps zero overlap/gap")
+H.eq(vr1_m4.first_line, vr0_m4.first_line + step0, "M-< keeps continuous flow")
 H.eq(buf:byte_to_line(w0.view:point()), 0, "point at line 0 in w0")
+
+-- 3-window follow_mode flows continuously across all three panes.
+local w2 = window.split("right")
+window.layout()
+window.sync_all()
+local wins3 = window.list()
+H.eq(#wins3, 3, "3 windows open")
+H.eq(wins3[2].view.scroll_line, wins3[1].view.scroll_line + wins3[1].view:visible_lines(), "w2 follows w1")
+H.eq(wins3[3].view.scroll_line, wins3[2].view.scroll_line + wins3[2].view:visible_lines(), "w3 follows w2")
+window.delete(w2)
+window.layout()
+window.sync_all()
 
 -- Disabling follow_mode stops syncing siblings.
 commands.run("follow_mode")

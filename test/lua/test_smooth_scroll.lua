@@ -222,4 +222,17 @@ H.eq(smooth.active(v), false, "typing cancels animation")
 H.eq(v.follow, true, "typing resumes follow")
 H.eq(v.scroll_line, 0, "typing brings point line back into view")
 
+-- Sub-pixel touchpad deltas (< 1px each) accumulate across events with no timer.
+H.set_text(lines(200), 0)
+v = H.view()
+v.scroll_line, v.scroll_y_px = 0, 0
+v:sync()
+for _ = 1, 10 do
+  smooth.wheel(v, -0.01) -- ~0.5-0.6 px per event (< 1 px individually)
+end
+v:sync()
+H.ok(v.scroll_line > 0 or v.scroll_y_px > 0, "sub-pixel touchpad deltas accumulate to scroll")
+H.eq(smooth.active(v), false, "sub-pixel touchpad accumulation leaves no active animation")
+H.eq(timer.pending(), 0, "sub-pixel touchpad accumulation schedules no timer")
+
 core.sys.set_timer = real_set_timer
