@@ -10,6 +10,11 @@ local function git(...)
   return { "git", "--no-pager", "--literal-pathspecs", "-c", "color.ui=false", ... }
 end
 
+-- For the few commands that leave paths out by pathspec magic.
+local function git_magic(...)
+  return { "git", "--no-pager", "-c", "color.ui=false", ... }
+end
+
 local function read(...)
   return git("--no-optional-locks", ...)
 end
@@ -29,15 +34,26 @@ local WORDS = {
 local function status_parser()
   local head = {}
   local unstaged, staged, untracked, conflicts = {}, {}, {}, {}
+  local tree, tree_add = vcs.tree(), vcs.tree_add
   local renamed -- the entries of a "2" record, whose old name is the next record
   local function each(data, from, to)
     if renamed then
-      for i = 1, #renamed do renamed[i].orig = data:sub(from, to) end
+      local orig = data:sub(from, to)
+      for i = 1, #renamed do
+        renamed[i].orig = orig
+        tree_add(tree, orig, renamed[i].flag)
+      end
       renamed = nil
       return
     end
     if data:byte(from) == 63 then -- "?": only the path is kept, there can be very many
-      untracked[#untracked + 1] = data:sub(from + 2, to)
+      local path = data:sub(from + 2, to)
+      untracked[#untracked + 1] = path
+      tree_add(tree, path, vcs.UNTRACKED)
+      return
+    end
+    if data:byte(from) == 33 then -- "!"
+      tree.ignored[(data:sub(from + 2, to):gsub("/$", ""))] = true
       return
     end
     local record = data:sub(from, to)
@@ -48,6 +64,7 @@ local function status_parser()
     elseif kind == "u" then
       local path = record:match("^u %S+ %S+ %S+ %S+ %S+ %S+ %S+ %S+ %S+ (.*)$")
       conflicts[#conflicts + 1] = { path = path, word = "conflict" }
+      tree_add(tree, path, vcs.CONFLICT)
     elseif kind == "1" or kind == "2" then
       local x, y, path
       if kind == "1" then
@@ -56,17 +73,21 @@ local function status_parser()
         x, y, path = record:match("^2 (.)(.) %S+ %S+ %S+ %S+ %S+ %S+ %S+ (.*)$")
         renamed = {}
       end
-      local function add(list, letter)
+      local function add(list, letter, flag)
         if letter == "." then return end
         local entry = { path = path, word = WORDS[letter] }
         list[#list + 1] = entry
-        if renamed and (letter == "R" or letter == "C") then renamed[#renamed + 1] = entry end
+        tree_add(tree, path, flag)
+        if renamed and (letter == "R" or letter == "C") then
+          entry.flag = flag
+          renamed[#renamed + 1] = entry
+        end
       end
-      add(staged, x)
-      add(unstaged, y)
+      add(staged, x, vcs.STAGED)
+      add(unstaged, y, vcs.CHANGED)
     end
   end
-  return vcs.records(each), head, unstaged, staged, untracked, conflicts
+  return vcs.records(each), head, tree, unstaged, staged, untracked, conflicts
 end
 
 local function head_line(head)
@@ -85,13 +106,15 @@ local function head_line(head)
 end
 
 local function status(job, cb)
-  local feed, head, unstaged, staged, untracked, conflicts = status_parser()
-  job:run(read("status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--renames"),
+  local feed, head, tree, unstaged, staged, untracked, conflicts = status_parser()
+  job:run(read("status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--renames",
+    "--ignored=matching"),
     { parse = true, on_stdout = feed },
     function(r)
       if r.code ~= 0 then return cb(nil, failure(r)) end
       cb({
         head = head_line(head),
+        tree = tree,
         branch = head.head ~= "(detached)" and head.head or nil,
         clean = "Nothing to commit, working tree clean",
         groups = {
@@ -136,15 +159,52 @@ local function on_paths(job, paths, argv, cb)
   job:run(argv, { stdin = nul_list(paths), log = true }, cb)
 end
 
-function M.stage(job, paths, cb)
-  if paths then return on_paths(job, paths, git("add", "-A"), cb) end
-  job:run(git("add", "-A"), { log = true }, cb)
-end
+function M.stage(job, paths, cb) on_paths(job, paths, git("add", "-A"), cb) end
 
 -- "reset" with paths leaves a merge in progress alone and works before the first commit.
-function M.unstage(job, paths, cb)
-  if paths then return on_paths(job, paths, git("reset", "-q"), cb) end
-  job:run(git("reset", "-q", "--", "."), { log = true }, cb)
+function M.unstage(job, paths, cb) on_paths(job, paths, git("reset", "-q"), cb) end
+
+-- What git lists for each group, but for the paths in `skip`, onto `into`.
+local LISTS = {
+  unstaged = { "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff" },
+  untracked = { "ls-files", "-o", "--exclude-standard", "-z" },
+}
+
+local function list(job, group, skip, into, done)
+  local feed = vcs.records(function(data, from, to)
+    local path = data:sub(from, to)
+    if not skip[path] then into[#into + 1] = path end
+  end)
+  job:run(read(unpack(LISTS[group])), { parse = true, on_stdout = feed }, done)
+end
+
+-- "git add" resolves a conflicted file even where a pathspec excludes it, so with
+-- conflicts (and for untracked files alone) the paths are git's own lists.
+function M.stage_groups(job, wanted, conflicts, cb)
+  if #conflicts == 0 and wanted.unstaged then
+    return job:run(git("add", wanted.untracked and "-A" or "-u", "--", "."), { log = true }, cb)
+  end
+  local skip, paths = {}, {}
+  for i = 1, #conflicts do skip[conflicts[i]] = true end
+  local groups = {}
+  if wanted.unstaged then groups[#groups + 1] = "unstaged" end
+  if wanted.untracked then groups[#groups + 1] = "untracked" end
+  local function step(i)
+    list(job, groups[i], skip, paths, function(r)
+      if r.code ~= 0 then return cb(r) end
+      if groups[i + 1] then return step(i + 1) end
+      if #paths == 0 then return cb(r) end
+      M.stage(job, paths, cb)
+    end)
+  end
+  step(1)
+end
+
+-- "reset" does honour excluding pathspecs: conflicts keep their stages.
+function M.unstage_all(job, conflicts, cb)
+  local specs = { "." }
+  for i = 1, #conflicts do specs[i + 1] = ":(exclude,literal)" .. conflicts[i] end
+  on_paths(job, specs, git_magic("reset", "-q"), cb)
 end
 
 local function entries(model, name)

@@ -799,6 +799,153 @@ do
   no_hook_errors("without a repository")
 end
 
+-- Dired: a column of its own, there before the status is
+do
+  local inline = require "inline"
+  local dired = require "dired"
+  local vars = require "vars"
+  local dir = new_repo("listing")
+  mkdir(dir .. "/sub")
+  mkdir(dir .. "/sub/deep")
+  write(dir .. "/.gitignore", "*.log\nbuild/\n")
+  for _, name in ipairs { "clean", "changed", "staged", "both", "sub/deep/f" } do write(dir .. "/" .. name, "1\n") end
+  commit_all(dir, "base")
+  write(dir .. "/changed", "2\n")
+  write(dir .. "/staged", "2\n")
+  write(dir .. "/both", "2\n")
+  git(dir, "add", "staged", "both")
+  write(dir .. "/both", "3\n")
+  write(dir .. "/sub/deep/f", "2\n")
+  write(dir .. "/new", "n\n")
+  mkdir(dir .. "/newdir")
+  write(dir .. "/newdir/n", "n\n")
+  write(dir .. "/x.log", "l\n")
+  mkdir(dir .. "/build")
+  mkdir(dir .. "/build/inner")
+  write(dir .. "/build/inner/o", "o\n")
+
+  local function column(buf)
+    local out = {}
+    for _, item in ipairs(inline.items(buf, "vcs")) do
+      local entry = assert(dired.entry_at(buf, item.pos))
+      out[entry.name] = (out[entry.name] or "") .. item.text
+    end
+    return out
+  end
+  local function expect(buf, want)
+    local got = column(buf)
+    for name, mark in pairs(want) do H.eq(got[name], mark, "column of " .. name) end
+  end
+  local function visit_dired(path)
+    window.delete_others()
+    local b = assert(dired.open(path))
+    window.set_buffer(window.current(), b)
+    return b
+  end
+
+  local listing = visit_dired(dir)
+  local text = listing:text()
+  expect(listing, { changed = "   ", new = "   ", clean = "   " })
+  idle()
+  H.eq(listing:text(), text, "the buffer does not have the column")
+  expect(listing, {
+    clean = "   ", changed = "  ~", staged = " + ", both = " +~", new = "  ?", newdir = "  ?",
+    sub = "  ~", ["x.log"] = "  ·", build = "  ·", [".git"] = "   ", [".gitignore"] = "   ",
+  })
+  visit_dired(dir .. "/sub")
+  idle()
+  expect(H.buf(), { deep = "  ~" })
+  expect(visit_dired(dir .. "/build/inner"), {})
+  idle()
+  expect(H.buf(), { o = "  ·" })
+
+  -- marking keeps the column; wdired neither sees nor saves it
+  visit_dired(dir)
+  H.view():set_point((dired.name_range(listing, dired.line_of(listing, "changed"))))
+  press("m")
+  expect(listing, { changed = "  ~" })
+  has(listing:line_text(dired.line_of(listing, "changed")), "* ")
+  press("u")
+  press("C-x C-q")
+  local from, to = dired.name_range(listing, dired.line_of(listing, "clean"))
+  require("edit").replace(listing, from, to, "renamed")
+  press("C-c C-c")
+  if H.minibuffer() then press("y") end
+  H.ok(core.file.stat(dir .. "/renamed"), "renamed")
+  H.eq(read(dir .. "/renamed"), "1\n")
+  idle()
+  expect(listing, { renamed = "  ?", changed = "  ~" })
+  os.rename(dir .. "/renamed", dir .. "/clean")
+
+  -- C-x g selects the file at point; what the view does reaches the listing
+  press("g")
+  H.view():set_point((dired.name_range(listing, dired.line_of(listing, "changed"))))
+  press("C-x g")
+  H.ok(H.buf().vcs)
+  has(current_line(), "modified   changed")
+  press("s")
+  expect(listing, { changed = " + " })
+  H.keys("q")
+  -- a saved file and a focus event
+  require("cmd.files").visit(dir .. "/clean")
+  H.type("z")
+  press("C-x C-s")
+  visit_dired(dir)
+  idle()
+  expect(listing, { clean = "  ~" })
+  write(dir .. "/later", "l\n")
+  press("g")
+  git(dir, "add", "later")
+  local ev = ffi.new("CubEvent")
+  ev.kind, ev.button = core.EV.FOCUS, 1
+  H.dispatch(ev)
+  idle()
+  expect(listing, { later = " + " })
+
+  vars.set("dired_vcs_status", false)
+  H.eq(#inline.items(listing, "vcs"), 0)
+  vars.set("dired_vcs_status", true)
+  idle()
+  expect(listing, { later = " + " })
+  H.eq(#inline.items(visit_dired(tmp .. "/home"), "vcs"), 0, "no column outside a repository")
+  no_hook_errors("in Dired")
+
+  -- whole groups are named by git: conflicts stay as they are
+  local m = new_repo("whole")
+  write(m .. "/f", "base\n")
+  write(m .. "/g", "g\n")
+  commit_all(m, "base")
+  git(m, "checkout", "-q", "-b", "other")
+  write(m .. "/f", "theirs\n")
+  commit_all(m, "theirs")
+  git(m, "checkout", "-q", "main")
+  write(m .. "/f", "ours\n")
+  commit_all(m, "ours")
+  run({ "git", "merge", "other" }, m)
+  write(m .. "/g", "changed\n")
+  write(m .. "/with space", "u\n")
+  write(m .. "/*", "u\n")
+  open_status(m)
+  goto_line("Untracked files")
+  press("s")
+  has(group("Staged changes"), "with space")
+  has(group("Staged changes"), "*")
+  has(group("Unstaged changes"), "modified   g")
+  has(group("Conflicts"), "conflict   f")
+  goto_line("Staged changes")
+  press("u")
+  has(group("Untracked files"), "with space")
+  has(group("Conflicts"), "conflict   f")
+  goto_line("Unstaged changes")
+  press("s")
+  has(git(m, "status", "--porcelain"), "M  g\n")
+  has(git(m, "status", "--porcelain"), "UU f\n")
+  has(group("Conflicts"), "conflict   f")
+  visit_dired(m)
+  idle()
+  expect(H.buf(), { f = "  !", g = " + ", ["with space"] = "  ?" })
+end
+
 ---------------------------------------------------------------------------
 -- jj
 ---------------------------------------------------------------------------
@@ -948,6 +1095,26 @@ else
   has(head(), "one")
   press("enter")
   H.eq(H.buf().path, c .. "/f")
+
+  -- Dired in jj: changes and conflicts, and in a colocated repository what git ignores
+  local function column(dir2)
+    window.delete_others()
+    local listing = assert(require("dired").open(dir2))
+    window.set_buffer(window.current(), listing)
+    idle()
+    local out = {}
+    for _, item in ipairs(require("inline").items(listing, "vcs")) do
+      out[require("dired").entry_at(listing, item.pos).name] = item.text
+    end
+    return out
+  end
+  H.eq(column(c).f, "  !")
+  write(dir .. "/.gitignore", "*.log\n")
+  write(dir .. "/x.log", "l\n")
+  write(dir .. "/fresh", "f\n")
+  local got = column(dir)
+  H.eq(got.fresh, "  ~")
+  H.eq(got["x.log"], "  ·")
 end
 
 -- 5,000 changed files open without blocking
@@ -1012,13 +1179,14 @@ do
   has(H.text(), "  39000 more (TAB lists them)")
   H.eq(H.buf():byte_to_line(H.point()), line, "the cursor is on the first of the new files")
   has(current_line(), "u00501")
-  cub_dispatch = dispatch
   -- the group title still stands for all of it
   goto_line("Untracked files")
-  press("s")
+  timed("stage the group", "s")
   has(H.text(), "Staged changes (40000)")
-  press("S-u")
+  goto_line("Staged changes")
+  timed("unstage the group", "u")
   has(H.text(), "Untracked files (40000)")
+  cub_dispatch = dispatch
   H.keys("q")
 end
 

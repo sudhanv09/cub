@@ -257,6 +257,11 @@ local function derive_faces(c, p)
     syntax_label = { fg = c.cursor },
 
     vcs_section = { fg = c.gutter_active_fg, bold = true },
+    dired_vcs_staged = on_default(green),
+    dired_vcs_changed = on_default(text(p.yellow)),
+    dired_vcs_untracked = { inherit = "shadow" },
+    dired_vcs_conflict = { fg = red, bold = true },
+    dired_vcs_ignored = { inherit = "shadow" },
     diff_added = on_default(green),
     diff_removed = on_default(red),
     diff_hunk = on_default(cyan),
@@ -764,7 +769,7 @@ end
 -- Faces meant to be dim: low contrast is their point.
 local DIM = {
   shadow = true, mode_line_inactive = true, dired_hidden = true, dired_details = true,
-  syntax_comment = true, syntax_doc_comment = true,
+  syntax_comment = true, syntax_doc_comment = true, dired_vcs_untracked = true, dired_vcs_ignored = true,
 }
 
 -- The face attributes that show a ui color.

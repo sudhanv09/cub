@@ -240,33 +240,54 @@ local function load_diffs(job, s, done)
   one_less()
 end
 
+-- Puts the cursor on the file C-x g came from, listing more of its group if need be.
+local function select_file(buf, s)
+  local path = s.select
+  s.select = nil
+  local inside = path .. "/"
+  local function wanted(p) return p == path or p:sub(1, #inside) == inside end
+  for _, group in ipairs(s.model.groups or {}) do
+    for n = 1, #group.entries do
+      local e = group.entries[n]
+      if wanted(type(e) == "string" and e or e.path) then
+        if n > (s.shown[group.name] or vcs.SHOWN) then
+          s.shown[group.name] = n + vcs.SHOWN - 1
+          render(buf)
+        end
+        local key = file_key(group.name, vcs.entry(group, n).path)
+        for i, line in ipairs(s.lines) do
+          if line.key == key then
+            local pos = buf:line_to_byte(i - 1)
+            buf.saved_point = pos
+            for _, w in ipairs(windows_showing(buf)) do
+              w.view:set_point(pos)
+              w.view:ensure_visible()
+            end
+            return
+          end
+        end
+      end
+    end
+  end
+end
+
 local function refresh(buf, snapshot)
   local s = buf.vcs
   if not buf.alive then return end
-  if s.loading then
-    s.again = s.again or snapshot
-    return
-  end
-  s.loading, s.stale = true, nil
-  local repo = s.repo
-  -- A snapshot writes to a jj repository, so it takes its turn among the actions.
-  local queued = repo.kind == "jj" and snapshot and not vcs.busy(repo)
-  local function load(job)
-    repo.backend.status(job, queued, function(model, message)
-      s.model = model or { head = repo.root, error = message }
-      load_diffs(job, s, function()
-        job:done()
-        s.loading = false
-        if not buf.alive then return end
-        s.head = s.model.head
-        render(buf)
-        local again = s.again
-        s.again = nil
-        if again ~= nil then refresh(buf, again) end
-      end)
+  s.stale = nil
+  s.serial = s.serial + 1
+  local serial = s.serial
+  vcs.read(s.repo, snapshot, function(model)
+    if not buf.alive or serial ~= s.serial then return end
+    s.model = model
+    local job = vcs.job(s.repo)
+    load_diffs(job, s, function()
+      if not buf.alive then return end
+      s.head = model.head
+      render(buf)
+      if s.select then select_file(buf, s) end
     end)
-  end
-  if queued then vcs.enqueue(repo, nil, load) else load(vcs.job(repo)) end
+  end)
 end
 
 -- Something changed: read a visible view now, a hidden one when it is shown.
@@ -278,17 +299,17 @@ local function outdated(buf, snapshot)
   end
 end
 
-local function refresh_repo(repo)
+vcs.subscribe(function(repo, snapshot)
   local buf = views[repo.root]
-  if buf then outdated(buf, true) end
-end
+  if buf and buf.vcs.repo == repo then outdated(buf, snapshot) end
+end)
 
 local function status_buffer(repo)
   local buf = views[repo.root]
   if buf and buf.vcs.repo == repo then return buf end
   buf = buffer.new(fresh_name("vcs", repo.name), { special = true, read_only = true })
   buf.vcs_repo = repo
-  buf.vcs = { repo = repo, unfolded = {}, diffs = {}, shown = {}, lines = {}, head = repo.root }
+  buf.vcs = { repo = repo, unfolded = {}, diffs = {}, shown = {}, lines = {}, head = repo.root, serial = 0 }
   views[repo.root] = buf
   modes.set_major(buf, "vcs-mode")
   render(buf)
@@ -371,16 +392,28 @@ local function buffer_dir()
   return buffer.normalize_path(".")
 end
 
+-- The file at point of a Dired buffer, relative to the repository.
+local function dired_selection(root)
+  local buf = buffer.current()
+  if not buf.dired then return nil end
+  local entry = require("dired").entry_at(buf, view.current():point())
+  if not entry then return nil end
+  local path = (core.file.realpath(buf.dired.dir) or buf.dired.dir):gsub("/$", "") .. "/" .. entry.name
+  local prefix = root:gsub("/$", "") .. "/"
+  if path:sub(1, #prefix) == prefix then return path:sub(#prefix + 1) end
+end
+
 commands.define("vcs_status", function()
   local dir = buffer_dir()
   local kind, root = vcs.detect(dir)
   if not kind then error("No Git or jj repository at or above " .. dir, 0) end
   local buf = status_buffer(vcs.repo(kind, root))
+  buf.vcs.select = dired_selection(root)
   if buffer.current() ~= buf then window.display_buffer(buf, { select = true }) end
   refresh(buf, true)
 end, "Show the Git or jj status of the current file's repository")
 
-status_command("vcs_refresh", function(buf) refresh(buf, true) end, "Read the repository status again")
+status_command("vcs_refresh", function(_, s) vcs.invalidate(s.repo, true) end, "Read the repository status again")
 
 local function line_at(buf, s)
   local n = buf:byte_to_line(view.current():point())
@@ -461,7 +494,7 @@ local function action(repo, label, run, ok)
       elseif ok then
         ok(r, ...)
       end
-      refresh_repo(repo)
+      vcs.invalidate(repo, true)
     end)
   end)
 end
@@ -525,49 +558,64 @@ local function unstage(s, files)
   action(s.repo, "git reset", function(job, done) backend.unstage(job, paths, done) end)
 end
 
-status_command("vcs_stage", function(buf, s)
-  stage(s, chosen(buf, s))
-  view.current():deactivate_mark()
-end, "Stage the file at point or the files of the region")
+---------------------------------------------------------------------------
+-- Whole groups: git names the files itself, however many there are
+---------------------------------------------------------------------------
 
-status_command("vcs_unstage", function(buf, s)
-  unstage(s, chosen(buf, s))
-  view.current():deactivate_mark()
-end, "Unstage the file at point or the files of the region")
-
--- Stage or unstage every file of the groups in `wanted`. Conflicts are not part of
--- "everything" (staging one declares it resolved), so with any the files are named.
-local function everything(s, wanted, verb)
-  local backend = index_of(s.repo)
-  local paths, any, conflicts = {}, false, false
+-- Is there anything in the groups of `wanted`? -> the conflicting paths, left alone.
+local function whole(s, wanted, verb)
+  local conflicts, any = {}, false
   for _, group in ipairs(s.model and s.model.groups or {}) do
-    local entries = group.entries
-    if group.name == "conflicts" then conflicts = #entries > 0 end
-    if wanted[group.name] and #entries > 0 then any = true end
-  end
-  if not any then error("Nothing to " .. verb .. " here", 0) end
-  if not conflicts then return backend, nil end
-  for _, group in ipairs(s.model.groups) do
-    if wanted[group.name] then
-      for i = 1, #group.entries do
-        local e = vcs.entry(group, i)
-        paths[#paths + 1] = e.path
-        paths[#paths + 1] = e.orig
-      end
+    if wanted[group.name] and #group.entries > 0 then any = true end
+    if group.name == "conflicts" then
+      for i = 1, #group.entries do conflicts[i] = vcs.entry(group, i).path end
     end
   end
-  return backend, paths
+  if not any then error("Nothing to " .. verb .. " here", 0) end
+  return conflicts
 end
 
+local function stage_groups(s, wanted)
+  local backend = index_of(s.repo)
+  local conflicts = whole(s, wanted, "stage")
+  action(s.repo, "git add", function(job, done) backend.stage_groups(job, wanted, conflicts, done) end)
+end
+
+local function unstage_all(s)
+  local backend = index_of(s.repo)
+  local conflicts = whole(s, { staged = true }, "unstage")
+  action(s.repo, "git reset", function(job, done) backend.unstage_all(job, conflicts, done) end)
+end
+
+-- The title of a group on the cursor line (conflicts are resolved file by file).
+local function title_at(buf, s)
+  local from = view.current():selection()
+  if from then return nil end
+  local line = line_at(buf, s)
+  return line and line.kind == "group" and line.group.name ~= "conflicts" and line.group.name or nil
+end
+
+status_command("vcs_stage", function(buf, s)
+  index_of(s.repo)
+  local group = title_at(buf, s)
+  if group == "staged" then error("Nothing to stage here", 0) end
+  if group then stage_groups(s, { [group] = true }) else stage(s, chosen(buf, s)) end
+  view.current():deactivate_mark()
+end, "Stage the file at point, the files of the region or the group")
+
+status_command("vcs_unstage", function(buf, s)
+  index_of(s.repo)
+  local group = title_at(buf, s)
+  if group and group ~= "staged" then error("Nothing to unstage here", 0) end
+  if group then unstage_all(s) else unstage(s, chosen(buf, s)) end
+  view.current():deactivate_mark()
+end, "Unstage the file at point, the files of the region or the group")
+
 status_command("vcs_stage_all", function(_, s)
-  local backend, paths = everything(s, { unstaged = true, untracked = true }, "stage")
-  action(s.repo, "git add", function(job, done) backend.stage(job, paths, done) end)
+  stage_groups(s, { unstaged = true, untracked = true })
 end, "Stage every changed and untracked file")
 
-status_command("vcs_unstage_all", function(_, s)
-  local backend, paths = everything(s, { staged = true }, "unstage")
-  action(s.repo, "git reset", function(job, done) backend.unstage(job, paths, done) end)
-end, "Unstage every staged file")
+status_command("vcs_unstage_all", function(_, s) unstage_all(s) end, "Unstage every staged file")
 
 status_command("vcs_pull", function(_, s)
   local repo = s.repo
@@ -591,7 +639,7 @@ status_command("vcs_push", function(_, s)
     else
       echo.show("Pushed " .. r.pushed)
     end
-    refresh_repo(repo)
+    vcs.invalidate(repo, true)
   end
   vcs.enqueue(repo, label, function(job)
     repo.backend.push(job, function(r, message, question)
@@ -599,7 +647,7 @@ status_command("vcs_push", function(_, s)
       job:done()
       if not question then
         echo.error(message)
-        return refresh_repo(repo)
+        return vcs.invalidate(repo, true)
       end
       commands.run(function()
         if not prompt.yes_no(question.text) then return end
@@ -611,14 +659,14 @@ status_command("vcs_push", function(_, s)
   end)
 end, "Push to the upstream (Git) or push tracked bookmarks (jj)")
 
-status_command("vcs_cancel", function(buf, s)
+status_command("vcs_cancel", function(_, s)
   local label = vcs.cancel(s.repo)
   if not label then
     echo.show("Nothing to cancel")
     return
   end
   echo.show(label .. " cancelled")
-  refresh(buf, false)
+  vcs.invalidate(s.repo, false)
 end, "Stop the running pull, push or commit and drop the waiting actions")
 
 commands.define("vcs_log", function()
@@ -696,7 +744,7 @@ status_command("vcs_commit", function(_, s)
       job:done()
       if not info then
         echo.error(message)
-        return refresh_repo(repo)
+        return vcs.invalidate(repo, true)
       end
       commands.run(open_commit, repo, info)
     end)
@@ -750,7 +798,7 @@ commands.define("vcs_commit_finish", function()
       writable()
       job:done()
       if info then recheck(c, info) else echo.error("Not committed: " .. problem) end
-      refresh_repo(repo)
+      vcs.invalidate(repo, true)
     end)
   end, function(r)
     close_commit(c, buffer.current() == msg)
@@ -812,20 +860,6 @@ modes.define_segment("vcs", "right", 70, function(v)
   local repo = v.buf.vcs_repo
   local word = repo and vcs.word(repo)
   return word and word .. "..." or nil
-end)
-
-hooks.add("after_save", function(buf)
-  if not next(views) or not buf.path then return end
-  local path = core.file.realpath(buf.path) or buf.path
-  for root, status in pairs(views) do
-    local prefix = root == "/" and root or root .. "/"
-    if path:sub(1, #prefix) == prefix then outdated(status, true) end
-  end
-end)
-
-hooks.add("pre_event", function(ev)
-  if ev.kind ~= core.EV.FOCUS or ev.button ~= 1 then return end
-  for _, status in pairs(views) do outdated(status, false) end
 end)
 
 hooks.add("view_buffer_changed", function(_, buf)

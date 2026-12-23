@@ -94,6 +94,7 @@ const LuaModule[*] LUA_MODULES = {
   { "cmd.fonts", $embed("../lua/cmd/fonts.lua") },
   { "cmd.dired", $embed("../lua/cmd/dired.lua") },
   { "cmd.vcs", $embed("../lua/cmd/vcs.lua") },
+  { "cmd.dired_vcs", $embed("../lua/cmd/dired_vcs.lua") },
   { "vcs", $embed("../lua/vcs.lua") },
   { "vcs.git", $embed("../lua/vcs/git.lua") },
   { "vcs.jj", $embed("../lua/vcs/jj.lua") },

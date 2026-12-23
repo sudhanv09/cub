@@ -1,7 +1,9 @@
 -- vcs.jj: the jj backend of lua/vcs.lua (its header lists the functions). Output
 -- goes through templates with NUL separators. status snapshots the working copy
 -- only when asked to; everything else read here uses --ignore-working-copy. There
--- is no index, so no stage or unstage.
+-- is no index, so no stage or unstage. jj does not list ignored files; in a
+-- colocated repository git does.
+local core = require "core"
 local vcs = require "vcs"
 
 local M = {}
@@ -56,7 +58,7 @@ local function commit_text(c)
 end
 
 -- Takes the fields of CHANGES one at a time, leaving out the paths in `skip`.
-local function changes_parser(skip)
+local function changes_parser(skip, tree)
   local changes, char, source = {}, nil, nil
   return vcs.records(function(data, from, to)
     local field = data:sub(from, to)
@@ -69,10 +71,21 @@ local function changes_parser(skip)
         changes[#changes + 1] = {
           path = field, orig = (char == "R" or char == "C") and source or nil, word = WORDS[char] or char,
         }
+        vcs.tree_add(tree, field, vcs.CHANGED)
+        if char == "R" then vcs.tree_add(tree, source, vcs.CHANGED) end
       end
       char, source = nil, nil
     end
   end), changes
+end
+
+local function add_ignored(job, tree, done)
+  if not core.file.stat(job.repo.root .. "/.git") then return done() end
+  local feed = vcs.records(function(data, from, to)
+    tree.ignored[(data:sub(from, to):gsub("/$", ""))] = true
+  end)
+  job:run({ "git", "--no-pager", "--no-optional-locks", "ls-files", "-z", "--others", "--ignored",
+    "--exclude-standard", "--directory" }, { parse = true, on_stdout = feed }, done)
 end
 
 function M.status(job, snapshot, cb)
@@ -82,19 +95,24 @@ function M.status(job, snapshot, cb)
     local working, parents, conflicts = parse_head(r.out)
     local head = "@ " .. commit_text(working)
     for _, parent in ipairs(parents) do head = head .. "  |  parent " .. commit_text(parent) end
-    local skip = {}
-    for _, e in ipairs(conflicts) do skip[e.path] = true end
-    local feed, changes = changes_parser(skip)
+    local skip, tree = {}, vcs.tree()
+    for _, e in ipairs(conflicts) do
+      skip[e.path] = true
+      vcs.tree_add(tree, e.path, vcs.CONFLICT)
+    end
+    local feed, changes = changes_parser(skip, tree)
     job:run(read("diff", "-r", "@", "-T", CHANGES), { parse = true, on_stdout = feed }, function(d)
       if d.code ~= 0 then return cb(nil, failure(d)) end
-      cb({
+      local model = {
         head = head,
+        tree = tree,
         clean = "The working copy has no changes",
         groups = {
           { name = "conflicts", title = "Conflicts", entries = conflicts },
           { name = "changes", title = "Changes", entries = changes },
         },
-      })
+      }
+      add_ignored(job, tree, function() cb(model) end)
     end)
   end)
 end

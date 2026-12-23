@@ -39,7 +39,7 @@
 --       built-ins: mark, mode, nlink, owner, group, size, mtime, name
 --     dired.sorters[name] = fn(a, b) -> bool          built-ins: name, time, size, extension
 --     dired.filters[name] = fn(entry, options) -> keep   built-in: hidden
---   Hooks: "dired_after_readin"(buf)
+--   Hooks: "dired_after_readin"(buf), "dired_rendered"(buf) after every full re-render
 --   Vars: dired_columns, dired_hide_details, dired_sort, dired_dirs_first, dired_show_hidden,
 --         dired_size_format ("human"|"bytes"), dired_time_format
 --   Faces: dired_directory, dired_symlink, dired_broken_symlink, dired_executable, dired_hidden,
@@ -662,6 +662,7 @@ local function render(buf)
       buf.saved_point = pos
     end
   end
+  hooks.run("dired_rendered", buf)
 end
 
 local function refresh_with(buf, raw_entries)

@@ -41,6 +41,7 @@ local MODULES = {
   "cmd.wrap",    -- soft wrap visual-line-mode
   "cmd.variable_pitch", -- variable_pitch_mode (proportional views)
   "cmd.vcs",     -- Git and jj: status, commit, pull, push
+  "cmd.dired_vcs", -- Git and jj status column in Dired
   "fold",        -- code folding with provider interface
   "narrow",      -- narrowing (C-x n n / C-x n w)
   "cmd.tabs",    -- tabs and the tab bar
