@@ -161,20 +161,14 @@ end
 -- Buffer / point / target helpers
 ---------------------------------------------------------------------------
 
-local function require_dired_buf()
-  local buf = buffer.current()
-  if not buf or not buf.dired then
-    echo.show("Not in a Dired buffer")
-    return nil
-  end
-  return buf
-end
-
 -- Registers a command that needs a Dired buffer; echoes the standard message otherwise.
 local function dired_command(name, fn, doc)
   commands.define(name, function()
-    local buf = require_dired_buf()
-    if not buf then return end
+    local buf = buffer.current()
+    if not buf or not buf.dired then
+      echo.show("Not in a Dired buffer")
+      return
+    end
     return fn(buf)
   end, doc)
 end
@@ -312,20 +306,16 @@ local function describe_targets(targets)
     #targets > 5 and ", ..." or "")
 end
 
-local function dired_prompt_initial()
-  local buf = buffer.current()
-  if buf and buf.dired then
-    return trailing_slash(buf.dired.dir)
-  end
-  if buf and buf.path then
-    return split_path(buf.path)
-  end
-  return ""
-end
-
 local function prompt_dired_dir()
+  local buf = buffer.current()
+  local initial = ""
+  if buf and buf.dired then
+    initial = trailing_slash(buf.dired.dir)
+  elseif buf and buf.path then
+    initial = split_path(buf.path)
+  end
   return prompt.read("Dired (directory)", {
-    initial = dired_prompt_initial(),
+    initial = initial,
     source = sources.files({ dirs_only = true }),
   })
 end
@@ -387,14 +377,23 @@ local function run_file_ops(plan, op_name, fn)
   return count, errors, results
 end
 
-local function has_dired_marks(buf)
-  return buf and buf.dired and buf.dired.marks and next(buf.dired.marks) ~= nil
+local function apply_simple_plan(buf, targets, op_name, to, verb, fn)
+  local plan = {}
+  for i = 1, #targets do
+    plan[i] = { op = op_name, from = targets[i].path, to = to }
+  end
+  plan = run_before_apply(plan)
+  if not plan then return end
+  local count, errors, results = run_file_ops(plan, op_name, fn)
+  run_after_apply(results)
+  dired.refresh(buf)
+  summarize_results(verb, count, errors)
 end
 
 local function maybe_kill_dired(old_buf, target)
   if not old_buf or old_buf == target or not old_buf.alive then return end
   if buffer_shown_in_window(old_buf) then return end
-  if has_dired_marks(old_buf) then
+  if old_buf.dired and old_buf.dired.marks and next(old_buf.dired.marks) ~= nil then
     if not prompt.yes_no("Dired buffer " .. old_buf.name .. " has marks; kill anyway?") then
       return
     end
@@ -791,8 +790,7 @@ local function perform_deletes(buf, targets)
     echo.show("No file on this line")
     return
   end
-  local label = "Delete " .. describe_targets(targets) .. "?"
-  if not prompt.yes_no(label) then
+  if not prompt.yes_no("Delete " .. describe_targets(targets) .. "?") then
     echo.show("Cancelled")
     return
   end
@@ -852,17 +850,12 @@ local function perform_deletes(buf, targets)
       if ok then
         deleted = deleted + 1
         results[#results + 1] = { op = "delete", from = target_path, to = nil, ok = true }
-        if fileops.visiting then
-          local visiting = fileops.visiting(target_path)
-          for j = 1, #visiting do
-            local vb = visiting[j]
-            if vb.alive and vb ~= buf then
-              if prompt.yes_no("Kill buffer of " .. vb.name .. ", too?") then
-                if not vb:is_dirty() or prompt.yes_no("Buffer " .. vb.name .. " is modified; kill anyway?") then
-                  buffer.kill(vb)
-                end
-              end
-            end
+        local visiting = fileops.visiting(target_path)
+        for j = 1, #visiting do
+          local vb = visiting[j]
+          if vb.alive and vb ~= buf and prompt.yes_no("Kill buffer of " .. vb.name .. ", too?")
+            and (not vb:is_dirty() or prompt.yes_no("Buffer " .. vb.name .. " is modified; kill anyway?")) then
+            buffer.kill(vb)
           end
         end
       else
@@ -1288,18 +1281,7 @@ end, "Create a directory (including missing parent directories)")
 marked_command("dired_do_chmod", function(buf, targets)
   local spec = prompt.read("Change mode of " .. describe_targets(targets) .. " to")
   if spec == nil or spec == "" then return end
-
-  local plan = {}
-  for i = 1, #targets do
-    plan[i] = { op = "chmod", from = targets[i].path, to = spec }
-  end
-  plan = run_before_apply(plan)
-  if not plan then return end
-
-  local count, errors, results = run_file_ops(plan, "chmod", fileops.chmod)
-  run_after_apply(results)
-  dired.refresh(buf)
-  summarize_results("Changed mode of", count, errors)
+  apply_simple_plan(buf, targets, "chmod", spec, "Changed mode of", fileops.chmod)
 end, "Change permissions on marked entries (or the entry at point)")
 
 dired_command("dired_do_symlink", function(buf)
@@ -1307,16 +1289,7 @@ dired_command("dired_do_symlink", function(buf)
 end, "Create symbolic links to marked entries (or the entry at point)")
 
 marked_command("dired_do_touch", function(buf, targets)
-  local plan = {}
-  for i = 1, #targets do
-    plan[i] = { op = "touch", from = targets[i].path, to = nil }
-  end
-  plan = run_before_apply(plan)
-  if not plan then return end
-  local count, errors, results = run_file_ops(plan, "touch", fileops.touch)
-  run_after_apply(results)
-  dired.refresh(buf)
-  summarize_results("Touched", count, errors)
+  apply_simple_plan(buf, targets, "touch", nil, "Touched", fileops.touch)
 end, "Update modification time to now on marked entries (or the entry at point) without prompting")
 
 marked_command("dired_copy_filename_as_kill", function(buf, targets)

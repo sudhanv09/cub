@@ -434,7 +434,6 @@ local function current_view_for(buf)
   if not view then return nil end
   local v = view.current()
   if v and v.buf == buf then return v end
-  return nil
 end
 
 local function set_point(buf, pos)
@@ -547,7 +546,7 @@ local function render(buf)
   lines[2] = "  total " .. tostring(#entries)
   local header2_start = #lines[1] + 1
   local offset = header2_start + #lines[2] + 1
-  local name_ranges, line_metas, new_lines, new_line_by_name = {}, {}, {}, {}
+  local line_metas, new_lines, new_line_by_name = {}, {}, {}
   local parts = {}
   local pad_cache = {}
 
@@ -607,7 +606,6 @@ local function render(buf)
           esc_len = #esc
         end
         meta[1], meta[2] = abs_start, abs_start + esc_len
-        name_ranges[line_index] = meta
       end
       rel = rel + #padded + 1
     end
@@ -634,7 +632,6 @@ local function render(buf)
   state.entries = entries
   state.lines = new_lines
   state.line_by_name = new_line_by_name
-  state.name_ranges = name_ranges
   state.line_meta = line_metas
 
   decor.set(buf, "dired", spans)
@@ -705,7 +702,6 @@ function M.open(dir, opts)
       entries = {},
       lines = {},
       line_by_name = {},
-      name_ranges = {},
       line_meta = {},
       marks = {},
       hidden = {},
@@ -717,7 +713,12 @@ function M.open(dir, opts)
   end
   if opts.select then
     local line = M.line_of(buf, opts.select)
-    if line then set_point(buf, buf:line_to_byte(line)) end
+    if line then
+      local pos = buf:line_to_byte(line)
+      buf.saved_point = pos
+      local v = current_view_for(buf)
+      if v then v:set_point(pos) end
+    end
   end
   hooks.run("dired_after_readin", buf)
   return buf
@@ -758,10 +759,9 @@ end
 
 function M.name_range(buf, line)
   local state = buf and buf.dired
-  if not state or not state.name_ranges then return nil end
-  local r = state.name_ranges[line]
-  if not r then return nil end
-  return r[1], r[2]
+  if not state or not state.line_meta then return nil end
+  local r = state.line_meta[line]
+  if r and r[1] then return r[1], r[2] end
 end
 
 local function entry_name(entry)
@@ -875,19 +875,15 @@ function M.hide(buf, entry)
     local e = state.lines[l + 1]
     state.lines[l] = e
     state.line_by_name[e.name] = l
-    local nr = state.name_ranges[l + 1]
-    if nr then
-      nr[1], nr[2] = nr[1] - removed, nr[2] - removed
-    end
-    state.name_ranges[l] = nr
     local m = state.line_meta[l + 1]
     if m then
+      if m[1] then m[1], m[2] = m[1] - removed, m[2] - removed end
       if m.mark_start then m.mark_start = m.mark_start - removed end
       if m.name_start then m.name_start = m.name_start - removed end
     end
     state.line_meta[l] = m
   end
-  state.lines[max_line], state.name_ranges[max_line], state.line_meta[max_line] = nil, nil, nil
+  state.lines[max_line], state.line_meta[max_line] = nil, nil
   table.remove(state.entries, line - 1)
 
   local target_pos = buf:line_to_byte(math.min(line, buf:line_count() - 1))
