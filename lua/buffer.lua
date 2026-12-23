@@ -3,7 +3,9 @@
 --
 -- API
 --   buffer.new(name?, opts?) -> buf
---     opts = { read_only = bool, special = bool, path = string }
+--     opts = { read_only = bool, special = bool, path = string, hidden = bool }
+--             hidden: not added to the registry and never made current; the caller
+--             owns it and calls buffer.kill (previewing an unopened file)
 --     fields: id, name, path, mtime_ns, gen, read_only, special,
 --             major_mode, minor_modes, locals, saved_point, saved_mark,
 --             saved_mark_active, mark_ring, alive
@@ -213,6 +215,10 @@ function M.new(name, opts)
     mark_ring = {},
     alive = true,
   }, Buffer)
+  if opts.hidden then
+    b.name = raw_name
+    return b
+  end
   if current == nil then
     current = b
     table.insert(buffers, 1, b)

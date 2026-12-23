@@ -88,6 +88,7 @@ const LuaModule[*] LUA_MODULES = {
   { "cmd.occur", $embed("../lua/cmd/occur.lua") },
   { "preview", $embed("../lua/preview.lua") },
   { "cmd.search_lines", $embed("../lua/cmd/search_lines.lua") },
+  { "cmd.grep", $embed("../lua/cmd/grep.lua") },
   { "cmd.macro", $embed("../lua/cmd/macro.lua") },
   { "cmd.register", $embed("../lua/cmd/register.lua") },
   { "cmd.rect", $embed("../lua/cmd/rect.lua") },
