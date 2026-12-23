@@ -34,7 +34,9 @@
 --                                       layout ("M-<", "C-/", "C-x (" on any layout)
 --   keymap.lookup(keys) -> cmd|map|nil looks up a sequence through overlay stack, mode maps,
 --                                       global (user), then preset; a prefix gives its map
---   keymap.active_bindings(buf?) -> list  flat list of { keys, cmd, source } respecting shadowing
+--   keymap.active_bindings(buf?, opts?) -> list  flat list of { keys, cmd, source } respecting
+--                                       shadowing; opts.overlays = false leaves overlay maps
+--                                       (prompts) out
 --   keymap.where_is(cmd, buf?) -> string[] sorted active key sequences bound to cmd
 --   keymap.read_key_sequence() -> seq, binding, owner_name
 --                                       yields inside a command coroutine to read the next key
@@ -271,12 +273,14 @@ local function owner_name(owner)
   return nil
 end
 
-local function active_layers(buf)
+local function active_layers(buf, overlays)
   local layers = {}
-  for i = #stack, 1, -1 do
-    local m = stack[i]
-    layers[#layers + 1] = { map = m, source = m.name or "overlay" }
-    if m.exclusive then return layers end
+  if overlays then
+    for i = #stack, 1, -1 do
+      local m = stack[i]
+      layers[#layers + 1] = { map = m, source = m.name or "overlay" }
+      if m.exclusive then return layers end
+    end
   end
   local mode_maps = current_mode_maps(buf)
   if mode_maps then
@@ -320,8 +324,8 @@ local function collect_bindings(node, prefix, source, seen_leaf, seen_prefix, ou
   end
 end
 
-function M.active_bindings(buf)
-  local layers = active_layers(buf)
+function M.active_bindings(buf, opts)
+  local layers = active_layers(buf, not (opts and opts.overlays == false))
   local seen_leaf = {}
   local seen_prefix = {}
   local out = {}
