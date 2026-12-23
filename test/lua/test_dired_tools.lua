@@ -390,6 +390,30 @@ local function run()
   ffi.C.setenv("PATH", path, 1)
   has(echo.last, "program tar not found")
 
+  -- A long batch refreshes the listing only now and then, and once at the end.
+  local zfiles = {}
+  for i = 1, 100 do zfiles[string.format("r%03d.txt", i)] = "data " .. i .. "\n" end
+  local zbuf, zdir = fresh("zrefresh", zfiles)
+  for _, e in ipairs(dired.entries(zbuf)) do dired.set_mark(zbuf, e, "*") end
+  local orig_refresh, refreshes = dired.refresh, 0
+  dired.refresh = function(buf)
+    refreshes = refreshes + 1
+    return orig_refresh(buf)
+  end
+  local zok, zerr = pcall(function()
+    H.type("Z")
+    wait()
+  end)
+  dired.refresh = orig_refresh
+  H.ok(zok, tostring(zerr))
+  H.ok(refreshes <= 10, "bounded refreshes: " .. refreshes)
+  for i = 1, 100 do
+    local name = string.format("r%03d.txt", i)
+    H.ok(exists(zdir .. "/" .. name .. ".gz") and not exists(zdir .. "/" .. name), "compressed " .. name)
+    H.ok(dired.line_of(zbuf, name .. ".gz"), "listing shows " .. name .. ".gz")
+  end
+  no_temps(zdir)
+
   -------------------------------------------------------------------------
   -- Search
   local files = {}
@@ -471,6 +495,99 @@ local function run()
   H.type("y")
   H.type("y") -- save
   H.eq(slurp(qdir .. "/q5.txt"), "saved\n")
+
+  -- A scan over many files runs in timer slices and C-g stops it.
+  local many = {}
+  local big = string.rep("x", 24 * 1024 - 1) .. "\n"
+  for i = 1, 400 do many[string.format("m%03d.txt", i)] = big end
+  many["m400.txt"] = "foo\n"
+  local sbuf, sdir = fresh("qscan", many)
+  local marks = {}
+  for _, e in ipairs(dired.entries(sbuf)) do marks[#marks + 1] = e end
+  H.eq(#marks, 400, "all scan files listed")
+  for _, e in ipairs(marks) do dired.set_mark(sbuf, e, "*") end
+  pump_timers()
+  local before_scan = timer.pending()
+  H.type("Q")
+  answer("foo")
+  answer("bar")
+  H.eq(timer.pending(), before_scan + 1, "the scan is sliced across timer events")
+  H.ok(not prompt.active(), "no replacement prompt while scanning")
+  H.keys("C-g")
+  H.eq(timer.pending(), before_scan, "C-g cancels the scan timer")
+  H.ok(not prompt.active(), "no prompt after C-g")
+  for i = 1, 400 do
+    local name = string.format("m%03d.txt", i)
+    H.eq(slurp(sdir .. "/" .. name), many[name], "untouched " .. name)
+  end
+  H.eq(buffer.find_by_path(sdir .. "/m400.txt"), nil, "no match file opened")
+
+  -- Files changed, removed or whose buffer is killed while scanning do not break it.
+  local late = {}
+  for i = 1, 300 do late[string.format("a%03d.txt", i)] = big end
+  late["z-killed.txt"] = "foo\n"
+  late["z-changed.txt"] = "foo\n"
+  late["z-deleted.txt"] = "foo\n"
+  local lbuf, ldir = fresh("qscan2", late)
+  for _, e in ipairs(dired.entries(lbuf)) do dired.set_mark(lbuf, e, "*") end
+  local killed = cmd_dired.file_buffer_for(ldir .. "/z-killed.txt")
+  pump_timers()
+  local before_scan2 = timer.pending()
+  H.type("Q")
+  answer("foo")
+  answer("bar")
+  H.eq(timer.pending(), before_scan2 + 1, "second scan is sliced")
+  buffer.kill(killed)
+  spit(ldir .. "/z-changed.txt", "none\n")
+  os.remove(ldir .. "/z-deleted.txt")
+  pump_timers()
+  H.ok(prompt.active(), "later match still offered")
+  H.type("y")
+  H.ok(prompt.active(), "offers to save")
+  H.type("n")
+  H.eq(buffer.find_by_path(ldir .. "/z-killed.txt"):text(), "bar\n")
+  H.eq(slurp(ldir .. "/z-changed.txt"), "none\n")
+  H.ok(not exists(ldir .. "/z-deleted.txt"))
+  has(echo.last, "skipped", "missing file reported")
+
+  -- Whoever leaves the window, shows another buffer in it or opens a prompt while files
+  -- are scanned keeps the text there: the match found later stops the replacing.
+  local function leave(name, how, back)
+    local files = {}
+    for i = 1, 300 do files[string.format("a%03d.txt", i)] = big end
+    files["z.txt"] = "foo\n"
+    local dbuf, ddir = fresh(name, files)
+    for _, e in ipairs(dired.entries(dbuf)) do dired.set_mark(dbuf, e, "*") end
+    local other = buffer.new(name .. "-other.txt")
+    require("edit").replace(other, 0, 0, "foo stays\n")
+    pump_timers()
+    H.type("Q")
+    answer("foo")
+    answer("bar")
+    how(other)
+    pump_timers()
+    H.eq(other:text(), "foo stays\n", name .. ": other buffer untouched")
+    H.eq(slurp(ddir .. "/z.txt"), "foo\n", name .. ": file untouched")
+    H.eq(buffer.find_by_path(ddir .. "/z.txt"), nil, name .. ": match not opened")
+    has(echo.last, "Stopped", name .. ": says that it stopped")
+    back(other)
+  end
+  local first = window.current()
+  leave("qleave", function(other)
+    local win = window.split("right")
+    window.set_buffer(win, other)
+    window.select(win)
+  end, function(other)
+    H.eq(window.current().view.buf, other, "the chosen window stays current")
+    window.select(first)
+    window.delete_others()
+  end)
+  leave("qshow", function(other) window.set_buffer(window.current(), other) end,
+    function(other) H.eq(window.current().view.buf, other, "the chosen buffer stays shown") end)
+  leave("qprompt", function() H.keys("M-x") end, function()
+    H.eq(H.minibuffer(), "M-x: ", "the open prompt is left alone")
+    H.keys("C-g")
+  end)
 end
 
 local ok, err = xpcall(run, debug.traceback)
