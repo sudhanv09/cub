@@ -560,9 +560,6 @@ fn int Renderer.control_width_in(&self, RunFont* run, uint cp)
   return self.cell_advance('^', size) + self.cell_advance(control_letter(cp), size);
 }
 
-// Width of the two cells "^X" of a control character.
-fn int Renderer.control_width(&self, uint cp) => self.cell_advance('^', self.cached_px) + self.cell_advance(control_letter(cp), self.cached_px);
-
 fn int Renderer.kern(&self, CInt prev, CInt cp)
 {
   if (prev < 0 || !self.use_font()) return 0;
@@ -1005,24 +1002,6 @@ fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ul
   return it.rx;
 }
 
-// Byte position of the character boundary nearest to x (pixels from the line
-// origin) on the line starting at line_start. Right half of a glyph -> after it;
-// past the end of the line -> the line end (before '\n' or at end of text).
-fn sz Renderer.pos_in_line(&self, TextBuf* text, sz line_start, long x, UiConfig* cfg)
-{
-  LineIter it;
-  it.init(self, text, line_start, cfg);
-  sz pos = line_start;
-  while (it.next())
-  {
-    if (it.cp == '\n') return it.start;
-    if (it.cp == '\r') continue;
-    if ((x - (long)it.cell_x) * 2 < (long)(it.rx - it.cell_x)) return it.start;
-    pos = it.start + it.n;
-  }
-  return pos;
-}
-
 const Clip NO_CLIP = { int::min, int::min, int::max, int::max };
 
 fn Clip Renderer.bound(&self, Clip clip) @inline => clip.meet({ 0, 0, self.fb_w, self.fb_h });
@@ -1344,12 +1323,6 @@ fn void Renderer.draw_text_rect_h(&self, int x, int y, int w, int h, char[3] rgb
   self.draw_rect(x, y, w, h, rgb, layout.clip_text);
 }
 
-// One line-high rect clipped to the text area.
-fn void Renderer.draw_text_rect(&self, int x, int y, int w, char[3] rgb, UiLayout* layout)
-{
-  self.draw_text_rect_h(x, y, w, self.line_h, rgb, layout);
-}
-
 // A block or bar, or a hollow box for either style while the window lacks focus.
 // `run` is the font of the character under the cursor (its own height when
 // given, else the row's); `baseline` is the row baseline.
@@ -1403,17 +1376,6 @@ fn void Renderer.draw_underline(&self, UlStyle style, int x, int w, int y_top, c
     self.draw_rect(px, top + (phase <= 2 ? phase : 4 - phase) * u, next - px, u, rgb, layout.clip_text);
     px = next;
   }
-}
-
-// Current-line background and gutter number for one visible line.
-fn void Renderer.draw_line_chrome(&self, sz line_idx, sz cur_line, int y_top, UiConfig* cfg, UiLayout* layout)
-{
-  if (layout.highlight_line && line_idx == cur_line)
-  {
-    int x = layout.x0 + layout.gutter_w;
-    self.draw_rect(x, y_top, clamp_int((long)layout.text_max_x - (long)x), self.line_h, cfg.current_line_bg, layout.clip_line);
-  }
-  self.draw_gutter_number(line_idx, cur_line, y_top, cfg, layout);
 }
 
 // ============================================================================
