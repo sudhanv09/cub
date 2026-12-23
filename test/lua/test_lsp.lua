@@ -641,6 +641,40 @@ test("text edits: one place, original positions, one undo step", function()
   buffer.kill(buf)
 end)
 
+test("server edits keep invalid UTF-8 bytes and refuse changing them", function()
+  local buf = buffer.new("*edits*")
+  edit.insert(buf, 0, "x  =  1  # caf\xe9 au lait\n")
+  undo.mark_saved(buf)
+  local done, message = lsp.apply_text_edits(buf, {
+    te(0, 0, 1, 0, "x = 1  # caf? au lait\n"),
+  }, "utf-8")
+  H.eq(done, true, message)
+  H.eq(buf:text(), "x = 1  # caf\xe9 au lait\n")
+  local ok, why = lsp.apply_text_edits(buf, { te(0, 0, 0, 15, "y") }, "utf-8")
+  H.eq(ok, nil)
+  H.ok(why:match("invalid UTF%-8"), why)
+  H.eq(buf:text(), "x = 1  # caf\xe9 au lait\n", "nothing applied")
+  buffer.kill(buf)
+
+  local two = buffer.new("*edits2*")
+  edit.insert(two, 0, "x  =  1  # caf\xe9 au lait\n")
+  done, message = lsp.apply_text_edits(two, {
+    te(0, 0, 1, 0, "x = 1  # caf\xef\xbf\xbd au lait\n"),
+  }, "utf-16")
+  H.eq(done, true, message)
+  H.eq(two:text(), "x = 1  # caf\xe9 au lait\n")
+  buffer.kill(two)
+
+  local lines = buffer.new("*edits3*")
+  edit.insert(lines, 0, "one   \ncaf\xe9   \n")
+  done, message = lsp.apply_text_edits(lines, {
+    te(0, 0, 3, 0, "one\ncaf?\n"),
+  }, "utf-8")
+  H.eq(done, true, message)
+  H.eq(lines:text(), "one\ncaf\xe9\n")
+  buffer.kill(lines)
+end)
+
 test("workspace edits: unopened files, versions, file operations asked first", function()
   local dir = project()
   use(fake("fake"))

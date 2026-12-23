@@ -486,7 +486,7 @@ Every command is under `C-c l` (which-key lists them); the frequent ones have a 
 
 The CUA preset has `M-.`, `M-?`, `M-,`, `F12` / `S-F12` (definition / references), `F8` / `S-F8` (diagnostics) and `F2` (rename).
 
-Diagnostics underline the text and are counted in the mode line; the worst message of point's line stands at its end (`lsp_inline_diagnostics = "all"`: of every line), and the whole of it shows in the echo area after a short rest. While arguments are typed the signature shows there too. One result jumps at once; several open a list with preview. Files a rename or code action changes that were not open are left unsaved (`C-x s`).
+Diagnostics underline the text and are counted in the mode line; the worst message of point's line stands at its end (`lsp_inline_diagnostics = "all"`: of every line), and the whole of it shows in the echo area after a short rest. While arguments are typed the signature shows there too. One result jumps at once; several open a list with preview. Files a rename or code action changes that were not open are left unsaved (`C-x s`). Edits from servers keep bytes that are not valid UTF-8; an edit that changes such a byte is refused.
 
 cub does not watch files for servers.
 

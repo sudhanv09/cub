@@ -64,6 +64,13 @@ local function write_file(path, content)
   f:close()
 end
 
+local function read_file(path)
+  local f = io.open(path, "rb")
+  local s = f and f:read("*a")
+  if f then f:close() end
+  return s
+end
+
 local n = 0
 local function project(files)
   n = n + 1
@@ -634,6 +641,22 @@ end)
 ---------------------------------------------------------------------------
 -- A real server
 ---------------------------------------------------------------------------
+
+test("ruff: formatting keeps invalid UTF-8 bytes", function()
+  local probe = proc.start { cmd = { "ruff", "--version" } }
+  if not probe then
+    print("SKIP ruff is not installed")
+    return
+  end
+  proc.wait(probe, 10000)
+  local dir = project { ["a.py"] = "x  =  1  # caf\xe9 au lait\n" }
+  cub.config.lsp_servers = { ["python-mode"] = { { name = "ruff", cmd = { "ruff", "server" } } } }
+  local buf = ready(open(dir .. "/a.py"))
+  H.keys("C-c l f")
+  pump(function() return H.echo() == "Formatted" end, "formatting")
+  H.eq(buf:text(), "x = 1  # caf\xe9 au lait\n")
+  close_all()
+end)
 
 test("clangd: two renames in a row over files the first opened", function()
   local probe = proc.start { cmd = { "clangd", "--version" } }

@@ -572,19 +572,70 @@ local function continuation(s, i)
   return b and b >= 0x80 and b < 0xC0
 end
 
--- Replaces [s, f), which holds `old`, leaving alone what is the same at both ends (never
--- cutting a character).
-local function replace_within(buf, s, f, old, new)
-  local most = math.min(#old, #new)
+-- Length of a valid UTF-8 sequence at s[i], or 0 where a byte is malformed.
+local function utf8_seq_len(s, i)
+  local function cont(b) return b and b >= 0x80 and b <= 0xBF end
+  local b1, b2 = s:byte(i), s:byte(i + 1)
+  if b1 < 0x80 then return 1 end
+  if b1 >= 0xC2 and b1 <= 0xDF then return cont(b2) and 2 or 0 end
+  if b1 >= 0xE0 and b1 <= 0xEF then
+    if not cont(b2) or (b1 == 0xE0 and b2 < 0xA0) or (b1 == 0xED and b2 >= 0xA0) then return 0 end
+    return cont(s:byte(i + 2)) and 3 or 0
+  end
+  if b1 >= 0xF0 and b1 <= 0xF4 then
+    if not cont(b2) or (b1 == 0xF0 and b2 < 0x90) or (b1 == 0xF4 and b2 >= 0x90) then return 0 end
+    return cont(s:byte(i + 2)) and cont(s:byte(i + 3)) and 4 or 0
+  end
+  return 0
+end
+
+-- What a server of this encoding saw for `s`, and where its bytes were in `s` (nil
+-- when one byte maps to one); a utf-16 server sees U+FFFD for each malformed byte.
+local function seen_text(s, encoding)
+  if encoding == "utf-8" then return json.valid_utf8(s, "?"), nil end
+  local seen = json.valid_utf8(s)
+  if seen == s then return seen, nil end
+  local bounds = { [0] = 0 }
+  local ci, oi = 0, 1
+  while oi <= #s do
+    local n = utf8_seq_len(s, oi)
+    if n == 0 then
+      bounds[ci + 3] = oi
+      ci, oi = ci + 3, oi + 1
+    else
+      for k = 1, n do bounds[ci + k] = oi - 1 + k end
+      ci, oi = ci + n, oi + n
+    end
+  end
+  return seen, bounds
+end
+
+local function original_at(bounds, k)
+  if not bounds then return k end
+  return bounds[k]
+end
+
+-- Replaces what differs between the text the server saw and `new`, in `old` at `base`,
+-- leaving alone what is the same and refusing a changed range that holds bad bytes.
+local function within_ops(old, new, encoding, base)
+  local seen, bounds = seen_text(old, encoding)
+  local most = math.min(#seen, #new)
   local head = 0
-  while head < most and old:byte(head + 1) == new:byte(head + 1) do head = head + 1 end
-  while head > 0 and (continuation(old, head + 1) or continuation(new, head + 1)) do head = head - 1 end
-  most = most - head
+  while head < most and seen:byte(head + 1) == new:byte(head + 1) do head = head + 1 end
+  while head > 0 and (continuation(seen, head + 1) or continuation(new, head + 1)) do head = head - 1 end
+  local rest = most - head
   local tail = 0
-  while tail < most and old:byte(#old - tail) == new:byte(#new - tail) do tail = tail + 1 end
-  while tail > 0 and continuation(old, #old - tail + 1) do tail = tail - 1 end
-  s, f, new = s + head, f - tail, new:sub(head + 1, #new - tail)
-  if s ~= f or new ~= "" then edit.replace(buf, s, f, new, EDIT_OPTS) end
+  while tail < rest and seen:byte(#seen - tail) == new:byte(#new - tail) do tail = tail + 1 end
+  while tail > 0 and (continuation(seen, #seen - tail + 1) or continuation(new, #new - tail + 1)) do
+    tail = tail - 1
+  end
+  local a, b = original_at(bounds, head), original_at(bounds, #seen - tail)
+  if not a or not b then return nil, "the edit changes invalid UTF-8" end
+  local changed = old:sub(a + 1, b)
+  if json.valid_utf8(changed) ~= changed then return nil, "the edit changes invalid UTF-8" end
+  local text = new:sub(head + 1, #new - tail)
+  if (a == b and text == "") or changed == text then return {} end
+  return { { s = base + a, f = base + b, text = text } }
 end
 
 -- starts[i]: the byte offset of line i of s; one past the last line, #s.
@@ -598,42 +649,63 @@ local function line_starts(s)
   return starts
 end
 
--- One edit, changing no more than differs, so that point and marks stay where they are:
--- a formatter may send the whole text for a few spaces.
-local function replace(buf, e)
+-- One edit, as the replacements to make from the end, changing no more than differs
+-- from what the server saw, so that point and marks stay where they are: a formatter
+-- may send the whole text for a few spaces.
+local function replace_ops(buf, e, encoding)
   local s, f, new = e.s, e.f, e.text
-  if s == f or new == "" then
-    edit.replace(buf, s, f, new, EDIT_OPTS)
-    return
-  end
   local old = buf:read(s, f - s)
-  if not old:find("\n", 1, true) then return replace_within(buf, s, f, old, new) end
-  local a, b = line_starts(old), line_starts(new)
-  local hunks = diff.lines(old, new)
+  local seen, bounds = seen_text(old, encoding)
+  if not seen:find("\n", 1, true) then
+    local ops, message = within_ops(old, new, encoding, s)
+    if not ops then return nil, message end
+    return ops
+  end
+  local a, b = line_starts(seen), line_starts(new)
+  local hunks = diff.lines(seen, new)
+  local out = {}
   local function part(i, n, j, m)
     local from, to = a[i], a[i + n]
-    replace_within(buf, s + from, s + to, old:sub(from + 1, to), new:sub(b[j] + 1, b[j + m]))
+    local orig_from, orig_to = original_at(bounds, from), original_at(bounds, to)
+    if not orig_from or not orig_to then return nil, "the edit changes invalid UTF-8" end
+    local ops, message = within_ops(old:sub(orig_from + 1, orig_to), new:sub(b[j] + 1, b[j + m]),
+      encoding, s + orig_from)
+    if not ops then return nil, message end
+    for _, op in ipairs(ops) do out[#out + 1] = op end
+    return true
   end
   for i = #hunks, 1, -1 do
     local h = hunks[i]
     if h[2] == h[4] then
       -- As many lines as before: each for itself.
-      for k = h[2] - 1, 0, -1 do part(h[1] + k, 1, h[3] + k, 1) end
+      for k = h[2] - 1, 0, -1 do
+        local ok, message = part(h[1] + k, 1, h[3] + k, 1)
+        if not ok then return nil, message end
+      end
     else
-      part(h[1], h[2], h[3], h[4])
+      local ok, message = part(h[1], h[2], h[3], h[4])
+      if not ok then return nil, message end
     end
   end
+  return out
 end
 
 function M.apply_text_edits(buf, edits, encoding)
   if not buf.alive then return nil, "the buffer is gone" end
   if buf.read_only then return nil, buf.name .. " is read-only" end
-  local list, message = plan(buf, edits, encoding or "utf-16")
+  encoding = encoding or "utf-16"
+  local list, message = plan(buf, edits, encoding)
   if not list then return nil, message end
+  local all = {}
+  for i = #list, 1, -1 do
+    local ops, why = replace_ops(buf, list[i], encoding)
+    if not ops then return nil, why end
+    for _, op in ipairs(ops) do all[#all + 1] = op end
+  end
   local mark = undo.mark(buf)
   local ok, err = pcall(function()
     -- From the end, so that the positions of the earlier ones stay right.
-    for i = #list, 1, -1 do replace(buf, list[i]) end
+    for _, op in ipairs(all) do edit.replace(buf, op.s, op.f, op.text, EDIT_OPTS) end
   end)
   undo.amalgamate(buf, mark)
   if not ok then return nil, tostring(err) end
