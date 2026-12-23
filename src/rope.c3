@@ -364,15 +364,20 @@ fn sz TextBuf.line_to_byte(&self, sz target_line)
   return self.root.summary.bytes;
 }
 
-// Line of byte_pos (0-based): one descent, no column work.
-fn sz TextBuf.byte_to_line(&self, sz byte_pos)
+struct LeafPos
 {
-  if (self.root == null) return 0;
-  if (byte_pos > self.root.summary.bytes) byte_pos = self.root.summary.bytes;
+  LeafNode* leaf;
+  sz offset;
+  sz lines_before;
+  sz chars_before;
+}
 
+fn LeafPos TextBuf.leaf_at_byte(&self, sz byte_pos)
+{
   Node* cur   = self.root;
-  sz line_acc = 0;
   sz offset   = byte_pos;
+  sz lines    = 0;
+  sz chars    = 0;
   while (cur.kind == INTERNAL)
   {
     InternalNode* inner = as_internal(cur);
@@ -380,38 +385,30 @@ fn sz TextBuf.byte_to_line(&self, sz byte_pos)
     while (i + 1 < inner.len && offset >= inner.children[i].summary.bytes)
     {
       offset -= inner.children[i].summary.bytes;
-      line_acc += inner.children[i].summary.lines;
+      lines += inner.children[i].summary.lines;
+      chars += inner.children[i].summary.chars;
       i += 1;
     }
     cur = inner.children[i];
   }
-  return line_acc + count_newlines_slice(as_leaf(cur).data[:offset]);
+  return { .leaf = as_leaf(cur), .offset = offset, .lines_before = lines, .chars_before = chars };
+}
+
+// Line of byte_pos (0-based): one descent, no column work.
+fn sz TextBuf.byte_to_line(&self, sz byte_pos)
+{
+  if (self.root == null) return 0;
+  if (byte_pos > self.root.summary.bytes) byte_pos = self.root.summary.bytes;
+  LeafPos lp = self.leaf_at_byte(byte_pos);
+  return lp.lines_before + count_newlines_slice(lp.leaf.data[:lp.offset]);
 }
 
 fn LineCol TextBuf.byte_to_line_col(&self, sz byte_pos)
 {
   if (self.root == null) return {};
   if (byte_pos > self.root.summary.bytes) byte_pos = self.root.summary.bytes;
-
-  Node* cur   = self.root;
-  sz line_acc = 0;
-  sz offset   = byte_pos;
-
-  while (cur.kind == INTERNAL)
-  {
-    InternalNode* inner = as_internal(cur);
-    sz i                = 0;
-    while (i + 1 < inner.len && offset >= inner.children[i].summary.bytes)
-    {
-      offset -= inner.children[i].summary.bytes;
-      line_acc += inner.children[i].summary.lines;
-      i += 1;
-    }
-    cur = inner.children[i];
-  }
-
-  line_acc += count_newlines_slice(as_leaf(cur).data[:offset]);
-
+  LeafPos lp  = self.leaf_at_byte(byte_pos);
+  sz line_acc = lp.lines_before + count_newlines_slice(lp.leaf.data[:lp.offset]);
   sz line_start = self.line_to_byte(line_acc);
   return { .line = line_acc, .col = byte_pos - line_start };
 }
@@ -421,23 +418,8 @@ fn sz TextBuf.char_index(&self, sz byte_pos)
 {
   if (self.root == null) return 0;
   if (byte_pos >= self.root.summary.bytes) return self.root.summary.chars;
-
-  Node* cur = self.root;
-  sz offset = byte_pos;
-  sz acc    = 0;
-  while (cur.kind == INTERNAL)
-  {
-    InternalNode* inner = as_internal(cur);
-    sz i                = 0;
-    while (i + 1 < inner.len && offset >= inner.children[i].summary.bytes)
-    {
-      offset -= inner.children[i].summary.bytes;
-      acc += inner.children[i].summary.chars;
-      i += 1;
-    }
-    cur = inner.children[i];
-  }
-  return acc + count_chars_slice(as_leaf(cur).data[:offset]);
+  LeafPos lp = self.leaf_at_byte(byte_pos);
+  return lp.chars_before + count_chars_slice(lp.leaf.data[:lp.offset]);
 }
 
 // Byte offset of the lead byte of character char_idx; the text length past the last character.
