@@ -62,9 +62,11 @@ extern fn float stbtt_scale_for_mapping_em_to_pixels(StbttFontInfo* info, float 
 extern fn CInt stbtt_find_glyph_index(StbttFontInfo* info, CInt codepoint) @cname("stbtt_FindGlyphIndex");
 extern fn CInt stbtt_is_glyph_empty(StbttFontInfo* info, CInt glyph) @cname("stbtt_IsGlyphEmpty");
 
+// The file is mapped, not read: a font of tens of MB costs only the pages stb touches.
 struct Font
 {
-  char[] ttf_data; // Must stay alive! StbttFontInfo points into this buffer.
+  char[] ttf_data; // Must stay alive! StbttFontInfo points into this mapping.
+  FileMmap map;
   StbttFontInfo info;
 }
 
@@ -185,25 +187,23 @@ fn long validate_sfnt(char[] d, ulong index = 0)
 
 fn Font? load_font(String path, ulong index = 0)
 {
-  char[] bytes = file::load(mem, path)!;
+  File f = file::open(path, "rb")!;
+  defer (void)f.close(); // the mapping outlives the descriptor
+  long size = f.size()!;
+  if (size <= 0) return io::GENERAL_ERROR~; // nothing to map
+  FileMmap map = file::mmap_file(f, 0, (sz)size)!;
+  defer catch (void)map.vm.destroy();
+  char[] bytes = map.bytes();
   long start = validate_sfnt(bytes, index);
-  if (start < 0)
-  {
-    free(bytes);
-    return io::GENERAL_ERROR~;
-  }
+  if (start < 0) return io::GENERAL_ERROR~;
   StbttFontInfo info;
-  if (stbtt_init_font(&info, bytes.ptr, (CInt)start) == 0)
-  {
-    free(bytes);
-    return io::GENERAL_ERROR~;
-  }
-  return { .ttf_data = bytes, .info = info };
+  if (stbtt_init_font(&info, bytes.ptr, (CInt)start) == 0) return io::GENERAL_ERROR~;
+  return { .ttf_data = bytes, .map = map, .info = info };
 }
 
 fn void Font.free(&self)
 {
-  free(self.ttf_data);
+  (void)self.map.vm.destroy();
   *self = {};
 }
 
@@ -213,10 +213,15 @@ fn void Font.free(&self)
 // Fonts are loaded once per (file, face index) and counted by the cub_font_load
 // calls and fallback chains holding them; their ids are generational. A family names a font per style (bold / italic bits) and an
 // ordered fallback chain for the codepoints its fonts lack: the configured files,
-// or fc-match candidates shared by every family without its own list. Chains are
-// loaded on demand, and which font draws a codepoint is remembered per family and
-// style, so a miss in every font is searched only once. Glyphs are cached per
+// or fontconfig's candidates shared by every family without its own list. Chains
+// are loaded on demand, and which font draws a codepoint is remembered per family
+// and style, so a miss in every font is searched only once. Glyphs are cached per
 // (font, pixel size).
+//
+// fontconfig is asked once, for all fonts in order of preference with their
+// character sets. The window UI asks when it opens, a thread reads the answer, and
+// a frame that needs it earlier draws the main font's notdef and is redrawn when
+// it is here; headless, the lookup waits instead.
 // ---------------------------------------------------------------------------
 
 // Style bits; 0 is the regular font.
@@ -227,8 +232,8 @@ const sz FONT_STYLES   = 4;
 const int MAX_FONTS    = 128; // slot + 1 fits a byte of SourcePages
 const int MAX_FAMILIES = 32;
 
-const int MAX_FALLBACK_QUERIES = 16; // fc-match runs for missing glyphs
-const int MAX_FALLBACK_TRIES   = 6;  // files loaded per run
+const int MAX_FALLBACK_TRIES = 6;   // fonts loaded in vain per codepoint
+const int FALLBACK_PENDING   = -2;  // FontChain.find: the list is not here yet
 
 const sz GLYPH_SIZES = 8; // pixel sizes cached per font, least recently used dropped
 
@@ -276,11 +281,9 @@ struct FontChain
 {
   int[MAX_FONTS] slots; // distinct, each holding one reference
   int len;
-  bool listed;          // the files of `list`; else fc-match candidates
+  bool listed;          // the files of `list`; else fontconfig's candidates
   String list;          // NUL-separated files
   sz list_pos;          // first listed file not tried yet
-  List{String} tried;   // fc-match results already loaded or rejected (on the heap)
-  int queries;
 }
 
 struct FontFamily
@@ -410,14 +413,13 @@ fn void FontChain.free(&self)
     g_fonts[slot].chains--;
     font_unload_unused(slot);
   }
-  foreach (s : self.tried) free(s);
-  self.tried.free();
   if (self.list.len > 0) free(self.list);
   *self = {};
 }
 
 fn void fonts_reset()
 {
+  fallback_free();
   foreach (&family : g_families)
   {
     family.chain.free();
@@ -477,52 +479,281 @@ fn bool font_draws(int slot, CInt cp)
   return glyph != 0 && (is_blank_space(cp) || stbtt_is_glyph_empty(info, glyph) == 0);
 }
 
-// Whether a fontconfig %{charset} value (ascending "lo-hi" hex ranges) holds cp.
-fn bool charset_has(String set, CInt cp)
+// Code points lo..hi inclusive.
+struct FcRange
 {
-  uint[2] range;
-  sz i = 0;
-  while (i < set.len)
+  uint lo;
+  uint hi;
+}
+
+// One face of the fontconfig list.
+struct FcFont
+{
+  uint path; // paths[path:path_len]
+  uint path_len;
+  uint face;
+  uint first; // ranges[first:count], ascending; faces may share them
+  uint count;
+  bool lang;  // covers the locale's language
+  bool tried; // loaded or rejected already
+}
+
+struct FcList
+{
+  List{char} paths;
+  List{FcRange} ranges;
+  List{FcFont} fonts; // in fontconfig's order of preference
+}
+
+fn String FcList.path(&self, FcFont* font) @inline => (String)self.paths.array_view()[font.path:font.path_len];
+
+extern fn ZString posix_getenv(ZString name) @cname("getenv");
+
+// The language fontconfig assumes for a pattern without one, from the locale:
+// "de_DE.UTF-8" is "de-de"; "C" and no locale are "en".
+fn String fc_locale_lang(char[] buffer)
+{
+  String value;
+  foreach (name : (ZString[]){ "FC_LANG", "LC_ALL", "LC_CTYPE", "LANG" })
   {
-    int end = 0;
-    range = {};
-    for (; i < set.len && set[i] != ' '; i++)
-    {
-      char c = set[i];
-      if (c == '-')
-      {
-        end = 1;
-        continue;
-      }
-      range[end] = range[end] * 16 + (uint)(c <= '9' ? c - '0' : (c | 32) - 'a' + 10);
-    }
-    i++;
-    if ((uint)cp < range[0]) return false;
-    if ((uint)cp <= range[end]) return true;
+    ZString set = posix_getenv(name);
+    if (set != null) value = set.str_view();
+    if (value.len > 0) break;
+  }
+  sz len = 0;
+  foreach (c : value)
+  {
+    if (c == '.' || c == '@' || c == ':' || len == buffer.len) break;
+    buffer[len++] = c == '_' ? '-' : (c >= 'A' && c <= 'Z' ? (char)(c + 32) : c);
+  }
+  String lang = (String)buffer[:len];
+  return lang == "" || lang == "c" || lang == "posix" ? "en" : lang;
+}
+
+// Whether a fontconfig %{lang} value ("aa|de|zh-cn") has `lang` or its language.
+fn bool fc_has_lang(String set, String lang)
+{
+  sz dash = 0;
+  while (dash < lang.len && lang[dash] != '-') dash++;
+  String language = lang[:dash];
+  sz at = 0;
+  while (at < set.len)
+  {
+    sz end = at;
+    while (end < set.len && set[end] != '|') end++;
+    String one = set[at:end - at];
+    if (one == lang || one == language) return true;
+    at = end + 1;
   }
   return false;
 }
 
-// Standard output of a fontconfig tool (temp memory); empty when it is missing or fails.
-fn String fc_output(String[] command)
+// Parses lines of "file \t index \t lang \t charset", the charset being ascending
+// space-separated "lo-hi" or single hex values. Named instances (the high bits of
+// the index) are the same face to stb, so only the first of a face is kept.
+fn void FcList.parse(&self, String output, String lang)
 {
-  Process? spawned = process::spawn(command, INHERIT_ENV);
-  if (catch spawned) return "";
-  Process p = spawned;
-  defer (void)p.destroy();
+  self.paths.init(mem);
+  self.ranges.init(mem);
+  self.fonts.init(mem);
+  String last_set;
+  FcFont last;
+  sz at = 0;
+  while (at < output.len)
+  {
+    sz end = at;
+    while (end < output.len && output[end] != '\n') end++;
+    String line = output[at:end - at];
+    at = end + 1;
+
+    sz tab1 = 0;
+    while (tab1 < line.len && line[tab1] != '\t') tab1++;
+    sz tab2 = tab1 + 1;
+    while (tab2 < line.len && line[tab2] != '\t') tab2++;
+    sz tab3 = tab2 + 1;
+    while (tab3 < line.len && line[tab3] != '\t') tab3++;
+    if (tab3 >= line.len) continue;
+    String file = line[:tab1];
+    uint face = 0;
+    foreach (c : line[tab1 + 1:tab2 - tab1 - 1]) face = face * 10 + (uint)(c - '0');
+    face &= 0xFFFF;
+
+    bool seen = false;
+    foreach (&font : self.fonts) seen |= font.face == face && self.path(font) == file;
+    if (seen) continue;
+
+    String set = line[tab3 + 1..];
+    FcFont font = {
+      .path = (uint)self.paths.len(),
+      .path_len = (uint)file.len,
+      .face = face,
+      .lang = fc_has_lang(line[tab2 + 1:tab3 - tab2 - 1], lang),
+    };
+    foreach (c : file) self.paths.push(c);
+    if (set == last_set)
+    {
+      font.first = last.first;
+      font.count = last.count;
+    }
+    else
+    {
+      font.first = (uint)self.ranges.len();
+      uint[2] range;
+      int part = 0;
+      bool digits = false;
+      for (sz i = 0; i <= set.len; i++)
+      {
+        char c = i < set.len ? set[i] : ' ';
+        if (c == ' ')
+        {
+          if (digits) self.ranges.push({ range[0], range[part] });
+          range = {};
+          part = 0;
+          digits = false;
+        }
+        else if (c == '-')
+        {
+          part = 1;
+        }
+        else
+        {
+          range[part] = range[part] * 16 + (uint)(c <= '9' ? c - '0' : (c | 32) - 'a' + 10);
+          digits = true;
+        }
+      }
+      font.count = (uint)self.ranges.len() - font.first;
+      last_set = set;
+    }
+    last = font;
+    self.fonts.push(font);
+  }
+}
+
+fn bool FcList.holds(&self, FcFont* font, CInt cp)
+{
+  sz lo = font.first;
+  sz hi = lo + font.count;
+  while (lo < hi)
+  {
+    sz mid = (lo + hi) / 2;
+    FcRange r = self.ranges[mid];
+    if ((uint)cp < r.lo)
+    {
+      hi = mid;
+    }
+    else if ((uint)cp > r.hi)
+    {
+      lo = mid + 1;
+    }
+    else
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+fn void FcList.free(&self)
+{
+  self.paths.free();
+  self.ranges.free();
+  self.fonts.free();
+  *self = {};
+}
+
+// The one fontconfig query of a UI session. Between `started` and `ready` the
+// thread owns `list` and reads `process`; the main thread may only kill it.
+struct Fallback
+{
+  bool started;
+  bool ready;    // `list` is final (empty without fc-match)
+  bool async;    // the window UI: lookups do not wait
+  bool awaited;  // a lookup went without the list: redraw when it is here
+  Process process;
+  Thread thread;
+  Atomic{bool} read; // the thread is done
+  char[16] lang;     // fc_locale_lang's, taken on the main thread
+  sz lang_len;
+  FcList list;
+}
+
+Fallback g_fallback;
+
+fn int fallback_read(void* arg)
+{
   DString out;
-  out.init(tmem);
+  out.init(mem);
+  defer out.free();
   char[4096] chunk;
   while (true)
   {
-    sz? n = p.read_stdout(&chunk, chunk.len);
+    sz? n = g_fallback.process.read_stdout(&chunk, chunk.len);
     if (catch n) break;
     if (n == 0) break;
     out.append((String)chunk[:n]);
   }
-  CInt? status = p.join();
-  if (catch status) return "";
-  return status == 0 ? out.str_view() : "";
+  g_fallback.list.parse(out.str_view(), (String)g_fallback.lang[:g_fallback.lang_len]);
+  g_fallback.read.store(true);
+  return 0;
+}
+
+// Asks for the list unless that was done; `command` replaces fc-match in tests.
+fn void fallback_start(String[] command = {})
+{
+  if (g_fallback.started) return;
+  g_fallback.started = true;
+  String[5] fc_match = { "fc-match", "-a", "-f", "%{file}\t%{index}\t%{lang}\t%{charset}\n", "monospace" };
+  if (command.len == 0) command = &fc_match;
+  Process? spawned = process::spawn(command, INHERIT_ENV);
+  if (catch spawned)
+  {
+    g_fallback.ready = true;
+    return;
+  }
+  g_fallback.process = spawned;
+  String lang = fc_locale_lang(&g_fallback.lang);
+  g_fallback.lang_len = lang.len;
+  g_fallback.lang[:lang.len] = lang[..];
+  if (catch g_fallback.thread.create(&fallback_read, null))
+  {
+    (void)g_fallback.process.terminate();
+    (void)g_fallback.process.join();
+    (void)g_fallback.process.destroy();
+    g_fallback.ready = true;
+  }
+}
+
+// Whether the list is final; `wait` blocks until it is.
+fn bool fallback_ready(bool wait)
+{
+  fallback_start();
+  if (g_fallback.ready) return true;
+  if (!wait && !g_fallback.read.load()) return false;
+  (void)g_fallback.thread.join();
+  CInt? status = g_fallback.process.join();
+  (void)g_fallback.process.destroy();
+  if (@catch(status) || status!! != 0) g_fallback.list.free();
+  g_fallback.ready = true;
+  return true;
+}
+
+// Whether a list that a lookup went without has arrived since; true once.
+fn bool fallback_arrived()
+{
+  if (!g_fallback.awaited || !fallback_ready(false)) return false;
+  g_fallback.awaited = false;
+  return true;
+}
+
+fn void fallback_free()
+{
+  if (g_fallback.started && !g_fallback.ready)
+  {
+    (void)g_fallback.process.terminate(); // not reaped yet, so the pid is still ours
+    fallback_ready(true);
+  }
+  g_fallback.list.free();
+  g_fallback = {};
 }
 
 // Loads (file, index) into the chain; its slot when it draws cp, else -1. Files
@@ -540,44 +771,44 @@ fn int FontChain.add(&self, String file, ulong index, CInt cp)
   return font_draws(slot, cp) ? slot : -1;
 }
 
-fn int FontChain.query(&self, CInt cp)
+// Loads the fontconfig fonts holding cp until one draws it: first the best one
+// covering the locale's language, as `fc-match monospace:charset=cp` promotes it,
+// then the others in order. -1 when none does, or MAX_FALLBACK_TRIES of them
+// joined the chain without drawing it (files stb cannot load cost next to nothing
+// and do not count).
+fn int FontChain.match(&self, CInt cp)
 {
-  if (self.queries >= MAX_FALLBACK_QUERIES) return -1;
-  self.queries++;
-  @pool()
+  FcList* list = &g_fallback.list;
+  FcFont* preferred;
+  foreach (&font : list.fonts)
   {
-    String pattern = string::tformat("monospace:charset=%x", cp);
-    String found = fc_output((String[]){ "fc-match", "-s", "-f", "%{file}\t%{index}\t%{charset}\n", pattern });
-    int tries = 0;
-    foreach (line : found.tsplit("\n"))
-    {
-      String[] field = line.tsplit("\t");
-      if (field.len != 3 || !charset_has(field[2], cp)) continue;
-      int? index = field[1].to_int();
-      if (catch index) continue;
-      String key = string::tformat("%s\t%d", field[0], index & 0xFFFF);
-      bool seen = false;
-      foreach (s : self.tried) seen |= s == key;
-      if (seen) continue;
-      if (!self.tried.is_initialized()) self.tried.init(mem);
-      self.tried.push(key.copy(mem));
-      int slot = self.add(field[0], (ulong)(index & 0xFFFF), cp);
-      if (slot >= 0) return slot;
-      if (++tries == MAX_FALLBACK_TRIES) break;
-    }
-  };
+    if (!font.lang || !list.holds(font, cp)) continue;
+    preferred = font;
+    break;
+  }
+  int tries = 0;
+  for (sz i = preferred ? -1 : 0; i < list.fonts.len(); i++)
+  {
+    FcFont* font = i < 0 ? preferred : &list.fonts.array_view()[i];
+    if (font.tried || !list.holds(font, cp)) continue;
+    font.tried = true;
+    int len = self.len;
+    int slot = self.add(list.path(font), font.face, cp);
+    if (slot >= 0) return slot;
+    if (self.len > len && ++tries == MAX_FALLBACK_TRIES) break;
+  }
   return -1;
 }
 
 // The first font of the chain that draws cp, loading more of it when needed; -1
-// when none does.
+// when none does, FALLBACK_PENDING when that is not known yet.
 fn int FontChain.find(&self, CInt cp)
 {
   foreach (slot : self.slots[:self.len])
   {
     if (font_draws(slot, cp)) return slot;
   }
-  if (!self.listed) return self.query(cp);
+  if (!self.listed) return fallback_ready(!g_fallback.async) ? self.match(cp) : FALLBACK_PENDING;
   while (self.list_pos < self.list.len)
   {
     sz end = self.list_pos;
@@ -616,6 +847,11 @@ fn int font_source(int family, uint style, CInt cp)
     {
       FontChain* chain = f.chain.listed ? &f.chain : &g_auto_chain;
       int fallback = chain.find(cp);
+      if (fallback == FALLBACK_PENDING)
+      {
+        g_fallback.awaited = true;
+        return slot; // the notdef for now, not remembered
+      }
       if (fallback >= 0) slot = fallback;
     }
   }

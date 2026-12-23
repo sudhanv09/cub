@@ -73,6 +73,28 @@ fn String path_basename(String path)
   return found ? path[slash..] : path;
 }
 
+// Standard output of a fontconfig tool (temp memory); empty when it is missing or fails.
+fn String fc_output(String[] command)
+{
+  Process? spawned = process::spawn(command, INHERIT_ENV);
+  if (catch spawned) return "";
+  Process p = spawned;
+  defer (void)p.destroy();
+  DString out;
+  out.init(tmem);
+  char[4096] chunk;
+  while (true)
+  {
+    sz? n = p.read_stdout(&chunk, chunk.len);
+    if (catch n) break;
+    if (n == 0) break;
+    out.append((String)chunk[:n]);
+  }
+  CInt? status = p.join();
+  if (catch status) return "";
+  return status == 0 ? out.str_view() : "";
+}
+
 fn String resolve_fc_font(String pattern)
 {
   @pool()

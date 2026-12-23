@@ -80,6 +80,7 @@ fn int run_window(String[] args)
     {
       (void)treesit_step(TS_SLICE_US_DEFAULT);
     }
+    ui_take_fallbacks();
     if (ui_wants_redraw())
     {
       if (g_ui.r.sync_size(win))
@@ -105,6 +106,9 @@ fn int run_window(String[] args)
 
     double remaining = sys_timer_remaining_ms();
     Duration wait_for = state_wait_time(treesit_has_pending(), remaining, repeat_ms, drop_ms);
+    // A frame lacked the fallback list: look again shortly. gfx::wake() from the
+    // reading thread would be lost on Wayland when gfx::poll dispatches it.
+    if (g_fallback.awaited && (wait_for == gfx::WAIT_FOREVER || wait_for > time::ms(5))) wait_for = time::ms(5);
 
     // Drain every queued event in arrival order before redrawing so fast typing never
     // drops keys or reorders them relative to mouse and focus events.

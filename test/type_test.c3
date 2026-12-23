@@ -390,3 +390,94 @@ fn void test_type_unfocused_cursor_is_hollow() @test
   ui_draw(null);
   assert(pixel_at(left, y) == cursor && pixel_at(right, y) != cursor);
 }
+
+fn void test_fallback_list_ranges() @test
+{
+  FcList list;
+  // Named instances share a face; a repeated character set shares its ranges.
+  list.parse("/a.ttf\t0\taa|en\t20-7e a0 100-17f\n/a.ttf\t65536\ten\t41\n/b.ttc\t2\tzh-cn\t20-7e a0 100-17f\n"
+    "/c.ttf\t0\t\t\nbroken line\n/d.otf\t0\tde\t1f600-1f64f\n", "de-de");
+  defer list.free();
+  assert(list.fonts.len() == 4);
+  FcFont a = list.fonts[0];
+  FcFont b = list.fonts[1];
+  FcFont c = list.fonts[2];
+  FcFont d = list.fonts[3];
+  assert(list.path(&a) == "/a.ttf" && list.path(&b) == "/b.ttc" && b.face == 2 && list.path(&d) == "/d.otf");
+  assert(a.first == b.first && a.count == 3 && b.count == 3);
+  assert(!a.lang && !b.lang && d.lang, "a language covers its territories");
+  foreach (cp : (CInt[]){ 0x20, 0x41, 0x7E, 0xA0, 0x100, 0x17F }) assert(list.holds(&a, cp) && list.holds(&b, cp));
+  foreach (cp : (CInt[]){ 0x1F, 0x7F, 0x9F, 0xA1, 0xFF, 0x180 }) assert(!list.holds(&a, cp));
+  assert(!list.holds(&c, 0x41));
+  assert(list.holds(&d, 0x1F600) && list.holds(&d, 0x1F64F) && !list.holds(&d, 0x1F650) && !list.holds(&d, 0x41));
+}
+
+const String FALLBACK_GATE = "build/type_test_fallback_gate";
+
+// A stand-in for fc-match that answers once FALLBACK_GATE exists.
+fn void start_gated_fallbacks()
+{
+  (void)file::delete(FALLBACK_GATE);
+  g_fallback.async = true;
+  String[3] command = { "sh", "-c",
+    "while [ ! -e build/type_test_fallback_gate ]; do sleep 0.01; done; printf 'build/type_test_fallback.ttf\\t0\\ten\\t2192\\n'" };
+  fallback_start(&command);
+}
+
+fn void test_fallback_list_arrives_late() @test
+{
+  defer delete_test_fonts();
+  defer (void)file::delete(FALLBACK_GATE);
+  long buf;
+  long view = open_test_view("a\u2192", &buf);
+  defer close_test_view(buf);
+  long main = load_box_font(MAIN_TTF, ASCII[..], BOX_REGULAR);
+  use_box_fonts(main);
+  uint[<2>][*] arrows = { { 0x2192, 0x2192 } };
+  write_box_font(FALLBACK_TTF, arrows[..], BOX_FALLBACK);
+  assert(cub_family_set_fallbacks(CUB_FAMILY_DEFAULT, null, 0) == CUB_OK);
+  start_gated_fallbacks();
+
+  set_view(view, buf, 0);
+  ui_draw(null);
+  uint fg = test_cub_config().fg;
+  assert(glyph_top(1, 0, fg) != 10, "no fallback glyph before the list is here");
+  assert(font_source(CUB_FAMILY_DEFAULT, 0, 0x2192) == font_slot(main));
+  ulong gen = g_ui.layout_gen;
+  ui_take_fallbacks();
+  assert(!ui_wants_redraw() && g_ui.layout_gen == gen);
+
+  write_font_file(FALLBACK_GATE, "");
+  while (!g_fallback.read.load()) thread::sleep(time::ms(1));
+  ui_take_fallbacks();
+  assert(ui_wants_redraw() && g_ui.layout_gen != gen);
+  ui_draw(null);
+  assert(glyph_top(1, 0, fg) == 10, "the replacement was not remembered");
+  ui_take_fallbacks();
+  assert(!ui_wants_redraw(), "the arrival is reported once");
+}
+
+// Closing while the query still runs ends it; a failing or missing one leaves no
+// fallback.
+fn void test_fallback_list_failures() @test
+{
+  defer delete_test_fonts();
+  defer (void)file::delete(FALLBACK_GATE);
+  long main = load_box_font(MAIN_TTF, ASCII[..], BOX_REGULAR);
+  CubFamily fonts = { .regular = main };
+  assert(cub_family_set(CUB_FAMILY_DEFAULT, &fonts) == CUB_OK);
+  start_gated_fallbacks();
+  ui_close();
+  assert(!g_fallback.started);
+
+  String[2][*] commands = { { "false", "" }, { "/nonexistent/fc-match", "" } };
+  foreach (&command : commands)
+  {
+    main = load_box_font(MAIN_TTF, ASCII[..], BOX_REGULAR);
+    fonts.regular = main;
+    assert(cub_family_set(CUB_FAMILY_DEFAULT, &fonts) == CUB_OK);
+    fallback_start((*command)[0:1]);
+    assert(font_source(CUB_FAMILY_DEFAULT, 0, 0x2192) == font_slot(main));
+    ui_close();
+  }
+}

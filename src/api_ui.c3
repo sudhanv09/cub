@@ -137,6 +137,17 @@ fn void? ui_open(GfxWindow* win)
   u.r.alloc_fb(size.x > 0 ? size.x : DEFAULT_FB_W, size.y > 0 ? size.y : DEFAULT_FB_H, win)!;
   u.layout_gen += 1;
   u.redraw = true;
+  g_fallback.async = true;
+  fallback_start();
+}
+
+// Measures and draws afresh once a fallback list that was lacking is here.
+fn void ui_take_fallbacks()
+{
+  if (!fallback_arrived()) return;
+  UiState* u = ui_state();
+  u.layout_gen += 1;
+  u.redraw = true;
 }
 
 fn void ui_open_headless()
