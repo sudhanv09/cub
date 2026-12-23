@@ -135,6 +135,7 @@ local function push(rec)
   if attr(spec, "italic") then flags = flags + FACE.ITALIC end
   local family = attr(spec, "family")
   face_out.fg, face_out.bg, face_out.ul_color, face_out.flags = fg or 0, bg or 0, ul or 0, flags
+  if family == "prose" then fonts.prose() end -- loaded on first use
   face_out.family_id = family and fonts.id(family) or 0
   face_out.scale = attr(spec, "scale") or 0
   core.ui.set_face(rec.id, face_out)
