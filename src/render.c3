@@ -720,12 +720,15 @@ struct MeasureKey
   float font_px;
 }
 
-fn bool MeasureKey.eq(&self, MeasureKey* o) @inline
+// Equal in everything but the edit counter.
+fn bool MeasureKey.same_layout(&self, MeasureKey* o) @inline
 {
-  return self.text == o.text && self.edits == o.edits && self.layout_gen == o.layout_gen
+  return self.text == o.text && self.layout_gen == o.layout_gen
     && self.layout_rev == o.layout_rev && self.family == o.family
     && self.tab_width == o.tab_width && self.wrap_w == o.wrap_w && self.font_px == o.font_px;
 }
+
+fn bool MeasureKey.eq(&self, MeasureKey* o) @inline => self.edits == o.edits && self.same_layout(o);
 
 fn MeasureKey make_measure_key(TextBuf* text, ulong layout_gen, ulong layout_rev, UiConfig* cfg, int wrap_w = 0)
 {
@@ -735,19 +738,12 @@ fn MeasureKey make_measure_key(TextBuf* text, ulong layout_gen, ulong layout_rev
   };
 }
 
-// Walk state cached at byte `pos` on the line starting at `line_start`: the next
+// Walk state cached at byte `pos` on the line `cps_line_start`: the next
 // character starts at `pos`, with rx and kerning predecessor `prev`. Checkpoints
 // record the same state every 256 bytes of a long line so backward moves and
 // edits at the point can resume near the point instead of at the line start.
 struct PointXCache
 {
-  TextBuf* text;
-  ulong edits;
-  ulong layout_gen;
-  ulong layout_rev; // the view's layout-spans generation
-  int tab_width;
-  int family;
-  sz line_start;
   sz pos;
   int rx;
   CInt prev;
@@ -786,6 +782,28 @@ fn void PointXCache.push(&self, sz pos, int rx, CInt prev)
   self.cp_len += 1;
 }
 
+// Validates the cached state for `key` on the line at `line_start`. After one edit what lies
+// before the edit stays; any other change drops everything. Returns whether `pos` is still good.
+fn bool PointXCache.sync(&self, MeasureKey key, sz line_start)
+{
+  TextBuf* text = key.text;
+  bool same = key.same_layout(&self.cps_key) && self.cps_line_start == line_start;
+  bool edited = same && self.cps_key.edits != key.edits;
+  if (edited && !(self.cps_key.edits < key.edits && key.edits - self.cps_key.edits == 1)) same = false;
+  if (!same)
+  {
+    self.cp_len = 0;
+  }
+  else if (edited)
+  {
+    while (self.cp_len > 0 && self.checkpoints[self.cp_len - 1].pos > text.last_edit_pos) self.cp_len -= 1;
+    same = text.last_edit_pos >= self.pos;
+  }
+  self.cps_key = key;
+  self.cps_line_start = line_start;
+  return same;
+}
+
 // Incremental point_x. Resumes from the cached walk state when it is usable, else
 // from the last valid checkpoint at or before `point`, else from the line start.
 // Checkpoints stay valid for the same text, layout and line; after one edit only
@@ -796,38 +814,8 @@ fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ul
   LineCol lc    = text.byte_to_line_col(point);
   sz line_start = point - lc.col;
 
-  MeasureKey key = make_measure_key(text, layout_gen, layout_rev, cfg);
-  if (!key.eq(&cache.cps_key) || cache.cps_line_start != line_start)
-  {
-    cache.cp_len = 0;
-  }
-  else if (cache.cps_key.edits != text.edits)
-  {
-    if (cache.cps_key.edits < text.edits && text.edits - cache.cps_key.edits == 1)
-    {
-      while (cache.cp_len > 0 && cache.checkpoints[cache.cp_len - 1].pos > text.last_edit_pos)
-      {
-        cache.cp_len -= 1;
-      }
-    }
-    else
-    {
-      cache.cp_len = 0;
-    }
-  }
-  cache.cps_key = key;
-  cache.cps_line_start = line_start;
-
+  bool reuse = cache.sync(make_measure_key(text, layout_gen, layout_rev, cfg), line_start) && point >= cache.pos;
   LineIter it;
-  bool reuse = cache.text == text
-    && cache.layout_gen == layout_gen
-    && cache.layout_rev == layout_rev
-    && cache.tab_width == cfg.tab_width
-    && cache.family == cfg.family
-    && cache.line_start == line_start
-    && point >= cache.pos
-    && (cache.edits == text.edits
-      || (cache.edits < text.edits && text.edits - cache.edits == 1 && text.last_edit_pos >= cache.pos));
 
   sz resume_pos;
   if (reuse)
@@ -884,13 +872,6 @@ fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ul
     }
     if (it.start >= point)
     {
-      cache.text = text;
-      cache.edits = text.edits;
-      cache.layout_gen = layout_gen;
-      cache.layout_rev = layout_rev;
-      cache.tab_width = cfg.tab_width;
-      cache.family = cfg.family;
-      cache.line_start = line_start;
       cache.pos = it.start;
       cache.rx = rx_before;
       cache.prev = prev_before;
@@ -899,13 +880,6 @@ fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ul
     pos = it.start + it.n;
   }
 
-  cache.text = text;
-  cache.edits = text.edits;
-  cache.layout_gen = layout_gen;
-  cache.layout_rev = layout_rev;
-  cache.tab_width = cfg.tab_width;
-  cache.family = cfg.family;
-  cache.line_start = line_start;
   cache.pos = pos;
   cache.rx = it.rx;
   cache.prev = it.prev;
@@ -1836,27 +1810,7 @@ fn sz Renderer.skip_to_scroll_x(&self, TextBuf* text, sz line_start, sz line_end
 
   if (use_cache)
   {
-    MeasureKey key = make_measure_key(text, layout_gen, layout_rev, cfg);
-    if (!key.eq(&cache.cps_key) || cache.cps_line_start != line_start)
-    {
-      cache.cp_len = 0;
-    }
-    else if (cache.cps_key.edits != text.edits)
-    {
-      if (cache.cps_key.edits < text.edits && text.edits - cache.cps_key.edits == 1)
-      {
-        while (cache.cp_len > 0 && cache.checkpoints[cache.cp_len - 1].pos > text.last_edit_pos)
-        {
-          cache.cp_len -= 1;
-        }
-      }
-      else
-      {
-        cache.cp_len = 0;
-      }
-    }
-    cache.cps_key = key;
-    cache.cps_line_start = line_start;
+    cache.sync(make_measure_key(text, layout_gen, layout_rev, cfg), line_start);
 
     // Binary search checkpoints by rx <= target_x.
     sz lo = 0;
