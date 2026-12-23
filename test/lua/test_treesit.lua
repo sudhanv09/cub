@@ -322,3 +322,54 @@ move_case("lua-mode", "|local x = 1 -- (\nlocal y = f(a, b)\n", "down_list",
 move_case("lua-mode", "local x = \"(\" + |y\n", "backward_up_list",
   function(_, p) return p end, "up ignores bracket in string", "Unbalanced parentheses")
 
+-- 10. contract_region restores only when buffer, text generation and the
+-- expanded region are still the ones expand_region left.
+modes.set_major(buf, "fundamental-mode")
+set_text(buf, "local function foo(a)\n  return a\nend\n")
+modes.set_major(buf, "lua-mode")
+H.ok(core.ts.parse_now(buf.id), "parse for expand/contract")
+v:set_buffer(buf)
+buffer.set_current(buf)
+
+local function expand_at(pos)
+  v:set_point(pos)
+  v.mark_active = false
+  commands.run("expand_region")
+  local pt, mk = v:point(), v:mark()
+  return math.min(pt, mk), math.max(pt, mk)
+end
+
+local es, ee = expand_at(28)
+commands.run("expand_region")
+v:deactivate_mark()
+v:set_point(es + 1)
+commands.run("contract_region")
+H.eq(v:point(), es + 1, "contract_region drops stack after the region changed")
+H.eq(v.mark_active, false, "contract_region keeps mark inactive after mismatch")
+commands.run("contract_region")
+H.eq(v:point(), es + 1, "contract_region stays put after the stack was dropped")
+
+local other = buffer.new("other-contract")
+set_text(other, "abc\n")
+v:set_buffer(other)
+buffer.set_current(other)
+v:set_point(1)
+v.mark_active = false
+v:set_buffer(buf)
+buffer.set_current(buf)
+es, ee = expand_at(28)
+commands.run("expand_region")
+v:set_buffer(other)
+v:set_point(1)
+commands.run("contract_region")
+H.eq(v:point(), 1, "contract_region ignores another buffer")
+H.eq(v.mark_active, false, "contract_region stays inactive in another buffer")
+v:set_buffer(buf)
+buffer.set_current(buf)
+
+es, ee = expand_at(28)
+edit.insert(buf, buf:len(), "\n")
+commands.run("contract_region")
+H.eq(v:point(), ee, "contract_region drops stack after an edit")
+H.eq(v:mark(), es, "contract_region leaves mark after an edit")
+H.ok(v.mark_active, "contract_region keeps mark active after edit mismatch")
