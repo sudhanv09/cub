@@ -288,11 +288,28 @@ end)
 local function save_to(buf, path)
   path = path or buf.path
   local subject = buf == buffer.current() and "File" or "File " .. path
+  if path == buf.path and buf:disk_state() == "changed" then
+    -- Until the buffer holds what is on disk: the file may change while the view is open.
+    repeat
+      local merged, err
+      if vars.get("revert_conflict") ~= "ask" then merged, err = autorevert.merge_file(buf, true) end
+      if err == "cancelled" or err == "busy" then
+        echo.show("Save cancelled: "
+          .. (err == "busy" and "a clash view is open" or "file on disk differs"))
+        return false
+      end
+      if not merged then
+        if not prompt.yes_no(subject .. " changed on disk; overwrite?") then
+          echo.show("Save cancelled")
+          return false
+        end
+        break
+      end
+    until buf:disk_state() == "same"
+  end
   local st = core.file.stat(path)
-  if (path == buf.path and buf:disk_state() == "changed"
-        and not prompt.yes_no(subject .. " changed on disk; overwrite?"))
-      or (st and not st.is_dir and not core.file.writable(path)
-        and not prompt.yes_no("File " .. path .. " is write-protected; try to save anyway?")) then
+  if st and not st.is_dir and not core.file.writable(path)
+      and not prompt.yes_no("File " .. path .. " is write-protected; try to save anyway?") then
     echo.show("Save cancelled")
     return false
   end

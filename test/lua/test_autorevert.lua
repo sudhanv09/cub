@@ -12,6 +12,9 @@ local vars = require "vars"
 local timer = require "timer"
 local window = require "window"
 
+-- These tests pin the old autorevert behaviour; merging is in test_diff.
+vars.set("revert_conflict", "ask")
+
 local dir = os.getenv("PWD") .. "/build/test_autorevert_tmp"
 local function sh(cmd) assert(os.execute(cmd .. " >/dev/null 2>&1") == 0, cmd) end
 os.execute("rm -rf " .. dir)

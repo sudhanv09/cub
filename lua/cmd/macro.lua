@@ -69,9 +69,7 @@ local running_job = nil -- active sliced outermost macro job (interruptible by C
 local queued_events = {} -- user input held while running_job is paused between slices
 local in_region_step = false
 
-function M.recording()
-  return recording ~= nil
-end
+function M.recording() return recording ~= nil end
 
 function M.running()
   return running_job ~= nil or replaying > 0

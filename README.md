@@ -413,6 +413,8 @@ cub.hook("after_save", function(buf) cub.echo.show("wrote " .. buf.path) end)
 | `autosave_idle_ms` / `autosave_keystrokes` | `2000` / `300` | Autosave after idle time or edit count (`0` = off) |
 | `autosave_dir` | `nil` | Directory for autosaves (`nil`: next to the file) |
 | `auto_revert_mode` / `auto_revert_interval_ms` | `true` / `5000` | Reload unmodified buffers whose files changed on disk |
+| `revert_conflict` | `"merge"` | Modified buffer and changed file: `"merge"` combines one-sided changes and reports clashes, `"diff"` combines only through the side-by-side view, `"ask"` keeps the old prompts |
+| `revert_conflict_max_bytes` | `8388608` | Larger buffers keep no base text for merging and ask before overwriting as before |
 | `large_file_warning_bytes` | `52428800` | Ask before opening a larger file (`0` = never) |
 | `find_file_at_point` | `false` | Start `C-x C-f` with the file named at point (otherwise `M-n` inserts it) |
 | `editorconfig` / `dir_locals` | `true` / `true` | Apply `.editorconfig` / `.dir-locals.lua` files |
@@ -436,11 +438,12 @@ All variables are registered in `cub.vars` and inspectable with `C-h v` (includi
 - On Wayland, `display_scale` follows `wp_fractional_scale_v1` with `wp_viewporter` (1.25, 1.5, 2, ...) or the output's integer scale; on X11 it follows `Xft.dpi` (96 dpi = 1x). Moving to another display or changing the scale while running rescales fonts, padding, scrollbar, dividers and mouse coordinates live. At 1x nothing changes. Lua pixel constants use `core.ui.scale_px` / `core.ui.scale_coord`.
 - Dropping files on the window opens them through the same path as the command line (including the large-file question); a directory opens in Dired, and several files open at once. During a prompt the drop is queued until the prompt finishes.
 - Saving writes a temp file, syncs it and renames it over the original: a crash never leaves a half-written file. Symlinks and file permissions are kept.
-- If the file changed on disk since it was opened or saved, saving asks before overwriting.
+- If the file changed on disk since it was opened or saved, saving merges the disk changes into a modified buffer and writes the combined text; unseen changes are never overwritten without a choice.
 - Files whose lines all end in `\r\n` are edited with `\n` and written back as CRLF (the mode line says `CRLF`); files with mixed endings stay byte-exact.
 - Unsaved changes are autosaved to `#name#` next to the file (in `autosave_dir` when set, or in `~/.local/state/cub/autosave/` when the file's directory is not writable), readable only by you (`0600`). Opening a file with a newer autosave offers to recover it; declining keeps the autosave untouched until you save, revert or open again. Saving deletes it.
 - `C-x s` and quitting ask about each modified file buffer: `y` save, `n` skip, `!` save all, `d` show the differences, `q` stop asking, `C-g` cancel. A failed save stops the quit.
 - Unmodified buffers follow their files on disk (undoably). Changing a clean buffer whose file has changed asks first: edit anyway, revert or cancel.
+- A modified buffer whose file changed on disk keeps both sides. When the changes do not clash they are combined into the buffer as one undo step (point, marks and scroll stay with their text), on focus or on the timer once you have paused. When they clash nothing changes: a message says so and the mode line shows `Disk-changed`. `M-x resolve_revert_conflict`, or saving, shows the clashes side by side, yours on the left and the disk on the right, each among its numbered lines: `y` takes yours, `t` theirs, `b` both, `n`/`p` move between clashes, `f` applies the choices, `c`/`C-g` cancels and leaves the buffer as it was. The view never opens by itself. Line endings follow the disk when only the disk changed them, and the message says so; with mixed CRLF/LF every line keeps its own bytes. After a merge only the disk's text counts as saved, so undoing does not make the buffer look unchanged. `revert_conflict` is `"merge"` (default), `"diff"` (combine only through that view) or `"ask"` (the old prompts).
 - A file you cannot write opens read-only (`C-x C-q` overrides). A file with NUL bytes opens read-only, is never autosaved, and is saved byte for byte.
 - A symlink and its target share one buffer.
 - `M-x write_region` writes the region (or the buffer) to another file without changing what the buffer visits.

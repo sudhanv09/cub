@@ -1,11 +1,35 @@
--- autorevert: keeps file buffers in step with the disk.
+-- autorevert: keeps file buffers in step with the disk, and merges file changes into
+-- modified buffers without losing either side.
 --
 -- auto_revert_mode (global, on by default): on focus-in, and every auto_revert_interval_ms
 -- while focused, reloads unmodified file buffers whose modification time or size changed,
 -- and re-reads Dired listings whose directory changed. No timer runs while unfocused (or
--- when no buffer visits anything), and nothing is checked while a prompt is open. Modified
--- buffers are never touched; a deleted file is reported once. A reload is one undoable
--- edit of the differing middle; point, mark and scroll keep their line and column.
+-- when no buffer visits anything), and nothing is checked while a prompt is open. A deleted
+-- file is reported once. A reload is one undoable edit of the differing middle; point,
+-- mark and scroll keep their line and column.
+--
+-- revert_conflict (default "merge"): what happens when a modified buffer's file changed
+-- on disk. The buffer's last-read-or-written text (buf.base_text, taken at the first
+-- change; unmodified buffers keep no copy) is merged with the disk text:
+--   "merge"  changes on one side only are combined into the buffer as one undo step
+--            (point, marks and scroll follow their text). Line endings: the disk's where only
+--            the disk changed them; with mixed endings in any version each line's bytes are
+--            merged as they are, and the result is read like a file
+--   "diff"   the combination is only made through the view below
+--   "ask"    modified buffers are left alone and saving asks whether to overwrite; files
+--            above revert_conflict_max_bytes always behave this way
+-- After a merge only a state equal to the disk text counts as saved. The checks on focus
+-- and on the timer merge clash-free changes (not while a prompt, command or macro is
+-- active, nor within a second of an edit) and otherwise only say so once per disk
+-- version, with "Disk-changed" in the mode line (buf.disk_clash). They never open a view.
+--
+-- The view, from resolve_revert_conflict or saving: two side-by-side windows (*Conflict:
+-- yours*, *Conflict: disk*) with the current clash highlighted among numbered context
+-- lines (with "diff" and no clash: both whole texts), in minor mode revert-conflict-mode:
+-- y yours, t theirs, b both, n / p move between clashes, f finish, c / C-g cancel. Killing
+-- its buffers or losing its windows cancels too. The windows come back on every way out;
+-- cancel leaves the buffer as it was. Saving merges again while the disk keeps changing,
+-- and asks before overwriting when the file cannot be read any more.
 --
 -- Before the first change of a clean buffer whose file changed on disk, asks once: y edit
 -- anyway, r revert, n / C-g cancel. The question is asked from inside the edit
@@ -14,10 +38,19 @@
 --
 -- API
 --   autorevert.reload(buf) -> true | nil, err     replaces the text with the file's
+--   autorevert.merge_file(buf, interactive) -> true | "same" | nil, err
+--                                                 brings the disk's changes into buf.
+--                                                 interactive (inside a command) may open
+--                                                 the view; otherwise err is "clash" or
+--                                                 "changed" when that would be needed.
+--                                                 Other errs: "cancelled", "busy",
+--                                                 "unavailable", "deleted", a load error
 --   autorevert.check_all()                        one round over all buffers
 --   autorevert.common_affixes(a, b) -> head, tail bytes the two strings share at each end,
 --                                                 not overlapping, on UTF-8 boundaries
--- Command: auto_revert_mode (toggle)
+-- Commands: auto_revert_mode (toggle), resolve_revert_conflict,
+--           revert_conflict_ours/theirs/both/next/prev/finish/cancel (the view's keys)
+-- Minor mode: revert-conflict-mode
 -- Hooks run: after_revert(buf)
 local core = require "core"
 local hooks = require "hooks"
@@ -31,10 +64,14 @@ local undo = require "undo"
 local timer = require "timer"
 local echo = require "echo"
 local modes = require "modes"
+local keymap = require "keymap"
+local diff = require "diff"
+local decor = require "decor"
 
 local M = {}
 
 local CHUNK = 4096
+local QUIET_MS = 1000 -- a background merge waits this long after the buffer's last edit
 
 local function continuation(byte)
   return byte ~= nil and byte >= 128 and byte < 192
@@ -127,7 +164,7 @@ function M.reload(buf)
   core.buf.free(tmp)
   if not ok then return nil, err end
   local old = buf:text()
-  if old ~= text then
+  if old ~= text or crlf ~= core.buf.crlf(buf.id) then
     local head, tail = M.common_affixes(old, text)
     local saved = save_positions(buf)
     local narrow = package.loaded.narrow
@@ -141,17 +178,610 @@ function M.reload(buf)
     undo.boundary(buf)
     buf.reverting = true
     edit.replace(buf, head, #old - tail, text:sub(head + 1, #text - tail), { force = true })
+    undo.set_crlf(buf, crlf, head)
     buf.reverting = nil
     undo.boundary(buf)
     restore_positions(buf, saved)
   end
-  core.buf.set_crlf(buf.id, crlf)
   undo.mark_saved(buf)
+  buf.base_text, buf.disk_clash = nil, nil
   buf:stamp(st)
   buf:apply_file_properties()
   modes.update_mode_line()
   hooks.run("after_revert", buf)
   return true
+end
+
+---------------------------------------------------------------------------
+-- Base text, merging and the conflict view
+---------------------------------------------------------------------------
+
+vars.define("revert_conflict", {
+  default = "merge",
+  type = { enum = { "merge", "diff", "ask" } },
+  doc = "How a modified buffer and a file changed on disk are combined: \"merge\" combines "
+    .. "one-sided changes and shows clashes, \"diff\" always shows the side-by-side view, "
+    .. "\"ask\" keeps the old prompts.",
+})
+
+vars.define("revert_conflict_max_bytes", {
+  default = 8 * 1024 * 1024,
+  type = { integer = { min = 0 } },
+  doc = "Buffers larger than this many bytes keep no base text for merging; saving over "
+    .. "a changed file asks as before.",
+})
+
+-- buf.base_text is the last-read-or-written text while the buffer may differ from it:
+--   nil    the text is that version (no second copy of unmodified buffers)
+--   string a copy of it
+--   false  too large to keep
+-- It is taken before the first change and only dropped once a whole command left the
+-- buffer at its saved state, so the order of undo's bookkeeping and edits does not matter.
+local holders = setmetatable({}, { __mode = "k" })
+
+-- base_crlf is the line ending that goes with base_text.
+local function keep_base(buf, text, crlf)
+  buf.base_text, buf.base_crlf = text, crlf
+  holders[buf] = true
+end
+
+local function capture_base(buf)
+  if buf.base_text ~= nil or buf.reverting or not buf.path or buf.special then return end
+  local text = buf:len() <= vars.get("revert_conflict_max_bytes") and buf:text()
+  keep_base(buf, text, core.buf.crlf(buf.id))
+end
+
+hooks.add("before_change", capture_base)
+hooks.add("before_crlf", capture_base)
+
+hooks.add("after_change", function(buf)
+  if buf.path and not buf.reverting then buf.edited_at = core.sys.now() end
+end)
+
+hooks.add("post_command", function()
+  for buf in pairs(holders) do
+    if not buf.alive or buf.base_text == nil then
+      holders[buf] = nil
+    elseif not undo.is_dirty(buf) then
+      buf.base_text = nil
+      holders[buf] = nil
+    end
+  end
+end)
+
+-- buf.disk_clash = { mtime_ns, size }: the version on disk that waits for the user.
+local function set_clash(buf, st)
+  local new = st and { mtime_ns = st.mtime_ns, size = st.size }
+  if not new and not buf.disk_clash then return end
+  buf.disk_clash = new
+  modes.update_mode_line()
+end
+
+hooks.add("after_save", function(buf)
+  set_clash(buf, nil)
+end)
+
+modes.define_segment("disk_changed", "right", 56, function(v)
+  if v.buf.disk_clash then return "Disk-changed" end
+end)
+
+-- Byte offsets after each line of `text`: offsets[i] is the byte before line i + 1
+-- (0-based), offsets[0] = 0 and offsets[line_count] = #text.
+local function line_offsets(text)
+  local off = { [0] = 0 }
+  local n, from, idx = #text, 1, 0
+  while from <= n do
+    local nl = string.find(text, "\n", from, true)
+    idx = idx + 1
+    if not nl then
+      off[idx] = n
+      break
+    end
+    off[idx] = nl
+    from = nl + 1
+  end
+  return off
+end
+
+-- Replaces the buffer's text with `new_text` and sets its line ending as one undo step,
+-- applying only the differing lines so point, marks and scroll stay with their text.
+local function apply_text(buf, new_text, crlf)
+  local old = buf:text()
+  local old_crlf = core.buf.crlf(buf.id)
+  if old == new_text and crlf == old_crlf then return end
+  local hunks = diff.lines(old, new_text)
+  local old_off = line_offsets(old)
+  local new_off = line_offsets(new_text)
+  local window = require "window"
+  local narrow = package.loaded.narrow
+  if narrow and narrow.active and narrow.active(buf) then
+    local lo, hi = narrow.bounds(buf)
+    for i = 1, #hunks do
+      local h = hunks[i]
+      local s, e = old_off[h[1] - 1], old_off[h[1] - 1 + h[2]]
+      if s < lo or e > hi then
+        narrow.widen(buf)
+        break
+      end
+    end
+  end
+  local views, seen = {}, {}
+  for _, win in ipairs(window.all()) do
+    local v = win.view
+    if v.buf == buf and not seen[v] then
+      seen[v] = true
+      views[#views + 1] = v
+    end
+  end
+  local cur = view.current()
+  if cur and cur.buf == buf and not seen[cur] then
+    seen[cur] = true
+    views[#views + 1] = cur
+  end
+  local saved_point = edit.marker(buf, buf.saved_point or 0)
+  local saved_mark = edit.marker(buf, buf.saved_mark or 0)
+  local scroll_markers = {}
+  for i = 1, #views do
+    local v = views[i]
+    local line = math.max(0, math.min(v.scroll_line or 0, buf:line_count() - 1))
+    scroll_markers[i] = edit.marker(buf, buf:line_to_byte(line), true)
+  end
+  undo.boundary(buf)
+  buf.reverting = true
+  local ok, err = pcall(function()
+    for i = #hunks, 1, -1 do
+      local h = hunks[i]
+      local s = old_off[h[1] - 1]
+      local e = old_off[h[1] - 1 + h[2]]
+      local ns = new_off[h[3] - 1]
+      local ne = new_off[h[3] - 1 + h[4]]
+      edit.replace(buf, s, e, string.sub(new_text, ns + 1, ne), { force = true })
+    end
+    if crlf ~= old_crlf then
+      -- As after reading the file, the project's end_of_line setting has the last word.
+      core.buf.set_crlf(buf.id, crlf)
+      buf:apply_file_properties()
+      local final = core.buf.crlf(buf.id)
+      core.buf.set_crlf(buf.id, old_crlf)
+      local cur = view.current()
+      undo.set_crlf(buf, final, cur and cur.buf == buf and cur:point() or buf.saved_point or 0)
+    end
+  end)
+  buf.reverting = nil
+  undo.boundary(buf)
+  buf.saved_point = saved_point.pos
+  buf.saved_mark = saved_mark.pos
+  for i = 1, #views do
+    local v = views[i]
+    local line = buf:byte_to_line(scroll_markers[i].pos)
+    v.scroll_line = math.min(line, math.max(0, buf:line_count() - 1))
+    v.scroll_row_byte, v.scroll_y_px = 0, 0
+    v:invalidate()
+  end
+  edit.release(saved_point)
+  edit.release(saved_mark)
+  for i = 1, #scroll_markers do edit.release(scroll_markers[i]) end
+  if not ok then error(err, 0) end
+end
+
+local function read_disk(path)
+  local tmp = core.buf.new()
+  local ok, err = core.file.load(tmp, path)
+  local text = ok and core.buf.read(tmp, 0, core.buf.len(tmp))
+  local crlf = ok and core.buf.crlf(tmp)
+  core.buf.free(tmp)
+  if not ok then return nil, err end
+  return text, crlf
+end
+
+-- The bytes of a file holding `text`, and back the way reading a file takes them apart:
+-- CRLF when every line ends "\r\n", else byte for byte.
+local function to_bytes(text, crlf)
+  if crlf then return (text:gsub("\n", "\r\n")) end
+  return text
+end
+
+local function from_bytes(bytes)
+  local _, lines = bytes:gsub("\n", "")
+  local _, crlf_lines = bytes:gsub("\r\n", "")
+  if lines > 0 and lines == crlf_lines then return (bytes:gsub("\r\n", "\n")), true end
+  return bytes, false
+end
+
+-- Concatenates the chunks of a merge. A chunk without a final newline that gets more
+-- text behind it keeps its own line.
+local function join(chunks)
+  local out, open = {}, false
+  for i = 1, #chunks do
+    local c = chunks[i]
+    if c ~= "" then
+      if open then out[#out + 1] = "\n" end
+      out[#out + 1] = c
+      open = c:sub(-1) ~= "\n"
+    end
+  end
+  return table.concat(out)
+end
+
+local function assemble(pieces)
+  local chunks = {}
+  for i = 1, #pieces do
+    local p = pieces[i]
+    if p.text then
+      chunks[#chunks + 1] = p.text
+    else
+      if p.choice ~= "theirs" then chunks[#chunks + 1] = p.ours end
+      if p.choice ~= "ours" then chunks[#chunks + 1] = p.theirs end
+    end
+  end
+  return join(chunks)
+end
+
+-- A merge of the disk's version into the buffer: `base`, `ours` and `theirs` are what
+-- diff.merge gets. With one line ending per version they are the texts and the endings are
+-- merged on their own (the disk's where only the disk changed them); with mixed endings
+-- anywhere they are the files' bytes, so each line keeps its own.
+local function prepare(buf, base, base_crlf, disk, disk_crlf)
+  local m = {
+    buf = buf, ours = buf:text(), disk = disk, disk_crlf = disk_crlf,
+    base_side = base, disk_side = disk,
+  }
+  m.ours_side = m.ours
+  local ours_crlf = core.buf.crlf(buf.id)
+  if base:find("\r\n", 1, true) or m.ours:find("\r\n", 1, true) or disk:find("\r\n", 1, true) then
+    m.bytes = true
+    m.base_side = to_bytes(base, base_crlf)
+    m.ours_side = to_bytes(m.ours, ours_crlf)
+    m.disk_side = to_bytes(disk, disk_crlf)
+  else
+    -- A file without a line break says nothing about line endings.
+    if not disk:find("\n", 1, true) then m.disk_crlf = base_crlf end
+    m.crlf = ours_crlf
+    if ours_crlf == base_crlf then m.crlf = m.disk_crlf end
+  end
+  return m
+end
+
+-- Puts the merged `result` into the buffer and returns what to say about it. No older
+-- state of the text counts as saved afterwards: only the disk's does.
+local function take_disk(m, result, st)
+  local buf, disk = m.buf, m.disk
+  local n = #diff.lines(m.ours_side, result)
+  local merged, crlf = result, m.crlf
+  if m.bytes then merged, crlf = from_bytes(result) end
+  local old_crlf = core.buf.crlf(buf.id)
+  keep_base(buf, disk, m.disk_crlf)
+  apply_text(buf, merged, crlf)
+  local now_crlf = core.buf.crlf(buf.id)
+  if merged == disk and (now_crlf == m.disk_crlf or not disk:find("\n", 1, true)) then
+    undo.mark_saved(buf)
+    buf.base_text = nil
+  else
+    undo.forget_saved(buf)
+  end
+  buf:stamp(st)
+  set_clash(buf, nil)
+  modes.update_mode_line()
+  local msg = "Merged " .. n .. " change" .. (n == 1 and "" or "s") .. " from disk"
+  if now_crlf ~= old_crlf then
+    local name = now_crlf and "CRLF" or (merged:find("\r\n", 1, true) and "mixed" or "LF")
+    msg = msg .. "; line endings are now " .. name
+  end
+  return msg
+end
+
+---------------------------------------------------------------------------
+-- The clash view
+---------------------------------------------------------------------------
+
+local CONTEXT = 3
+local NS = "revert_conflict"
+
+-- The open view: { buf, merge, st, pieces, clashes, current, ours_side, disk_side, left,
+-- right, frame, snap, co, done = "finish" | "cancel" }.
+local active
+
+local function side_of(text)
+  return { text = text, off = line_offsets(text) }
+end
+
+-- Shows the clash's `count` lines from line `first` of one side with numbered context;
+-- `above` rows come before the clash on both sides.
+local function show_side(b, side, first, count, above)
+  local off = side.off
+  local out, len = {}, 0
+  local function add(s)
+    out[#out + 1] = s
+    len = len + #s
+  end
+  local from = math.max(1, first - CONTEXT)
+  for _ = 1, above - (first - from) do add("\n") end
+  local function line(i)
+    local s = side.text:sub(off[i - 1] + 1, off[i])
+    add(string.format("%6d  %s%s", i, s, s:sub(-1) == "\n" and "" or "\n"))
+  end
+  for i = from, first - 1 do line(i) end
+  local start = len
+  if count == 0 then add("        (no lines)\n") end
+  for i = first, first + count - 1 do line(i) end
+  local finish = len
+  for i = first + count, math.min(#off, first + count + CONTEXT - 1) do line(i) end
+  buffer.with_writable(b, function()
+    edit.replace(b, 0, b:len(), table.concat(out), { undo = false, force = true })
+  end)
+  undo.reset(b)
+  decor.set(b, NS, { { start = start, finish = finish, face = "match" } })
+end
+
+local function line_count(text)
+  local _, n = text:gsub("\n", "")
+  if text ~= "" and text:sub(-1) ~= "\n" then n = n + 1 end
+  return n
+end
+
+local function top_of_views(s)
+  local window = require "window"
+  for _, win in ipairs(window.all()) do
+    local v = win.view
+    if v.buf == s.left or v.buf == s.right then
+      v:set_point(0)
+      v.scroll_line, v.scroll_x = 0, 0
+    end
+  end
+end
+
+local function show_clash(s)
+  local c = s.clashes[s.current]
+  local above = math.min(CONTEXT, math.max(c.ours_line, c.theirs_line) - 1)
+  show_side(s.left, s.ours_side, c.ours_line, line_count(c.ours), above)
+  show_side(s.right, s.disk_side, c.theirs_line, line_count(c.theirs), above)
+  top_of_views(s)
+  echo.show(string.format("Conflict %d/%d, line %d%s (y ours, t theirs, b both, n/p, f finish, c cancel)",
+    s.current, #s.clashes, c.ours_line, c.choice and (" [" .. c.choice .. "]") or ""))
+end
+
+local function open_view(s)
+  local window = require "window"
+  s.frame, s.snap = window.frame(), window.snapshot()
+  s.left = buffer.new("*Conflict: yours*", { special = true, read_only = true })
+  s.right = buffer.new("*Conflict: disk*", { special = true, read_only = true })
+  modes.enable_minor(s.left, "revert-conflict-mode")
+  modes.enable_minor(s.right, "revert-conflict-mode")
+  window.restore({
+    dir = "right", ratio = 0.5,
+    a = { buf = s.left, point = 0, scroll_line = 0, scroll_x = 0, follow = true, selected = true },
+    b = { buf = s.right, point = 0, scroll_line = 0, scroll_x = 0, follow = true },
+  })
+  if #s.clashes == 0 then
+    for b, text in pairs({ [s.left] = s.merge.ours_side, [s.right] = s.merge.disk_side }) do
+      buffer.with_writable(b, function()
+        edit.replace(b, 0, 0, text, { undo = false, force = true })
+      end)
+      undo.reset(b)
+    end
+    top_of_views(s)
+    echo.show("Changes from disk: f finish, c cancel")
+  else
+    s.ours_side, s.disk_side = side_of(s.merge.ours_side), side_of(s.merge.disk_side)
+    show_clash(s)
+  end
+end
+
+-- Gives the frame the view was opened in its windows back and drops the view's buffers.
+local function close_view(s)
+  local window = require "window"
+  local shown = window.frame()
+  if s.snap and (s.frame == shown or not s.frame.selected.deleted) then
+    if s.frame ~= shown then window.show_frame(s.frame) end
+    local snap = window.prune(s.snap)
+    if snap then window.restore(snap) end
+    if s.frame ~= shown then window.show_frame(shown) end
+  end
+  if s.left and s.left.alive then buffer.kill(s.left) end
+  if s.right and s.right.alive then buffer.kill(s.right) end
+end
+
+local function visible(b)
+  if not b.alive then return false end
+  for _, win in ipairs(require("window").all()) do
+    if win.view.buf == b then return true end
+  end
+  return false
+end
+
+-- The command that opened the view waits until a key ends it, or one of its windows or
+-- buffers is gone (killed, deleted, switched away), however that happened.
+hooks.add("post_event", function()
+  local s = active
+  if not s or not s.co or require("minibuffer").active() then return end
+  if not s.done and s.buf.alive and visible(s.left) and visible(s.right) then return end
+  local co = s.co
+  s.co = nil
+  commands.resume(co)
+end)
+
+-- Inside a command: shows the view and applies the choices. Returns true, or nil and
+-- "cancelled"; windows are restored and the view is over on every way out.
+local function run_session(s)
+  active = s
+  local ok, err = pcall(function()
+    open_view(s)
+    s.co = commands.running()
+    coroutine.yield()
+  end)
+  active, s.co = nil, nil
+  close_view(s)
+  if not ok then error(err, 0) end
+  local m = s.merge
+  if s.done ~= "finish" or not s.buf.alive or s.buf:text() ~= m.ours then
+    if s.buf.alive then set_clash(s.buf, s.st) end
+    echo.show("Cancelled: file on disk differs")
+    return nil, "cancelled"
+  end
+  local msg = take_disk(m, assemble(s.pieces), s.st)
+  local n = #s.clashes
+  if n > 0 then msg = msg .. "; resolved " .. n .. " clash" .. (n == 1 and "" or "es") end
+  echo.show(msg)
+  return true
+end
+
+-- A command of the view; an error in it ends the view.
+local function view_command(name, fn, doc)
+  commands.define(name, function()
+    local s = active
+    if not s then
+      echo.show("No clash view open")
+      return
+    end
+    local ok, err = pcall(fn, s)
+    if not ok then
+      s.done = "cancel"
+      error(err, 0)
+    end
+  end, doc)
+end
+
+local function choose(choice)
+  return function(s)
+    local c = s.clashes[s.current]
+    if not c then
+      echo.show("No clash here: f finishes, c cancels")
+      return
+    end
+    c.choice = choice
+    show_clash(s)
+  end
+end
+
+local function move(delta)
+  return function(s)
+    if #s.clashes == 0 then return end
+    s.current = (s.current - 1 + delta) % #s.clashes + 1
+    show_clash(s)
+  end
+end
+
+view_command("revert_conflict_ours", choose("ours"), "Choose the buffer's text for the current clash")
+view_command("revert_conflict_theirs", choose("theirs"), "Choose the disk's text for the current clash")
+view_command("revert_conflict_both", choose("both"), "Keep both sides of the current clash, yours first")
+view_command("revert_conflict_next", move(1), "Move to the next clash")
+view_command("revert_conflict_prev", move(-1), "Move to the previous clash")
+
+view_command("revert_conflict_finish", function(s)
+  for _, c in ipairs(s.clashes) do
+    if not c.choice then
+      echo.show("Choose yours (y), theirs (t) or both (b) for every clash")
+      return
+    end
+  end
+  s.done = "finish"
+end, "Apply the chosen resolutions to the buffer")
+
+view_command("revert_conflict_cancel", function(s)
+  s.done = "cancel"
+end, "Close the clash view and leave the buffer as it was")
+
+local conflict_map = keymap.new()
+keymap.bind(conflict_map, "y", "revert_conflict_ours")
+keymap.bind(conflict_map, "t", "revert_conflict_theirs")
+keymap.bind(conflict_map, "b", "revert_conflict_both")
+keymap.bind(conflict_map, "n", "revert_conflict_next")
+keymap.bind(conflict_map, "p", "revert_conflict_prev")
+keymap.bind(conflict_map, "f", "revert_conflict_finish")
+keymap.bind(conflict_map, "c", "revert_conflict_cancel")
+keymap.bind(conflict_map, "C-g", "revert_conflict_cancel")
+
+modes.define_minor("revert-conflict-mode", {
+  lighter = "Conflict",
+  keymap = conflict_map,
+  doc = "Resolve changes from disk: y ours, t theirs, b both, n/p next/previous clash, "
+    .. "f finish, c cancel.",
+})
+
+---------------------------------------------------------------------------
+-- Merging a file into its buffer
+---------------------------------------------------------------------------
+
+function M.merge_file(buf, interactive)
+  local base = buf.base_text
+  if base == false or (base == nil and buf:len() > vars.get("revert_conflict_max_bytes")) then
+    return nil, "unavailable"
+  end
+  local base_crlf = buf.base_crlf
+  if not base then base, base_crlf = buf:text(), core.buf.crlf(buf.id) end
+  -- Before reading, so that a change made while reading shows up as one.
+  local st = core.file.stat(buf.path)
+  if not st then return nil, "deleted" end
+  if st.is_dir then return nil, "is_dir" end
+  local disk, disk_crlf = read_disk(buf.path)
+  if not disk then return nil, disk_crlf end
+  if disk == base and disk_crlf == base_crlf then
+    buf:stamp(st)
+    set_clash(buf, nil)
+    return "same"
+  end
+  local m = prepare(buf, base, base_crlf, disk, disk_crlf)
+  local pieces, conflicts = diff.merge(m.base_side, m.ours_side, m.disk_side)
+  local review = vars.get("revert_conflict") == "diff"
+  if conflicts == 0 and not review then
+    echo.show(take_disk(m, assemble(pieces), st))
+    return true
+  end
+  if not interactive then return nil, conflicts > 0 and "clash" or "changed" end
+  if active then return nil, "busy" end
+  local clashes = {}
+  for i = 1, #pieces do
+    if not pieces[i].text then clashes[#clashes + 1] = pieces[i] end
+  end
+  return run_session({ buf = buf, merge = m, st = st, pieces = pieces, clashes = clashes, current = 1 })
+end
+
+commands.define("resolve_revert_conflict", function()
+  local buf = buffer.current()
+  if not buf.path or buf.special then
+    echo.show("This buffer visits no file")
+    return
+  end
+  if active then
+    echo.show("A clash view is already open")
+    return
+  end
+  local state = buf:disk_state()
+  if state ~= "changed" then
+    echo.show(state == "deleted" and "File " .. buf.path .. " was deleted on disk"
+      or "The file on disk has not changed")
+    return
+  end
+  local ok, err
+  if buf:is_dirty() then
+    ok, err = M.merge_file(buf, true)
+  else
+    ok, err = M.reload(buf)
+    if ok then echo.show("Reverted " .. buf.path) end
+  end
+  if not ok and err ~= "cancelled" then
+    echo.error("Cannot merge " .. buf.path .. ": "
+      .. (err == "unavailable" and "too large; save to choose" or tostring(err)))
+  end
+end, "Merge the file's changes on disk into the modified buffer, choosing where they clash")
+
+-- A check on focus or on the timer: merges what does not clash once the user paused, and
+-- only reports the rest. It never opens the view.
+local function check_modified(buf, st)
+  local seen = buf.disk_clash
+  if seen and seen.mtime_ns == st.mtime_ns and seen.size == st.size then return end
+  local macro = package.loaded["cmd.macro"]
+  if (macro and macro.recording())
+      or (buf.edited_at and core.sys.now() - buf.edited_at < QUIET_MS) then
+    return
+  end
+  local ok, err = M.merge_file(buf, false)
+  if not ok and (err == "clash" or err == "changed") then
+    set_clash(buf, st)
+    echo.show(buf.name .. " changed on disk"
+      .. (err == "clash" and " and clashes with your changes" or "")
+      .. "; M-x resolve_revert_conflict, or save")
+  end
 end
 
 local function check(buf)
@@ -175,7 +805,15 @@ local function check(buf)
     return
   end
   buf.disk_reported = nil
-  if state == "same" or st.is_dir or buf:is_dirty() then return end
+  if state == "same" then
+    set_clash(buf, nil)
+    return
+  end
+  if st.is_dir then return end
+  if buf:is_dirty() then
+    if vars.get("revert_conflict") ~= "ask" then check_modified(buf, st) end
+    return
+  end
   local ok, err = M.reload(buf)
   if ok then
     buf.reload_failed = nil

@@ -8,6 +8,10 @@ local prompt = require "prompt"
 local config = require "config"
 local timer = require "timer"
 local undo = require "undo"
+local vars = require "vars"
+
+-- These tests cover the old "ask" prompt for files changed on disk; merging is in test_diff.
+vars.set("revert_conflict", "ask")
 
 local dir = "build/test_files_tmp"
 os.execute("rm -rf " .. dir .. " && mkdir -p " .. dir)
