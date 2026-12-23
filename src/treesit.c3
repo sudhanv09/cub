@@ -21,6 +21,7 @@ const uint TS_QUERY_MAX_DEPTH         = 100;
 const sz TS_LUA_MATCH_MAX_TEXT        = 256;
 const sz TS_MAX_GRAMMARS              = 64;
 const uint TS_QUERY_MATCH_LIMIT       = 4096;
+const String[6] TS_GRAMMAR_SUFFIXES   = { "", ".15", ".14", ".16", ".13", ".0" };
 
 struct TsEmbeddedQuery
 {
@@ -228,6 +229,44 @@ fn ulong ts_now_us() @inline
   return (ulong)clock::now() / 1000;
 }
 
+fn bool ts_is_space(char c) @inline
+{
+  return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+fn String ts_query_string(TSQuery* q, uint id)
+{
+  uint len = 0;
+  char* ptr = ts_query_string_value_for_id(q, id, &len);
+  return (String)ptr[:len];
+}
+
+fn String ts_query_capture_name(TSQuery* q, uint id)
+{
+  uint len = 0;
+  char* ptr = ts_query_capture_name_for_id(q, id, &len);
+  return (String)ptr[:len];
+}
+
+// Copies a message to a fixed buffer when it fits; a caller-supplied cap of -1 is checked first.
+fn long ts_copy_out(String s, char* out, long cap)
+{
+  long len = (long)s.len;
+  if (len <= cap && out != null && len > 0) mem::copy(out, s.ptr, (sz)len);
+  return len;
+}
+
+// Alternate grammar file name: markdown_inline -> markdown-inline. Empty when no '_'.
+fn String ts_grammar_alt_name(String name)
+{
+  bool has_us = false;
+  foreach (c : name) if (c == '_') { has_us = true; break; }
+  if (!has_us) return "";
+  char[] buf = mem::temp_array(char, name.len);
+  foreach (i, c : name) buf[i] = c == '_' ? '-' : c;
+  return (String)buf;
+}
+
 fn void ts_set_msg(TsBuf* tb, String msg)
 {
   if (tb != null)
@@ -347,7 +386,7 @@ fn void ts_split_patterns(String src, List{TsPatternSlice}* out)
     while (i < src.len)
     {
       char c = src[i];
-      if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+      if (ts_is_space(c))
       {
         i += 1;
       }
@@ -415,7 +454,7 @@ fn void ts_split_patterns(String src, List{TsPatternSlice}* out)
           break;
         }
       }
-      else if (depth == 0 && (c == ' ' || c == '\t' || c == '\r' || c == '\n'))
+      else if (depth == 0 && ts_is_space(c))
       {
         break;
       }
@@ -427,14 +466,14 @@ fn void ts_split_patterns(String src, List{TsPatternSlice}* out)
       while (i < src.len)
       {
         sz ws = i;
-        while (ws < src.len && (src[ws] == ' ' || src[ws] == '\t' || src[ws] == '\r' || src[ws] == '\n')) ws += 1;
+        while (ws < src.len && ts_is_space(src[ws])) ws += 1;
         if (ws < src.len && src[ws] == '@')
         {
           i = ws + 1;
           while (i < src.len)
           {
             char ch = src[i];
-            if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == ';') break;
+            if (ts_is_space(ch) || ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == ';') break;
             i += 1;
           }
         }
@@ -554,9 +593,7 @@ fn void ts_grammar_update_faces(TsGrammar* g)
   bool any_layout = false;
   for (uint i = 0; i < n; i++)
   {
-    uint len = 0;
-    char* ptr = ts_query_capture_name_for_id(g.hl_query, i, &len);
-    String name = (String)ptr[:len];
+    String name = ts_query_capture_name(g.hl_query, i);
     int idx = ts_cap_index_for_name(name);
     if (idx >= 0)
     {
@@ -616,9 +653,7 @@ fn void ts_collect_unknown_predicates(TsGrammar* g)
       if (!expect_name) continue;
       expect_name = false;
       if (step[i].type != TS_QUERY_PREDICATE_STEP_TYPE_STRING) continue;
-      uint len = 0;
-      char* ptr = ts_query_string_value_for_id(g.hl_query, step[i].value_id, &len);
-      String name = (String)ptr[:len];
+      String name = ts_query_string(g.hl_query, step[i].value_id);
       if (!ts_predicate_known(name))
       {
         bool dup = false;
@@ -647,8 +682,7 @@ fn bool ts_try_open_grammar(String dir, String file_name, String sym_name,
                             void** handle_out, TSLanguage** lang_out, String* path_out,
                             String* fail_reason_out)
 {
-  String[6] suffixes = { "", ".15", ".14", ".16", ".13", ".0" };
-  foreach (suffix : suffixes)
+  foreach (suffix : TS_GRAMMAR_SUFFIXES)
   {
     @pool()
     {
@@ -657,15 +691,8 @@ fn bool ts_try_open_grammar(String dir, String file_name, String sym_name,
       if (handle == null) continue;
       String symbol = string::tformat("tree_sitter_%s", sym_name);
       void* proc = libc::dlsym(handle, symbol.zstr_tcopy());
-      if (proc == null)
-      {
-        (void)libc::dlclose(handle);
-        *fail_reason_out = "symbol";
-        *path_out = path.copy(mem);
-        return false;
-      }
       TsLangFn get_lang = (TsLangFn)proc;
-      TSLanguage* lang = get_lang();
+      TSLanguage* lang = proc != null ? get_lang() : null;
       if (lang == null)
       {
         (void)libc::dlclose(handle);
@@ -695,15 +722,7 @@ fn bool ts_grammar_file_exists(String name)
   String alt_name = "";
   @pool()
   {
-    bool has_us = false;
-    foreach (c : name) if (c == '_') { has_us = true; break; }
-    if (has_us)
-    {
-      char[] buf = mem::temp_array(char, name.len);
-      foreach (i, c : name) buf[i] = c == '_' ? '-' : c;
-      alt_name = (String)buf;
-    }
-
+    alt_name = ts_grammar_alt_name(name);
     String[4] dirs;
     int nd = 0;
     TsState* st = ts_state();
@@ -720,10 +739,9 @@ fn bool ts_grammar_file_exists(String name)
     }
     dirs[nd++] = "/usr/lib64";
 
-    String[6] suffixes = { "", ".15", ".14", ".16", ".13", ".0" };
     foreach (dir : dirs[:nd])
     {
-      foreach (suffix : suffixes)
+      foreach (suffix : TS_GRAMMAR_SUFFIXES)
       {
         String path = string::tformat("%s/libtree-sitter-%s.so%s", dir, name, suffix);
         CInt is_dir, mode;
@@ -840,15 +858,7 @@ fn TsGrammar* ts_load_grammar_impl(String raw_name, bool retry_failed, bool fenc
   @pool()
   {
     // Convert markdown_inline -> markdown-inline as alternate filename.
-    bool has_us = false;
-    foreach (c : name) if (c == '_') { has_us = true; break; }
-    if (has_us)
-    {
-      char[] buf = mem::temp_array(char, name.len);
-      foreach (i, c : name) buf[i] = c == '_' ? '-' : c;
-      alt_name = (String)buf;
-    }
-
+    alt_name = ts_grammar_alt_name(name);
     String[4] dirs;
     int nd = 0;
     String ndir;
@@ -1856,9 +1866,7 @@ fn bool ts_predicates_pass(TSQuery* q, uint pattern, TSQueryMatch* match, TextBu
     while (end < steps && step[end].type != TS_QUERY_PREDICATE_STEP_TYPE_DONE) end += 1;
     uint count = end - i;
     if (step[i].type != TS_QUERY_PREDICATE_STEP_TYPE_STRING) return false;
-    uint nlen = 0;
-    char* nptr = ts_query_string_value_for_id(q, step[i].value_id, &nlen);
-    String name = (String)nptr[:nlen];
+    String name = ts_query_string(q, step[i].value_id);
 
     if (name == "eq?" || name == "not-eq?")
     {
@@ -2082,8 +2090,8 @@ fn void ts_collect_spans_for_query(TextBuf* text, TsGrammar* g, TSTree* tree,
 
 fn String ts_normalize_inj_lang(String raw)
 {
-  while (raw.len > 0 && (raw[0] == ' ' || raw[0] == '\t' || raw[0] == '\r' || raw[0] == '\n')) raw = raw[1..];
-  while (raw.len > 0 && (raw[raw.len - 1] == ' ' || raw[raw.len - 1] == '\t' || raw[raw.len - 1] == '\r' || raw[raw.len - 1] == '\n')) raw = raw[:raw.len - 1];
+  while (raw.len > 0 && ts_is_space(raw[0])) raw = raw[1..];
+  while (raw.len > 0 && ts_is_space(raw[raw.len - 1])) raw = raw[:raw.len - 1];
   return ts_canonical_lang(raw);
 }
 
@@ -2103,12 +2111,9 @@ fn String ts_query_set_directive(TSQuery* q, uint pattern, String key)
       && step[i + 1].type == TS_QUERY_PREDICATE_STEP_TYPE_STRING
       && step[i + 2].type == TS_QUERY_PREDICATE_STEP_TYPE_STRING)
     {
-      uint l0;
-      uint l1;
-      uint l2;
-      String p0 = (String)ts_query_string_value_for_id(q, step[i].value_id, &l0)[:l0];
-      String p1 = (String)ts_query_string_value_for_id(q, step[i + 1].value_id, &l1)[:l1];
-      String p2 = (String)ts_query_string_value_for_id(q, step[i + 2].value_id, &l2)[:l2];
+      String p0 = ts_query_string(q, step[i].value_id);
+      String p1 = ts_query_string(q, step[i + 1].value_id);
+      String p2 = ts_query_string(q, step[i + 2].value_id);
       if (p0 == "set!" && p1 == key) return p2;
     }
     i = end + 1;
@@ -2185,8 +2190,7 @@ fn void ts_collect_injections(TsBuf* tb, sz start_byte, sz end_byte,
     for (ushort i = 0; i < match.capture_count; i++)
     {
       TSQueryCapture cap = match.captures[i];
-      uint clen = 0;
-      String cname = (String)ts_query_capture_name_for_id(iq, cap.index, &clen)[:clen];
+      String cname = ts_query_capture_name(iq, cap.index);
       if (cname == "injection.content")
       {
         content_node = cap.node;
@@ -2517,7 +2521,7 @@ fn long cub_ts_take_message(long buf, char* out, long cap) @export("cub_ts_take_
   long len = (long)msg.len;
   if (len <= cap && out != null)
   {
-    if (len > 0) mem::copy(out, msg.ptr, (sz)len);
+    (void)ts_copy_out(msg, out, cap);
     if (buf > 0)
     {
       TsBuf* tb = (TsBuf*)api_buf(buf).ts;
@@ -2651,9 +2655,7 @@ fn long cub_ts_grammar_status(char* lang_ptr, long lang_len, char* out, long cap
   String lang = (String)api_bytes(lang_ptr, lang_len);
   TsGrammar* g = ts_load_grammar(lang, false);
   String status = (g == null) ? "missing" : (g.failed ? g.fail_reason : "ok");
-  long len = (long)status.len;
-  if (len <= cap && out != null && len > 0) mem::copy(out, status.ptr, (sz)len);
-  return len;
+  return ts_copy_out(status, out, cap);
 }
 
 // Copies and returns node hierarchy at `pos` for `treesit_inspect`.
@@ -2689,10 +2691,7 @@ fn long cub_ts_node_info(long buf, long pos, char* out, long cap) @export("cub_t
     cur = ts_node_parent(cur);
     depth += 1;
   }
-  String s = ds.str_view();
-  long len = (long)s.len;
-  if (len <= cap && out != null && len > 0) mem::copy(out, s.ptr, (sz)len);
-  return len;
+  return ts_copy_out(ds.str_view(), out, cap);
 }
 
 fn bool ts_type_is_text(String t)
@@ -3083,8 +3082,5 @@ fn long cub_ts_status_info(long buf, char* out, long cap) @export("cub_ts_status
       ds.append_char('\n');
     }
   }
-  String s = ds.str_view();
-  long len = (long)s.len;
-  if (len <= cap && out != null && len > 0) mem::copy(out, s.ptr, (sz)len);
-  return len;
+  return ts_copy_out(ds.str_view(), out, cap);
 }
