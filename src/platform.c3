@@ -1035,16 +1035,25 @@ fn void platform_wl_set_state(GfxWindow* win, int state)
 
 x11::Atom g_x11_xdnd_aware;
 x11::Atom g_x11_xdnd_selection;
+x11::Atom g_x11_text_uri_list;
+x11::Atom g_x11_incr;
 x11::Atom g_x11_resource_manager;
 x11::Atom g_x11_xa_atom = 4;
 
 bool g_x11_xft_dirty;
 bool g_x11_state_dirty;
 bool g_x11_map_dirty;
-bool g_x11_drop_dirty;
-x11::XWindow g_x11_drop_requestor;
-x11::Atom g_x11_drop_property;
-x11::Atom g_x11_drop_target;
+
+struct X11DropRecord
+{
+  x11::XWindow requestor;
+  x11::Atom property;
+  x11::Atom target;
+}
+
+const int X11_DROP_MAX = 8;
+X11DropRecord[X11_DROP_MAX] g_x11_drops;
+int g_x11_drops_len;
 
 // X11 key events are rewritten in the wire hook into a sentinel Expose event so they
 // stay in exact arrival order with mouse and focus events, then translated outside Xlib's
@@ -1379,10 +1388,14 @@ fn int x11_selectnotify_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
   if (ev.type == 31 /* SelectionNotify */ && ev.xselection.selection == g_x11_xdnd_selection
     && ev.xselection.property != 0 && g_win != null && ev.xselection.requestor == g_win.src.window)
   {
-    g_x11_drop_requestor = ev.xselection.requestor;
-    g_x11_drop_property = ev.xselection.property;
-    g_x11_drop_target = ev.xselection.target;
-    g_x11_drop_dirty = true;
+    if (g_x11_drops_len < X11_DROP_MAX)
+    {
+      g_x11_drops[g_x11_drops_len++] = {
+        .requestor = ev.xselection.requestor,
+        .property = ev.xselection.property,
+        .target = ev.xselection.target,
+      };
+    }
   }
   return ok;
 }
@@ -1400,11 +1413,13 @@ fn void x11_open(GfxWindow* win)
   g_x11_state_dirty = false;
   g_x11_map_dirty = false;
   g_x11_mappings_len = 0;
-  g_x11_drop_dirty = false;
+  g_x11_drops_len = 0;
   win.set_repaint_callback(&x11_on_repaint_cb);
   x11::XDisplay* d = x11::ctx.display;
   g_x11_xdnd_aware = x11::xInternAtom(d, "XdndAware", 0);
   g_x11_xdnd_selection = x11::xInternAtom(d, "XdndSelection", 0);
+  g_x11_text_uri_list = x11::xInternAtom(d, "text/uri-list", 0);
+  g_x11_incr = x11::xInternAtom(d, "INCR", 0);
   g_x11_resource_manager = x11::xInternAtom(d, "RESOURCE_MANAGER", 0);
   g_win_state = x11_current_state(win);
   GfxPoint dims = win.get_size();
@@ -1517,19 +1532,31 @@ fn void platform_sync(GfxWindow* win)
       platform_push_resize_event();
     }
   }
-  if (g_x11_drop_dirty)
+  if (g_x11_drops_len > 0)
   {
-    g_x11_drop_dirty = false;
-    x11::Atom actual_type;
-    int actual_format;
-    CULong result, bytes_after;
-    char* data = null;
-    x11::xGetWindowProperty(d, g_x11_drop_requestor, g_x11_drop_property, 0, 0x1fffffff, 0,
-      g_x11_drop_target, &actual_type, &actual_format, &result, &bytes_after, &data);
-    if (data != null)
+    int n = g_x11_drops_len;
+    g_x11_drops_len = 0;
+    for (int i = 0; i < n; i++)
     {
-      if (result > 0 && actual_format == 8) cub_sys_drop_put(data, (long)result);
-      x11::xFree(data);
+      X11DropRecord rec = g_x11_drops[i];
+      x11::Atom actual_type;
+      int actual_format;
+      CULong result, bytes_after;
+      char* data = null;
+      x11::xGetWindowProperty(d, rec.requestor, rec.property, 0, (CLong)(PLATFORM_DROP_MAX_BYTES / 4),
+        1 /* delete */, 0 /* AnyPropertyType */, &actual_type, &actual_format, &result, &bytes_after, &data);
+      if (data != null)
+      {
+        if (actual_type != g_x11_incr && actual_format == 8 && result > 0 && bytes_after == 0)
+        {
+          bool is_uri_list = rec.target == g_x11_text_uri_list || actual_type == g_x11_text_uri_list;
+          if (is_uri_list || uri_list_all_file_uris(data, (long)result))
+          {
+            cub_sys_drop_put(data, (long)result);
+          }
+        }
+        x11::xFree(data);
+      }
     }
   }
 }
