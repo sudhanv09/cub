@@ -119,6 +119,7 @@ struct TsState
   int[23] face_ids;        // indexed by TsCaptureKind
   bool faces_ready;
   uint face_gen;
+  ulong span_gen;          // bumped on attach/detach so cached view spans never outlive a mode change
   TSParser* inj_parser;    // reused for one-level visible-range injections
   // One-shot global message queue (from grammar load, budget, etc.)
   String last_msg;
@@ -1520,6 +1521,7 @@ struct SyntaxCacheKey
   ulong ts_gen;
   ulong text_edits;
   uint face_gen;
+  ulong span_gen;
   sz start_byte;
   sz end_byte;
 }
@@ -1812,6 +1814,7 @@ fn void ts_update_view_syntax(UiView* v, TextBuf* text, sz start_byte, sz end_by
     .ts_gen = tb.gen,
     .text_edits = text.edits,
     .face_gen = st.face_gen,
+    .span_gen = st.span_gen,
     .start_byte = start_byte,
     .end_byte = end_byte,
   };
@@ -1820,6 +1823,7 @@ fn void ts_update_view_syntax(UiView* v, TextBuf* text, sz start_byte, sz end_by
     && v.syntax_key.ts_gen == key.ts_gen
     && v.syntax_key.text_edits == key.text_edits
     && v.syntax_key.face_gen == key.face_gen
+    && v.syntax_key.span_gen == key.span_gen
     && v.syntax_key.start_byte == key.start_byte
     && v.syntax_key.end_byte == key.end_byte)
   {
@@ -1874,6 +1878,8 @@ fn int cub_ts_attach(long buf, char* lang_ptr, long lang_len) @export("cub_ts_at
   if (lang_ptr == null || lang_len <= 0) return CUB_E_INVALID;
   String lang = (String)api_bytes(lang_ptr, lang_len);
 
+  TsState* st = ts_state();
+  st.span_gen += 1;
   TsGrammar* g = ts_load_grammar(lang);
   if (g == null || g.failed)
   {
@@ -1896,7 +1902,6 @@ fn int cub_ts_attach(long buf, char* lang_ptr, long lang_len) @export("cub_ts_at
   text.ts = tb;
   ts_list_add(tb);
 
-  TsState* st = ts_state();
   if (text.len() > st.max_bytes || text.len() > (sz)uint::max)
   {
     tb.too_large = true;
@@ -1910,6 +1915,7 @@ fn int cub_ts_detach(long buf) @export("cub_ts_detach")
 {
   TextBuf* text = api_buf(buf);
   if (text == null) return CUB_E_BAD_HANDLE;
+  ts_state().span_gen += 1;
   if (text.ts != null) ts_buf_detach(text);
   return CUB_OK;
 }

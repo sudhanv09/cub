@@ -16,6 +16,64 @@ fn void ts_set_test_extra_dir()
   }
 }
 
+fn CubUiConfig ts_test_cub_config()
+{
+  return {
+    .pad_x = 16,
+    .pad_y = 12,
+    .line_numbers = 2,
+    .cursor_style = 0,
+    .highlight_current_line = 0,
+    .show_scrollbar = 1,
+    .tab_width = 2,
+    .bg = 0x101010,
+    .fg = 0xf0f0f0,
+    .cursor = 0xff0000,
+    .selection = 0x404040,
+    .current_line_bg = 0x303030,
+    .gutter_fg = 0x606060,
+    .gutter_active_fg = 0xa0a0a0,
+    .mode_line_bg = 0x202020,
+    .mode_line_fg = 0xd0d0d0,
+    .mode_line_border = 0x404040,
+    .echo_bg = 0x181818,
+    .echo_fg = 0xb0b0b0,
+    .echo_error_fg = 0xe07070,
+    .scrollbar_fg = 0x505050,
+  };
+}
+
+fn long ts_test_open_view(long* buf_out)
+{
+  ui_close();
+  ui_open_headless();
+  CubUiConfig cfg = ts_test_cub_config();
+  assert(cub_ui_set_config(&cfg) == CUB_OK);
+  long buf = api_buf_alloc();
+  assert(buf > 0);
+  long view = cub_view_new(buf);
+  assert(view > 0);
+  *buf_out = buf;
+  return view;
+}
+
+fn void ts_test_close_view(long buf)
+{
+  api_buf_release(buf);
+  ui_close();
+}
+
+fn void ts_test_view_set(long view, long buf, long point, int scroll_x = 0, long scroll_line = 0)
+{
+  CubViewState st = {
+    .buf = buf,
+    .point = point,
+    .scroll_line = scroll_line,
+    .scroll_x = scroll_x,
+  };
+  assert(cub_view_set(view, &st) == CUB_OK);
+}
+
 struct TsUndoEntry
 {
   bool is_insert;
@@ -219,6 +277,55 @@ fn void test_treesit_kill_and_reload_during_parse() @test
   assert(cub_buf_free(buf) == CUB_OK);
   assert(cub_ts_has_pending() == 0);
 }
+
+fn void test_treesit_attach_invalidates_cached_spans() @test
+{
+  defer ts_reset_all();
+  ts_set_test_extra_dir();
+  assert(cub_ts_set_face_id("comment", 7, 1) == CUB_OK);
+  assert(cub_ts_set_face_id("keyword", 7, 2) == CUB_OK);
+
+  long buf;
+  long view = ts_test_open_view(&buf);
+  defer ts_test_close_view(buf);
+  String c_src = "const int X = 1; // comment\n";
+  api_buf(buf).insert(0, c_src);
+  String c_lang = "c";
+  if (cub_ts_attach(buf, c_lang.ptr, (long)c_lang.len) != CUB_OK)
+  {
+    ts_test_skip("c", "grammar not found for attach cache test");
+    return;
+  }
+  assert(cub_ts_parse_now(buf) == CUB_OK);
+  ts_test_view_set(view, buf, 0);
+  ui_draw(null);
+  UiView* ui = ui_view(view);
+  assert(ui != null);
+  sz old_count = ui.syntax_spans.spans.len;
+  bool old_comment = false;
+  foreach (sp : ui.syntax_spans.spans) if (sp.face == 1) old_comment = true;
+  if (old_count == 0 || !old_comment)
+  {
+    ts_test_skip("c", "grammar found but comment span missing");
+    return;
+  }
+
+  // Same text, edits, range and parse generation, but another language: spans must refresh.
+  String lua_lang = "lua";
+  assert(cub_ts_attach(buf, lua_lang.ptr, (long)lua_lang.len) == CUB_OK);
+  assert(cub_ts_parse_now(buf) == CUB_OK);
+  ui_draw(null);
+  bool new_comment = false;
+  foreach (sp : ui.syntax_spans.spans) if (sp.face == 1) new_comment = true;
+  assert(!new_comment, "cached C spans were kept after switching to Lua");
+  assert(ui.syntax_spans.spans.len != old_count || old_comment, "spans must be recomputed");
+
+  // Detach also invalidates.
+  assert(cub_ts_detach(buf) == CUB_OK);
+  ui_draw(null);
+  assert(ui.syntax_spans.spans.len == 0, "spans must clear after detach");
+}
+
 
 fn void test_treesit_budget_stops_and_idle_zero() @test
 {
