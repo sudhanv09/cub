@@ -419,4 +419,4 @@ All variables are registered in `cub.vars` and inspectable with `C-h v` (includi
 - `.editorconfig` sets `indent_style`, `indent_size`, `tab_width`, `trim_trailing_whitespace`, `insert_final_newline` and `end_of_line` per file. `.dir-locals.lua`, a table such as `{ indent_width = 4 }`, sets buffer-local variables for the files below it; it is read as data and never run.
 
 ## Limitations in `0.5`
-No search preview, async subprocesses, LSP, or regular expressions (Lua patterns instead) yet.
+No async subprocesses, LSP, or regular expressions (Lua patterns instead) yet.
