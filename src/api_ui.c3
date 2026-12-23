@@ -1041,29 +1041,15 @@ fn int cub_view_scrollbar(long view, int* out) @export("cub_view_scrollbar")
   UiLayout layout = u.r.view_layout(&u.cfg, &rect, nb.line_count, v.prompt);
   ensure_rows(u, v, text, &rect, &layout, &nb);
 
-  sz hidden = v.folds.hidden_count_in((long)nb.start_line, (long)nb.end_line, (long)nb.start_line);
-  sz vis_total = nb.line_count > hidden ? nb.line_count - hidden : 1;
-  bool rows_overflow = v.rows_len > 0 && (v.rows[0].line > nb.start_line
-    || v.rows[v.rows_len - 1].line < nb.end_line
-    || v.rows[v.rows_len - 1].y_top + v.rows[v.rows_len - 1].height > layout.text_y1);
-  if (layout.scrollbar_w <= 0 || (vis_total <= layout.visible_lines && !rows_overflow) || layout.viewport_h <= 0) return 0;
-
-  sz top_line = v.rows_len > 0 ? v.rows[0].line : nb.start_line;
-  sz hidden_above = v.folds.hidden_count_in((long)nb.start_line, (long)top_line, (long)nb.start_line);
-  sz rel_top = top_line >= nb.start_line ? (top_line - nb.start_line) : 0;
-  if (rel_top >= hidden_above) { rel_top -= hidden_above; } else { rel_top = 0; }
-
-  int thumb_h = (int)((sz)layout.viewport_h * layout.visible_lines / vis_total);
-  if (thumb_h < 20) thumb_h = 20;
-  if (thumb_h > layout.viewport_h) thumb_h = layout.viewport_h;
-  sz max_scroll = vis_total - layout.visible_lines;
-  sz scrolled = rel_top > max_scroll ? max_scroll : rel_top;
+  int thumb_y;
+  int thumb_h;
+  if (!scrollbar_thumb(v.rows[:v.rows_len], &nb, &v.folds, &layout, &thumb_y, &thumb_h)) return 0;
 
   out[0] = layout.scrollbar_x;
   out[1] = layout.scrollbar_w;
   out[2] = layout.y0;
   out[3] = layout.viewport_h;
-  out[4] = layout.y0 + (max_scroll > 0 ? (int)((sz)(layout.viewport_h - thumb_h) * scrolled / max_scroll) : 0);
+  out[4] = thumb_y;
   out[5] = thumb_h;
   return 1;
 }

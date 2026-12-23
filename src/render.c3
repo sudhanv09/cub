@@ -1962,6 +1962,46 @@ fn sz find_trailing_ws_start(TextBuf* text, sz row_start, sz row_end)
   return last_non_ws;
 }
 
+// The scrollbar thumb of a view showing `rows`, from logical unfolded lines within the
+// narrowed range (O(1), independent of wrapping). False when there is none: every line fits.
+fn bool scrollbar_thumb(VisualRow[] rows, NarrowBounds* nb, FoldSet* folds, UiLayout* layout, int* thumb_y, int* thumb_h)
+{
+  if (layout.scrollbar_w <= 0 || layout.viewport_h <= 0) return false;
+  sz hidden = folds != null ? folds.hidden_count_in((long)nb.start_line, (long)nb.end_line, (long)nb.start_line) : 0;
+  sz vis_total = nb.line_count > hidden ? nb.line_count - hidden : 1;
+  sz page = layout.visible_lines;
+  if (vis_total <= page)
+  {
+    // As many lines as there are base-height rows can still overflow: tall or wrapped rows.
+    bool overflow = rows.len > 0 && (rows[0].line > nb.start_line || rows[rows.len - 1].line < nb.end_line
+      || rows[rows.len - 1].y_top + rows[rows.len - 1].height > layout.text_y1);
+    if (!overflow) return false;
+    // The page is what is on screen in full.
+    sz shown = 0;
+    foreach (&row : rows)
+    {
+      if (row.is_last && row.y_top >= layout.text_y && row.y_top + row.height <= layout.text_y1) shown++;
+    }
+    page = shown < 1 ? 1 : shown;
+    if (page >= vis_total) page = vis_total > 1 ? vis_total - 1 : 1;
+  }
+
+  sz top_line = rows.len > 0 ? rows[0].line : nb.start_line;
+  sz hidden_above = folds != null ? folds.hidden_count_in((long)nb.start_line, (long)top_line, (long)nb.start_line) : 0;
+  sz rel_top = top_line >= nb.start_line ? (top_line - nb.start_line) : 0;
+  if (rel_top >= hidden_above) { rel_top -= hidden_above; } else { rel_top = 0; }
+
+  int h = (int)((sz)layout.viewport_h * page / vis_total);
+  if (h < 20) h = 20;
+  if (h > layout.viewport_h) h = layout.viewport_h;
+
+  sz max_scroll = vis_total - page;
+  sz scrolled = rel_top > max_scroll ? max_scroll : rel_top;
+  *thumb_h = h;
+  *thumb_y = layout.y0 + (max_scroll > 0 ? (int)((sz)(layout.viewport_h - h) * scrolled / max_scroll) : 0);
+  return true;
+}
+
 // Draws the visible rows of a view inside its layout. Single source of truth:
 // iterates the cached VisualRow[] slice directly.
 fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* text, SpanSet* spans,
@@ -2030,7 +2070,7 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
     // Gutter line number only on the first visual row of a logical line.
     if (row.is_first)
     {
-      self.draw_gutter_number(row.line, cur_line, y_top, cfg, layout);
+      self.draw_gutter_number(row.line, cur_line, row_baseline - self.ascent_px, cfg, layout);
     }
 
     sz row_start = row.byte_start;
@@ -2210,27 +2250,10 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
     self.draw_cursor(layout.text_x, layout.text_y, self.space_adv_px, cfg, layout, self.line_h, layout.text_y + self.ascent_px, self.space_adv_px);
   }
 
-  // O(1) scrollbar from logical unfolded lines within the narrowed range.
-  sz hidden = folds != null ? folds.hidden_count_in((long)nb.start_line, (long)nb.end_line, (long)nb.start_line) : 0;
-  sz vis_total = nb.line_count > hidden ? nb.line_count - hidden : 1;
-  bool rows_overflow = rows.len > 0 && (rows[0].line > nb.start_line
-    || rows[rows.len - 1].line < nb.end_line
-    || rows[rows.len - 1].y_top + rows[rows.len - 1].height > layout.text_y1);
-  if (layout.scrollbar_w > 0 && (vis_total > layout.visible_lines || rows_overflow) && layout.viewport_h > 0)
+  int thumb_y;
+  int thumb_h;
+  if (scrollbar_thumb(rows, nb, folds, layout, &thumb_y, &thumb_h))
   {
-    sz top_line = rows.len > 0 ? rows[0].line : nb.start_line;
-    sz hidden_above = folds != null ? folds.hidden_count_in((long)nb.start_line, (long)top_line, (long)nb.start_line) : 0;
-    sz rel_top = top_line >= nb.start_line ? (top_line - nb.start_line) : 0;
-    if (rel_top >= hidden_above) { rel_top -= hidden_above; } else { rel_top = 0; }
-
-    int thumb_h = (int)((sz)layout.viewport_h * layout.visible_lines / vis_total);
-    if (thumb_h < 20) thumb_h = 20;
-    if (thumb_h > layout.viewport_h) thumb_h = layout.viewport_h;
-
-    sz max_scroll = vis_total - layout.visible_lines;
-    sz clamped    = rel_top > max_scroll ? max_scroll : rel_top;
-    int thumb_y   = layout.y0 + (max_scroll > 0 ? (int)((sz)(layout.viewport_h - thumb_h) * clamped / max_scroll) : 0);
-
     self.draw_rect(layout.scrollbar_x, thumb_y, layout.scrollbar_w, thumb_h, cfg.scrollbar_fg, layout.clip_scrollbar);
   }
 }
