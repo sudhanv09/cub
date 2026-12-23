@@ -153,6 +153,13 @@ int64_t cub_buf_char_index(int64_t buf, int64_t pos);
 int64_t cub_buf_char_to_byte(int64_t buf, int64_t char_idx);
 int64_t cub_buf_next_char(int64_t buf, int64_t pos);
 int64_t cub_buf_prev_char(int64_t buf, int64_t pos);
+int64_t cub_buf_column(int64_t buf, int64_t pos, int64_t tab_width);
+int64_t cub_buf_at_column(int64_t buf, int64_t line, int64_t col, int64_t tab_width);
+int64_t cub_buf_cluster_start(int64_t buf, int64_t pos);
+int64_t cub_buf_cluster_count(int64_t buf, int64_t start, int64_t end);
+int64_t cub_text_width(const char* s, int64_t len, int64_t tab_width);
+int64_t cub_text_fit(const char* s, int64_t len, int64_t cols, int64_t tab_width);
+int64_t cub_text_clusters(const char* s, int64_t len);
 int     cub_buf_insert(int64_t buf, int64_t pos, const char* text, int64_t len);
 int     cub_buf_delete(int64_t buf, int64_t start, int64_t end);
 int64_t cub_buf_read(int64_t buf, int64_t start, int64_t len, char* out);
@@ -308,6 +315,10 @@ function buf.set_crlf(b, on) check(C.cub_buf_set_crlf(b, on and 1 or 0), "buf.se
 function buf.char_to_byte(b, ci) return check(C.cub_buf_char_to_byte(b, ci), "buf.char_to_byte") end
 function buf.next_char(b, pos) return check(C.cub_buf_next_char(b, pos), "buf.next_char") end
 function buf.prev_char(b, pos) return check(C.cub_buf_prev_char(b, pos), "buf.prev_char") end
+function buf.column(b, pos, tab_width) return check(C.cub_buf_column(b, pos, tab_width or 1), "buf.column") end
+function buf.at_column(b, line, col, tab_width) return check(C.cub_buf_at_column(b, line, col, tab_width or 1), "buf.at_column") end
+function buf.cluster_count(b, start, finish) return check(C.cub_buf_cluster_count(b, start, finish), "buf.cluster_count") end
+function buf.cluster_start(b, pos) return check(C.cub_buf_cluster_start(b, pos), "buf.cluster_start") end
 
 -- Raw mutations. Editor code must go through the `edit` module instead, so
 -- undo, marks and change hooks stay consistent.
@@ -346,6 +357,20 @@ function buf.line_text(b, line)
   local s, e = buf.line_bounds(b, line)
   return buf.read(b, s, e - s)
 end
+
+---------------------------------------------------------------------------
+-- Text: grapheme clusters and display width of plain strings
+---------------------------------------------------------------------------
+
+local text = {}
+M.text = text
+
+-- Display columns of s from column 0 (tabs to stops of tab_width).
+function text.width(s, tab_width) return check(C.cub_text_width(s, #s, tab_width or 1), "text.width") end
+-- Byte length of the longest prefix of s fitting in cols display columns.
+function text.fit(s, cols, tab_width) return check(C.cub_text_fit(s, #s, cols, tab_width or 1), "text.fit") end
+-- Number of grapheme clusters in s.
+function text.clusters(s) return check(C.cub_text_clusters(s, #s), "text.clusters") end
 
 ---------------------------------------------------------------------------
 -- Files. Return true / value, or nil plus an error name.

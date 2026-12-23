@@ -416,7 +416,7 @@ M.define_segment("region_size", "right", 40, function(v)
   local s, e = v:selection()
   if not s then return nil end
   local buf = v.buf
-  local chars = buf:char_index(e) - buf:char_index(s)
+  local chars = buf:cluster_count(s, e)
   local lines = buf:byte_to_line(e - 1) - buf:byte_to_line(s) + 1
   local text = chars .. (chars == 1 and " char" or " chars")
   if lines > 1 then return lines .. " lines, " .. text end

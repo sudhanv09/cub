@@ -78,25 +78,13 @@ end
 ---------------------------------------------------------------------------
 
 local function columns_of(text)
-  local n = 0
-  -- Lead bytes; CJK, fullwidth forms and emoji take two cells.
-  for lead in text:gmatch("[^\128-\191]") do
-    local b = lead:byte()
-    n = n + (((b >= 0xe3 and b <= 0xed) or b >= 0xef) and 2 or 1)
-  end
-  return n
+  return core.text.width(text)
 end
 
 -- text cut to at most `cols` columns, ending in "…" when cut.
 local function cut(text, cols)
   if columns_of(text) <= cols then return text end
-  local used, stop = 0, 0
-  for char, after in text:gmatch("([^\128-\191][\128-\191]*)()") do
-    local w = columns_of(char)
-    if used + w > cols - 1 then break end
-    used, stop = used + w, after - 1
-  end
-  return text:sub(1, stop) .. "…"
+  return text:sub(1, core.text.fit(text, cols - 1)) .. "…"
 end
 
 -- The longest label width with which `names` fit `room` columns, or nil when even MIN_LABEL

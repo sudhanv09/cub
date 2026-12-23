@@ -1,8 +1,9 @@
 -- cmd.rect: rectangle editing.
 --
 -- A rectangle is the lines from mark to point between the display columns of the two (tabs
--- expanded to ui.tab_width). A tab that crosses an edge becomes spaces when the rectangle is
--- changed; a line that ends left of the rectangle is padded only when text is put there.
+-- expanded to ui.tab_width, wide characters two cells). A tab or wide character that crosses
+-- an edge becomes spaces when the rectangle is changed; a line that ends left of the
+-- rectangle is padded only when text is put there.
 --
 --   kill_rectangle             C-x r k     deletes it and saves it for yank_rectangle
 --   delete_rectangle           C-x r d
@@ -29,6 +30,7 @@
 --   rect.insert(lines) -> { start, finish, before, at, mark }
 --                              inserts at point; point ends lower right, `mark` is upper left.
 --                              [start, finish) replaced by `before` with point `at` takes it back
+local core = require "core"
 local buffer = require "buffer"
 local commands = require "commands"
 local decor = require "decor"
@@ -53,65 +55,84 @@ local MODE = "rectangle_mark_mode"
 -- Columns
 ---------------------------------------------------------------------------
 
--- The last character boundary of the line [start, finish) at a column <= col, and its column.
+-- The cluster boundary at or before display column `col` of a line, and its column.
 local function locate(buf, start, finish, col, tw)
-  -- col columns span at most col characters of at most 4 bytes.
-  local text = buf:read(start, math.min(finish - start, 4 * col + 4))
-  local i, at = 1, 0
-  while i <= #text do
-    local width = text:byte(i) == 9 and tw - at % tw or 1
-    if at + width > col then break end
-    at = at + width
-    i = text:find("[^\128-\191]", i + 1) or #text + 1
-  end
-  return start + i - 1, at
+  local line = buf:byte_to_line(start)
+  local pos = buf:at_column(line, col, tw)
+  if pos > finish then pos = finish end
+  return pos, buf:column(pos, tw)
 end
 
--- [s, e) of the line holds columns left..right, a crossing tab included; also returns the
--- columns of s and e and the end of the line.
+-- [s, e) of the line holds columns left..right, with a tab or wide character crossing an
+-- edge included; also returns the columns of s and e and the end of the line.
 local function extent(buf, line, left, right, tw)
   local start, finish = buf:line_bounds(line)
-  local s, a = locate(buf, start, finish, left, tw)
-  if a < left and s == finish then return s, s, a, a, finish end
-  local e, b = locate(buf, start, finish, right, tw)
-  if b < right and e < finish then -- only a tab is wider than the column left
-    e, b = e + 1, b + tw - b % tw
+  local width = buf:column(finish, tw)
+  if width <= left then return finish, finish, width, width, finish end
+  local s = buf:at_column(line, left, tw)
+  local a = buf:column(s, tw)
+  local e = buf:at_column(line, right, tw)
+  if e > finish then e = finish end
+  local b = buf:column(e, tw)
+  if b < right and e < finish then
+    e = buf:next_char(e)
+    b = buf:column(e, tw)
   end
   return s, e, a, b, finish
 end
 
--- `text`, which starts at column `col`, with its tabs written out as spaces.
-local function untabify(text, col, tw)
-  if not text:find("\t", 1, true) then return text end
-  local out, from = {}, 1
-  while true do
-    local tab = text:find("\t", from, true)
-    local part = text:sub(from, (tab or 0) - 1)
-    out[#out + 1] = part
-    if not tab then return table.concat(out) end
-    local _, n = part:gsub("[^\128-\191]", "")
-    col = col + n
-    local width = tw - col % tw
-    out[#out + 1] = string.rep(" ", width)
-    col, from = col + width, tab + 1
-  end
-end
-
 -- One line's part of a rectangle. Replacing [s, e) by head .. new .. tail puts new in its
--- columns (head and tail are what is left of a tab crossing an edge). `inner` is the text in
--- it, `cols` columns wide. A line ending left of it has `short`, the padding it needs.
+-- columns; a tab or wide character crossing an edge becomes the spaces of its columns
+-- outside that part. `inner` is the text in it, `cols` columns wide. A line ending left of
+-- it has `short`, the padding it needs.
 local function slice(buf, line, left, right, tw)
-  local s, e, a, b, finish = extent(buf, line, left, right, tw)
-  if a < left and s == finish then
-    return { s = s, e = s, head = "", inner = "", tail = "", cols = 0, short = left - a, eol = true }
+  local start, finish = buf:line_bounds(line)
+  local width = buf:column(finish, tw)
+  if width <= left then
+    return { s = finish, e = finish, head = "", inner = "", tail = "", cols = 0, short = left - width, eol = true }
   end
-  local text = untabify(buf:read(s, e - s), a, tw)
-  local before, after = left - a, math.max(0, b - right)
+  local pos = buf:at_column(line, left, tw)
+  local col = buf:column(pos, tw)
+  local s = pos
+  local head, inner, tail = {}, {}, {}
+  while pos < finish and col < right do
+    local nxt = buf:next_char(pos)
+    local piece = buf:read(pos, nxt - pos)
+    local w
+    if piece == "\t" then
+      w = tw - col % tw
+    else
+      w = core.text.width(piece, tw)
+    end
+    local c0, c1 = col, col + w
+    if w == 0 then
+      if c0 < left then
+        head[#head + 1] = piece
+      else
+        inner[#inner + 1] = piece
+      end
+    else
+      if c0 < left then head[#head + 1] = string.rep(" ", math.min(c1, left) - c0) end
+      local in_l, in_r = math.max(c0, left), math.min(c1, right)
+      if in_r > in_l then
+        if c0 >= left and c1 <= right then
+          inner[#inner + 1] = piece == "\t" and string.rep(" ", w) or piece
+        else
+          inner[#inner + 1] = string.rep(" ", in_r - in_l)
+        end
+      end
+      if c1 > right then tail[#tail + 1] = string.rep(" ", c1 - right) end
+    end
+    pos = nxt
+    col = c1
+  end
+  local b = col
+  local e = pos
   return {
     s = s, e = e, eol = e == finish,
-    head = text:sub(1, before),
-    inner = text:sub(before + 1, #text - after),
-    tail = text:sub(#text - after + 1),
+    head = table.concat(head),
+    inner = table.concat(inner),
+    tail = table.concat(tail),
     cols = math.max(0, math.min(b, right) - left),
   }
 end

@@ -603,8 +603,7 @@ end, "Delete a bookmark")
 local MENU = "*Bookmark List*"
 
 local function width_of(s)
-  local _, n = s:gsub("[^\128-\191]", "")
-  return n
+  return core.text.width(s)
 end
 
 -- Fills the list; point goes to the line of `keep`, else stays on its line number.

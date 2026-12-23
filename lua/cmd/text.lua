@@ -54,6 +54,7 @@
 --                                      insert an empty pair
 --   auto_fill_mode           unbound   toggle automatic line filling while typing space or RET
 -- M.bind(map)
+local core = require "core"
 local commands = require "commands"
 local keymap = require "keymap"
 local buffer = require "buffer"
@@ -135,8 +136,13 @@ local function scan_ws_forward(buf, pos, include_newlines)
   return len
 end
 
-local function utf8_len(s)
-  return select(2, s:gsub("[^\128-\191]", ""))
+local function display_width(s, buf)
+  local tw = buf and vars.get("tab_width", buf) or vars.get("ui.tab_width") or 1
+  return core.text.width(s, tw)
+end
+
+local function tab_width_of(buf)
+  return buf and vars.get("tab_width", buf) or vars.get("ui.tab_width") or 1
 end
 
 local function is_blank_line(buf, line)
@@ -842,7 +848,7 @@ local function fill_paragraph_lines(buf, v, first, last)
   for _, w in ipairs(words) do
     if cur == "" then
       cur = w
-    elseif utf8_len(prefix .. cur .. " " .. w) <= fill_column then
+    elseif display_width(prefix .. cur .. " " .. w, buf) <= fill_column then
       cur = cur .. " " .. w
     else
       out[#out + 1] = prefix .. cur
@@ -910,21 +916,13 @@ local function auto_fill_line(buf, v, line, col, old_point)
   local ls, le = buf:line_bounds(line)
   local line_len = le - ls
   if line_len <= fill_column then return end
-  local limit = math.min(line_len, fill_column * 4 + 8)
+  local tw = tab_width_of(buf)
+  local limit = math.min(line_len, fill_column * 8 + 64)
   local text = buf:read(ls, limit)
   local prefix = line_prefix(text)
-  local prefix_chars = utf8_len(prefix)
-  local byte, ci = 1, 0
-  local break_byte
-  while byte <= #text and ci <= fill_column do
-    local b = text:byte(byte)
-    local clen = b < 128 and 1 or b < 224 and 2 or b < 240 and 3 or 4
-    local ch = text:sub(byte, byte + clen - 1)
-    if ch == " " and ci > prefix_chars then break_byte = byte end
-    byte = byte + clen
-    ci = ci + 1
-  end
-  if not break_byte then return end
+  local fit = core.text.fit(text, fill_column + 1, tw)
+  local break_byte = text:sub(1, fit):match(".*() ")
+  if not break_byte or break_byte <= #prefix then return end
   local abs = ls + break_byte - 1
   local lo, hi = narrow_bounds(buf)
   if abs < lo or abs + 1 > hi then return end
@@ -1244,7 +1242,7 @@ commands.define("align_regexp", function()
       local text = buf:read(start, finish - start)
       local ms = text:find(pattern)
       if ms then
-        local col = utf8_len(text:sub(1, ms - 1))
+        local col = core.text.width(text:sub(1, ms - 1), tab_width_of(buf))
         matches[#matches + 1] = { pos = start + ms - 1, col = col }
         if col > max_col then max_col = col end
       end
@@ -1261,8 +1259,7 @@ commands.define("what_cursor_position", function()
   local pos = v:point()
   local len = buf:len()
   local line = buf:byte_to_line(pos)
-  local line_start = buf:line_to_byte(line)
-  local col = buf:char_index(pos) - buf:char_index(line_start) + 1
+  local col = v:column(pos) + 1
   if pos >= len then
     echo.show(string.format("End of buffer, byte offset %d, line %d, column %d", pos, line + 1, col))
     return
@@ -1271,12 +1268,13 @@ commands.define("what_cursor_position", function()
   local ch = buf:read(pos, nxt - pos)
   local nbytes = nxt - pos
   local b1 = ch:byte(1)
+  local first_len = b1 < 128 and 1 or b1 < 224 and 2 or b1 < 240 and 3 or 4
   local cp
-  if nbytes == 1 then
+  if first_len == 1 then
     cp = b1
-  elseif nbytes == 2 then
+  elseif first_len == 2 then
     cp = (b1 % 32) * 64 + (ch:byte(2) % 64)
-  elseif nbytes == 3 then
+  elseif first_len == 3 then
     cp = (b1 % 16) * 4096 + (ch:byte(2) % 64) * 64 + (ch:byte(3) % 64)
   else
     cp = (b1 % 8) * 262144 + (ch:byte(2) % 64) * 4096
@@ -1357,11 +1355,11 @@ commands.define("count_words", function()
     local chunk = buf:read(pos, n)
     pos = pos + n
     if #chunk > 0 then last_byte = chunk:byte(#chunk) end
-    chars = chars + select(2, chunk:gsub("[^\128-\191]", ""))
     lines_count = lines_count + select(2, chunk:gsub("\n", ""))
     consume(chunk)
   end
   if #pending > 0 then consume("") end
+  chars = buf:cluster_count(s, e)
   if e > s and last_byte ~= nil and last_byte ~= 10 then lines_count = lines_count + 1 end
   echo.show(string.format("%s has %d line%s, %d word%s, and %d character%s", scope,
     lines_count, lines_count == 1 and "" or "s",

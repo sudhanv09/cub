@@ -566,7 +566,7 @@ commands.define("revert", function()
     return
   end
   reset_view(buf)
-  view.current():set_point(buf:char_to_byte(buf:char_index(math.min(pos, buf:len()))))
+  view.current():set_point(buf:cluster_start(math.min(pos, buf:len())))
   remove_autosave(buf.path)
   update_title()
   echo.show("Reverted " .. buf.path)

@@ -182,7 +182,7 @@ local function restore_place(buf)
   local len = buf:len()
   local point = tonumber(e.point) or 0
   if point < 0 then point = 0 elseif point > len then point = len end
-  point = buf:char_to_byte(buf:char_index(point))
+  point = buf:cluster_start(point)
   local lines = buf:line_count()
   local scroll_line = tonumber(e.scroll_line) or 0
   if scroll_line < 0 then

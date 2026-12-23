@@ -22,6 +22,7 @@
 --     buf:line_bounds(line) -> start, finish   (finish excludes '\n')
 --     buf:line_text(line) buf:read(start, len) buf:text()
 --     buf:char_index(pos) buf:char_to_byte(ci) buf:next_char(pos) buf:prev_char(pos)
+--     buf:column(pos, tw) buf:at_column(line, col, tw) buf:cluster_start(pos) buf:cluster_count(s, e)
 --     buf:find(needle, from, opts) -> pos|nil  (opts.backward, opts.case_fold)
 --   Files:
 --     buf:load(path) -> true | nil, err   a CRLF file (every line ends "\r\n") is held with
@@ -371,6 +372,10 @@ function Buffer:char_index(p) return cbuf.char_index(self.id, p) end
 function Buffer:char_to_byte(c) return cbuf.char_to_byte(self.id, c) end
 function Buffer:next_char(p) return cbuf.next_char(self.id, p) end
 function Buffer:prev_char(p) return cbuf.prev_char(self.id, p) end
+function Buffer:column(p, tw) return cbuf.column(self.id, p, tw) end
+function Buffer:at_column(line, col, tw) return cbuf.at_column(self.id, line, col, tw) end
+function Buffer:cluster_count(s, e) return cbuf.cluster_count(self.id, s, e) end
+function Buffer:cluster_start(p) return cbuf.cluster_start(self.id, p) end
 function Buffer:find(needle, from, opts) return cbuf.find(self.id, needle, from, opts) end
 
 -- Gives the buffer a name of the user's choice, kept until it gets another path.

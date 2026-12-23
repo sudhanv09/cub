@@ -66,7 +66,7 @@ local DEFAULT_OPEN, DEFAULT_CLOSE = { "[%(%[{]" }, { "[%)%]}]" }
 local function unit_at(buf, pos)
   if config.indent_with_tabs then return "\t" end
   local width = math.max(1, config.indent_width)
-  local col = buf:char_index(pos) - buf:char_index(buf:line_to_byte(buf:byte_to_line(pos)))
+  local col = buf:column(pos, tab_width())
   return string.rep(" ", width - col % width)
 end
 

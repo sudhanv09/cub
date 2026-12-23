@@ -565,7 +565,7 @@ local function apply_view_state(v, st)
   local buf = v.buf
   local len = buf:len()
   local pt = math.max(0, math.min(st.point, len))
-  pt = buf:char_to_byte(buf:char_index(pt))
+  pt = buf:cluster_start(pt)
   v:set_point(pt)
   v.scroll_line = math.max(0, math.min(st.scroll_line, math.max(0, buf:line_count() - 1)))
   v.scroll_x = math.max(0, st.scroll_x)

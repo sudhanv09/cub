@@ -19,7 +19,7 @@
 --   v.mark_active                   false | "shift" | true
 --   v:selection() -> start, finish | nil (nil when empty)
 --   v:column(pos) -> display column of pos in its line: a tab advances to the next multiple
---                    of ui.tab_width, every other character takes one column
+--                    of ui.tab_width, a wide character takes two cells, a combining mark none
 --   v:pos_at_column(line, col) -> byte position of the character covering display column
 --                    col, clamped to the line end
 --   v.goal_col                      goal column for vertical motion (nil = use current column)
@@ -177,19 +177,6 @@ end
 
 local CHUNK = 4096
 
--- Calls fn(t) for every tab at t in [s, e), in order, until it returns true.
-local function each_tab(buf, s, e, fn)
-  while s < e do
-    local chunk = buf:read(s, math.min(CHUNK, e - s))
-    local i = chunk:find("\t", 1, true)
-    while i do
-      if fn(s + i - 1) then return end
-      i = chunk:find("\t", i + 1, true)
-    end
-    s = s + #chunk
-  end
-end
-
 local function effective_tab_width(buf)
   local tw = buf and vars.info("tab_width") and vars.get("tab_width", buf)
   if tw then return tw end
@@ -197,38 +184,11 @@ local function effective_tab_width(buf)
 end
 
 function View:column(pos)
-  local buf = self.buf
-  local start = buf:line_to_byte(buf:byte_to_line(pos))
-  local width = effective_tab_width(buf)
-  local col, ci = 0, buf:char_index(start) -- the character with index ci is in column col
-  each_tab(buf, start, pos, function(t)
-    local ti = buf:char_index(t)
-    col = col + ti - ci
-    col = col + width - col % width
-    ci = ti + 1
-  end)
-  return col + buf:char_index(pos) - ci
+  return self.buf:column(pos, effective_tab_width(self.buf))
 end
 
 function View:pos_at_column(line, col)
-  local buf = self.buf
-  local start, finish = buf:line_bounds(line)
-  local width = effective_tab_width(buf)
-  col = math.max(col, 0)
-  local at, ci = 0, buf:char_index(start)
-  local found
-  -- `col` columns span at most `col` characters of at most 4 bytes.
-  each_tab(buf, start, math.min(finish, start + 4 * col + 4), function(t)
-    local ti = buf:char_index(t)
-    local tab_col = at + ti - ci
-    local after = tab_col + width - tab_col % width
-    if col < after then
-      found = col >= tab_col and t or buf:char_to_byte(ci + col - at)
-      return true
-    end
-    at, ci = after, ti + 1
-  end)
-  return found or buf:char_to_byte(math.min(ci + col - at, buf:char_index(finish)))
+  return self.buf:at_column(line, math.max(col, 0), effective_tab_width(self.buf))
 end
 
 function View:set_anchor(a)

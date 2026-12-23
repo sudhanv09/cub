@@ -46,6 +46,7 @@
 --                                       reset forgets all history and marks the buffer clean.
 -- Undo and redo apply their inverse edits through `edit` with { undo = false}, so markers and
 -- change hooks keep working.
+local core = require "core"
 local hooks = require "hooks"
 local vars = require "vars"
 
@@ -273,8 +274,7 @@ end
 
 local function char_count(text)
   if #text == 1 then return 1 end
-  local _, n = text:gsub("[^\128-\191]", "")
-  return n
+  return core.text.clusters(text)
 end
 
 -- Class and character count of the text the current command inserted (entries after `mark`,
