@@ -189,14 +189,11 @@ local function json_line_candidate(line, pattern)
     end
     text = text:sub(1, cut)
   end
+  -- Spans stay in the real line's coordinates even when the displayed text is cut.
   local spans = {}
   for _, sm in ipairs(d.submatches or {}) do
     local a, b = tonumber(sm.start), tonumber(sm["end"])
-    if a and b then
-      a = math.max(0, math.min(a, #text))
-      b = math.max(0, math.min(b, #text))
-      if b > a then spans[#spans + 1] = { a, b } end
-    end
+    if a and b and a >= 0 and b > a then spans[#spans + 1] = { a, b } end
   end
   local line_no = tonumber(d.line_number) or 1
   local col = spans[1] and (spans[1][1] + 1) or 1
@@ -473,7 +470,9 @@ local function fill_grep(gbuf, dir, input, items)
       abs = join(dir, e.path), path = e.path, line = e.line, col = e.col, text = e.text,
     }
     for _, sp in ipairs(candidate_spans(cand)) do
-      local a, b = #prefix + sp[1], #prefix + sp[2]
+      local maxb = #e.text
+      local a = math.min(#prefix + sp[1], #prefix + maxb)
+      local b = math.min(#prefix + sp[2], #prefix + maxb)
       if b > a then
         spans[#spans + 1] = { start = pos + a, finish = pos + b, face = "match" }
       end

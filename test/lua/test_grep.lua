@@ -61,6 +61,7 @@ local ok_run, err_run = pcall(function()
   write_file(proj .. "/colon: name.txt", "colon needle\n")
   write_file(proj .. "/new\nline.txt", "newline needle\n")
   write_file(proj .. "/target.txt", "first\n\t\195\169 needle here\n")
+  write_file(proj .. "/long.txt", string.rep("x", 700) .. "needle tail\n")
   write_file(proj .. "/preview_target.txt", "pv one\npv needle two\n")
   assert(core.file.mkdir(proj .. "/build", 448))
   write_file(proj .. "/build/tracked.txt", "tracked build file\n")
@@ -133,6 +134,11 @@ case "$last" in
     exit 0;;
   jsonmatch)
     printf '%s\n' '{"type":"match","data":{"path":{"text":"alpha.txt"},"lines":{"text":"needle alpha\n"},"line_number":2,"submatches":[{"match":{"text":"needle"},"start":0,"end":6}]}}'
+    printf '%s\n' '{"type":"end","data":{}}'
+    exit 0;;
+  longmatch)
+    xs=$(printf '%700s' '' | tr ' ' x)
+    printf '{"type":"match","data":{"path":{"text":"long.txt"},"lines":{"text":"%sneedle tail\\n"},"line_number":1,"submatches":[{"start":700,"end":706}]}}\n' "$xs"
     printf '%s\n' '{"type":"end","data":{}}'
     exit 0;;
   export)
@@ -377,6 +383,27 @@ esac
   H.eq(preview_match.start, ls + 0, "preview match start")
   H.eq(preview_match.finish, ls + 6, "preview highlights rg's exact submatch")
   H.keys("C-g")
+
+  -- A match past the 500-byte display cut keeps its real column and preview highlight.
+  local long_buf = files.visit(fresh_file("long.txt"), false)
+  H.ok(buffer.current() == long_buf, "long file open")
+  H.keys("M-s r")
+  H.type("longmatch")
+  fire_pause()
+  H.ok(pump_until(function() return #results() == 1 end, 3000), "longmatch result")
+  local lc = results()[1]
+  H.eq(lc.data.col, 701, "column from the unclamped submatch")
+  H.ok(shown().buf == long_buf, "long file previewed")
+  H.eq(shown():point(), 700, "preview point at the match past the cut")
+  local long_match
+  local isearch2 = faces.id("isearch")
+  for _, sp in ipairs(decor.spans(shown(), "preview")) do
+    if sp.face == isearch2 then long_match = sp end
+  end
+  H.ok(long_match ~= nil, "preview highlights the match past the cut")
+  H.eq(long_match.start, 700); H.eq(long_match.finish, 706)
+  H.keys("enter")
+  H.eq(H.view():point(), 700, "Enter goes to column 701 past the cut")
 
   os.remove(fakebin .. "/rg.count")
   H.keys("M-s r")
