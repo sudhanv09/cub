@@ -62,6 +62,7 @@ local ok_run, err_run = pcall(function()
   write_file(proj .. "/new\nline.txt", "newline needle\n")
   write_file(proj .. "/target.txt", "first\n\t\195\169 needle here\n")
   write_file(proj .. "/long.txt", string.rep("x", 700) .. "needle tail\n")
+  write_file(proj .. "/bom.txt", "\239\187\191needle here\n")
   write_file(proj .. "/preview_target.txt", "pv one\npv needle two\n")
   assert(core.file.mkdir(proj .. "/build", 448))
   write_file(proj .. "/build/tracked.txt", "tracked build file\n")
@@ -134,6 +135,10 @@ case "$last" in
     exit 0;;
   jsonmatch)
     printf '%s\n' '{"type":"match","data":{"path":{"text":"alpha.txt"},"lines":{"text":"needle alpha\n"},"line_number":2,"submatches":[{"match":{"text":"needle"},"start":0,"end":6}]}}'
+    printf '%s\n' '{"type":"end","data":{}}'
+    exit 0;;
+  bom)
+    printf '%s\n' '{"type":"match","data":{"path":{"text":"bom.txt"},"lines":{"text":"needle here\n"},"line_number":1,"submatches":[{"start":0,"end":6}]}}'
     printf '%s\n' '{"type":"end","data":{}}'
     exit 0;;
   longmatch)
@@ -413,6 +418,25 @@ esac
   H.eq(H.point(), buffer.current():line_to_byte(1), "and its match")
   H.keys("C-x o")
   H.keys("q")
+
+  -- Line 1 of a file with a UTF-8 BOM: rg strips the BOM, cub keeps it.
+  local bom_buf = files.visit(fresh_file("bom.txt"), false)
+  H.keys("M-s r")
+  H.type("bom")
+  fire_pause()
+  H.ok(pump_until(function() return #results() == 1 end, 3000), "bom result")
+  H.ok(shown().buf == bom_buf, "bom file previewed")
+  H.eq(shown():point(), 3, "preview point after the BOM")
+  local bom_match
+  local isearch_bom = faces.id("isearch")
+  for _, sp in ipairs(decor.spans(shown(), "preview")) do
+    if sp.face == isearch_bom then bom_match = sp end
+  end
+  H.ok(bom_match ~= nil, "preview highlights after the BOM")
+  H.eq(bom_match.start, 3); H.eq(bom_match.finish, 9)
+  H.keys("enter")
+  H.eq(H.view():point(), 3, "Enter lands after the BOM")
+  H.keys("C-g")
 
   -- A match past the 500-byte display cut keeps its real column and preview highlight.
   local long_buf = files.visit(fresh_file("long.txt"), false)

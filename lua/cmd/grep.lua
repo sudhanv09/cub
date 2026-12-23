@@ -77,11 +77,19 @@ local function join(dir, rel)
   return dir .. "/" .. rel
 end
 
+-- Line 1 of a UTF-8 BOM file: rg strips the BOM, cub keeps its 3 bytes.
+local function bom_offset(buf, ls)
+  if ls == 0 and buf:len() >= 3 and buf:read(0, 3) == "\239\187\191" then return 3 end
+  return 0
+end
+
 local function entry_position(buf, line, col)
   local count = buf:line_count()
   local idx = math.max(0, math.min((line or 1) - 1, count - 1))
   local ls, le = buf:line_bounds(idx)
-  return math.max(ls, math.min(ls + math.max(0, (col or 1) - 1), le))
+  local pos = math.max(ls, math.min(ls + math.max(0, (col or 1) - 1), le))
+  if idx == 0 then pos = math.min(pos + bom_offset(buf, ls), le) end
+  return pos
 end
 
 ---------------------------------------------------------------------------
@@ -438,8 +446,9 @@ local function grep_line_spans(buf, pos, cand)
   local spans = {
     { start = ls, finish = le, face = "completions_highlight", priority = 1 },
   }
+  local bom = bom_offset(buf, ls)
   for _, sp in ipairs(candidate_spans(cand)) do
-    local a, b = ls + sp[1], math.min(le, ls + sp[2])
+    local a, b = ls + bom + sp[1], math.min(le, ls + bom + sp[2])
     if b > a then
       spans[#spans + 1] = { start = a, finish = b, face = "isearch", priority = 2 }
     end
