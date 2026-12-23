@@ -117,20 +117,57 @@ window.sync_all()
 H.eq(w0.view.scroll_line, 15, "sync keeps w0")
 H.eq(w1.view.scroll_line, 15 + step0, "sync keeps w1")
 
--- M4: switching to w2 (C-x o) and typing keeps w2's point visible in w2.
+-- M4 / Item 5: follow_mode in second window keeps zero overlap/gap and visible point.
 w0.view:set_point(0)
 w0.view.scroll_line = 0
 w1.view:set_point(0)
 window.sync_all()
+local vr0_m4 = core.ui.visible_range(w0.view.id)
+local vr1_m4 = core.ui.visible_range(w1.view.id)
+H.eq(vr1_m4.first_line, vr0_m4.last_line + 1, "start: zero overlap/gap before C-x o")
+local w1_start_pt = buf:byte_to_line(w1.view:point())
+H.ok(w1_start_pt >= vr1_m4.first_line and w1_start_pt <= vr1_m4.last_line,
+  "w2 follower point placed inside w2 visible range")
+
 H.keys("C-x o")
+window.sync_all()
 H.eq(window.current(), w1, "C-x o selected second window")
+vr0_m4 = core.ui.visible_range(w0.view.id)
+vr1_m4 = core.ui.visible_range(w1.view.id)
+H.eq(vr1_m4.first_line, vr0_m4.last_line + 1, "C-x o keeps zero overlap/gap")
+local w1_pt_line = buf:byte_to_line(w1.view:point())
+H.ok(w1_pt_line >= vr1_m4.first_line and w1_pt_line <= vr1_m4.last_line,
+  "point visible in second window right after C-x o")
+
 H.type("Z")
 window.sync_all()
-local w1_pt_line = buf:byte_to_line(w1.view:point())
-local w1_vr = core.ui.visible_range(w1.view.id)
-H.ok(w1_pt_line >= w1_vr.first_line and w1_pt_line <= w1_vr.last_line,
+vr0_m4 = core.ui.visible_range(w0.view.id)
+vr1_m4 = core.ui.visible_range(w1.view.id)
+H.eq(vr1_m4.first_line, vr0_m4.last_line + 1, "typing Z in w2 keeps zero overlap/gap")
+w1_pt_line = buf:byte_to_line(w1.view:point())
+H.ok(w1_pt_line >= vr1_m4.first_line and w1_pt_line <= vr1_m4.last_line,
   "point stays visible in second window after typing Z")
-H.keys("C-x o")
+
+for _ = 1, 43 do
+  H.keys("C-n")
+  window.sync_all()
+end
+vr0_m4 = core.ui.visible_range(w0.view.id)
+vr1_m4 = core.ui.visible_range(w1.view.id)
+H.eq(vr1_m4.first_line, vr0_m4.last_line + 1, "43 C-n in w2 keeps zero overlap/gap")
+w1_pt_line = buf:byte_to_line(w1.view:point())
+H.ok(w1_pt_line >= vr1_m4.first_line and w1_pt_line <= vr1_m4.last_line,
+  "point stays visible in w2 after 43 C-n")
+
+-- Jumping to buffer start from w2 switches to w0 (where line 0 lives) without overlap.
+H.keys("M-<")
+window.sync_all()
+H.eq(window.current(), w0, "M-< from w2 selects w0 showing line 0")
+vr0_m4 = core.ui.visible_range(w0.view.id)
+vr1_m4 = core.ui.visible_range(w1.view.id)
+H.eq(vr0_m4.first_line, 0, "w0 starts at line 0")
+H.eq(vr1_m4.first_line, vr0_m4.last_line + 1, "M-< keeps zero overlap/gap")
+H.eq(buf:byte_to_line(w0.view:point()), 0, "point at line 0 in w0")
 
 -- Disabling follow_mode stops syncing siblings.
 commands.run("follow_mode")

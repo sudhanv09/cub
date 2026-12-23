@@ -523,4 +523,54 @@ do
   -- Extract with tab_width=4: mark at col 4, point at line 1 col 4 -> width 0.
   H.eq(b:text(), "\tabc\n\tdef\n", "rect respects buffer-local tab_width")
   vars.set("tab_width", nil, b)
+
+  -- Item 4: self-rebuilding special buffers refresh cleanly even while narrowed.
+  -- *Help*
+  commands.run("describe_function"); H.type("widen"); H.keys("enter")
+  local hb = buffer.get("*Help*")
+  H.ok(hb ~= nil, "*Help* created")
+  narrow.narrow(hb, 0, math.min(4, hb:len()))
+  commands.run("describe_function"); H.type("forward_char"); H.keys("enter")
+  H.eq(narrow.active(hb), false, "*Help* widened on rebuild")
+  H.ok(hb:text():find("forward_char", 1, true) ~= nil, "*Help* rebuilt while narrowed")
+  H.keys("C-x 1")
+  window.set_buffer(window.current(), b); buffer.set_current(b)
+
+  -- *Occur*
+  H.set_text("alpha one\nbeta two\n", 0)
+  H.keys("M-s o"); H.type("alpha"); H.keys("enter")
+  local ob2 = buffer.get("*Occur*")
+  narrow.narrow(ob2, 0, math.min(3, ob2:len()))
+  H.keys("C-x 1")
+  window.set_buffer(window.current(), b); buffer.set_current(b)
+  H.keys("M-s o"); H.type("beta"); H.keys("enter")
+  H.eq(narrow.active(ob2), false, "*Occur* widened on rebuild")
+  H.ok(ob2:text():find("beta two", 1, true) ~= nil, "*Occur* rebuilt while narrowed")
+  H.keys("C-x 1")
+  window.set_buffer(window.current(), b); buffer.set_current(b)
+
+  -- *Buffer List*
+  commands.run("list_buffers")
+  local bl = buffer.get("*Buffer List*")
+  H.ok(bl ~= nil, "*Buffer List* created")
+  narrow.narrow(bl, 0, math.min(5, bl:len()))
+  commands.run("list_buffers")
+  H.eq(narrow.active(bl), false, "*Buffer List* widened on rebuild")
+  H.ok(bl:len() > 20, "*Buffer List* rebuilt while narrowed")
+  H.keys("C-x 1")
+  window.set_buffer(window.current(), b); buffer.set_current(b)
+
+  -- Dired refresh (`g`) while narrowed
+  local ddir = "/tmp/cub_test_dired_narrow"
+  os.execute("rm -rf " .. ddir .. " && mkdir -p " .. ddir .. " && touch " .. ddir .. "/a " .. ddir .. "/b")
+  commands.run("dired"); H.keys("C-a C-k"); H.type(ddir .. "/"); H.keys("enter")
+  local db = H.buf()
+  narrow.narrow(db, 0, math.min(5, db:len()))
+  os.execute("touch " .. ddir .. "/c")
+  H.keys("g")
+  H.eq(narrow.active(db), false, "Dired widened on refresh")
+  H.ok(db:text():find(" c", 1, true) ~= nil, "Dired refresh shows newly created file")
+  buffer.kill(db)
+  os.execute("rm -rf " .. ddir)
+  window.set_buffer(window.current(), b); buffer.set_current(b)
 end

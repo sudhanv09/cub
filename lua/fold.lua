@@ -37,6 +37,7 @@ local commands = require "commands"
 local buffer = require "buffer"
 local view = require "view"
 local vars = require "vars"
+local modes = require "modes"
 local echo = require "echo"
 
 local M = {}
@@ -288,25 +289,32 @@ M.register_provider("marker", {
 })
 
 -- 2. Delimiter provider: multi-line { ... } blocks.
--- Skips line comments (//, --, non-directive #), block comments (/* ... */, --[[ ... ]]),
+-- Skips comments according to the buffer's major mode (comment_start / comment_end),
+-- plus /* ... */ when comment_start == "//" and --[=[ ... ]=] when comment_start == "--",
 -- and quoted strings ("...", '...' with backslash escapes). Keeps `} else {` lines visible.
-local C_DIRECTIVES = {
-  include = true, define = true, undef = true,
-  ["if"] = true, ifdef = true, ifndef = true, elif = true, ["else"] = true, endif = true,
-  pragma = true, error = true, warning = true, line = true,
-}
-
-local function is_c_directive(text, hash_pos)
-  if text:find("[^ \t]", 1) ~= hash_pos then return false end
-  local word = text:match("^#%s*(%a+)", hash_pos)
-  return word ~= nil and C_DIRECTIVES[word] == true
+local function mode_comment_syntax(buf)
+  local spec = buf and buf.major_mode and modes.get_major(buf.major_mode)
+  local cs = spec and spec.comment_start or nil
+  local ce = spec and spec.comment_end or nil
+  if not cs or cs == "" then return nil, nil, nil, false end
+  if ce and ce ~= "" then
+    return nil, cs, ce, false
+  end
+  if cs == "//" then
+    return cs, "/*", "*/", false
+  end
+  if cs == "--" then
+    return cs, nil, nil, true
+  end
+  return cs, nil, nil, false
 end
 
 local function delimiter_all_ranges(buf)
   local n = buf:line_count()
+  local line_comment, block_open, block_close, lua_long = mode_comment_syntax(buf)
   local stack = {}
   local ranges = {}
-  local block_end = nil -- closing pattern string for active multi-line block comment
+  local block_end = nil -- closing literal string for active multi-line block comment
   local last_closed_line = -1
   for line = 0, n - 1 do
     local text = buf:line_text(line)
@@ -319,68 +327,30 @@ local function delimiter_all_ranges(buf)
         block_end = nil
         i = e + 1
       else
-        local p = text:find("[{}\"'/%-#]", i)
+        local p_tok = text:find("[{}\"\']", i)
+        local p_line = line_comment and text:find(line_comment, i, true) or nil
+        local p_block = block_open and text:find(block_open, i, true) or nil
+
+        -- Pick earliest match; on tie prefer block_open over line_comment over token.
+        local kind, p = nil, nil
+        if p_tok then kind, p = "tok", p_tok end
+        if p_line and (not p or p_line <= p) then kind, p = "line", p_line end
+        if p_block and (not p or p_block <= p) then kind, p = "block", p_block end
         if not p then break end
-        local b = text:byte(p)
-        if b == 123 then -- '{'
-          if last_closed_line == line then
-            -- Closing '}' and opening '{' on the same line (e.g. `} else {`):
-            -- trim ranges that ended on this line so the line stays visible.
-            for r = #ranges, 1, -1 do
-              local f = ranges[r]
-              if f[2] ~= line then break end
-              if line - 1 > f[1] then
-                f[2] = line - 1
-              else
-                table.remove(ranges, r)
-              end
-            end
-            last_closed_line = -1
-          end
-          stack[#stack + 1] = line
-          i = p + 1
-        elseif b == 125 then -- '}'
-          local start_line = table.remove(stack)
-          if start_line and line > start_line then
-            ranges[#ranges + 1] = { start_line, line }
-            last_closed_line = line
-          end
-          i = p + 1
-        elseif b == 34 or b == 39 then -- '"' or "'"
-          local q = b
-          local j = p + 1
-          while j <= len do
-            local cb = text:byte(j)
-            if cb == 92 then -- '\'
-              j = j + 2
-            elseif cb == q then
-              j = j + 1
-              break
-            else
-              j = j + 1
-            end
-          end
-          i = j
-        elseif b == 47 then -- '/'
-          local nb = text:byte(p + 1)
-          if nb == 47 then -- '//'
+
+        if kind == "block" then
+          local _, e = text:find(block_close, p + #block_open, true)
+          if not e then
+            block_end = block_close
             break
-          elseif nb == 42 then -- '/*'
-            local _, e = text:find("*/", p + 2, true)
-            if not e then
-              block_end = "*/"
-              break
-            end
-            i = e + 1
-          else
-            i = p + 1
           end
-        elseif b == 45 then -- '-'
-          if text:byte(p + 1) == 45 then -- '--'
-            local eq = text:match("^%[(=*)%[", p + 2)
+          i = e + 1
+        elseif kind == "line" then
+          if lua_long then
+            local eq = text:match("^%[(=*)%[", p + #line_comment)
             if eq then
               local close_pat = "]" .. eq .. "]"
-              local _, e = text:find(close_pat, p + 4 + #eq, true)
+              local _, e = text:find(close_pat, p + #line_comment + 2 + #eq, true)
               if not e then
                 block_end = close_pat
                 break
@@ -390,16 +360,50 @@ local function delimiter_all_ranges(buf)
               break
             end
           else
-            i = p + 1
-          end
-        elseif b == 35 then -- '#'
-          if is_c_directive(text, p) then
-            i = p + 1
-          else
             break
           end
         else
-          i = p + 1
+          local b = text:byte(p)
+          if b == 123 then -- '{'
+            if last_closed_line == line then
+              -- Closing '}' and opening '{' on the same line (e.g. `} else {`):
+              -- trim ranges that ended on this line so the line stays visible.
+              for r = #ranges, 1, -1 do
+                local f = ranges[r]
+                if f[2] ~= line then break end
+                if line - 1 > f[1] then
+                  f[2] = line - 1
+                else
+                  table.remove(ranges, r)
+                end
+              end
+              last_closed_line = -1
+            end
+            stack[#stack + 1] = line
+            i = p + 1
+          elseif b == 125 then -- '}'
+            local start_line = table.remove(stack)
+            if start_line and line > start_line then
+              ranges[#ranges + 1] = { start_line, line }
+              last_closed_line = line
+            end
+            i = p + 1
+          else -- '"' or "'"
+            local q = b
+            local j = p + 1
+            while j <= len do
+              local cb = text:byte(j)
+              if cb == 92 then -- '\'
+                j = j + 2
+              elseif cb == q then
+                j = j + 1
+                break
+              else
+                j = j + 1
+              end
+            end
+            i = j
+          end
         end
       end
     end

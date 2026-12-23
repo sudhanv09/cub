@@ -710,9 +710,11 @@ local function render(buf)
     start = header2_start, finish = header2_start + #lines[2], face = "dired_header",
   }
 
+  local narrow = package.loaded.narrow
+  if narrow and narrow.widen then narrow.widen(buf) end
   local text = table.concat(lines, "\n")
   buffer.with_writable(buf, function()
-    edit.replace(buf, 0, buf:len(), text, { undo = false })
+    edit.replace(buf, 0, buf:len(), text, { undo = false, force = true })
   end)
 
   state.entries = entries
@@ -908,7 +910,7 @@ function M.set_mark(buf, entry, char)
     if meta.mark_len > 0 and buf:read(meta.mark_start, meta.mark_len) ~= text then
       buffer.with_writable(buf, function()
         edit.replace(buf, meta.mark_start, meta.mark_start + meta.mark_len, text,
-          { undo = false })
+          { undo = false, force = true })
       end)
     end
   end
@@ -948,7 +950,7 @@ function M.hide(buf, entry)
   end
   local removed = dfinish - dstart
   buffer.with_writable(buf, function()
-    edit.replace(buf, dstart, dfinish, "", { undo = false })
+    edit.replace(buf, dstart, dfinish, "", { undo = false, force = true })
   end)
 
   local max_line = line_count - 1

@@ -137,9 +137,11 @@ local function fill_occur(occur_buf, source, query, pattern_mode)
       pos = pos + #out_line + 1
     end
   end
+  local narrow = package.loaded.narrow
+  if narrow and narrow.widen then narrow.widen(occur_buf) end
   local text = #parts > 0 and (table.concat(parts, "\n") .. "\n") or ""
   buffer.with_writable(occur_buf, function()
-    edit.replace(occur_buf, 0, occur_buf:len(), text, { undo = false })
+    edit.replace(occur_buf, 0, occur_buf:len(), text, { undo = false, force = true })
   end)
   undo.reset(occur_buf)
   decor.set(occur_buf, "occur", spans)
@@ -328,7 +330,9 @@ local function close_occur_edit(obuf, restore)
   edit_sessions[obuf] = nil
   edit.unprotect_all(obuf)
   if restore then
-    edit.replace(obuf, 0, obuf:len(), session.orig_text, { undo = false })
+    local narrow = package.loaded.narrow
+    if narrow and narrow.widen then narrow.widen(obuf) end
+    edit.replace(obuf, 0, obuf:len(), session.orig_text, { undo = false, force = true })
     decor.set(obuf, "occur", session.orig_spans)
     local v = view.current()
     if v and v.buf == obuf then

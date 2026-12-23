@@ -267,7 +267,9 @@ fn void test_rows_word_wrap_and_long_word() @test
   assert(cub_view_visual_line_bounds(view, 6, &s, &e) == CUB_OK);
   assert(s == 6 && e == 15);
   assert(cub_view_visual_line_bounds(view, 16, &s, &e) == CUB_OK);
-  assert(s == 16 && e == 26); // hard-split word returns full row_end so C-e/C-k cover the row
+  assert(s == 16 && e == 25); // hard-split word stops on last char of row (idempotent C-e / C-a)
+  assert(cub_view_visual_line_bounds(view, 25, &s, &e) == CUB_OK);
+  assert(s == 16 && e == 25);
   assert(cub_view_visual_line_bounds(view, 28, &s, &e) == CUB_OK);
   assert(s == 26 && e == 32);
 
