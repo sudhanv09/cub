@@ -13,6 +13,7 @@ Requires the C3 compiler (`c3c`), a C compiler, `make`, and Wayland/X11 client d
 
 ```sh
 scripts/build_luajit.sh                       # once: builds vendor/luajit/src/libluajit.a
+scripts/build_grammars.sh                     # optional: builds c3, markdown, markdown-inline grammars
 c3c build                                     # -> build/cub
 c3c test                                      # C3 unit, oracle, grapheme, span, UI, golden, Lua and stress tests
 for f in test/lua/test_*.lua; do ./build/cub --batch "$f" || echo "FAIL $f"; done
@@ -68,6 +69,7 @@ as one character.
 | Paragraph backward / forward | `M-{` / `M-}` |
 | Jump back (mark ring) / recenter | `M-,` / `C-l` |
 | Jump to matching bracket | `C-]` |
+| Expand / contract selection by syntax node | `C-=` / `C--` |
 | Go to line | `M-g g` or `M-g M-g` |
 | Set mark (active region; `C-u C-SPC` pops mark; `C-SPC C-SPC` toggles off) | `C-SPC` |
 | Jump through the global mark ring (marks in other buffers) | `C-x C-SPC` |

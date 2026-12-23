@@ -138,9 +138,10 @@ Measured for `0.4` (10 MB document, JIT on): `Right` **1.5 µs/op**, `Down` **2.
 
 ## 7. Next
 
-- **`0.5` (Base Completions & Subprocesses):** async subprocesses & I/O events in C3 (unlocking Dired shell commands, diff, grep).
+- **`0.5.0` (tree-sitter):** vendored `tree-sitter` `v0.27.3` runtime statically linked; grammars loaded at run time (`dlopen`, ABI 13-15); per-buffer incremental syntax tree updated on every edit (`TextBuf.insert_bytes`/`delete`/`load_bytes`); 4 ms sliced parsing with 2 s total budget and `treesit_max_bytes` (default 2 MB); embedded highlight queries compiled pattern-by-pattern for 10 languages plus one-level Markdown inline and fenced code injections; node-based `C-M-f/b/u/d`, `expand_region`/`contract_region`, `treesit_inspect`, and `treesit` fold provider.
+- **`0.5.1` (Base Completions & Subprocesses):** async subprocesses & I/O events in C3 (unlocking Dired shell commands, diff, grep).
 - **`0.6+` (Vertico / Orderless / Consult / Marginalia / Corfu & LSP):** anchored row panels & inline virtual text in C3; native Vertico/Orderless/Consult/Marginalia/Corfu/Embark completion stack; vendored `lua-cjson`, edit journal, UTF-16 positions, and multi-server LSP client.
-- **Later:** tree-sitter / semantic syntax highlighting, regex search, proportional font families.
+- **Later:** regex search.
 
 ---
 

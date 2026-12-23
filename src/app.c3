@@ -11,6 +11,7 @@ fn int lua_run_batch(String script, String[] args, bool jit = true)
 {
   sys_reset(true, null);
   defer sys_reset(false, null); // frees the in-memory clipboard between runs
+  defer ts_reset_all();
   ui_open_headless();
   defer ui_close();
 
