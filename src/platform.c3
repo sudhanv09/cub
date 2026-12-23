@@ -297,15 +297,16 @@ fn void platform_compose_reset()
   if (g_compose_state != null) cub_xkb_compose_state_reset(g_compose_state);
 }
 
-// Shared translation of one non-modifier key press.
-fn void platform_key_translate_and_emit(uint base, uint sym, uint latin, uint composed, bool consumed, uint repeat_kc, bool can_repeat)
+// Shared translation of one non-modifier key press from its physical keycode, keysyms
+// and modifier bits; queues the resulting KEY/TEXT markers. Backends pass the keysyms
+// from their XKB state and platform_mods().
+fn void platform_key_event(uint keycode, uint base, uint sym, uint latin, uint mods, uint composed, bool consumed, bool can_repeat)
 {
   CubKeyResult res;
-  uint mods = platform_mods();
   if (key_translate(sym, base, latin, mods, composed, &res) == 0) return;
   if (consumed) res.text_len = 0;
   if (res.key_len == 0 && res.text_len == 0) return;
-  platform_key_emit(&res, repeat_kc, can_repeat);
+  platform_key_emit(&res, keycode, can_repeat);
 }
 
 fn void platform_focus_lost()
@@ -626,7 +627,7 @@ fn void platform_wl_key(void* data, wl::WlProxy* keyboard, uint serial, uint key
   }
   bool consumed;
   uint composed = platform_compose_feed(sym, &consumed);
-  platform_key_translate_and_emit(base, sym, latin, composed, consumed, key, true);
+  platform_key_event(kc, base, sym, latin, platform_mods(), composed, consumed, true);
 }
 
 // ---------------------------------------------------------------------------
@@ -983,7 +984,7 @@ fn void x11_process_key(uint keycode, uint raw_state, bool press)
   }
   bool consumed;
   uint composed = platform_compose_feed((uint)sym, &consumed);
-  platform_key_translate_and_emit((uint)base_sym, (uint)sym, (uint)latin_sym, composed, consumed, 0, false);
+  platform_key_event(keycode, (uint)base_sym, (uint)sym, (uint)latin_sym, platform_mods(), composed, consumed, false);
 }
 
 fn void x11_rewrite_ignored(x11::XEvent* ev)
