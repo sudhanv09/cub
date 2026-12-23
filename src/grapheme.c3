@@ -63,11 +63,6 @@ struct GraphemeState
   char incb;     // 0 none, 1 Consonant Extend*, 2 Consonant ... Linker Extend*
 }
 
-fn void GraphemeState.start(&self) @inline
-{
-  *self = {};
-}
-
 // True when a cluster boundary falls before a codepoint with properties `cur`.
 fn bool GraphemeState.breaks_before(&self, ushort cur) @inline
 {
@@ -211,11 +206,12 @@ fn bool ClusterIter.peek(&self, uint* cp, sz* start, sz* len)
   return true;
 }
 
-fn bool ClusterIter.scan_tail(&self, sz start, sz first_end, sz end, uint first_cp, ushort first_props, int cells, GraphemeState gs, Cluster* out)
+fn bool ClusterIter.scan_tail(&self, sz start, sz first_end, uint first_cp, ushort first_props, int cells, GraphemeState gs, Cluster* out)
 {
   uint cp;
   sz st;
   sz ln;
+  sz end = first_end;
   while (self.peek(&cp, &st, &ln))
   {
     ushort p2 = gb_props(cp);
@@ -281,13 +277,13 @@ fn bool ClusterIter.next(&self, Cluster* out)
     }
     GraphemeState gs = {};
     gs.consume(p);
-    return self.scan_tail(start, start + len, start + len, cp, p, 1, gs, out);
+    return self.scan_tail(start, start + len, cp, p, 1, gs, out);
   }
 
   ushort p = gb_props(cp);
   GraphemeState gs = {};
   gs.consume(p);
-  return self.scan_tail(start, start + len, start + len, cp, p, gb_width(p), gs, out);
+  return self.scan_tail(start, start + len, cp, p, gb_width(p), gs, out);
 }
 
 // Cluster iterator over a plain byte slice (strings for measure/draw/width).
