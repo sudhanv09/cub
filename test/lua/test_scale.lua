@@ -36,6 +36,7 @@ approx(xft("Xft.dpi: abc"), 1.0, "garbage")
 approx(xft("Xft.dpi: -96"), 1.0, "negative")
 approx(xft("Xft.dpi: 0"), 1.0, "zero")
 approx(xft("Xft.dpi: 144 junk\n"), 1.0, "trailing junk")
+approx(xft("Xft.dpi: 144...\n"), 1.0, "trailing dots rejected")
 approx(C.cub_display_scale_from_xft(nil, 0), 1.0, "null resources")
 
 -- Lengths round to the nearest physical pixel (at least 1 for a positive length).

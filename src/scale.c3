@@ -99,7 +99,7 @@ fn float display_scale_from_xft(char* data, long len)
         bool ok;
         double value = parse_positive_number(line[pos..], &used, &ok);
         sz rest = pos + used;
-        while (rest < line.len && (is_ascii_space(line[rest]) || line[rest] == '.')) rest++;
+        while (rest < line.len && is_ascii_space(line[rest])) rest++;
         if (ok && value > 0.0 && rest == line.len)
         {
           dpi = value;

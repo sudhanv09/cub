@@ -228,9 +228,10 @@ eq(C.cub_key_translate(0xfe51, 0, 0, 0, 0xe9, res), 1, "dead key + compose produ
 eq(ffi.string(res.text, res.text_len), "\195\169")
 eq(res.key_len, 0)
 r = translate(us, find_kc(us, 0x65), { composed = 0xe9 })
-eq(r.key, "e"); eq(r.text, "\195\169", "composed text replaces the plain letter")
+eq(r.emit_key, 0, "composed sequence emits no KEY event"); eq(r.key_len, 0)
+eq(r.text, "\195\169", "composed text replaces the plain letter")
 r = translate(us, find_kc(us, 0x65), { composed = 0x20 })
-eq(r.key, "e"); eq(r.text, " ", "composed space")
+eq(r.emit_key, 0); eq(r.key_len, 0); eq(r.text, " ", "composed space")
 
 -- Direct keysym translation: AltGr symbol, non-ASCII, modifier keysyms.
 eq(C.cub_key_translate(0x40, 0x40, 0, 0, 0, res), 1)
@@ -244,3 +245,14 @@ local ru_sym = 0x6d3
 eq(C.cub_key_translate(ru_sym, ru_sym, 0, 0, 0, res), 1)
 eq(ffi.string(res.text, res.text_len), "\209\129", "Cyrillic keysym maps to UTF-8")
 eq(res.emit_key, 0)
+
+-- Numpad navigation keys (NumLock off) map to their standard named keys.
+for _, pair in ipairs({
+  { 0xff89, "tab" }, { 0xff95, "home" }, { 0xff96, "left" }, { 0xff97, "up" },
+  { 0xff98, "right" }, { 0xff99, "down" }, { 0xff9a, "pageup" },
+  { 0xff9b, "pagedown" }, { 0xff9c, "end" }, { 0xff9e, "insert" }, { 0xff9f, "delete" },
+}) do
+  eq(C.cub_key_translate(pair[1], pair[1], 0, 0, 0, res), 1, pair[2])
+  eq(ffi.string(res.key, res.key_len), pair[2])
+  eq(res.text_len, 0)
+end

@@ -10,22 +10,27 @@ import std::gfx::x11 @public;
 // state and geometry, file drops, and the full-buffer blit used when a Wayland buffer
 // is larger than the logical surface.
 
-const uint PLATFORM_MARKER_DROP   = 0xFFFFFFFF;
-const uint PLATFORM_MARKER_RESIZE = 0xFFFFFFFE;
-const uint PLATFORM_MARKER_TEXT   = 0x80000000;
-
 extern fn uint cub_xkb_state_key_get_level(void* state, uint key, uint layout) @cname("xkb_state_key_get_level");
+extern fn int cub_xkb_state_mod_name_is_active(void* state, ZString name, uint type) @cname("xkb_state_mod_name_is_active");
 extern fn int cub_xkb_keymap_num_levels_for_key(void* keymap, uint key, uint layout) @cname("xkb_keymap_num_levels_for_key");
 extern fn int cub_xkb_keymap_num_layouts(void* keymap) @cname("xkb_keymap_num_layouts");
+extern fn int cub_xkb_keymap_key_repeats(void* keymap, uint key) @cname("xkb_keymap_key_repeats");
 extern fn void* cub_xkb_compose_state_new(void* table, int flags) @cname("xkb_compose_state_new");
+extern fn void cub_xkb_compose_state_unref(void* state) @cname("xkb_compose_state_unref");
 extern fn void cub_xkb_compose_state_reset(void* state) @cname("xkb_compose_state_reset");
+extern fn int cub_xkb_compose_state_get_utf8(void* state, char* buf, usz size) @cname("xkb_compose_state_get_utf8");
 extern fn void* cub_xkb_context_new(int flags) @cname("xkb_context_new");
+extern fn void cub_xkb_context_unref(void* ctx) @cname("xkb_context_unref");
 extern fn void* cub_xkb_compose_table_new_from_locale(void* ctx, ZString locale, int flags) @cname("xkb_compose_table_new_from_locale");
 extern fn void cub_xkb_compose_table_unref(void* table) @cname("xkb_compose_table_unref");
 
 // Xlib XKB entry points absent from std::gfx's bindings.
 extern fn CULong cub_xkb_lookup_keysym(x11::XDisplay* d, x11::KeyCode kc, uint modifiers, uint* mods_ret, CULong* sym_ret) @cname("XkbLookupKeySym");
 extern fn int cub_x_refresh_keyboard_mapping(void* event) @cname("XRefreshKeyboardMapping");
+extern fn CInt cub_fcntl(CInt fd, CInt cmd, ...) @cname("fcntl");
+
+const sz PLATFORM_DROP_MAX_BYTES = 1024 * 1024; // 1 MB limit for drop payloads
+const double PLATFORM_DROP_DEADLINE_MS = 2000.0; // total deadline for async Wayland drop read
 
 // ---------------------------------------------------------------------------
 // Shared state
@@ -34,23 +39,38 @@ extern fn int cub_x_refresh_keyboard_mapping(void* event) @cname("XRefreshKeyboa
 int g_win_state = CUB_WIN_NORMAL; // compositor/WM reported: CUB_WIN_*
 int g_normal_w = 900;             // last normal (not maximized/fullscreen) logical size
 int g_normal_h = 600;
-uint g_mods_down;                 // one bit per physical modifier key (index = bit)
-uint[8] g_mod_kc;                 // keycode each held modifier bit came from
+uint g_server_mods;               // authoritative CUB_MOD_* reported by Wayland XKB / X11 server
 
 char[] g_drop_mem;                // pending NUL-separated dropped paths
 
-struct PendingKey
+// Unified arrival-ordered platform event queue (dynamically grown; no fixed-size
+// drops and no separate X11 key drain that could reorder keys past FocusOut/mouse).
+struct X11KeyRecord
 {
-  uint id;
-  bool has_key;
-  bool has_text;
-  CubEvent key;
-  CubEvent text;
+  uint keycode;
+  uint state;
+  bool press;
 }
 
-const int PENDING_KEYS = 64;
-PendingKey[PENDING_KEYS] g_pending_keys;
-uint g_next_key_id = 1;
+enum PlatformQueueKind
+{
+  GFX,
+  CUB,
+  X11_KEY,
+}
+
+struct PlatformQueueItem
+{
+  PlatformQueueKind kind;
+  GfxEvent gfx;
+  CubEvent cub;
+  X11KeyRecord x11_key;
+}
+
+PlatformQueueItem* g_ev_buf;
+sz g_ev_len;
+sz g_ev_cap;
+sz g_ev_head;
 
 // Wayland client-side repeat (the compositor only reports rate/delay).
 bool g_repeat_active;
@@ -65,110 +85,191 @@ CubEvent g_repeat_text;
 void* g_compose_state;
 
 // ---------------------------------------------------------------------------
-// Markers in the std::gfx queue
+// Unified arrival-ordered event queue
 // ---------------------------------------------------------------------------
 
-fn void platform_push_marker(uint value)
+fn bool platform_queue_item_is_resize(PlatformQueueItem* it)
 {
-  if (g_win == null) return;
-  GfxEvent event;
-  event.type = KEY_CHAR;
-  event.key_char.value = value;
-  event.common.win = g_win;
-  gfx::_gfx.queue_events = true;
-  gfx::event_queue_push(&event);
+  if (it.kind == CUB) return it.cub.kind == CUB_EV_RESIZE;
+  if (it.kind == GFX)
+  {
+    return it.gfx.type == WINDOW_RESIZED || it.gfx.type == WINDOW_MAXIMIZED || it.gfx.type == WINDOW_RESTORED;
+  }
+  return false;
 }
 
-fn void platform_push_resize_marker()
+fn void platform_queue_push(PlatformQueueItem item)
 {
-  platform_push_marker(PLATFORM_MARKER_RESIZE);
-  ui_mark_resized();
+  if (g_ev_len > g_ev_head && platform_queue_item_is_resize(&item) && platform_queue_item_is_resize(&g_ev_buf[g_ev_len - 1]))
+  {
+    g_ev_buf[g_ev_len - 1] = item;
+    if (on_wayland()) wl::ctx.woken = true;
+    return;
+  }
+  if (g_ev_len == g_ev_cap)
+  {
+    sz next_cap = g_ev_cap == 0 ? 64 : g_ev_cap * 2;
+    PlatformQueueItem* next = (PlatformQueueItem*)libc::realloc(g_ev_buf, (usz)next_cap * PlatformQueueItem::size);
+    if (next == null) return;
+    g_ev_buf = next;
+    g_ev_cap = next_cap;
+  }
+  g_ev_buf[g_ev_len++] = item;
+  if (on_wayland()) wl::ctx.woken = true;
 }
 
-// Translations of one keystroke; returns true and fills `out` when `marker` is one.
-fn bool platform_marker_event(uint marker, CubEvent* out)
+fn void platform_queue_push_cub(CubEvent ev)
 {
-  if (marker == PLATFORM_MARKER_DROP)
+  platform_queue_push({ .kind = CUB, .cub = ev });
+}
+
+fn bool platform_queue_has_events() @inline => g_ev_head < g_ev_len;
+
+fn bool platform_queue_pop(PlatformQueueItem* out)
+{
+  if (g_ev_head >= g_ev_len) return false;
+  *out = g_ev_buf[g_ev_head++];
+  if (g_ev_head >= g_ev_len)
   {
-    *out = {};
-    out.kind = CUB_EV_DROP;
-    return true;
+    g_ev_len = 0;
+    g_ev_head = 0;
   }
-  if (marker == PLATFORM_MARKER_RESIZE)
-  {
-    *out = {};
-    out.kind = CUB_EV_RESIZE;
-    out.x = g_ui.r.fb_w;
-    out.y = g_ui.r.fb_h;
-    return true;
-  }
-  uint id = marker & ~PLATFORM_MARKER_TEXT;
-  bool want_text = (marker & PLATFORM_MARKER_TEXT) != 0;
-  PendingKey* p = &g_pending_keys[id & (PENDING_KEYS - 1)];
-  if (p.id != id || id == 0) return false;
-  if (want_text)
-  {
-    if (!p.has_text) return false;
-    *out = p.text;
-    return true;
-  }
-  if (!p.has_key) return false;
-  *out = p.key;
   return true;
 }
 
+fn void platform_queue_clear()
+{
+  if (g_ev_buf != null) libc::free(g_ev_buf);
+  g_ev_buf = null;
+  g_ev_len = 0;
+  g_ev_cap = 0;
+  g_ev_head = 0;
+}
+
+fn void platform_on_gfx_event(GfxEvent* event)
+{
+  if (event == null) return;
+  platform_queue_push({ .kind = GFX, .gfx = *event });
+}
+
+fn void platform_push_drop_event()
+{
+  CubEvent ev = { .kind = CUB_EV_DROP };
+  platform_queue_push_cub(ev);
+}
+
+fn void platform_push_resize_event()
+{
+  CubEvent ev = { .kind = CUB_EV_RESIZE, .x = g_ui.r.fb_w, .y = g_ui.r.fb_h };
+  platform_queue_push_cub(ev);
+  ui_mark_resized();
+}
+
 // ---------------------------------------------------------------------------
-// Modifiers
+// Modifiers (single authoritative source: Wayland XKB state / X11 event state)
 // ---------------------------------------------------------------------------
 
-// Modifier bit index for a level-0 keysym: 0/1 Shift, 2/3 Control, 4 Alt, 5 AltGr,
-// 6/7 Super; -1 for anything else.
-fn int modifier_bit(uint sym)
+const uint XKB_STATE_MODS_EFFECTIVE = 1u << 3;
+
+// True for pure modifier/lock/group-switch keysyms that do not emit key/text events
+// and should not feed Compose.
+fn bool is_modifier_sym(uint sym)
 {
   switch (sym)
   {
-    case 0xffe1: return 0; // Shift_L
-    case 0xffe2: return 1; // Shift_R
-    case 0xffe3: return 2; // Control_L
-    case 0xffe4: return 3; // Control_R
-    case 0xffe9: return 4; // Alt_L
-    case 0xffea: return 5; // Alt_R
-    case 0xfe03: return 5; // ISO_Level3_Shift (AltGr)
-    case 0xffeb: return 6; // Super_L
-    case 0xffec: return 7; // Super_R
-    default: return -1;
+    case 0xffe1: // Shift_L
+    case 0xffe2: // Shift_R
+    case 0xffe3: // Control_L
+    case 0xffe4: // Control_R
+    case 0xffe5: // Caps_Lock
+    case 0xffe6: // Shift_Lock
+    case 0xffe7: // Meta_L
+    case 0xffe8: // Meta_R
+    case 0xffe9: // Alt_L
+    case 0xffea: // Alt_R
+    case 0xffeb: // Super_L
+    case 0xffec: // Super_R
+    case 0xffed: // Hyper_L
+    case 0xffee: // Hyper_R
+    case 0xff7e: // Mode_switch
+    case 0xff7f: // Num_Lock
+    case 0xff14: // Scroll_Lock
+    case 0xfe03: // ISO_Level3_Shift (AltGr)
+    case 0xfe11: // ISO_Level5_Shift
+    case 0xfe08: // ISO_Next_Group
+    case 0xfe0a: // ISO_Prev_Group
+    case 0xfe0c: // ISO_First_Group
+    case 0xfe0e: // ISO_Last_Group
+      return true;
+    default:
+      return false;
   }
 }
 
-fn void platform_modifier_press(int bit, uint keycode)
+// CUB_MOD_* from an xkb_state: Mod1 covers Alt_L/Alt_R/Meta by layout, while
+// ISO_Level3_Shift (AltGr) is Mod5 and is not Meta.
+fn uint xkb_state_to_mods(void* st)
 {
-  if (bit < 0) return;
-  g_mods_down |= (uint)1 << bit;
-  g_mod_kc[bit] = keycode;
-}
-
-fn void platform_modifier_release(int bit, uint keycode)
-{
-  if (bit < 0) return;
-  uint mask = (uint)1 << bit;
-  if ((g_mods_down & mask) != 0 && g_mod_kc[bit] == keycode) g_mods_down &= ~mask;
-}
-
-// CUB_MOD_* bits for pointer events and key translation. AltGr is not Meta.
-fn uint platform_mods()
-{
+  if (st == null) return 0;
   uint m;
-  if ((g_mods_down & 0b00000011) != 0) m |= CUB_MOD_SHIFT;
-  if ((g_mods_down & 0b00001100) != 0) m |= CUB_MOD_CTRL;
-  if ((g_mods_down & 0b00010000) != 0) m |= CUB_MOD_ALT;
-  if ((g_mods_down & 0b11000000) != 0) m |= CUB_MOD_SUPER;
+  if (cub_xkb_state_mod_name_is_active(st, "Shift", XKB_STATE_MODS_EFFECTIVE) > 0) m |= CUB_MOD_SHIFT;
+  if (cub_xkb_state_mod_name_is_active(st, "Control", XKB_STATE_MODS_EFFECTIVE) > 0) m |= CUB_MOD_CTRL;
+  if (cub_xkb_state_mod_name_is_active(st, "Mod1", XKB_STATE_MODS_EFFECTIVE) > 0) m |= CUB_MOD_ALT;
+  if (cub_xkb_state_mod_name_is_active(st, "Mod4", XKB_STATE_MODS_EFFECTIVE) > 0) m |= CUB_MOD_SUPER;
   return m;
 }
 
+// CUB_MOD_* from an X11 core modifier bitmask (ev.xkey.state / XkbStateRec.mods).
+// Mod1Mask (bit 3) is Alt/Meta; Mod5Mask (bit 7) is AltGr and is excluded.
+fn uint x11_state_to_mods(uint state)
+{
+  uint m;
+  if ((state & (1u << 0)) != 0) m |= CUB_MOD_SHIFT; // ShiftMask
+  if ((state & (1u << 2)) != 0) m |= CUB_MOD_CTRL;  // ControlMask
+  if ((state & (1u << 3)) != 0) m |= CUB_MOD_ALT;   // Mod1Mask
+  if ((state & (1u << 6)) != 0) m |= CUB_MOD_SUPER; // Mod4Mask
+  return m;
+}
+
+fn uint platform_mods() @inline => g_server_mods;
+
 fn void platform_modifiers_clear()
 {
-  g_mods_down = 0;
-  g_mod_kc = {};
+  g_server_mods = 0;
+}
+
+fn void platform_wl_modifiers_refresh()
+{
+  g_server_mods = xkb_state_to_mods(wl::ctx.xkb_state);
+}
+
+fn void platform_wl_modifiers_changed()
+{
+  platform_wl_modifiers_refresh();
+  if (g_repeat_active && g_repeat_kc != 0)
+  {
+    platform_repeat_retranslate(wl::ctx.keymap, wl::ctx.xkb_state);
+  }
+}
+
+fn void platform_x11_modifiers_refresh()
+{
+  if (x11::ctx.display == null) return;
+  x11::XkbStateRec st;
+  x11::xkbGetState(x11::ctx.display, 0x0100 /* XkbUseCoreKbd */, &st);
+  g_server_mods = x11_state_to_mods((uint)(char)st.mods);
+}
+
+fn void platform_focus_gained()
+{
+  if (on_wayland())
+  {
+    platform_wl_modifiers_refresh();
+  }
+  else
+  {
+    platform_x11_modifiers_refresh();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -177,30 +278,26 @@ fn void platform_modifiers_clear()
 
 fn void platform_push_key_record(CubEvent* key, bool has_key, CubEvent* text, bool has_text)
 {
-  if (!has_key && !has_text) return;
-  uint id = g_next_key_id++;
-  if (id == 0 || id >= PLATFORM_MARKER_TEXT) id = g_next_key_id++;
-  PendingKey* p = &g_pending_keys[id & (PENDING_KEYS - 1)];
-  *p = { .id = id, .has_key = has_key, .has_text = has_text, .key = *key, .text = *text };
-  if (has_key) platform_push_marker(id);
-  if (has_text) platform_push_marker(id | PLATFORM_MARKER_TEXT);
+  if (has_key) platform_queue_push_cub(*key);
+  if (has_text) platform_queue_push_cub(*text);
+}
+
+fn void platform_key_fill_events(CubKeyResult* res, CubEvent* key, bool* has_key, CubEvent* text, bool* has_text)
+{
+  *key = { .kind = CUB_EV_KEY, .mods = res.mods, .key_len = res.key_len };
+  if (res.key_len > 0) mem::copy(&key.key, &res.key, (usz)res.key_len);
+  *text = { .kind = CUB_EV_TEXT, .mods = res.mods, .text_len = res.text_len };
+  if (res.text_len > 0) mem::copy(&text.text, &res.text, (usz)res.text_len);
+  *has_key = res.emit_key != 0 && res.key_len > 0;
+  *has_text = res.text_len > 0;
 }
 
 fn void platform_key_emit(CubKeyResult* res, uint repeat_kc, bool can_repeat)
 {
   if (res.key_len == 0 && res.text_len == 0) return;
-  CubEvent key;
-  key.kind = CUB_EV_KEY;
-  key.mods = res.mods;
-  key.key_len = res.key_len;
-  if (res.key_len > 0) mem::copy(&key.key, &res.key, (usz)res.key_len);
-  CubEvent text;
-  text.kind = CUB_EV_TEXT;
-  text.mods = res.mods;
-  text.text_len = res.text_len;
-  if (res.text_len > 0) mem::copy(&text.text, &res.text, (usz)res.text_len);
-  bool has_key = res.emit_key != 0 && res.key_len > 0;
-  bool has_text = res.text_len > 0;
+  CubEvent key, text;
+  bool has_key, has_text;
+  platform_key_fill_events(res, &key, &has_key, &text, &has_text);
   platform_push_key_record(&key, has_key, &text, has_text);
   if (!has_key && !has_text) return;
 
@@ -222,9 +319,64 @@ fn void platform_key_emit(CubKeyResult* res, uint repeat_kc, bool can_repeat)
   }
 }
 
+fn void platform_repeat_set_info_for_test(int rate, int delay, int* prev_rate, int* prev_delay)
+{
+  if (prev_rate != null) *prev_rate = wl::ctx.wl_repeat_info_rate;
+  if (prev_delay != null) *prev_delay = wl::ctx.wl_repeat_info_delay;
+  wl::ctx.wl_repeat_info_rate = rate;
+  wl::ctx.wl_repeat_info_delay = delay;
+}
+
 fn void platform_repeat_clear()
 {
   g_repeat_active = false;
+  g_repeat_kc = 0;
+}
+
+// Re-translates the currently held repeat key against an updated XKB state (e.g.
+// after Shift/Ctrl release or a layout group switch). Stops repeat if the key now
+// maps to nothing or to a modifier/dead key.
+fn void platform_repeat_retranslate(void* km, void* st)
+{
+  if (!g_repeat_active || g_repeat_kc == 0 || km == null || st == null) return;
+  if (cub_xkb_keymap_key_repeats(km, g_repeat_kc) == 0)
+  {
+    platform_repeat_clear();
+    return;
+  }
+  uint group = (uint)wl::xkb_state_key_get_layout(st, g_repeat_kc);
+  uint base = wl_level_sym(km, g_repeat_kc, group, 0);
+  if (is_modifier_sym(base))
+  {
+    platform_repeat_clear();
+    return;
+  }
+  uint mods = xkb_state_to_mods(st);
+  uint sym = (uint)wl::xkb_state_key_get_one_sym(st, g_repeat_kc);
+  uint latin = 0;
+  if (group < 8 && !g_wl_group_latin[group] && g_wl_latin_group >= 0 && g_wl_latin_group != (int)group)
+  {
+    uint level = cub_xkb_state_key_get_level(st, g_repeat_kc, group);
+    latin = wl_level_sym(km, g_repeat_kc, (uint)g_wl_latin_group, level);
+  }
+  CubKeyResult res;
+  if (key_translate(sym, base, latin, mods, 0, &res) == 0)
+  {
+    platform_repeat_clear();
+    return;
+  }
+  CubEvent key, text;
+  bool has_key, has_text;
+  platform_key_fill_events(&res, &key, &has_key, &text, &has_text);
+  if (!has_key && !has_text)
+  {
+    platform_repeat_clear();
+    return;
+  }
+  g_repeat_key = key;
+  g_repeat_text = text;
+  g_repeat_has_key = has_key;
+  g_repeat_has_text = has_text;
 }
 
 fn double platform_repeat_wait_ms()
@@ -269,19 +421,27 @@ fn void platform_compose_init()
     g_compose_state = cub_xkb_compose_state_new(table, 0);
     cub_xkb_compose_table_unref(table);
   }
+  cub_xkb_context_unref(ctx);
 }
 
 // Feeds `sym` to Compose; returns the composed keysym when a sequence completed,
-// else 0. `consumed` is true while composing or after a cancelled sequence (the key
-// produced no text).
-fn uint platform_compose_feed(uint sym, bool* consumed)
+// else 0, and fills `utf8_out`/`utf8_len` with any completed UTF-8 string (including
+// multi-codepoint sequences where get_one_sym returns NoSymbol). `consumed` is true
+// while composing or after a cancelled sequence (no KEY or TEXT should be emitted).
+fn uint platform_compose_feed(uint sym, bool* consumed, char* utf8_out, int* utf8_len)
 {
   *consumed = false;
+  if (utf8_len != null) *utf8_len = 0;
   if (g_compose_state == null || sym == 0) return 0;
   if (wl::xkb_compose_state_feed(g_compose_state, sym) != 1 /* ACCEPTED */) return 0;
   switch (wl::xkb_compose_state_get_status(g_compose_state))
   {
     case 2: // COMPOSED
+      if (utf8_out != null && utf8_len != null)
+      {
+        int n = cub_xkb_compose_state_get_utf8(g_compose_state, utf8_out, 16);
+        if (n > 0) *utf8_len = n > 15 ? 15 : n;
+      }
       return (uint)wl::xkb_compose_state_get_one_sym(g_compose_state);
     case 1: // COMPOSING
     case 3: // CANCELLED
@@ -297,16 +457,28 @@ fn void platform_compose_reset()
   if (g_compose_state != null) cub_xkb_compose_state_reset(g_compose_state);
 }
 
-// Shared translation of one non-modifier key press from its physical keycode, keysyms
-// and modifier bits; queues the resulting KEY/TEXT markers. Backends pass the keysyms
-// from their XKB state and platform_mods().
-fn void platform_key_event(uint keycode, uint base, uint sym, uint latin, uint mods, uint composed, bool consumed, bool can_repeat)
+fn bool platform_compose_apply_utf8(uint mods, char* utf8, int utf8_len, CubKeyResult* res)
 {
+  if ((mods & (CUB_MOD_CTRL | CUB_MOD_ALT)) != 0 || utf8 == null || utf8_len <= 0) return false;
+  *res = { .mods = mods, .text_len = utf8_len > 15 ? 15 : utf8_len };
+  mem::copy(&res.text, utf8, (usz)res.text_len);
+  return true;
+}
+
+// Shared translation of one non-modifier key press from its physical keycode, keysyms
+// and modifier bits; queues the resulting KEY/TEXT events.
+fn void platform_key_event(uint keycode, uint base, uint sym, uint latin, uint mods, uint composed, bool consumed, bool can_repeat, char* composed_utf8 = null, int composed_utf8_len = 0)
+{
+  if (consumed) return;
   CubKeyResult res;
+  if (platform_compose_apply_utf8(mods, composed_utf8, composed_utf8_len, &res))
+  {
+    platform_key_emit(&res, keycode, false);
+    return;
+  }
   if (key_translate(sym, base, latin, mods, composed, &res) == 0) return;
-  if (consumed) res.text_len = 0;
   if (res.key_len == 0 && res.text_len == 0) return;
-  platform_key_emit(&res, keycode, can_repeat);
+  platform_key_emit(&res, keycode, can_repeat && composed == 0);
 }
 
 fn void platform_focus_lost()
@@ -319,7 +491,8 @@ fn void platform_focus_lost()
 fn GfxPoint platform_map_point(GfxWindow* win, GfxPoint p)
 {
   if (!on_wayland()) return p;
-  return { .x = scale_coord(p.x, g_display_scale), .y = scale_coord(p.y, g_display_scale) };
+  float s = g_ui.r.display_scale > 0.0f ? g_ui.r.display_scale : g_display_scale;
+  return { .x = scale_coord(p.x, s), .y = scale_coord(p.y, s) };
 }
 
 // ---------------------------------------------------------------------------
@@ -379,7 +552,7 @@ fn void platform_set_scale(float scale)
 {
   if (scale == g_display_scale) return;
   g_display_scale = scale;
-  if (g_win != null) ui_mark_resized();
+  if (g_win != null) platform_push_resize_event();
 }
 
 fn void wl_scale_global(void* data, wl::WlProxy* registry, uint id, ZString iface, uint version)
@@ -406,16 +579,30 @@ struct WlFractionalScaleListener
   void* preferred_scale;
 }
 
+const int WL_SURFACE_OUTPUTS_MAX = 16;
+wl::WlProxy*[WL_SURFACE_OUTPUTS_MAX] g_surface_outputs;
+int g_surface_outputs_len;
+
 fn void wl_recompute_integer_scale(GfxWindow* win)
 {
   if (g_fractional_mode) return;
-  int iscale = 1;
-  if (win != null && win.src.active_monitor != null)
+  int iscale = 0;
+  for (int i = 0; i < g_surface_outputs_len; i++)
+  {
+    GfxMonitorNode* node = (GfxMonitorNode*)wl::wl_proxy_get_user_data(g_surface_outputs[i]);
+    if (node != null)
+    {
+      float s = node.mon.scale.x;
+      int si = s >= 1.0f ? (int)(s + 0.5f) : 1;
+      if (si > iscale) iscale = si;
+    }
+  }
+  if (iscale < 1 && win != null && win.src.active_monitor != null)
   {
     float s = win.src.active_monitor.mon.scale.x;
     if (s >= 1.0f) iscale = (int)(s + 0.5f);
   }
-  else
+  if (iscale < 1)
   {
     if (try mon = gfx::get_primary_monitor())
     {
@@ -436,6 +623,7 @@ fn void wl_scale_open(GfxWindow* win)
   g_viewport = null;
   g_fractional = null;
   g_fractional_mode = false;
+  g_surface_outputs_len = 0;
 
   static wl::WlRegistryListener registry_listener;
   WlGlobalFn global = &wl_scale_global;
@@ -444,6 +632,7 @@ fn void wl_scale_open(GfxWindow* win)
   wl::WlProxy* registry = wl::wl_display_get_registry(wl::ctx.wl_display);
   wl::wl_registry_add_listener(registry, &registry_listener, null);
   wl::wl_display_roundtrip(wl::ctx.wl_display);
+  wl::wl_registry_destroy(registry);
 
   if (g_viewporter != null && g_fractional_manager != null)
   {
@@ -464,9 +653,11 @@ fn void wl_scale_open(GfxWindow* win)
 
 alias WlPreferredScaleFn = fn void(void*, wl::WlProxy*, uint);
 alias WlSurfaceEnterFn = fn void(void*, wl::WlProxy*, wl::WlProxy*);
+alias WlSurfaceLeaveFn = fn void(void*, wl::WlProxy*, wl::WlProxy*);
 alias WlOutputScaleFn = fn void(void*, wl::WlProxy*, int);
 
 WlSurfaceEnterFn g_surface_enter_original;
+WlSurfaceLeaveFn g_surface_leave_original;
 WlOutputScaleFn g_output_scale_original;
 bool g_surface_hooked;
 bool g_output_hooked;
@@ -474,6 +665,35 @@ bool g_output_hooked;
 fn void wl_surface_enter_hook(void* data, wl::WlProxy* surface, wl::WlProxy* output)
 {
   if (g_surface_enter_original != null) g_surface_enter_original(data, surface, output);
+  if (output != null)
+  {
+    bool seen = false;
+    for (int i = 0; i < g_surface_outputs_len; i++)
+    {
+      if (g_surface_outputs[i] == output) { seen = true; break; }
+    }
+    if (!seen && g_surface_outputs_len < WL_SURFACE_OUTPUTS_MAX)
+    {
+      g_surface_outputs[g_surface_outputs_len++] = output;
+    }
+  }
+  if (!g_fractional_mode && data != null) wl_recompute_integer_scale((GfxWindow*)data);
+}
+
+fn void wl_surface_leave_hook(void* data, wl::WlProxy* surface, wl::WlProxy* output)
+{
+  if (g_surface_leave_original != null) g_surface_leave_original(data, surface, output);
+  if (output != null)
+  {
+    for (int i = 0; i < g_surface_outputs_len; i++)
+    {
+      if (g_surface_outputs[i] == output)
+      {
+        g_surface_outputs[i] = g_surface_outputs[--g_surface_outputs_len];
+        break;
+      }
+    }
+  }
   if (!g_fractional_mode && data != null) wl_recompute_integer_scale((GfxWindow*)data);
 }
 
@@ -488,33 +708,38 @@ fn void wl_window_scale_hooks(GfxWindow* win)
   if (!g_surface_hooked && win.src.surface != null)
   {
     wl::WlSurfaceListener* l = (wl::WlSurfaceListener*)wl_proxy_get_listener(win.src.surface);
-    WlSurfaceEnterFn enter = &wl_surface_enter_hook;
-    if (l.enter != (void*)enter)
+    if (l != null)
     {
-      g_surface_enter_original = (WlSurfaceEnterFn)l.enter;
-      l.enter = (void*)enter;
-    }
-    g_surface_hooked = true;
-  }
-  if (!g_output_hooked)
-  {
-    GfxMonitorNode* node = gfx::_gfx.monitors.list.head;
-    while (node != null)
-    {
-      if (node.output != null)
+      WlSurfaceEnterFn enter = &wl_surface_enter_hook;
+      WlSurfaceLeaveFn leave = &wl_surface_leave_hook;
+      if (l.enter != (void*)enter)
       {
-        wl::WlOutputListener* l = (wl::WlOutputListener*)wl_proxy_get_listener(node.output);
-        WlOutputScaleFn scale = &wl_output_scale_hook;
-        if (l.scale != (void*)scale)
-        {
-          g_output_scale_original = (WlOutputScaleFn)l.scale;
-          l.scale = (void*)scale;
-        }
-        g_output_hooked = true;
-        break;
+        g_surface_enter_original = (WlSurfaceEnterFn)l.enter;
+        l.enter = (void*)enter;
       }
-      node = node.next;
+      if (l.leave != (void*)leave)
+      {
+        g_surface_leave_original = (WlSurfaceLeaveFn)l.leave;
+        l.leave = (void*)leave;
+      }
+      g_surface_hooked = true;
     }
+  }
+  GfxMonitorNode* node = gfx::_gfx.monitors.list.head;
+  WlOutputScaleFn scale = &wl_output_scale_hook;
+  while (node != null)
+  {
+    if (node.output != null)
+    {
+      wl::WlOutputListener* l = (wl::WlOutputListener*)wl_proxy_get_listener(node.output);
+      if (l != null && l.scale != (void*)scale)
+      {
+        if (g_output_scale_original == null) g_output_scale_original = (WlOutputScaleFn)l.scale;
+        l.scale = (void*)scale;
+      }
+      g_output_hooked = true;
+    }
+    node = node.next;
   }
 }
 
@@ -529,7 +754,11 @@ fn void platform_surface_sized(GfxWindow* win)
   }
   else if (win.src.surface != null)
   {
-    wl::wl_proxy_marshal_flags(win.src.surface, 8, null, wl::wl_proxy_get_version(win.src.surface), 0, g_integer_scale);
+    uint ver = wl::wl_proxy_get_version(win.src.surface);
+    if (ver >= 3)
+    {
+      wl::wl_proxy_marshal_flags(win.src.surface, 8, null, ver, 0, g_integer_scale);
+    }
   }
 }
 
@@ -570,11 +799,10 @@ fn uint wl_level_sym(void* keymap, uint kc, uint group, uint level)
   return 0;
 }
 
-fn void wl_scan_layouts()
+fn void wl_scan_layouts_from(void* km)
 {
   g_wl_group_latin = {};
   g_wl_latin_group = -1;
-  void* km = wl::ctx.keymap;
   if (km == null) return;
   int groups = cub_xkb_keymap_num_layouts(km);
   if (groups > 8) groups = 8;
@@ -591,6 +819,11 @@ fn void wl_scan_layouts()
   }
 }
 
+fn void wl_scan_layouts()
+{
+  wl_scan_layouts_from(wl::ctx.keymap);
+}
+
 fn void platform_wl_key(void* data, wl::WlProxy* keyboard, uint serial, uint key, uint state)
 {
   uint kc = key + 8;
@@ -603,21 +836,17 @@ fn void platform_wl_key(void* data, wl::WlProxy* keyboard, uint serial, uint key
     group = (uint)wl::xkb_state_key_get_layout(st, kc);
     base = wl_level_sym(km, kc, group, 0);
   }
-  int mod = modifier_bit(base);
   if (state == 0)
   {
-    if (mod >= 0) platform_modifier_release(mod, kc);
     if (g_repeat_active && g_repeat_kc == kc) platform_repeat_clear();
     return;
   }
-  // Press: stop repeating whatever was active, then handle a modifier or a key.
+  if (is_modifier_sym(base)) return;
+  // Press: stop repeating whatever was active, then translate using live XKB state.
   platform_repeat_clear();
-  if (mod >= 0)
-  {
-    platform_modifier_press(mod, kc);
-    return;
-  }
   if (st == null || km == null) return;
+  uint mods = xkb_state_to_mods(st);
+  g_server_mods = mods;
   uint sym = (uint)wl::xkb_state_key_get_one_sym(st, kc);
   uint latin = 0;
   if (group < 8 && !g_wl_group_latin[group] && g_wl_latin_group >= 0 && g_wl_latin_group != (int)group)
@@ -626,8 +855,11 @@ fn void platform_wl_key(void* data, wl::WlProxy* keyboard, uint serial, uint key
     latin = wl_level_sym(km, kc, (uint)g_wl_latin_group, level);
   }
   bool consumed;
-  uint composed = platform_compose_feed(sym, &consumed);
-  platform_key_event(kc, base, sym, latin, platform_mods(), composed, consumed, true);
+  char[16] comp_utf8;
+  int comp_len;
+  uint composed = platform_compose_feed(sym, &consumed, &comp_utf8, &comp_len);
+  bool can_repeat = cub_xkb_keymap_key_repeats(km, kc) != 0;
+  platform_key_event(kc, base, sym, latin, mods, composed, consumed, can_repeat, &comp_utf8, comp_len);
 }
 
 // ---------------------------------------------------------------------------
@@ -637,6 +869,105 @@ fn void platform_wl_key(void* data, wl::WlProxy* keyboard, uint serial, uint key
 alias WlDropFn = fn void(void*, wl::WlProxy*);
 WlDropFn g_wl_drop_original;
 bool g_wl_drop_hooked;
+
+struct WlDropTransfer
+{
+  int fd;
+  wl::WlProxy* offer;
+  bool is_plain_text;
+  double deadline_ms;
+  char* buf;
+  sz len;
+  sz cap;
+}
+
+WlDropTransfer g_wl_drop = { .fd = -1 };
+
+fn void wl_drop_destroy_offer(wl::WlProxy* offer, bool finish)
+{
+  if (offer == null) return;
+  if (finish && wl::wl_proxy_get_version(offer) >= 3)
+  {
+    wl::wl_data_offer_finish(offer);
+  }
+  void* ud = wl::wl_proxy_get_user_data(offer);
+  if (ud != null) free(ud);
+  wl::wl_data_offer_destroy(offer);
+  if (wl::ctx.wl_display != null) wl::wl_display_flush(wl::ctx.wl_display);
+}
+
+fn void wl_drop_finish(bool ok)
+{
+  if (g_wl_drop.fd >= 0) libc::close(g_wl_drop.fd);
+  if (g_wl_drop.buf != null) libc::free(g_wl_drop.buf);
+  wl::WlProxy* offer = g_wl_drop.offer;
+  g_wl_drop = { .fd = -1 };
+  wl_drop_destroy_offer(offer, ok);
+}
+
+fn void platform_wl_drop_pump()
+{
+  if (g_wl_drop.fd < 0) return;
+  char[4096] tmp;
+  while (true)
+  {
+    sz n = (sz)libc::read(g_wl_drop.fd, &tmp, tmp.len);
+    if (n > 0)
+    {
+      if (g_wl_drop.len + n > PLATFORM_DROP_MAX_BYTES)
+      {
+        wl_drop_finish(false);
+        return;
+      }
+      if (g_wl_drop.len + n > g_wl_drop.cap)
+      {
+        sz next_cap = g_wl_drop.cap == 0 ? 4096 : g_wl_drop.cap * 2;
+        while (next_cap < g_wl_drop.len + n) next_cap *= 2;
+        if (next_cap > PLATFORM_DROP_MAX_BYTES) next_cap = PLATFORM_DROP_MAX_BYTES;
+        char* next = (char*)libc::realloc(g_wl_drop.buf, (usz)next_cap);
+        if (next == null)
+        {
+          wl_drop_finish(false);
+          return;
+        }
+        g_wl_drop.buf = next;
+        g_wl_drop.cap = next_cap;
+      }
+      mem::copy(&g_wl_drop.buf[g_wl_drop.len], &tmp, (usz)n);
+      g_wl_drop.len += n;
+      continue;
+    }
+    if (n == 0)
+    {
+      if (g_wl_drop.len > 0)
+      {
+        if (!g_wl_drop.is_plain_text || uri_list_all_file_uris(g_wl_drop.buf, (long)g_wl_drop.len))
+        {
+          cub_sys_drop_put(g_wl_drop.buf, (long)g_wl_drop.len);
+        }
+      }
+      wl_drop_finish(true);
+      return;
+    }
+    int err = libc::errno();
+    if (err == 4 /* EINTR */) continue;
+    if (err == 11 /* EAGAIN */) break;
+    wl_drop_finish(false);
+    return;
+  }
+  if (cub_sys_now_ms() >= g_wl_drop.deadline_ms)
+  {
+    wl_drop_finish(false);
+  }
+}
+
+fn double platform_drop_wait_ms()
+{
+  if (g_wl_drop.fd < 0) return -1.0;
+  double rem = g_wl_drop.deadline_ms - cub_sys_now_ms();
+  if (rem <= 0.0) return 0.0;
+  return rem < 10.0 ? rem : 10.0;
+}
 
 fn void platform_store_drop(char* data, long len)
 {
@@ -657,49 +988,59 @@ fn void platform_store_drop(char* data, long len)
   {
     g_drop_mem = parsed;
   }
-  platform_push_marker(PLATFORM_MARKER_DROP);
+  platform_push_drop_event();
 }
 
 fn void platform_wl_drop(void* data, wl::WlProxy* device)
 {
+  // Own the entire Wayland drop transfer so we issue exactly one wl_data_offer_receive
+  // and read asynchronously without ever blocking the main loop.
   GfxWindow* win = wl::ctx.dnd_win;
   wl::WlProxy* offer = wl::ctx.dnd_offer;
-  if (win != null && offer != null)
+  wl::ctx.dnd_win = null;
+  wl::ctx.dnd_offer = null;
+  if (offer == null) return;
+
+  wl_drop_finish(false);
+
+  void* ud = wl::wl_proxy_get_user_data(offer);
+  int type = ud != null ? *(int*)ud : 0; // 1 = TEXT, 2 = FILE
+  if (win == null || (type != 1 && type != 2))
   {
-    void* ud = wl::wl_proxy_get_user_data(offer);
-    int type = ud != null ? *(int*)ud : 0;
-    if (type == 2 /* FILE */)
-    {
-      int[2] pfds;
-      if (posix::pipe(&pfds) == 0)
-      {
-        wl::wl_data_offer_receive(offer, "text/uri-list", pfds[1]);
-        libc::close(pfds[1]);
-        wl::wl_display_flush(wl::ctx.wl_display);
-        DString raw = dstring::temp();
-        char[4096] buf;
-        Posix_pollfd pfd = { .fd = pfds[0], .events = os::POLLIN };
-        while (os::poll(&pfd, 1, 100) > 0)
-        {
-          if ((pfd.revents & os::POLLIN) == 0) break;
-          sz n = (sz)libc::read(pfds[0], &buf, buf.len);
-          if (n <= 0) break;
-          raw.append_bytes(buf[:n]);
-          if (raw.len() > 64 * mem::MB) break;
-        }
-        libc::close(pfds[0]);
-        String s = raw.str_view();
-        if (s.len > 0) cub_sys_drop_put(s.ptr, (long)s.len);
-      }
-    }
+    wl_drop_destroy_offer(offer, false);
+    return;
   }
-  if (g_wl_drop_original != null) g_wl_drop_original(data, device);
+
+  int[2] pfds;
+  if (posix::pipe(&pfds) != 0)
+  {
+    wl_drop_destroy_offer(offer, false);
+    return;
+  }
+  (void)cub_fcntl(pfds[0], 2 /* F_SETFD */, 1 /* FD_CLOEXEC */);
+  (void)cub_fcntl(pfds[1], 2 /* F_SETFD */, 1 /* FD_CLOEXEC */);
+  int fl = cub_fcntl(pfds[0], 3 /* F_GETFL */);
+  if (fl >= 0) (void)cub_fcntl(pfds[0], 4 /* F_SETFL */, fl | 0x800 /* O_NONBLOCK */);
+
+  ZString mime = type == 2 ? "text/uri-list" : "text/plain;charset=utf-8";
+  wl::wl_data_offer_receive(offer, mime, pfds[1]);
+  libc::close(pfds[1]);
+  wl::wl_display_flush(wl::ctx.wl_display);
+
+  g_wl_drop = {
+    .fd = pfds[0],
+    .offer = offer,
+    .is_plain_text = type == 1,
+    .deadline_ms = cub_sys_now_ms() + PLATFORM_DROP_DEADLINE_MS,
+  };
+  platform_wl_drop_pump();
 }
 
 fn void wl_drop_hook()
 {
   if (g_wl_drop_hooked || wl::ctx.data_device == null) return;
   wl::WlDataDeviceListener* l = (wl::WlDataDeviceListener*)wl_proxy_get_listener(wl::ctx.data_device);
+  if (l == null) return;
   WlDropFn drop = &platform_wl_drop;
   if (l.drop != (void*)drop)
   {
@@ -738,7 +1079,7 @@ fn void wl_toplevel_configure_hook(void* data, wl::WlProxy* toplevel, int width,
   if (next != g_win_state)
   {
     g_win_state = next;
-    platform_push_resize_marker();
+    platform_push_resize_event();
   }
 }
 
@@ -747,13 +1088,16 @@ fn void wl_window_hooks(GfxWindow* win)
   if (!g_wl_toplevel_hooked && win.src.xdg_toplevel != null)
   {
     wl::XdgToplevelListener* l = (wl::XdgToplevelListener*)wl_proxy_get_listener(win.src.xdg_toplevel);
-    XdgToplevelConfigureFn conf = &wl_toplevel_configure_hook;
-    if (l.configure != (void*)conf)
+    if (l != null)
     {
-      g_xdg_configure_original = (XdgToplevelConfigureFn)l.configure;
-      l.configure = (void*)conf;
+      XdgToplevelConfigureFn conf = &wl_toplevel_configure_hook;
+      if (l.configure != (void*)conf)
+      {
+        g_xdg_configure_original = (XdgToplevelConfigureFn)l.configure;
+        l.configure = (void*)conf;
+      }
+      g_wl_toplevel_hooked = true;
     }
-    g_wl_toplevel_hooked = true;
   }
   wl_window_scale_hooks(win);
 }
@@ -793,33 +1137,35 @@ fn void platform_wl_set_state(GfxWindow* win, int state)
 
 x11::Atom g_x11_xdnd_aware;
 x11::Atom g_x11_xdnd_selection;
+x11::Atom g_x11_text_uri_list;
+x11::Atom g_x11_incr;
 x11::Atom g_x11_resource_manager;
 x11::Atom g_x11_xa_atom = 4;
 
 bool g_x11_xft_dirty;
 bool g_x11_state_dirty;
 bool g_x11_map_dirty;
-bool g_x11_drop_dirty;
-x11::XWindow g_x11_drop_requestor;
-x11::Atom g_x11_drop_property;
-x11::Atom g_x11_drop_target;
 
-// X11 key events are recorded in the wire callback and translated after the event
-// loop (Xlib/XKB lookups must not run inside Xlib's event decoding).
-struct X11KeyRecord
+struct X11DropRecord
 {
-  uint keycode;
-  uint state;
-  bool press;
+  x11::XWindow requestor;
+  x11::Atom property;
+  x11::Atom target;
 }
 
-const int X11_KEYS_MAX = 128;
-X11KeyRecord[X11_KEYS_MAX] g_x11_keys;
-int g_x11_keys_head;
-int g_x11_keys_len;
+const int X11_DROP_MAX = 8;
+X11DropRecord[X11_DROP_MAX] g_x11_drops;
+int g_x11_drops_len;
+
+// X11 key events are rewritten in the wire hook into a sentinel Expose event so they
+// stay in exact arrival order with mouse and focus events, then translated outside Xlib's
+// wire decoding when popped from g_ev_queue.
 
 X11WireFn g_x11_prev_press;
 X11WireFn g_x11_prev_release;
+X11WireFn g_x11_prev_button_press;
+X11WireFn g_x11_prev_button_release;
+X11WireFn g_x11_prev_motion;
 X11WireFn g_x11_prev_property;
 X11WireFn g_x11_prev_mapping;
 X11WireFn g_x11_prev_selectnotify;
@@ -834,11 +1180,14 @@ struct CubXMappingEvent
   int send_event;
   x11::XDisplay* display;
   x11::XWindow window;
-  char request;
+  int request;
   int first_keycode;
   int count;
-  int minor_code;
 }
+
+const int X11_MAPPING_MAX = 16;
+CubXMappingEvent[X11_MAPPING_MAX] g_x11_mappings;
+int g_x11_mappings_len;
 
 fn void x11_scan_layouts()
 {
@@ -891,8 +1240,12 @@ fn int x11_current_state(GfxWindow* win)
   CULong nitems, bytes_after;
   x11::Atom* atoms = null;
   int status = x11::xGetWindowProperty(d, win.src.window, x11::ctx.net_wm_state, 0, 1024, 0,
-    (x11::Atom)4, &actual_type, &actual_format, &nitems, &bytes_after, (char**)&atoms);
-  if (status != 0 || atoms == null) return CUB_WIN_NORMAL;
+    g_x11_xa_atom, &actual_type, &actual_format, &nitems, &bytes_after, (char**)&atoms);
+  if (status != 0 || atoms == null || actual_format != 32 || actual_type != g_x11_xa_atom)
+  {
+    if (atoms != null) x11::xFree(atoms);
+    return CUB_WIN_NORMAL;
+  }
   bool maximized = false;
   bool fullscreen = false;
   for (CULong i = 0; i < nitems; i++)
@@ -933,8 +1286,16 @@ fn void platform_x11_set_state(GfxWindow* win, int state)
   int cur = x11_current_state(win);
   if (state == CUB_WIN_NORMAL)
   {
-    if (cur == CUB_WIN_FULLSCREEN) x11_send_state_message(win, full, 0, false);
-    if (cur == CUB_WIN_MAXIMIZED || cur == CUB_WIN_FULLSCREEN) x11_send_state_message(win, max_v, max_h, false);
+    if (cur == CUB_WIN_FULLSCREEN)
+    {
+      // Leave fullscreen only so a previously maximized window returns to maximized,
+      // matching Wayland xdg_toplevel_unset_fullscreen.
+      x11_send_state_message(win, full, 0, false);
+    }
+    else if (cur == CUB_WIN_MAXIMIZED)
+    {
+      x11_send_state_message(win, max_v, max_h, false);
+    }
   }
   else if (state == CUB_WIN_MAXIMIZED)
   {
@@ -948,28 +1309,27 @@ fn void platform_x11_set_state(GfxWindow* win, int state)
   x11::xFlush(d);
 }
 
-fn void x11_process_key(uint keycode, uint raw_state, bool press)
+fn void x11_translate_key(X11KeyRecord rec, CubEvent* key_out, bool* has_key, CubEvent* text_out, bool* has_text)
 {
+  *has_key = false;
+  *has_text = false;
   x11::XDisplay* d = x11::ctx.display;
-  x11::KeyCode kc = (x11::KeyCode)(char)keycode;
-  // ev.xkey.state already holds the effective core modifiers (including Mod5/AltGr)
-  // and the XKB group.
-  uint state = raw_state & 0xffff;
+  if (d == null) return;
+  x11::KeyCode kc = (x11::KeyCode)(char)rec.keycode;
+  // ev.xkey.state holds the authoritative server modifiers (Mod1=Alt, Mod5=AltGr)
+  // and XKB group for this event.
+  uint state = rec.state & 0xffff;
   uint group = (state >> 13) & 3;
+  uint mods = x11_state_to_mods(state);
+  g_server_mods = mods;
   CULong base_sym = x11::xkbKeycodeToKeysym(d, kc, (int)group, 0);
-  int mod = modifier_bit((uint)base_sym);
-  if (!press)
+  if (!rec.press)
   {
-    if (mod >= 0) platform_modifier_release(mod, (uint)kc);
     if (g_repeat_active && g_repeat_kc == (uint)kc) platform_repeat_clear();
     return;
   }
+  if (is_modifier_sym((uint)base_sym)) return;
   platform_repeat_clear();
-  if (mod >= 0)
-  {
-    platform_modifier_press(mod, (uint)kc);
-    return;
-  }
   uint consumed_mods;
   CULong sym = 0;
   cub_xkb_lookup_keysym(d, kc, state, &consumed_mods, &sym);
@@ -983,8 +1343,61 @@ fn void x11_process_key(uint keycode, uint raw_state, bool press)
     if (latin_sym == 0) latin_sym = x11::xkbKeycodeToKeysym(d, kc, g_x11_latin_group, (state & 1) != 0 ? 1 : 0);
   }
   bool consumed;
-  uint composed = platform_compose_feed((uint)sym, &consumed);
-  platform_key_event(keycode, (uint)base_sym, (uint)sym, (uint)latin_sym, platform_mods(), composed, consumed, false);
+  char[16] comp_utf8;
+  int comp_len;
+  uint composed = platform_compose_feed((uint)sym, &consumed, &comp_utf8, &comp_len);
+  if (consumed) return;
+  CubKeyResult res;
+  if (!platform_compose_apply_utf8(mods, &comp_utf8, comp_len, &res))
+  {
+    if (key_translate((uint)sym, (uint)base_sym, (uint)latin_sym, mods, composed, &res) == 0) return;
+  }
+  platform_key_fill_events(&res, key_out, has_key, text_out, has_text);
+}
+
+fn void x11_on_repaint_cb(GfxWindow* win, GfxRect bounds)
+{
+  if (bounds.height == -1 && (bounds.width == -1 || bounds.width == -2))
+  {
+    platform_queue_push({
+      .kind = X11_KEY,
+      .x11_key = {
+        .keycode = (uint)bounds.x,
+        .state = (uint)bounds.y,
+        .press = bounds.width == -1,
+      },
+    });
+  }
+}
+
+fn int x11_button_press_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
+{
+  int ok = g_x11_prev_button_press != null ? g_x11_prev_button_press(d, ev, wire) : 1;
+  if (ok != 0 && ev.type == 4 && g_win != null && ev.xbutton.window == g_win.src.window)
+  {
+    g_server_mods = x11_state_to_mods(ev.xbutton.state);
+  }
+  return ok;
+}
+
+fn int x11_button_release_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
+{
+  int ok = g_x11_prev_button_release != null ? g_x11_prev_button_release(d, ev, wire) : 1;
+  if (ok != 0 && ev.type == 5 && g_win != null && ev.xbutton.window == g_win.src.window)
+  {
+    g_server_mods = x11_state_to_mods(ev.xbutton.state);
+  }
+  return ok;
+}
+
+fn int x11_motion_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
+{
+  int ok = g_x11_prev_motion != null ? g_x11_prev_motion(d, ev, wire) : 1;
+  if (ok != 0 && ev.type == 6 && g_win != null && ev.xmotion.window == g_win.src.window)
+  {
+    g_server_mods = x11_state_to_mods(ev.xmotion.state);
+  }
+  return ok;
 }
 
 fn void x11_rewrite_ignored(x11::XEvent* ev)
@@ -994,20 +1407,31 @@ fn void x11_rewrite_ignored(x11::XEvent* ev)
   ev.xclient.format = 0;
 }
 
+fn void x11_rewrite_key_expose(x11::XEvent* ev, uint keycode, uint state, bool press)
+{
+  // Keep ev.xany.window intact; real Expose always has width/height >= 0.
+  ev.xexpose.type = 12; // Expose
+  ev.xexpose.x = (int)keycode;
+  ev.xexpose.y = (int)(state & 0xffff);
+  ev.xexpose.width = press ? -1 : -2;
+  ev.xexpose.height = -1;
+  ev.xexpose.count = 0;
+}
+
 fn int x11_key_press_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
 {
   int ok = g_x11_prev_press != null ? g_x11_prev_press(d, ev, wire) : 1;
   if (ok == 0) return ok;
   if (ev.type == 2)
   {
-    if (g_win != null && ev.xkey.window == g_win.src.window && g_x11_keys_len < X11_KEYS_MAX)
+    if (g_win != null && ev.xkey.window == g_win.src.window)
     {
-      g_x11_keys[(g_x11_keys_head + g_x11_keys_len) % X11_KEYS_MAX] = {
-        .keycode = (uint)ev.xkey.keycode, .state = (uint)ev.xkey.state, .press = true,
-      };
-      g_x11_keys_len++;
+      x11_rewrite_key_expose(ev, (uint)ev.xkey.keycode, (uint)ev.xkey.state, true);
     }
-    x11_rewrite_ignored(ev);
+    else
+    {
+      x11_rewrite_ignored(ev);
+    }
   }
   return ok;
 }
@@ -1018,14 +1442,14 @@ fn int x11_key_release_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
   if (ok == 0) return ok;
   if (ev.type == 3)
   {
-    if (g_win != null && ev.xkey.window == g_win.src.window && g_x11_keys_len < X11_KEYS_MAX)
+    if (g_win != null && ev.xkey.window == g_win.src.window)
     {
-      g_x11_keys[(g_x11_keys_head + g_x11_keys_len) % X11_KEYS_MAX] = {
-        .keycode = (uint)ev.xkey.keycode, .state = (uint)ev.xkey.state, .press = false,
-      };
-      g_x11_keys_len++;
+      x11_rewrite_key_expose(ev, (uint)ev.xkey.keycode, (uint)ev.xkey.state, false);
     }
-    x11_rewrite_ignored(ev);
+    else
+    {
+      x11_rewrite_ignored(ev);
+    }
   }
   return ok;
 }
@@ -1054,7 +1478,12 @@ fn int x11_mapping_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
   if (ok == 0) return ok;
   if (ev.type == 34)
   {
-    cub_x_refresh_keyboard_mapping(ev);
+    // Wire callbacks run with LockDisplay held (xInitThreads is active); defer
+    // XRefreshKeyboardMapping to platform_sync() to avoid a recursive-mutex deadlock.
+    if (g_x11_mappings_len < X11_MAPPING_MAX)
+    {
+      g_x11_mappings[g_x11_mappings_len++] = *(CubXMappingEvent*)ev;
+    }
     g_x11_map_dirty = true;
   }
   return ok;
@@ -1067,10 +1496,14 @@ fn int x11_selectnotify_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
   if (ev.type == 31 /* SelectionNotify */ && ev.xselection.selection == g_x11_xdnd_selection
     && ev.xselection.property != 0 && g_win != null && ev.xselection.requestor == g_win.src.window)
   {
-    g_x11_drop_requestor = ev.xselection.requestor;
-    g_x11_drop_property = ev.xselection.property;
-    g_x11_drop_target = ev.xselection.target;
-    g_x11_drop_dirty = true;
+    if (g_x11_drops_len < X11_DROP_MAX)
+    {
+      g_x11_drops[g_x11_drops_len++] = {
+        .requestor = ev.xselection.requestor,
+        .property = ev.xselection.property,
+        .target = ev.xselection.target,
+      };
+    }
   }
   return ok;
 }
@@ -1087,12 +1520,14 @@ fn void x11_open(GfxWindow* win)
   g_x11_xft_dirty = false;
   g_x11_state_dirty = false;
   g_x11_map_dirty = false;
-  g_x11_drop_dirty = false;
-  g_x11_keys_head = 0;
-  g_x11_keys_len = 0;
+  g_x11_mappings_len = 0;
+  g_x11_drops_len = 0;
+  win.set_repaint_callback(&x11_on_repaint_cb);
   x11::XDisplay* d = x11::ctx.display;
   g_x11_xdnd_aware = x11::xInternAtom(d, "XdndAware", 0);
   g_x11_xdnd_selection = x11::xInternAtom(d, "XdndSelection", 0);
+  g_x11_text_uri_list = x11::xInternAtom(d, "text/uri-list", 0);
+  g_x11_incr = x11::xInternAtom(d, "INCR", 0);
   g_x11_resource_manager = x11::xInternAtom(d, "RESOURCE_MANAGER", 0);
   g_win_state = x11_current_state(win);
   GfxPoint dims = win.get_size();
@@ -1118,9 +1553,13 @@ fn void x11_open(GfxWindow* win)
 
   x11_wire_install(2, &x11_key_press_wire, &g_x11_prev_press);
   x11_wire_install(3, &x11_key_release_wire, &g_x11_prev_release);
+  x11_wire_install(4, &x11_button_press_wire, &g_x11_prev_button_press);
+  x11_wire_install(5, &x11_button_release_wire, &g_x11_prev_button_release);
+  x11_wire_install(6, &x11_motion_wire, &g_x11_prev_motion);
   x11_wire_install(28, &x11_property_wire, &g_x11_prev_property);
   x11_wire_install(34, &x11_mapping_wire, &g_x11_prev_mapping);
   x11_wire_install(31, &x11_selectnotify_wire, &g_x11_prev_selectnotify);
+  platform_x11_modifiers_refresh();
 }
 
 // ---------------------------------------------------------------------------
@@ -1132,11 +1571,15 @@ fn void platform_open(GfxWindow* win)
   g_win_state = CUB_WIN_NORMAL;
   g_repeat_active = false;
   g_drop_mem = {};
-  g_pending_keys = {};
-  g_next_key_id = 1;
+  platform_queue_clear();
   platform_modifiers_clear();
   g_compose_state = null;
   platform_compose_init();
+
+  // Route every std::gfx event into the dynamically-grown arrival-ordered queue so
+  // gfx's 32-slot ring buffer cannot drop bursts.
+  gfx::set_all_event_callback(&platform_on_gfx_event, null);
+  gfx::_gfx.queue_events = false;
 
   GfxPoint dims = win.get_size();
   if (dims.x > 0 && dims.y > 0)
@@ -1161,6 +1604,47 @@ fn void platform_open(GfxWindow* win)
   }
 }
 
+fn void platform_close()
+{
+  wl_drop_finish(false);
+  platform_queue_clear();
+  platform_repeat_clear();
+  if (g_drop_mem.len > 0)
+  {
+    free(g_drop_mem);
+    g_drop_mem = {};
+  }
+  if (g_compose_state != null)
+  {
+    cub_xkb_compose_state_unref(g_compose_state);
+    g_compose_state = null;
+  }
+  if (on_wayland())
+  {
+    if (g_fractional != null)
+    {
+      wl::wl_proxy_marshal_flags(g_fractional, 0, null, 1, wl::WL_MARSHAL_FLAG_DESTROY);
+      g_fractional = null;
+    }
+    if (g_viewport != null)
+    {
+      wl::wl_proxy_marshal_flags(g_viewport, 0, null, 1, wl::WL_MARSHAL_FLAG_DESTROY);
+      g_viewport = null;
+    }
+    if (g_fractional_manager != null)
+    {
+      wl::wl_proxy_marshal_flags(g_fractional_manager, 0, null, 1, wl::WL_MARSHAL_FLAG_DESTROY);
+      g_fractional_manager = null;
+    }
+    if (g_viewporter != null)
+    {
+      wl::wl_proxy_marshal_flags(g_viewporter, 0, null, 1, wl::WL_MARSHAL_FLAG_DESTROY);
+      g_viewporter = null;
+    }
+    g_surface_outputs_len = 0;
+  }
+}
+
 fn void platform_sync(GfxWindow* win)
 {
   if (on_wayland())
@@ -1171,13 +1655,6 @@ fn void platform_sync(GfxWindow* win)
   }
   x11::XDisplay* d = x11::ctx.display;
   if (d == null) return;
-  while (g_x11_keys_len > 0)
-  {
-    X11KeyRecord rec = g_x11_keys[g_x11_keys_head];
-    g_x11_keys_head = (g_x11_keys_head + 1) % X11_KEYS_MAX;
-    g_x11_keys_len--;
-    x11_process_key(rec.keycode, rec.state, rec.press);
-  }
   if (g_x11_xft_dirty)
   {
     g_x11_xft_dirty = false;
@@ -1186,6 +1663,12 @@ fn void platform_sync(GfxWindow* win)
   if (g_x11_map_dirty)
   {
     g_x11_map_dirty = false;
+    int n = g_x11_mappings_len;
+    g_x11_mappings_len = 0;
+    for (int i = 0; i < n; i++)
+    {
+      cub_x_refresh_keyboard_mapping(&g_x11_mappings[i]);
+    }
     x11_scan_layouts();
   }
   if (g_x11_state_dirty && win != null)
@@ -1195,22 +1678,34 @@ fn void platform_sync(GfxWindow* win)
     if (next != g_win_state)
     {
       g_win_state = next;
-      platform_push_resize_marker();
+      platform_push_resize_event();
     }
   }
-  if (g_x11_drop_dirty)
+  if (g_x11_drops_len > 0)
   {
-    g_x11_drop_dirty = false;
-    x11::Atom actual_type;
-    int actual_format;
-    CULong result, bytes_after;
-    char* data = null;
-    x11::xGetWindowProperty(d, g_x11_drop_requestor, g_x11_drop_property, 0, 0x1fffffff, 0,
-      g_x11_drop_target, &actual_type, &actual_format, &result, &bytes_after, &data);
-    if (data != null)
+    int n = g_x11_drops_len;
+    g_x11_drops_len = 0;
+    for (int i = 0; i < n; i++)
     {
-      if (result > 0 && actual_format == 8) cub_sys_drop_put(data, (long)result);
-      x11::xFree(data);
+      X11DropRecord rec = g_x11_drops[i];
+      x11::Atom actual_type;
+      int actual_format;
+      CULong result, bytes_after;
+      char* data = null;
+      x11::xGetWindowProperty(d, rec.requestor, rec.property, 0, (CLong)(PLATFORM_DROP_MAX_BYTES / 4),
+        1 /* delete */, 0 /* AnyPropertyType */, &actual_type, &actual_format, &result, &bytes_after, &data);
+      if (data != null)
+      {
+        if (actual_type != g_x11_incr && actual_format == 8 && result > 0 && bytes_after == 0)
+        {
+          bool is_uri_list = rec.target == g_x11_text_uri_list || actual_type == g_x11_text_uri_list;
+          if (is_uri_list || uri_list_all_file_uris(data, (long)result))
+          {
+            cub_sys_drop_put(data, (long)result);
+          }
+        }
+        x11::xFree(data);
+      }
     }
   }
 }

@@ -791,3 +791,19 @@ do
   up(gx, top + h)
   narrow.widen(b)
 end
+
+-- resize / display scale change during an active drag cancels the drag so
+-- stale old-scale grab offsets cannot jump dividers or scrollbars
+do
+  local win = fresh(lines(50))
+  local right = window.split("right")
+  window.layout()
+  local before = right.rect.x
+  H.dispatch(event(EV.MOUSE_DOWN, before, 40, 1))
+  local rev = event(EV.RESIZE, m.fb_w, m.fb_h, 0)
+  H.dispatch(rev)
+  H.dispatch(event(EV.MOUSE_MOVE, before + 120, 40, 1))
+  H.dispatch(event(EV.MOUSE_UP, before + 120, 40, 1))
+  H.eq(right.rect.x, before, "resize mid-drag cancels active divider drag")
+  window.delete_others(win)
+end

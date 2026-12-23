@@ -43,6 +43,7 @@ fn int run_window(String[] args)
   win.set_disabled_events({ .mouse_motion, .mouse_raw_motion, .mouse_enter, .mouse_leave, .window_moved });
 
   sys_reset(false, win);
+  defer platform_close();
   if (catch err = ui_open(win))
   {
     io::eprintfn("cub: cannot open ui: %s", err);
@@ -78,6 +79,10 @@ fn int run_window(String[] args)
       repeat_ms = platform_repeat_wait_ms();
     }
 
+    // Async Wayland drop transfer: pump non-blockingly and bound wait_for while active.
+    platform_wl_drop_pump();
+    double drop_ms = platform_drop_wait_ms();
+
     Duration wait_for = gfx::WAIT_FOREVER;
     double remaining = sys_timer_remaining_ms();
     if (remaining >= 0) wait_for = time::us((long)(remaining * 1000.0) + 1);
@@ -86,16 +91,53 @@ fn int run_window(String[] args)
       Duration rep = time::us((long)(repeat_ms * 1000.0) + 1);
       if (wait_for == gfx::WAIT_FOREVER || rep < wait_for) wait_for = rep;
     }
-
-    // Drain every queued event before redrawing so fast typing never drops keys.
-    GfxEvent? next = gfx::wait(wait_for);
-    while (try ev = next)
+    if (drop_ms >= 0.0)
     {
-      CubEvent cev;
-      if (norm.normalize(win, &ev, &cev)) rt.dispatch(&cev);
+      Duration drp = time::us((long)(drop_ms * 1000.0) + 1);
+      if (wait_for == gfx::WAIT_FOREVER || drp < wait_for) wait_for = drp;
+    }
+
+    // Drain every queued event in arrival order before redrawing so fast typing never
+    // drops keys or reorders them relative to mouse and focus events.
+    if (!platform_queue_has_events()) (void)gfx::wait(wait_for);
+    PlatformQueueItem item;
+    while (platform_queue_pop(&item))
+    {
+      switch (item.kind)
+      {
+        case GFX:
+          CubEvent cev;
+          if (norm.normalize(win, &item.gfx, &cev)) rt.dispatch(&cev);
+        case CUB:
+          CubEvent cev = item.cub;
+          cev.time_ms = cub_sys_now_ms();
+          if (cev.kind == CUB_EV_RESIZE)
+          {
+            g_ui.r.sync_size(win);
+            cev.x = g_ui.r.fb_w;
+            cev.y = g_ui.r.fb_h;
+            ui_mark_resized();
+          }
+          rt.dispatch(&cev);
+        case X11_KEY:
+          CubEvent key_ev, text_ev;
+          bool has_key, has_text;
+          x11_translate_key(item.x11_key, &key_ev, &has_key, &text_ev, &has_text);
+          double now = cub_sys_now_ms();
+          if (has_key && !sys_quit_requested())
+          {
+            key_ev.time_ms = now;
+            rt.dispatch(&key_ev);
+          }
+          if (has_text && !sys_quit_requested())
+          {
+            text_ev.time_ms = now;
+            rt.dispatch(&text_ev);
+          }
+      }
       if (win.should_close()) win.set_should_close(false);
       if (sys_quit_requested()) break;
-      next = gfx::poll();
+      (void)gfx::poll();
     }
     CubEvent hover;
     if (!sys_quit_requested() && norm.hover(win, &hover)) rt.dispatch(&hover);

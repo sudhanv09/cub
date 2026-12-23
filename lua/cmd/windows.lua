@@ -172,7 +172,6 @@ commands.define("toggle_fullscreen", function()
   if not info then return end
   local next_state = info.state == core.WIN.FULLSCREEN and core.WIN.NORMAL or core.WIN.FULLSCREEN
   core.sys.window_set_state(next_state)
-  require("window_state").note()
 end, "Toggle fullscreen; leaving restores the previous size")
 
 return M

@@ -35,11 +35,8 @@ fn bool EventNorm.convert(&self, GfxEvent* e, GfxPoint mouse, double time_ms, Cu
   {
     case KEY_PRESSED:
     case KEY_RELEASED:
-      return false; // keys come through platform markers only
     case KEY_CHAR:
-      if (!platform_marker_event(e.key_char.value, out)) return false;
-      out.time_ms = time_ms;
-      return true;
+      return false; // keys come through the unified platform queue only
     case MOUSE_BUTTON_PRESSED:
     case MOUSE_BUTTON_RELEASED:
       int b = cub_button(e.button.value);
@@ -96,6 +93,7 @@ fn bool EventNorm.convert(&self, GfxEvent* e, GfxPoint mouse, double time_ms, Cu
       out.button = e.type == WINDOW_FOCUS_IN ? 1 : 0;
       return true;
     case WINDOW_CLOSE:
+      platform_repeat_clear();
       out.kind = CUB_EV_CLOSE;
       return true;
     default:
@@ -138,7 +136,11 @@ fn bool EventNorm.normalize(&self, GfxWindow* win, GfxEvent* e, CubEvent* out)
   GfxPoint map = platform_map_point(win, win.get_mouse());
   bool ok = self.convert(e, map, cub_sys_now_ms(), out);
   if (!ok) return false;
-  if (out.kind == CUB_EV_FOCUS) ui_set_focus(out.button == 1);
+  if (out.kind == CUB_EV_FOCUS)
+  {
+    ui_set_focus(out.button == 1);
+    if (out.button == 1) platform_focus_gained();
+  }
   switch (out.kind)
   {
     case CUB_EV_RESIZE:

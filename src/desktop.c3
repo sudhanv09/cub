@@ -106,27 +106,41 @@ fn char[] desktop_primary_read()
 alias WlEnterFn = fn void(void*, wl::WlProxy*, uint, wl::WlProxy*, wl::WlFixed, wl::WlFixed);
 alias WlMotionFn = fn void(void*, wl::WlProxy*, uint, wl::WlFixed, wl::WlFixed);
 alias WlButtonFn = fn void(void*, wl::WlProxy*, uint, uint, uint, uint);
+alias WlSeatCapsFn = fn void(void*, wl::WlProxy*, uint);
 alias WlKbEnterFn = fn void(void*, wl::WlProxy*, uint, wl::WlProxy*, wl::WlArray*);
 alias WlKbLeaveFn = fn void(void*, wl::WlProxy*, uint, wl::WlProxy*);
 alias WlKbKeymapFn = fn void(void*, wl::WlProxy*, uint, int, uint);
+alias WlKbModsFn = fn void(void*, wl::WlProxy*, uint, uint, uint, uint, uint);
 alias WlKeyFn = fn void(void*, wl::WlProxy*, uint, uint, uint, uint);
 
+WlSeatCapsFn g_wl_seat_caps;
 WlEnterFn g_wl_enter;
 WlMotionFn g_wl_motion;
 WlButtonFn g_wl_button;
 WlKbEnterFn g_wl_kb_enter;
 WlKbLeaveFn g_wl_kb_leave;
 WlKbKeymapFn g_wl_kb_keymap;
+WlKbModsFn g_wl_kb_mods;
 uint g_wl_serial;        // latest key or button serial
 uint g_wl_cursor_serial; // enter serial the cursor was last set with
 
 fn void wl_hook_input()
 {
+  if (wl::ctx.seat != null)
+  {
+    wl::WlSeatListener* sl = (wl::WlSeatListener*)wl_proxy_get_listener(wl::ctx.seat);
+    WlSeatCapsFn caps = &wl_on_seat_caps;
+    if (sl != null && sl.capabilities != (void*)caps)
+    {
+      g_wl_seat_caps = (WlSeatCapsFn)sl.capabilities;
+      sl.capabilities = (void*)caps;
+    }
+  }
   if (wl::ctx.wl_pointer != null)
   {
     wl::WlPointerListener* l = (wl::WlPointerListener*)wl_proxy_get_listener(wl::ctx.wl_pointer);
     WlButtonFn button = &wl_on_button;
-    if (l.button != (void*)button)
+    if (l != null && l.button != (void*)button)
     {
       g_wl_enter = (WlEnterFn)l.enter;
       g_wl_motion = (WlMotionFn)l.motion;
@@ -142,18 +156,21 @@ fn void wl_hook_input()
   {
     wl::WlKeyboardListener* l = (wl::WlKeyboardListener*)wl_proxy_get_listener(wl::ctx.wl_keyboard);
     WlKeyFn key = &wl_on_key;
-    if (l.key != (void*)key)
+    if (l != null && l.key != (void*)key)
     {
       g_wl_kb_enter = (WlKbEnterFn)l.enter;
       g_wl_kb_leave = (WlKbLeaveFn)l.leave;
       g_wl_kb_keymap = (WlKbKeymapFn)l.keymap;
+      g_wl_kb_mods = (WlKbModsFn)l.modifiers;
       WlKbEnterFn enter = &wl_on_kb_enter;
       WlKbLeaveFn leave = &wl_on_kb_leave;
       WlKbKeymapFn keymap = &wl_on_keymap;
+      WlKbModsFn mods = &wl_on_kb_mods;
       l.enter = (void*)enter;
       l.leave = (void*)leave;
       l.key = (void*)key;
       l.keymap = (void*)keymap;
+      l.modifiers = (void*)mods;
     }
   }
 }
@@ -179,7 +196,23 @@ fn void wl_on_button(void* data, wl::WlProxy* pointer, uint serial, uint time, u
 fn void wl_on_kb_enter(void* data, wl::WlProxy* keyboard, uint serial, wl::WlProxy* surface, wl::WlArray* keys)
 {
   g_wl_serial = serial;
-  g_wl_kb_enter(data, keyboard, serial, surface, keys);
+  if (g_wl_kb_enter != null) g_wl_kb_enter(data, keyboard, serial, surface, keys);
+  platform_wl_modifiers_refresh();
+}
+
+fn void wl_on_seat_caps(void* data, wl::WlProxy* seat, uint capabilities)
+{
+  if ((capabilities & 2 /* WL_SEAT_CAPABILITY_KEYBOARD */) == 0)
+  {
+    platform_focus_lost();
+  }
+  if (g_wl_seat_caps != null) g_wl_seat_caps(data, seat, capabilities);
+}
+
+fn void wl_on_kb_mods(void* data, wl::WlProxy* keyboard, uint serial, uint depressed, uint latched, uint locked, uint group)
+{
+  if (g_wl_kb_mods != null) g_wl_kb_mods(data, keyboard, serial, depressed, latched, locked, group);
+  platform_wl_modifiers_changed();
 }
 
 fn void wl_on_key(void* data, wl::WlProxy* keyboard, uint serial, uint time, uint key, uint state)
@@ -198,6 +231,7 @@ fn void wl_on_keymap(void* data, wl::WlProxy* keyboard, uint format, int fd, uin
 {
   if (g_wl_kb_keymap != null) g_wl_kb_keymap(data, keyboard, format, fd, size);
   wl_scan_layouts();
+  platform_wl_modifiers_refresh();
   platform_repeat_clear();
 }
 

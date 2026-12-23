@@ -555,6 +555,10 @@ local function scroll(ev)
   if cols ~= 0 then v:scroll_columns(cols) end
 end
 
+function M.cancel()
+  finish(false)
+end
+
 function M.hover(ev)
   finish(false)
   update_pointer(ev.x, ev.y)
