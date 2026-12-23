@@ -51,15 +51,18 @@ fn bool utf8_decode_seq(char[] seq, uint* cp)
       *cp = b0;
       return true;
     case 2:
-      *cp = ((b0 & 0x1F) << 6) | ((uint)(uint)seq[1] & 0x3F);
+      if (!is_utf8_cont(seq[1])) return false;
+      *cp = ((b0 & 0x1F) << 6) | ((uint)seq[1] & 0x3F);
       return true;
     case 3:
-      uint cp3 = ((b0 & 0x0F) << 12) | (((uint)(uint)seq[1] & 0x3F) << 6) | ((uint)(uint)seq[2] & 0x3F);
+      if (!is_utf8_cont(seq[1]) || !is_utf8_cont(seq[2])) return false;
+      uint cp3 = ((b0 & 0x0F) << 12) | (((uint)seq[1] & 0x3F) << 6) | ((uint)seq[2] & 0x3F);
       if (cp3 < 0x800 || (cp3 >= 0xD800 && cp3 <= 0xDFFF)) return false;
       *cp = cp3;
       return true;
     case 4:
-      uint cp4 = ((b0 & 0x07) << 18) | (((uint)(uint)seq[1] & 0x3F) << 12) | (((uint)(uint)seq[2] & 0x3F) << 6) | ((uint)(uint)seq[3] & 0x3F);
+      if (!is_utf8_cont(seq[1]) || !is_utf8_cont(seq[2]) || !is_utf8_cont(seq[3])) return false;
+      uint cp4 = ((b0 & 0x07) << 18) | (((uint)seq[1] & 0x3F) << 12) | (((uint)seq[2] & 0x3F) << 6) | ((uint)seq[3] & 0x3F);
       if (cp4 < 0x10000 || cp4 > MAX_CODEPOINT) return false;
       *cp = cp4;
       return true;

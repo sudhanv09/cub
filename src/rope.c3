@@ -669,6 +669,17 @@ fn sz TextBuf.prev_char_boundary(&self, sz byte_pos)
   if (byte_pos == 0) return 0;
   sz len = self.len();
   if (byte_pos > len) byte_pos = len;
+  // ASCII fast path: the byte before is its own cluster unless it is LF of CR LF
+  // or it follows a non-ASCII byte (which might be Prepend joining into it).
+  char[2] win;
+  sz lo = byte_pos > 1 ? byte_pos - 2 : 0;
+  sz got = self.read(lo, win[:byte_pos - lo]);
+  sz last = got - 1;
+  if (win[last] < 0x80)
+  {
+    if (win[last] == '\n' && last > 0 && win[last - 1] == '\r') return byte_pos - 2;
+    if (last == 0 || win[last - 1] < 0x80) return byte_pos - 1;
+  }
   return self.cluster_start(byte_pos - 1);
 }
 
@@ -677,6 +688,15 @@ fn sz TextBuf.next_char_boundary(&self, sz byte_pos)
 {
   sz len = self.len();
   if (byte_pos >= len) return len;
+  // ASCII fast path: an ASCII byte followed by ASCII (or at the end) ends its
+  // cluster; CR LF is one cluster and every other control stands alone.
+  char[4] win;
+  sz got = self.read(byte_pos, win[..]);
+  if ((win[0] & 0x80) == 0)
+  {
+    if (win[0] == '\r' && got > 1 && win[1] == '\n') return byte_pos + 2;
+    if (got == 1 || (win[1] & 0x80) == 0) return byte_pos + 1;
+  }
   sz cs = self.cluster_start(byte_pos);
   ClusterIter it = self.clusters_from(cs);
   Cluster cl;
