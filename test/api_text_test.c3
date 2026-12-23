@@ -651,3 +651,32 @@ fn void test_api_text_find_backward_window_edges() @test
     }
   }
 }
+
+fn void test_positions_and_watch() @test
+{
+  long b = cub_buf_new();
+  defer cub_buf_free(b);
+  assert(t_ins(b, 0, "a\U0001F600\r\nx") == CUB_OK);
+  long[2] at;
+  assert(cub_buf_position(b, 5, 0, &at[0]) == CUB_OK);
+  assert(at[0] == 0 && at[1] == 3);
+  assert(cub_buf_offset(b, 0, 2, 0) == 1); // between the surrogates
+  assert(cub_buf_offset(b, 0, 99, 0) == 5); // before "\r\n"
+
+  long w = cub_watch_new(b, 0);
+  CubChange* changes;
+  char* text;
+  assert(t_ins(b, 8, "y") == CUB_OK);
+  assert(t_ins(b, 9, "z") == CUB_OK);
+  assert(cub_buf_delete(b, 0, 7) == CUB_OK);
+  assert(cub_watch_take(b, w, &changes, &text) == 2);
+  assert(changes[0].start_line == 1 && changes[0].start_char == 1 && changes[0].end_char == 1);
+  assert((String)text[changes[0].text_off:changes[0].text_len] == "yz");
+  assert(changes[1].start_line == 0 && changes[1].start_char == 0);
+  assert(changes[1].end_line == 1 && changes[1].end_char == 0 && changes[1].text_len == 0);
+  assert(cub_watch_take(b, w, &changes, &text) == 0);
+  assert(cub_buf_delete(b, 0, 1) == CUB_OK);
+  assert(cub_watch_take(b, w, &changes, &text) == 1);
+  assert(cub_watch_free(b, w) == CUB_OK);
+  assert(cub_watch_take(b, w, &changes, &text) == CUB_E_NOT_FOUND);
+}

@@ -187,6 +187,21 @@ int64_t cub_buf_read(int64_t buf, int64_t start, int64_t len, char* out);
 int64_t cub_buf_find(int64_t buf, const char* needle, int64_t len, int64_t from, int flags);
 int64_t cub_buf_find_range(int64_t buf, const char* needle, int64_t len, int64_t lo, int64_t hi, int flags);
 
+typedef struct {
+  int64_t start_line;
+  int64_t start_char;
+  int64_t end_line;
+  int64_t end_char;
+  int64_t text_off;
+  int64_t text_len;
+} CubChange;
+
+int     cub_buf_position(int64_t buf, int64_t pos, int utf8, int64_t* out_line_char);
+int64_t cub_buf_offset(int64_t buf, int64_t line, int64_t character, int utf8);
+int64_t cub_watch_new(int64_t buf, int utf8);
+int     cub_watch_free(int64_t buf, int64_t watch);
+int64_t cub_watch_take(int64_t buf, int64_t watch, CubChange** changes, char** text);
+
 int     cub_buf_crlf(int64_t buf);
 int     cub_buf_set_crlf(int64_t buf, int crlf);
 int     cub_file_load(int64_t buf, const char* path, int64_t path_len);
@@ -413,6 +428,42 @@ function buf.find_range(b, needle, lo, hi, opts)
   local rc = tonumber(C.cub_buf_find_range(b, needle, #needle, lo, hi, flags))
   if rc == -4 then return nil end
   return check(rc, "buf.find_range")
+end
+
+-- LSP positions: 0-based line and character, in UTF-16 units or (utf8) bytes; clamped.
+local line_char = ffi.new("int64_t[2]")
+function buf.position(b, pos, utf8)
+  check(C.cub_buf_position(b, pos, utf8 and 1 or 0, line_char), "buf.position")
+  return tonumber(line_char[0]), tonumber(line_char[1])
+end
+function buf.offset(b, line, character, utf8)
+  return check(C.cub_buf_offset(b, line, character, utf8 and 1 or 0), "buf.offset")
+end
+
+-- Records of edits (see lsp.text). take returns the edits since the last call as LSP
+-- content changes, or nil when the record was dropped.
+function buf.watch_new(b, utf8) return check(C.cub_watch_new(b, utf8 and 1 or 0), "buf.watch_new") end
+function buf.watch_free(b, w) check(C.cub_watch_free(b, w), "buf.watch_free") end
+
+local changes_out = ffi.new("CubChange*[1]")
+local text_out = ffi.new("char*[1]")
+function buf.watch_take(b, w)
+  local n = tonumber(C.cub_watch_take(b, w, changes_out, text_out))
+  if n == -2 then return nil end
+  check(n, "buf.watch_take")
+  local changes, text = {}, text_out[0]
+  for i = 0, n - 1 do
+    local c = changes_out[0][i]
+    local len = tonumber(c.text_len)
+    changes[i + 1] = {
+      range = {
+        start = { line = tonumber(c.start_line), character = tonumber(c.start_char) },
+        ["end"] = { line = tonumber(c.end_line), character = tonumber(c.end_char) },
+      },
+      text = len > 0 and ffi.string(text + c.text_off, len) or "",
+    }
+  end
+  return changes
 end
 
 -- Start and end (excluding the newline) of a line.

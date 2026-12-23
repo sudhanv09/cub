@@ -17,6 +17,7 @@ eq(ffi.sizeof("CubVisibleRange"), 40, "CubVisibleRange size")
 eq(ffi.sizeof("CubStat"), 32, "CubStat size")
 eq(ffi.sizeof("CubLstat"), 40, "CubLstat size")
 eq(ffi.sizeof("CubUiConfig"), 23 * 4, "CubUiConfig size")
+eq(ffi.sizeof("CubChange"), 48, "CubChange size")
 eq(ffi.sizeof("CubUiMetrics"), 24, "CubUiMetrics size")
 eq(ffi.sizeof("CubViewRect"), 20, "CubViewRect size")
 eq(ffi.sizeof("CubFace"), 24, "CubFace size")
@@ -28,7 +29,7 @@ eq(ffi.sizeof("CubKeyResult"), 48, "CubKeyResult size")
 local tmp = "build/abi_test_tmp"
 os.execute("rm -rf " .. tmp .. " && mkdir -p " .. tmp)
 
-local b, view
+local b, view, watch
 local text = "alpha\n\tbéta\ngamma"
 
 local checks = {
@@ -333,6 +334,47 @@ local checks = {
   cub_sys_set_pointer = function()
     eq(C.cub_sys_set_pointer(core.POINTER.RESIZE_V), 0)
     eq(C.cub_sys_set_pointer(99), -7)
+  end,
+  cub_buf_position = function()
+    local out = ffi.new("int64_t[2]")
+    eq(C.cub_buf_position(b, 10, 0, out), 0)
+    eq(n(out[0]), 1)
+    eq(n(out[1]), 3, "tab, b, é")
+    eq(C.cub_buf_position(b, 10, 1, out), 0)
+    eq(n(out[1]), 4, "bytes")
+    eq(C.cub_buf_position(b, 10, 0, nil), -7)
+    eq(C.cub_buf_position(99999, 0, 0, out), -1)
+  end,
+  cub_buf_offset = function()
+    eq(n(C.cub_buf_offset(b, 1, 3, 0)), 10)
+    eq(n(C.cub_buf_offset(b, 1, 3, 1)), 8, "inside é")
+    eq(n(C.cub_buf_offset(b, 9, 0, 0)), #text)
+    eq(n(C.cub_buf_offset(99999, 0, 0, 0)), -1)
+  end,
+  cub_watch_new = function()
+    watch = n(C.cub_watch_new(b, 0))
+    assert(watch > 0)
+    eq(n(C.cub_watch_new(99999, 0)), -1)
+  end,
+  cub_watch_take = function()
+    local changes, out = ffi.new("CubChange*[1]"), ffi.new("char*[1]")
+    eq(C.cub_buf_insert(b, 10, "zz", 2), 0)
+    eq(n(C.cub_watch_take(b, watch, changes, out)), 1)
+    local c = changes[0][0]
+    eq(n(c.start_line), 1)
+    eq(n(c.start_char), 3)
+    eq(n(c.end_line), 1)
+    eq(n(c.end_char), 3)
+    eq(ffi.string(out[0] + c.text_off, c.text_len), "zz")
+    eq(C.cub_buf_delete(b, 10, 12), 0)
+    eq(n(C.cub_watch_take(b, watch, nil, out)), -7)
+    eq(n(C.cub_watch_take(b, watch + 100, changes, out)), -4)
+    eq(n(C.cub_watch_take(b, watch, changes, out)), 1)
+    eq(n(changes[0][0].end_char), 5)
+  end,
+  cub_watch_free = function()
+    eq(C.cub_watch_free(b, watch), 0)
+    eq(C.cub_watch_free(b, watch), -4)
   end,
   cub_view_scrollbar = function()
     local out = ffi.new("int[6]")
@@ -714,6 +756,7 @@ local run_order = {
   "cub_buf_byte_to_line", "cub_buf_char_index", "cub_buf_char_to_byte", "cub_buf_next_char",
   "cub_buf_prev_char", "cub_buf_column", "cub_buf_at_column", "cub_buf_cluster_start", "cub_buf_cluster_count",
   "cub_text_width", "cub_text_fit", "cub_text_clusters", "cub_buf_read", "cub_buf_find", "cub_buf_find_range",
+  "cub_buf_position", "cub_buf_offset", "cub_watch_new", "cub_watch_take", "cub_watch_free",
   "cub_font_load", "cub_font_free", "cub_family_set", "cub_family_set_fallbacks", "cub_ui_set_font_size",
   "cub_ui_set_config", "cub_view_new", "cub_view_set", "cub_view_visible_lines",
   "cub_view_text_width", "cub_view_point_x", "cub_view_pos_at",

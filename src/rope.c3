@@ -49,6 +49,25 @@ struct TextBuf
   sz last_edit_pos; // start byte of the most recent mutation (0 for load)
   bool crlf;        // the text's '\n' are "\r\n" in its file
   void* ts;         // optional TsBuf* (src/treesit.c3); null when no tree is attached
+  Watch* watches;   // records of edits (cub_watch_*); null when nobody watches
+}
+
+// A watcher's record stops at these; past either it is dropped and the whole text is due.
+const sz WATCH_MAX_CHANGES = 1024;
+const sz WATCH_MAX_BYTES   = 1 << 20; // inserted text
+
+// The edits of one buffer since the last take, in the order made. Each watcher has its own.
+struct Watch
+{
+  Watch* next;
+  long id;
+  bool utf8;       // characters count UTF-8 bytes, else UTF-16 units
+  bool lost;       // the record was dropped
+  sz join_at;      // end of the last inserted text, where a single letter extends it; else -1
+  List{CubChange} changes;
+  List{char} text; // inserted bytes of `changes`
+  List{CubChange} taken;
+  List{char} taken_text;
 }
 
 fn LeafNode* as_leaf(Node* n) @inline => (LeafNode*)n;
@@ -251,6 +270,7 @@ fn void TextBuf.load_bytes(&self, char[] bytes)
   self.edits += 1;
   self.last_edit_pos = 0;
   if (self.ts != null) ts_on_reload(self);
+  for (Watch* w = self.watches; w != null; w = w.next) w.drop();
   self.free();
   if (bytes.len == 0) return;
 
@@ -832,6 +852,7 @@ fn void TextBuf.insert_bytes(&self, sz byte_pos, char[] text)
   if (self.root == null) self.root = new_leaf();
   if (byte_pos > self.root.summary.bytes) byte_pos = self.root.summary.bytes;
   if (self.ts != null) ts_on_insert(self, byte_pos, text);
+  if (self.watches != null) self.record(byte_pos, byte_pos, text);
   self.edits += 1;
   self.last_edit_pos = byte_pos;
 
@@ -987,6 +1008,7 @@ fn void TextBuf.delete(&self, sz start, sz end)
   if (end > self.root.summary.bytes) end = self.root.summary.bytes;
   if (start >= end) return;
   if (self.ts != null) ts_on_delete(self, start, end);
+  if (self.watches != null) self.record(start, end, {});
   self.edits += 1;
   self.last_edit_pos = start;
 
@@ -1220,4 +1242,244 @@ fn bool TextBuf.scan(&self, char[] pat, sz[] lps, bool fold, sz first, sz stop, 
     }
   }
   return found;
+}
+
+// ---------------------------------------------------------------------------
+// Positions as line and character (LSP). Lines end at '\n'; the "\r\n" of a
+// mixed-ending file is one terminator. A character is a UTF-16 unit (2 above
+// U+FFFF, 1 per byte of malformed UTF-8) or, with `utf8`, a byte.
+// ---------------------------------------------------------------------------
+
+fn bool TextBuf.splits_crlf(&self, sz pos)
+{
+  if (pos == 0 || pos >= self.len()) return false;
+  char[2] win;
+  self.read(pos - 1, win[..]);
+  return win[0] == '\r' && win[1] == '\n';
+}
+
+// Walks units from `from` towards the unit boundary `to`, stopping before the one that
+// would take the UTF-16 count past `limit`. Returns the count; `stop` is where it ended.
+fn sz TextBuf.utf16_walk(&self, sz from, sz to, sz limit, sz* stop)
+{
+  char[4096] win;
+  sz count = 0;
+  sz at    = from;
+  while (at < to)
+  {
+    sz got = self.read(at, win[:to - at < win.len ? to - at : win.len]);
+    sz i   = 0;
+    while (i < got)
+    {
+      if (i + 8 <= got && count + 8 <= limit)
+      {
+        ulong word;
+        mem::copy(&word, &win[i], 8);
+        if ((word & 0x8080808080808080) == 0)
+        {
+          i += 8;
+          count += 8;
+          continue;
+        }
+      }
+      sz used  = 1;
+      sz units = 1;
+      if (win[i] >= 0x80)
+      {
+        // A sequence cut off by the window is decoded after the next read.
+        if (i + utf8_seq_len(win[i]) > got && at + got < to) break;
+        if (utf8_unit(win[i:got - i], &used) > 0xFFFF) units = 2;
+      }
+      if (count + units > limit)
+      {
+        *stop = at + i;
+        return count;
+      }
+      count += units;
+      i += used;
+    }
+    at += i;
+  }
+  *stop = at;
+  return count;
+}
+
+// Line and character of `pos`, clamped to the text. A position inside a character
+// gives its start; one between "\r" and "\n" gives the end of the line.
+fn LineCol TextBuf.lsp_position(&self, sz pos, bool utf8)
+{
+  if (pos > self.len()) pos = self.len();
+  pos = self.unit_start(pos);
+  if (self.splits_crlf(pos)) pos -= 1;
+  sz line  = self.byte_to_line(pos);
+  sz start = self.line_to_byte(line);
+  sz stop;
+  sz col = utf8 ? pos - start : self.utf16_walk(start, pos, pos - start, &stop);
+  return { .line = line, .col = col };
+}
+
+// The byte position of a line and character: past the end of the line is the line
+// end, past the last line the end of the text, inside a character its start.
+fn sz TextBuf.lsp_offset(&self, sz line, sz character, bool utf8)
+{
+  sz lines = self.line_count();
+  if (line >= lines) return self.len();
+  sz start  = self.line_to_byte(line);
+  sz finish = self.len();
+  if (line + 1 < lines)
+  {
+    finish = self.line_to_byte(line + 1) - 1;
+    if (self.splits_crlf(finish)) finish -= 1;
+  }
+  if (utf8) return character >= finish - start ? finish : self.unit_start(start + character);
+  sz stop;
+  self.utf16_walk(start, finish, character, &stop);
+  return stop;
+}
+
+// ---------------------------------------------------------------------------
+// Record of edits
+// ---------------------------------------------------------------------------
+
+fn void Watch.drop(&self)
+{
+  self.changes.clear();
+  self.text.clear();
+  self.join_at = -1;
+  self.lost = true;
+}
+
+fn void Watch.free(&self)
+{
+  self.changes.free();
+  self.text.free();
+  self.taken.free();
+  self.taken_text.free();
+  free(self);
+}
+
+fn void TextBuf.watch_add(&self, long id, bool utf8)
+{
+  Watch* w = mem::new(Watch);
+  w.id = id;
+  w.utf8 = utf8;
+  w.join_at = -1;
+  w.changes.init(mem);
+  w.text.init(mem);
+  w.taken.init(mem);
+  w.taken_text.init(mem);
+  w.next = self.watches;
+  self.watches = w;
+}
+
+fn Watch* TextBuf.watch_find(&self, long id)
+{
+  for (Watch* w = self.watches; w != null; w = w.next)
+  {
+    if (w.id == id) return w;
+  }
+  return null;
+}
+
+fn bool TextBuf.watch_remove(&self, long id)
+{
+  for (Watch** link = &self.watches; *link != null; link = &(*link).next)
+  {
+    Watch* w = *link;
+    if (w.id != id) continue;
+    *link = w.next;
+    w.free();
+    return true;
+  }
+  return false;
+}
+
+fn void TextBuf.watches_free(&self)
+{
+  while (self.watches != null) self.watch_remove(self.watches.id);
+}
+
+// Whether a valid UTF-8 sequence of `s` starts before `cut` and ends after it.
+fn bool utf8_straddles(char[] s, sz cut)
+{
+  if (cut >= s.len || !is_utf8_cont(s[cut])) return false;
+  for (sz k = 1; k <= 3 && k <= cut; k++)
+  {
+    sz at = cut - k;
+    if (is_utf8_cont(s[at])) continue;
+    sz used;
+    utf8_unit(s[at:s.len - at], &used);
+    return used > k;
+  }
+  return false;
+}
+
+// Whether replacing [start, end) with `inserted` can be told in characters: both ends
+// are between characters and stay so, so the bytes around them keep their meaning.
+// Only malformed UTF-8 or a split "\r\n" fails this.
+fn bool TextBuf.change_expressible(&self, sz start, sz end, char[] inserted)
+{
+  if (self.unit_start(start) != start || self.unit_start(end) != end) return false;
+  if (self.splits_crlf(start) || self.splits_crlf(end)) return false;
+  // The new text around the change: 3 bytes before, the ends of `inserted`, 3 after.
+  char[14] win;
+  sz left = start < 3 ? start : 3;
+  self.read(start - left, win[:left]);
+  sz n = left;
+  sz head = inserted.len <= 8 ? inserted.len : 4;
+  for (sz i = 0; i < head; i++) win[n++] = inserted[i];
+  if (inserted.len > 8)
+  {
+    for (sz i = inserted.len - 4; i < inserted.len; i++) win[n++] = inserted[i];
+  }
+  sz seam = n;
+  n += self.read(end, win[n:3]);
+  return !utf8_straddles(win[:n], left) && !utf8_straddles(win[:n], seam);
+}
+
+fn bool is_one_char(char[] s)
+{
+  sz used;
+  utf8_unit(s, &used);
+  return used == s.len;
+}
+
+// Adds the change about to be made to every watcher's record.
+fn void TextBuf.record(&self, sz start, sz end, char[] inserted)
+{
+  bool expressible = self.change_expressible(start, end, inserted);
+  for (Watch* w = self.watches; w != null; w = w.next)
+  {
+    if (w.lost) continue;
+    if (!expressible || w.text.len() + inserted.len > WATCH_MAX_BYTES)
+    {
+      w.drop();
+      continue;
+    }
+    // Typing: a letter right after the last insertion extends it.
+    if (start == end && (long)start == (long)w.join_at && is_one_char(inserted))
+    {
+      w.changes.get_ref(w.changes.len() - 1).text_len += (long)inserted.len;
+    }
+    else
+    {
+      if (w.changes.len() == WATCH_MAX_CHANGES)
+      {
+        w.drop();
+        continue;
+      }
+      LineCol from = self.lsp_position(start, w.utf8);
+      LineCol to   = end == start ? from : self.lsp_position(end, w.utf8);
+      w.changes.push({
+        .start_line = (long)from.line,
+        .start_char = (long)from.col,
+        .end_line = (long)to.line,
+        .end_char = (long)to.col,
+        .text_off = (long)w.text.len(),
+        .text_len = (long)inserted.len,
+      });
+    }
+    w.join_at = inserted.len > 0 ? start + inserted.len : -1;
+    if (inserted.len > 0) w.text.push_all(inserted);
+  }
 }

@@ -251,6 +251,69 @@ fn long cub_buf_find_range(long buf, char* needle, long len, long lo, long hi, i
 }
 
 // ---------------------------------------------------------------------------
+// LSP positions and records of edits
+// ---------------------------------------------------------------------------
+
+fn int cub_buf_position(long buf, long pos, int utf8, long* out) @export("cub_buf_position")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  if (out == null) return CUB_E_INVALID;
+  LineCol lc = t.lsp_position(pos < 0 ? 0 : (sz)pos, utf8 != 0);
+  out[0] = (long)lc.line;
+  out[1] = (long)lc.col;
+  return CUB_OK;
+}
+
+fn long cub_buf_offset(long buf, long line, long character, int utf8) @export("cub_buf_offset")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  if (line < 0) return 0;
+  return (long)t.lsp_offset((sz)line, character < 0 ? 0 : (sz)character, utf8 != 0);
+}
+
+long g_last_watch;
+
+fn long cub_watch_new(long buf, int utf8) @export("cub_watch_new")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  g_last_watch += 1;
+  t.watch_add(g_last_watch, utf8 != 0);
+  return g_last_watch;
+}
+
+fn int cub_watch_free(long buf, long watch) @export("cub_watch_free")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  return t.watch_remove(watch) ? CUB_OK : CUB_E_NOT_FOUND;
+}
+
+fn long cub_watch_take(long buf, long watch, CubChange** changes, char** text) @export("cub_watch_take")
+{
+  TextBuf* t = api_buf(buf);
+  if (t == null) return CUB_E_BAD_HANDLE;
+  if (changes == null || text == null) return CUB_E_INVALID;
+  Watch* w = t.watch_find(watch);
+  if (w == null) return CUB_E_NOT_FOUND;
+  if (w.lost)
+  {
+    w.lost = false;
+    return CUB_E_RANGE;
+  }
+  @swap(w.changes, w.taken);
+  @swap(w.text, w.taken_text);
+  w.changes.clear();
+  w.text.clear();
+  w.join_at = -1;
+  *changes = w.taken.array_view().ptr;
+  *text = w.taken_text.array_view().ptr;
+  return (long)w.taken.len();
+}
+
+// ---------------------------------------------------------------------------
 // Files
 // ---------------------------------------------------------------------------
 

@@ -112,6 +112,7 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | `faces`, `decor` | Named faces & theme sync, priority-based decoration namespaces & visible-range slicing |
 | `modes`, `keymap`, `commands`, `minibuffer`, `prompt`, `hooks`, `timer`, `echo` | Major/minor modes, layered keymaps & introspection, coroutine command loop & `C-u` prefix arg, real nestable minibuffer, hooks (`run` + `run_filter`), timers, echo + `*Messages*` |
 | `bindings`, `keys/{emacs,cua}` | Swappable Emacs (default) and CUA (opt-in) keymap presets |
+| `json`, `lsp/text` | Pure-LuaJIT JSON; LSP positions and records of edits (§11) |
 | `cmd/*` | Commands: `basic`, `indent`, `kill`, `word`, `line`, `search`, `nav`, `files`, `buffers`, `windows`, `help`, `dired`, `wdired`, `wrap`, `scroll_modes` |
 
 ---
@@ -234,6 +235,14 @@ family draws text with per-run fonts.
 - **Keys:** backends feed `(keycode, base keysym, effective keysym, Latin-group keysym, mods)` to the shared XKB/Compose translation. `keys.c3` resolves key names and text from the active layout; Control/Meta chords use the Latin-group keysym on non-Latin layouts. Wayland repeats via a client timer driven by `repeat_info`; X11 uses server repeat through translated KeyPress events. Focus loss releases modifier state.
 - **Window state and fullscreen:** normal size, maximized and fullscreen are saved via `window_state.lua` in the state files, limited to the monitor work area, never touched in batch mode. Fullscreen uses the backend toplevel state; leaving fullscreen restores the saved normal size.
 - **Drops:** Wayland `wl_data_device.drop` and X11 XDND feed `CUB_EV_DROP` with raw `text/uri-list` through the shared `cub_sys_drop_put` entry (also callable headlessly); `uri.c3` parses and percent-decodes paths. `init.open_dropped` opens them through `cmd.files.visit` as a command (so prompts such as the large-file question work), queuing them while another prompt is active. A stalled or exiting drag source is bounded by a 100 ms read poll and never blocks the loop.
+
+---
+
+## 11. JSON, LSP Positions and Records of Edits (0.6.2)
+
+- **JSON** (`lua/json.lua`): strict, pure LuaJIT, scanning bytes through FFI. Errors name byte, line and column; nesting stops at 512 levels; lone surrogates and malformed UTF-8 (on encoding) become U+FFFD; `json.null` and `json.array` keep `null`, `[]` and `{}` apart.
+- **Positions** (`TextBuf.lsp_position` / `lsp_offset`): line and UTF-16 units (or UTF-8 bytes), counted in C3 on the rope from the line start, so long lines are not copied to Lua. A byte of malformed UTF-8 is one unit, as everywhere in cub. The `"\r\n"` of a mixed-ending file is one terminator, as in LSP (a lone `"\r"` does not end a line here).
+- **Record of edits** (`TextBuf.watches`, `lsp.text.watch`): `insert_bytes` and `delete` are the only ways text changes besides `load_bytes`, so undo, redo and C-side edits are all seen. Each watcher keeps its own list, with positions taken before the edit; nothing is done while the list is empty. Typed letters between two takes join into one change. The record is dropped (`take()` returns nil: send the whole text) past 1024 changes or 1 MiB of inserted text, on a load, and when an edit cannot be told in characters: it splits a character or `"\r\n"`, or joins malformed bytes into a character.
 
 ---
 

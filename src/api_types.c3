@@ -53,6 +53,14 @@ import std;
 //   int64_t cub_buf_read(int64_t buf, int64_t start, int64_t len, char* out);
 //   int64_t cub_buf_find(int64_t buf, const char* needle, int64_t len, int64_t from, int flags);
 //   int64_t cub_buf_find_range(int64_t buf, const char* needle, int64_t len, int64_t lo, int64_t hi, int flags);
+//   int     cub_buf_position(int64_t buf, int64_t pos, int utf8, int64_t* out_line_char);
+//           LSP line and character of pos (UTF-16 units, or bytes when utf8), clamped
+//   int64_t cub_buf_offset(int64_t buf, int64_t line, int64_t character, int utf8);   the reverse
+//   int64_t cub_watch_new(int64_t buf, int utf8);        records the buffer's edits; returns a watch id
+//   int     cub_watch_free(int64_t buf, int64_t watch);
+//   int64_t cub_watch_take(int64_t buf, int64_t watch, CubChange** changes, char** text);
+//           the number of edits since the last take (valid until the next take or free), or
+//           CUB_E_RANGE when the record was dropped and only the whole text is right
 // Files [src/api_text.c3]
 //   int     cub_file_load(int64_t buf, const char* path, int64_t path_len);
 //           a file whose line endings are all "\r\n" is loaded with "\n" and marks the buffer CRLF
@@ -472,6 +480,18 @@ struct CubLstat
   long mtime_ns;
 }
 
+// One recorded edit (cub_watch_take): [start, end) of the text as it was just before
+// was replaced by the `text_len` bytes at `text_off` of the take's text.
+struct CubChange
+{
+  long start_line;
+  long start_char;
+  long end_line;
+  long end_char;
+  long text_off;
+  long text_len;
+}
+
 struct CubStat
 {
   int exists;
@@ -530,6 +550,7 @@ fn int api_buf_release(long id)
   if (slot < 0 || g_buffers[(sz)slot] == null) return CUB_E_BAD_HANDLE;
   TextBuf* t = g_buffers[(sz)slot];
   if (t.ts != null) ts_buf_detach(t);
+  t.watches_free();
   t.free();
   free(t);
   g_buffers[(sz)slot] = null;
