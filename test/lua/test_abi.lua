@@ -523,10 +523,19 @@ local checks = {
     eq(C.cub_sys_window_set_state(99), -7)
     eq(C.cub_sys_window_set_state(core.WIN.NORMAL), 0)
   end,
+  cub_sys_drop_put = function()
+    eq(C.cub_sys_drop_put(nil, 4), -7)
+    eq(C.cub_sys_drop_put("", 0), 0, "empty list stores nothing")
+    local uri = "file:///tmp/abi%20drop.txt\r\n"
+    eq(C.cub_sys_drop_put(uri, #uri), 0)
+  end,
   cub_sys_drop_get = function()
-    local out = ffi.new("char[8]")
-    eq(n(C.cub_sys_drop_get(out, 8)), 0, "nothing dropped")
-    eq(n(C.cub_sys_drop_get(nil, 0)), 0)
+    local out = ffi.new("char[32]")
+    eq(n(C.cub_sys_drop_get(nil, 0)), 18, "pending drop size")
+    eq(n(C.cub_sys_drop_get(out, 8)), 18, "short buffer keeps the drop")
+    eq(n(C.cub_sys_drop_get(out, 32)), 18)
+    eq(ffi.string(out, 18), "/tmp/abi drop.txt\0")
+    eq(n(C.cub_sys_drop_get(out, 32)), 0, "consumed")
     eq(n(C.cub_sys_drop_get(nil, 4)), -7)
   end,
   cub_uri_list_parse = function()
@@ -597,7 +606,7 @@ local run_order = {
   "cub_sys_now_ms", "cub_sys_set_timer", "cub_sys_set_title", "cub_sys_headless",
   "cub_clip_set", "cub_clip_get", "cub_primary_set", "cub_primary_get", "cub_sys_set_pointer",
   "cub_sys_display_scale", "cub_sys_window_info", "cub_sys_window_resize", "cub_sys_window_set_state",
-  "cub_sys_drop_get", "cub_uri_list_parse", "cub_key_translate",
+  "cub_sys_drop_put", "cub_sys_drop_get", "cub_uri_list_parse", "cub_key_translate",
   "cub_display_scale_from_wayland", "cub_display_scale_from_xft", "cub_scale_px", "cub_scale_coord",
   "cub_buf_free", "cub_sys_quit",
 }
