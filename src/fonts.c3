@@ -230,7 +230,7 @@ const int MAX_FAMILIES = 32;
 const int MAX_FALLBACK_QUERIES = 16; // fc-match runs for missing glyphs
 const int MAX_FALLBACK_TRIES   = 6;  // files loaded per run
 
-const sz GLYPH_SIZES = 4; // pixel sizes cached per font, least recently used dropped
+const sz GLYPH_SIZES = 8; // pixel sizes cached per font, least recently used dropped
 
 // Glyphs are cached in 256-codepoint pages allocated on first use, so any codepoint
 // gets an O(1) slot without reserving space for all of Unicode up front.
@@ -251,6 +251,7 @@ struct CachedGlyph
 struct GlyphCache
 {
   float px;
+  bool natural; // the font's own advance, not the main font's cell
   CachedGlyph*[GLYPH_PAGE_COUNT] pages;
 }
 
@@ -623,19 +624,22 @@ fn int font_source(int family, uint style, CInt cp)
 }
 
 // The glyph slot of cp in this font at `px`; .loaded is false until rasterised.
-fn CachedGlyph* FontEntry.glyph(&self, float px, CInt cp)
+// `natural` selects the font's own advance over the main font's cell: the two
+// draw differently, so they never share a cache entry.
+fn CachedGlyph* FontEntry.glyph(&self, float px, CInt cp, bool natural)
 {
   GlyphCache* cache = self.caches[0];
-  if (cache == null || cache.px != px)
+  if (cache == null || cache.px != px || cache.natural != natural)
   {
     sz i = 0;
-    while (i < GLYPH_SIZES - 1 && self.caches[i] != null && self.caches[i].px != px) i++;
+    while (i < GLYPH_SIZES - 1 && self.caches[i] != null && (self.caches[i].px != px || self.caches[i].natural != natural)) i++;
     cache = self.caches[i];
-    if (cache == null || cache.px != px)
+    if (cache == null || cache.px != px || cache.natural != natural)
     {
       if (cache != null) cache.destroy();
       cache = mem::new(GlyphCache);
       cache.px = px;
+      cache.natural = natural;
     }
     for (; i > 0; i--) self.caches[i] = self.caches[i - 1];
     self.caches[0] = cache;

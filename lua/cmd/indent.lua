@@ -512,7 +512,62 @@ commands.define("dedent", function()
 end, "Remove one indent unit from the line or selected lines")
 
 hooks.add("before_save", function(buf)
-  if vars.get("trim_trailing_whitespace", buf) then
+  local narrow = package.loaded.narrow
+  local is_narrow = narrow and narrow.active and narrow.active(buf)
+  local trim = vars.get("trim_trailing_whitespace", buf)
+  local final_nl = vars.get("ensure_final_newline", buf)
+  if not trim and not final_nl then return end
+
+  if is_narrow then
+    -- Pass 1: cleanups inside the narrowed region stay normal undoable steps.
+    local lo, hi = narrow.bounds(buf)
+    if trim then
+      for line = buf:line_count() - 1, 0, -1 do
+        local ls, le = buf:line_bounds(line)
+        if ls >= lo and le <= hi then
+          local text = buf:read(ls, le - ls)
+          local trimmed = text:match("^(.-)[ \t]+$")
+          if trimmed then edit.delete(buf, ls + #trimmed, le) end
+        end
+      end
+    end
+    lo, hi = narrow.bounds(buf)
+    if final_nl then
+      local len = buf:len()
+      if len > 0 and len <= hi and buf:read(len - 1, 1) ~= "\n" then
+        edit.insert(buf, len, "\n")
+      end
+    end
+    -- Pass 2: cleanups outside the narrowed region go in a separate auto-outside step
+    -- so C-/ while narrowed can still undo the user's own earlier edits inside the region.
+    require("undo").boundary(buf)
+    lo, hi = narrow.bounds(buf)
+    if trim then
+      for line = buf:line_count() - 1, 0, -1 do
+        local ls, le = buf:line_bounds(line)
+        if ls < lo or le > hi then
+          local text = buf:read(ls, le - ls)
+          local trimmed = text:match("^(.-)[ \t]+$")
+          if trimmed then
+            local ds = ls + #trimmed
+            if ds < lo or le > hi then
+              edit.delete(buf, ds, le, { allow_outside_narrow = true })
+              lo, hi = narrow.bounds(buf)
+            end
+          end
+        end
+      end
+    end
+    if final_nl then
+      local len = buf:len()
+      if len > 0 and buf:read(len - 1, 1) ~= "\n" then
+        edit.insert(buf, len, "\n", { allow_outside_narrow = true })
+      end
+    end
+    return
+  end
+
+  if trim then
     for line = buf:line_count() - 1, 0, -1 do
       local ls, le = buf:line_bounds(line)
       local text = buf:read(ls, le - ls)
@@ -520,7 +575,7 @@ hooks.add("before_save", function(buf)
       if trimmed then edit.delete(buf, ls + #trimmed, le, { allow_outside_narrow = true }) end
     end
   end
-  if vars.get("ensure_final_newline", buf) then
+  if final_nl then
     local len = buf:len()
     if len > 0 and buf:read(len - 1, 1) ~= "\n" then
       edit.insert(buf, len, "\n", { allow_outside_narrow = true })

@@ -20,6 +20,7 @@ local TICK_MS = 16
 local EASE = 0.35
 
 local states = setmetatable({}, { __mode = "k" }) -- view -> { rem_px, frac_px }
+local fracs = setmetatable({}, { __mode = "k" })  -- view -> sub-pixel fractional remainder
 local timer_handle = nil
 local animating = false
 
@@ -47,14 +48,18 @@ local function stop_timer_if_idle()
 end
 
 function M.cancel(v)
-  if v and states[v] then
-    states[v] = nil
-    stop_timer_if_idle()
+  if v then
+    fracs[v] = nil
+    if states[v] then
+      states[v] = nil
+      stop_timer_if_idle()
+    end
   end
 end
 
 function M.cancel_all()
   for v in pairs(states) do states[v] = nil end
+  for v in pairs(fracs) do fracs[v] = nil end
   if timer_handle then
     local h = timer_handle
     timer_handle = nil
@@ -201,10 +206,11 @@ function M.wheel(v, dy, per_step)
   local line_h = math.max(1, core.ui.metrics().line_h)
   local delta = -dy * lines * line_h
   local abs_dy = math.abs(dy)
-  -- Fractional touchpad delta: apply immediate sub-line pixel offset.
+  -- Fractional touchpad delta: apply immediate sub-line pixel offset while
+  -- preserving sub-pixel remainders across slow gestures (with no timer).
   if abs_dy < 1 then
     local st = states[v]
-    local frac = (st and st.frac_px or 0) + delta
+    local frac = (fracs[v] or 0) + (st and st.frac_px or 0) + delta
     local px = frac >= 0 and math.floor(frac) or math.ceil(frac)
     M.cancel(v)
     if px ~= 0 then
@@ -212,16 +218,15 @@ function M.wheel(v, dy, per_step)
       frac = frac - px
     end
     if math.abs(frac) >= 1e-6 then
-      states[v] = { rem_px = 0, frac_px = frac }
+      fracs[v] = frac
     end
-    -- No timer needed for fractional touchpad deltas.
-    if states[v] and states[v].rem_px == 0 then states[v] = nil end
     return
   end
   -- Discrete wheel notch: accumulate target pixel offset and step smoothly.
   local st = states[v]
   if not st then
-    st = { rem_px = 0, frac_px = 0 }
+    st = { rem_px = 0, frac_px = fracs[v] or 0 }
+    fracs[v] = nil
     states[v] = st
   end
   local total = st.rem_px + st.frac_px + delta

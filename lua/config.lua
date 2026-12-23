@@ -93,6 +93,23 @@ vars.define("font_px", {
   doc = "Font size in pixels.",
 })
 
+vars.define("prose_font_family", {
+  default = "sans",
+  type = "string",
+  validate = function(v)
+    if v == "" then return nil, "must not be empty" end
+    return true
+  end,
+  doc = "Font family of the prose (variable-pitch) font.",
+})
+
+vars.define("variable_pitch", {
+  default = false,
+  type = "boolean",
+  buffer_local = true,
+  doc = "Draw the buffer in the proportional prose family (variable_pitch_mode).",
+})
+
 vars.define("keys", {
   default = "emacs",
   type = { enum = { "emacs", "cua" } },

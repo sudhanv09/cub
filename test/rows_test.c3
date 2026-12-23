@@ -267,7 +267,9 @@ fn void test_rows_word_wrap_and_long_word() @test
   assert(cub_view_visual_line_bounds(view, 6, &s, &e) == CUB_OK);
   assert(s == 6 && e == 15);
   assert(cub_view_visual_line_bounds(view, 16, &s, &e) == CUB_OK);
-  assert(s == 16 && e == 26); // hard-split word returns full row_end so C-e/C-k cover the row
+  assert(s == 16 && e == 25); // hard-split word stops on last char of row (idempotent C-e / C-a)
+  assert(cub_view_visual_line_bounds(view, 25, &s, &e) == CUB_OK);
+  assert(s == 16 && e == 25);
   assert(cub_view_visual_line_bounds(view, 28, &s, &e) == CUB_OK);
   assert(s == 26 && e == 32);
 
@@ -881,4 +883,81 @@ fn void test_rows_per_view_tab_width() @test
   UiConfig c2 = view_cfg(u, ui_view(v2));
   assert(expand_mode_line(out[..], "%c", api_buf(buf), 1, c1.tab_width, 0, 10) == "3");
   assert(expand_mode_line(out[..], "%c", api_buf(buf), 1, c2.tab_width, 0, 10) == "9");
+}
+
+// ---------------------------------------------------------------------------
+// Regression (LOW 1): wrap segments backtrack to whitespace so prose never splits words
+// ---------------------------------------------------------------------------
+fn void test_rows_wrap_segment_word_boundary() @test
+{
+  String phrase = "alphabet soup ";
+  const sz REPS = 1500; // 21,000 bytes -> spans 4096, 8192, 12288, 16384, 20480
+  char[] data = mem::new_array(char, phrase.len * REPS);
+  defer free(data);
+  for (sz r = 0; r < REPS; r++)
+  {
+    mem::copy(&data[r * phrase.len], phrase.ptr, phrase.len);
+  }
+
+  long buf;
+  long view = rows_open_view((String)data, &buf, 432, 200, 0); // usable_w = 400 (40 cols)
+  defer close_test_view(buf);
+  rows_set_state(view, buf, 0, 0, 0, 0, 0, 1);
+
+  long q = 0;
+  long rows = 0;
+  while (q < (long)data.len)
+  {
+    long a, ae;
+    assert(cub_view_visual_line_bounds(view, q, &a, &ae) == CUB_OK);
+    long d = cub_view_visual_move(view, q, 1, 0, null);
+    long b, be;
+    assert(cub_view_visual_line_bounds(view, d, &b, &be) == CUB_OK);
+    if (b == a) break;
+    assert(data[(sz)(b - 1)] == ' ', "wrap segment boundary must not split inside a word");
+    q = d;
+    rows += 1;
+  }
+  assert(rows > 100);
+}
+
+// ---------------------------------------------------------------------------
+// Regression (LOW 2): WrapCache.sync invalidates on same-length edits (edits counter)
+// ---------------------------------------------------------------------------
+fn void test_rows_wrap_cache_same_len_edit_invalidates() @test
+{
+  // Build a 3000-byte wrapped line so WrapCache populates both checkpoints and last_row_*.
+  char[] data = mem::new_array(char, 3000);
+  defer free(data);
+  for (sz i = 0; i < data.len; i++) data[i] = (i % 7 == 6) ? ' ' : 'a';
+
+  long buf;
+  long view = rows_open_view((String)data, &buf, 132, 200, CUB_VIEW_ACTIVE); // usable_w = 100 (10 cols)
+  defer close_test_view(buf);
+
+  UiView* v = ui_view(view);
+  TextBuf* tb = api_buf(buf);
+  rows_set_state(view, buf, 2500, 0, 0, 0, 0, 1);
+
+  long s1, e1;
+  assert(cub_view_visual_line_bounds(view, 2500, &s1, &e1) == CUB_OK);
+  assert(v.wrap_cache.cp_len > 0, "checkpoints must be populated");
+  assert(v.wrap_cache.last_row_valid, "last_row cache must be populated");
+  sz orig_len = tb.len();
+
+  // Same-length in-place replacement inside the cached row changes wrap breaks without
+  // changing line_start (0) or line_end (orig_len): ONLY tb.edits changes.
+  assert(s1 >= 0 && (sz)s1 + 10 <= orig_len);
+  tb.delete((sz)s1, (sz)s1 + 10);
+  tb.insert((sz)s1, "bbbbbbbbbb");
+  assert(tb.len() == orig_len, "line_end must stay identical for this test");
+
+  long s2, e2;
+  assert(cub_view_visual_line_bounds(view, 2500, &s2, &e2) == CUB_OK);
+  assert(s2 != s1 || e2 != e1, "same-length edit must invalidate WrapCache via edits counter");
+
+  v.wrap_cache.invalidate();
+  long s_cold, e_cold;
+  assert(cub_view_visual_line_bounds(view, 2500, &s_cold, &e_cold) == CUB_OK);
+  assert(s2 == s_cold && e2 == e_cold, "warm WrapCache after same-length edit must match cold wrap");
 }

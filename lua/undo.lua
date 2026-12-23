@@ -161,6 +161,7 @@ local function trim(st)
   for i = drop + 1, n do done[i - drop] = done[i] end
   for i = n - drop + 1, n do done[i] = nil end
   if st.chain then st.chain.i = math.max(0, st.chain.i - drop) end
+  if st.narrow_chain then st.narrow_chain.i = math.max(0, st.narrow_chain.i - drop) end
 end
 
 local function state(buf)
@@ -179,7 +180,7 @@ local function end_step(st)
   st.cmd_merged = 0
 end
 
-function M.record(buf, kind, pos, text)
+function M.record(buf, kind, pos, text, opts)
   local st = state(buf)
   if not touched_set[buf] then
     touched_set[buf] = true
@@ -187,6 +188,8 @@ function M.record(buf, kind, pos, text)
   end
   if #st.redo > 0 then keep_undone(st) end
   st.chain = nil
+  st.narrow_chain = nil
+  local is_auto_outside = (opts and opts.allow_outside_narrow) and true or false
   local top = st.done[#st.done]
   local last
   if st.open and top then
@@ -197,8 +200,9 @@ function M.record(buf, kind, pos, text)
     end
     last = top[#top]
     top.state = new_state()
+    if not is_auto_outside then top.auto_outside = false end
   else
-    top = { state = new_state() }
+    top = { state = new_state(), auto_outside = is_auto_outside }
     st.done[#st.done + 1] = top
     st.open = true
     st.cmd_mark = 0
@@ -389,27 +393,30 @@ function M.command_done(buf, name)
   trim(st)
 end
 
-local function check_step_in_narrow(buf, step)
+local function step_in_narrow(buf, step)
   local narrow = package.loaded.narrow
-  if not (narrow and narrow.active and narrow.active(buf)) then return end
+  if not (narrow and narrow.active and narrow.active(buf)) then return true end
   local lo, hi = narrow.bounds(buf)
   for i = 1, #step do
     local en = step[i]
     local n = #en.text
     if n > 0 then
       if en.kind == "insert" then
-        if en.pos < lo or en.pos > hi then
-          error("Changes to be undone are outside visible portion of buffer", 0)
-        end
+        if en.pos < lo or en.pos > hi then return false end
         -- start marker has advance = false, finish marker has advance = true.
         hi = hi + n
       else
-        if en.pos < lo or en.pos + n > hi then
-          error("Changes to be undone are outside visible portion of buffer", 0)
-        end
+        if en.pos < lo or en.pos + n > hi then return false end
         hi = hi - n
       end
     end
+  end
+  return true
+end
+
+local function check_step_in_narrow(buf, step)
+  if not step_in_narrow(buf, step) then
+    error("Changes to be undone are outside visible portion of buffer", 0)
   end
 end
 
@@ -425,13 +432,74 @@ local function apply(buf, step)
   end
 end
 
+local locate, compose, reversal
+
+local function undo_past_auto_outside(buf, st)
+  local narrow = package.loaded.narrow
+  local lo, hi = narrow.bounds(buf)
+  local chain = st.narrow_chain
+  if not chain or chain.gen ~= buf.gen then
+    if #st.redo > 0 then keep_undone(st) end
+    chain = { i = #st.done, hunks = {}, s = lo, e = hi, count = 0, gen = buf.gen }
+    st.narrow_chain = chain
+  else
+    chain.s, chain.e = lo, hi
+  end
+  while chain.i > 0 do
+    local i = chain.i
+    local cand = st.done[i]
+    chain.i = i - 1
+    local edits, hunks, finish = reversal(chain, cand)
+    if edits then
+      if #hunks > 0 then
+        edits.state = new_state()
+      else
+        edits.state = i > 1 and st.done[i - 1].state or st.base
+      end
+      apply(buf, edits)
+      push(st, edits)
+      chain.hunks, chain.e, chain.gen, chain.count = hunks, finish, buf.gen, chain.count + 1
+      local first = edits[#edits]
+      if first.kind == "delete" then return first.pos end
+      local pos = first.pos + #first.text
+      for k = #edits - 1, 1, -1 do
+        local en = edits[k]
+        if en.kind ~= "insert" or en.pos ~= first.pos then break end
+        pos = pos + #en.text
+      end
+      return pos
+    elseif cand.auto_outside then
+      for k = #cand, 1, -1 do compose(chain.hunks, cand[k]) end
+    else
+      chain.i = i
+      error("Changes to be undone are outside visible portion of buffer", 0)
+    end
+  end
+  error("Changes to be undone are outside visible portion of buffer", 0)
+end
+
 function M.undo(buf)
   local st = states[buf]
   if not st or #st.done == 0 then return nil end
   require("edit").check_guard(buf)
+  local narrow = package.loaded.narrow
+  local is_narrow = narrow and narrow.active and narrow.active(buf)
+  if is_narrow and st.narrow_chain and st.narrow_chain.gen == buf.gen then
+    st.chain = nil
+    end_step(st)
+    return undo_past_auto_outside(buf, st)
+  end
+  st.narrow_chain = nil
   local step = st.done[#st.done]
   local inv = inverse(step)
-  check_step_in_narrow(buf, inv)
+  if not step_in_narrow(buf, inv) then
+    if is_narrow and step.auto_outside then
+      st.chain = nil
+      end_step(st)
+      return undo_past_auto_outside(buf, st)
+    end
+    error("Changes to be undone are outside visible portion of buffer", 0)
+  end
   table.remove(st.done)
   st.bytes = st.bytes - step_bytes(step)
   st.chain = nil
@@ -452,7 +520,26 @@ end
 
 function M.redo(buf)
   local st = states[buf]
-  if not st or #st.redo == 0 then return nil end
+  if not st then return nil end
+  local narrow = package.loaded.narrow
+  local is_narrow = narrow and narrow.active and narrow.active(buf)
+  if is_narrow and st.narrow_chain and st.narrow_chain.gen == buf.gen and st.narrow_chain.count > 0 then
+    require("edit").check_guard(buf)
+    local step = st.done[#st.done]
+    local inv = inverse(step)
+    check_step_in_narrow(buf, inv)
+    table.remove(st.done)
+    st.bytes = st.bytes - step_bytes(step)
+    st.narrow_chain = nil
+    st.chain = nil
+    end_step(st)
+    apply(buf, inv)
+    local last = inv[#inv]
+    if last.kind == "insert" then return last.pos + #last.text end
+    return last.pos
+  end
+  st.narrow_chain = nil
+  if #st.redo == 0 then return nil end
   require("edit").check_guard(buf)
   local step = st.redo[#st.redo]
   check_step_in_narrow(buf, step)
@@ -471,7 +558,7 @@ end
 
 -- Where the change `en` of S is in B, or nil when the hunks overlap it, or when text was added
 -- exactly where deleted text would go back.
-local function locate(hunks, en)
+locate = function(hunks, en)
   local p, n = en.pos, en.kind == "insert" and #en.text or 0
   local shift = 0
   for i = 1, #hunks do
@@ -487,7 +574,7 @@ local function locate(hunks, en)
 end
 
 -- Leaves `en` in place: S goes back to before it while B stays.
-local function compose(hunks, en)
+compose = function(hunks, en)
   local a = en.pos
   local x = en.kind == "insert" and #en.text or 0 -- bytes of S after `en` ...
   local y = #en.text - x -- ... that were this many before it
@@ -508,7 +595,7 @@ end
 
 -- The edits reverting `step` inside the chain's region, with the hunks and region that result,
 -- or nil when it cannot be done.
-local function reversal(chain, step)
+reversal = function(chain, step)
   local hunks = {}
   for i, h in ipairs(chain.hunks) do hunks[i] = { s = h.s, sl = h.sl, bl = h.bl } end
   local edits, s, e = { state = 0 }, chain.s, chain.e
@@ -539,6 +626,7 @@ function M.undo_in_region(buf, s, e)
   local st = states[buf]
   if not st then return nil end
   require("edit").check_guard(buf)
+  st.narrow_chain = nil
   end_step(st)
   if s then
     local narrow = package.loaded.narrow

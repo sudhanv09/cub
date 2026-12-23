@@ -136,7 +136,13 @@ import std;
 //   int     cub_view_scrollbar(int64_t view, int* out);
 //           1 when the view draws a scrollbar, else 0; out[0..5] = x, width, track y,
 //           track height, thumb y, thumb height in window pixels
-// Visual row model, wrap, folds, narrowing (0.4.6) [src/api_ui.c3, src/render.c3]
+// Variable pitch and face scale (0.4.7) [src/api_ui.c3, src/render.c3, src/spans.c3]
+//   CubViewState.family is the view's base font family (0 = CUB_FAMILY_DEFAULT); the gutter,
+//   mode line, tabs, echo and prompt stay in the main font. CubFace.scale (0 = unset) sizes
+//   the face's glyphs relative to the view's base size; a row takes the height of its tallest
+//   span and every span on it shares one baseline. The layout spans (cub_view_set_layout_spans,
+//   the same CubSpan shape) are the only faces that move geometry: Lua pushes the scaled faces
+//   over the whole buffer so scrolling and paging see the same heights as drawing.
 //   int     cub_view_set_folds(int64_t view, const CubFoldRange* folds, int count);
 //   int     cub_view_set_narrow(int64_t view, int64_t start, int64_t end);
 //   int     cub_view_scroll_by_px(int64_t view, int delta_px, CubScrollAnchor* out);
@@ -146,6 +152,8 @@ import std;
 //   int64_t cub_view_visual_move(int64_t view, int64_t pos, int delta_rows, int goal_x, int* out_x);
 //   int     cub_view_visual_line_bounds(int64_t view, int64_t pos, int64_t* start_out, int64_t* end_out);
 //   int     cub_view_visible_range(int64_t view, CubVisibleRange* out);
+//   int     cub_view_set_layout_spans(int64_t view, const CubSpan* spans, int count);
+//   int     cub_view_page_rows(int64_t view, int dir);
 //
 // Handles (0.3): buffer and view ids are generational, (gen << 16) | (slot + 1) with gen >= 1
 // bumped when a slot is freed, so a freed id never aliases a later allocation.
@@ -256,6 +264,7 @@ struct CubViewState
   int fill_column;      // 0 = off, >0 = vertical 1px ruler at this column
   uint show_whitespace; // bitmask: CUB_WS_TABS=1, CUB_WS_TRAILING=2, CUB_WS_SPACES=4
   int tab_width;        // 0 = use global cfg.tab_width, >0 = per-view override
+  int family;           // 0 = the default family (mono); > 0 a proportional base family
   int reserved;
 }
 
@@ -388,6 +397,7 @@ struct CubFace
   uint ul_color;
   uint flags;
   int family_id; // 0 = the view's (default) family
+  float scale;   // 0 = unset; > 0 the font size is the base size times this
 }
 
 // A decorated byte range [start, end) of the view's buffer. Higher priority wins per

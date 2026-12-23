@@ -35,6 +35,7 @@
 -- the unshifted one. C-S-z, C-S-s, C-S-k, C-S-d, C-S-r have their own meaning.
 -- M.bind(map) binds the keys above.
 local commands = require "commands"
+local core = require "core"
 local keymap = require "keymap"
 local buffer = require "buffer"
 local view = require "view"
@@ -99,12 +100,22 @@ local function narrow_line_bounds(buf)
   return 0, buf:line_count() - 1
 end
 
--- Vertical motion by `delta` lines keeping the goal column.
+-- Vertical motion by `delta` lines. A proportional view keeps the pixel
+-- goal_x; a monospace view keeps the goal column.
 local function vertical(delta)
   local buf, v = buffer.current(), view.current()
   local pos = v:point()
-  local goal = v.goal_col or v:column(pos)
   local first_line, last_line = narrow_line_bounds(buf)
+  local lo, hi = narrow_bounds(buf)
+  if v.family and v.family ~= 0 then
+    v:push()
+    local goal = v.goal_x
+    local dst, out_x = core.ui.visual_move(v.id, pos, delta, goal or -1)
+    move(math.max(lo, math.min(dst, hi)), { keep_goal = true })
+    v.goal_x = goal or out_x
+    return
+  end
+  local goal = v.goal_col or v:column(pos)
   local line = buf:byte_to_line(pos)
   local fold = package.loaded.fold
   if fold and fold.next_visible_line and delta ~= 0 then
@@ -125,7 +136,6 @@ local function vertical(delta)
   else
     line = math.max(first_line, math.min(line + delta, last_line))
   end
-  local lo, hi = narrow_bounds(buf)
   move(math.max(lo, math.min(v:pos_at_column(line, goal), hi)), { keep_goal = true })
   v.goal_col = goal
 end
@@ -217,10 +227,30 @@ end, "Move one character left")
 define("next_line", function() vertical(commands.numeric_prefix()) end, "Move to the next line")
 define("previous_line", function() vertical(-commands.numeric_prefix()) end, "Move to the previous line")
 define("page_down", function()
-  vertical(commands.numeric_prefix() * math.max(1, view.current():visible_lines()))
+  local v = view.current()
+  if v.family and v.family ~= 0 then
+    v:push()
+    local goal = v.goal_x
+    local dst, out_x = core.ui.visual_move(v.id, v:point(), v:page_rows(1), goal or -1)
+    local lo, hi = narrow_bounds(v.buf)
+    move(math.max(lo, math.min(dst, hi)), { keep_goal = true })
+    v.goal_x = goal or out_x
+    return
+  end
+  vertical(commands.numeric_prefix() * math.max(1, v:visible_lines()))
 end, "Move one page down")
 define("page_up", function()
-  vertical(-commands.numeric_prefix() * math.max(1, view.current():visible_lines()))
+  local v = view.current()
+  if v.family and v.family ~= 0 then
+    v:push()
+    local goal = v.goal_x
+    local dst, out_x = core.ui.visual_move(v.id, v:point(), -v:page_rows(-1), goal or -1)
+    local lo, hi = narrow_bounds(v.buf)
+    move(math.max(lo, math.min(dst, hi)), { keep_goal = true })
+    v.goal_x = goal or out_x
+    return
+  end
+  vertical(-commands.numeric_prefix() * math.max(1, v:visible_lines()))
 end, "Move one page up")
 
 define("line_start", function()

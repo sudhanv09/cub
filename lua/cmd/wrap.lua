@@ -181,7 +181,7 @@ local function visual_page(dir)
   local n = commands.numeric_prefix()
   local count = dir * n
   if count == 0 then return end
-  local step = math.max(1, v:visible_lines() - 2)
+  local step = math.max(1, v:page_rows(dir))
   local delta_rows = count * step
   local pt = v:point()
   local goal = v.goal_x

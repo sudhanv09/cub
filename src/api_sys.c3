@@ -10,6 +10,8 @@ bool g_headless;
 bool g_quit;
 GfxWindow* g_win;       // null when headless
 double g_timer_at_ms;   // absolute now_ms deadline; <= 0 means no timer
+bool g_fake_clock;
+double g_fake_now_ms;
 
 // Clipboard and primary selection. `mem` is the last text set through the ABI:
 // the whole selection when headless and the fallback when the OS one is empty or
@@ -69,6 +71,8 @@ fn void sys_reset(bool headless, GfxWindow* win)
   g_win = win;
   g_quit = false;
   g_timer_at_ms = 0;
+  g_fake_clock = false;
+  g_fake_now_ms = 0;
   g_clip.reset();
   g_primary.reset();
   g_pointer_shape = CUB_POINTER_ARROW;
@@ -95,6 +99,7 @@ fn bool sys_timer_take_due()
 
 fn double cub_sys_now_ms() @export("cub_sys_now_ms")
 {
+  if (g_fake_clock) return g_fake_now_ms;
   return (double)(ulong)clock::now() / 1.0e6;
 }
 

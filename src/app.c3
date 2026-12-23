@@ -98,6 +98,7 @@ fn int run_window(String[] args)
 
 // cub [args...]          window mode; args become cub_args
 // cub --batch script.lua [args...]   headless: run the script, exit 0/1
+// cub --screen [--socket PATH] [args...]  headless live screen session
 fn int main(String[] args)
 {
   if (args.len > 1 && args[1] == "--batch")
@@ -108,6 +109,10 @@ fn int main(String[] args)
       return 1;
     }
     return lua_run_batch(args[2], args[3..]);
+  }
+  if (args.len > 1 && args[1] == "--screen")
+  {
+    return lua_run_screen_session(args[2..]);
   }
   return run_window(args[1..]);
 }

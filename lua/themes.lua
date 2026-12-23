@@ -179,10 +179,11 @@ local function derive_faces(c, p)
     match = { bg = c.match_bg },
     isearch = { fg = c.bg, bg = c.cursor },
     link = { fg = blue, underline = true },
-    heading = { fg = c.gutter_active_fg, underline = true, bold = true },
+    heading = { fg = c.gutter_active_fg, underline = true, bold = true, scale = 1.25 },
     error = { fg = c.echo_error_fg },
     warning = { fg = yellow },
-    code = { bg = c.current_line_bg },
+    emphasis = { italic = true },
+    code = { bg = c.current_line_bg, family = "mono" },
     shadow = { fg = dim },
     completions_highlight = { bg = c.match_bg },
     rectangle = { bg = c.selection },
@@ -546,6 +547,7 @@ end
 local ATTRIBUTES = {
   fg = "color", bg = "color", ul_color = "color", underline = "underline", inverse = "boolean",
   extend = "boolean", bold = "boolean", italic = "boolean", family = "family", inherit = "face",
+  scale = "number",
 }
 
 -- A syntax or face value as a faces.define spec; a bad attribute is left out.
@@ -573,6 +575,9 @@ local function face_spec(entry, palette, known, problems)
     elseif kind == "family" then
       if type(v) == "string" and fonts.id(v) then spec[key] = v
       else message = "expected a font family, got " .. show(v) end
+    elseif kind == "number" then
+      if type(v) == "number" and v > 0 and v <= 16 then spec[key] = v
+      else message = "expected a scale number in (0, 16], got " .. show(v) end
     elseif known[v] then
       spec[key] = v
     else

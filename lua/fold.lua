@@ -37,6 +37,7 @@ local commands = require "commands"
 local buffer = require "buffer"
 local view = require "view"
 local vars = require "vars"
+local modes = require "modes"
 local echo = require "echo"
 
 local M = {}
@@ -99,14 +100,15 @@ local function normalize_ranges(list, line_count)
   return out
 end
 
--- Innermost range covering `line` from a list of { start_line, end_line }.
-local function innermost_covering(ranges, line)
+-- Innermost range covering `line` from a list of { start_line, end_line } with start >= min_line.
+local function innermost_covering(ranges, line, min_line)
+  min_line = min_line or 0
   local best_s, best_e, best_span
   for i = 1, #ranges do
     local r = ranges[i]
     local s = r.start_line or r[1]
     local e = r.end_line or r[2]
-    if s and e and s <= line and line <= e and e > s then
+    if s and e and s >= min_line and s <= line and line <= e and e > s then
       local span = e - s
       if not best_span or span < best_span or (span == best_span and s > best_s) then
         best_s, best_e, best_span = s, e, span
@@ -114,6 +116,15 @@ local function innermost_covering(ranges, line)
     end
   end
   return best_s, best_e
+end
+
+local function narrow_line_bounds(buf)
+  local narrow = package.loaded.narrow
+  if narrow and narrow.active and narrow.active(buf) then
+    local first, last = narrow.line_bounds(buf)
+    return true, first, last
+  end
+  return false, 0, math.max(0, buf:line_count() - 1)
 end
 
 ---------------------------------------------------------------------------
@@ -162,20 +173,25 @@ function M.providers()
   return names
 end
 
-local function provider_range_at(entry, buf, line)
+local function provider_range_at(entry, buf, line, min_line, max_line)
   local spec = entry.spec
   local n = buf:line_count()
+  local lo_line = min_line or 0
+  local hi_line = max_line or (n - 1)
   local s, e
   if spec.range_at then
     s, e = spec.range_at(buf, line)
   elseif spec.all_ranges then
     local list = spec.all_ranges(buf)
     if list and #list > 0 then
-      s, e = innermost_covering(list, line)
+      s, e = innermost_covering(list, line, lo_line)
     end
   end
-  if s and e and s >= 0 and e > s and e < n then
-    return s, e
+  if s and e then
+    if e > hi_line then e = hi_line end
+    if s >= lo_line and s >= 0 and e > s and e < n then
+      return s, e
+    end
   end
   return nil
 end
@@ -189,14 +205,15 @@ local function provider_all_ranges(entry, buf)
 end
 
 local function active_range_at(buf, line)
+  local _, min_line, max_line = narrow_line_bounds(buf)
   local chosen = vars.get("fold_provider", buf)
   if chosen ~= nil then
     local entry = providers_by_name[chosen]
     if not entry then return nil end
-    return provider_range_at(entry, buf, line)
+    return provider_range_at(entry, buf, line, min_line, max_line)
   end
   for i = 1, #sorted_providers do
-    local s, e = provider_range_at(sorted_providers[i], buf, line)
+    local s, e = provider_range_at(sorted_providers[i], buf, line, min_line, max_line)
     if s then return s, e end
   end
   return nil
@@ -288,25 +305,32 @@ M.register_provider("marker", {
 })
 
 -- 2. Delimiter provider: multi-line { ... } blocks.
--- Skips line comments (//, --, non-directive #), block comments (/* ... */, --[[ ... ]]),
+-- Skips comments according to the buffer's major mode (comment_start / comment_end),
+-- plus /* ... */ when comment_start == "//" and --[=[ ... ]=] when comment_start == "--",
 -- and quoted strings ("...", '...' with backslash escapes). Keeps `} else {` lines visible.
-local C_DIRECTIVES = {
-  include = true, define = true, undef = true,
-  ["if"] = true, ifdef = true, ifndef = true, elif = true, ["else"] = true, endif = true,
-  pragma = true, error = true, warning = true, line = true,
-}
-
-local function is_c_directive(text, hash_pos)
-  if text:find("[^ \t]", 1) ~= hash_pos then return false end
-  local word = text:match("^#%s*(%a+)", hash_pos)
-  return word ~= nil and C_DIRECTIVES[word] == true
+local function mode_comment_syntax(buf)
+  local spec = buf and buf.major_mode and modes.get_major(buf.major_mode)
+  local cs = spec and spec.comment_start or nil
+  local ce = spec and spec.comment_end or nil
+  if not cs or cs == "" then return nil, nil, nil, false end
+  if ce and ce ~= "" then
+    return nil, cs, ce, false
+  end
+  if cs == "//" then
+    return cs, "/*", "*/", false
+  end
+  if cs == "--" then
+    return cs, nil, nil, true
+  end
+  return cs, nil, nil, false
 end
 
 local function delimiter_all_ranges(buf)
   local n = buf:line_count()
+  local line_comment, block_open, block_close, lua_long = mode_comment_syntax(buf)
   local stack = {}
   local ranges = {}
-  local block_end = nil -- closing pattern string for active multi-line block comment
+  local block_end = nil -- closing literal string for active multi-line block comment
   local last_closed_line = -1
   for line = 0, n - 1 do
     local text = buf:line_text(line)
@@ -319,68 +343,30 @@ local function delimiter_all_ranges(buf)
         block_end = nil
         i = e + 1
       else
-        local p = text:find("[{}\"'/%-#]", i)
+        local p_tok = text:find("[{}\"\']", i)
+        local p_line = line_comment and text:find(line_comment, i, true) or nil
+        local p_block = block_open and text:find(block_open, i, true) or nil
+
+        -- Pick earliest match; on tie prefer block_open over line_comment over token.
+        local kind, p = nil, nil
+        if p_tok then kind, p = "tok", p_tok end
+        if p_line and (not p or p_line <= p) then kind, p = "line", p_line end
+        if p_block and (not p or p_block <= p) then kind, p = "block", p_block end
         if not p then break end
-        local b = text:byte(p)
-        if b == 123 then -- '{'
-          if last_closed_line == line then
-            -- Closing '}' and opening '{' on the same line (e.g. `} else {`):
-            -- trim ranges that ended on this line so the line stays visible.
-            for r = #ranges, 1, -1 do
-              local f = ranges[r]
-              if f[2] ~= line then break end
-              if line - 1 > f[1] then
-                f[2] = line - 1
-              else
-                table.remove(ranges, r)
-              end
-            end
-            last_closed_line = -1
-          end
-          stack[#stack + 1] = line
-          i = p + 1
-        elseif b == 125 then -- '}'
-          local start_line = table.remove(stack)
-          if start_line and line > start_line then
-            ranges[#ranges + 1] = { start_line, line }
-            last_closed_line = line
-          end
-          i = p + 1
-        elseif b == 34 or b == 39 then -- '"' or "'"
-          local q = b
-          local j = p + 1
-          while j <= len do
-            local cb = text:byte(j)
-            if cb == 92 then -- '\'
-              j = j + 2
-            elseif cb == q then
-              j = j + 1
-              break
-            else
-              j = j + 1
-            end
-          end
-          i = j
-        elseif b == 47 then -- '/'
-          local nb = text:byte(p + 1)
-          if nb == 47 then -- '//'
+
+        if kind == "block" then
+          local _, e = text:find(block_close, p + #block_open, true)
+          if not e then
+            block_end = block_close
             break
-          elseif nb == 42 then -- '/*'
-            local _, e = text:find("*/", p + 2, true)
-            if not e then
-              block_end = "*/"
-              break
-            end
-            i = e + 1
-          else
-            i = p + 1
           end
-        elseif b == 45 then -- '-'
-          if text:byte(p + 1) == 45 then -- '--'
-            local eq = text:match("^%[(=*)%[", p + 2)
+          i = e + 1
+        elseif kind == "line" then
+          if lua_long then
+            local eq = text:match("^%[(=*)%[", p + #line_comment)
             if eq then
               local close_pat = "]" .. eq .. "]"
-              local _, e = text:find(close_pat, p + 4 + #eq, true)
+              local _, e = text:find(close_pat, p + #line_comment + 2 + #eq, true)
               if not e then
                 block_end = close_pat
                 break
@@ -390,16 +376,50 @@ local function delimiter_all_ranges(buf)
               break
             end
           else
-            i = p + 1
-          end
-        elseif b == 35 then -- '#'
-          if is_c_directive(text, p) then
-            i = p + 1
-          else
             break
           end
         else
-          i = p + 1
+          local b = text:byte(p)
+          if b == 123 then -- '{'
+            if last_closed_line == line then
+              -- Closing '}' and opening '{' on the same line (e.g. `} else {`):
+              -- trim ranges that ended on this line so the line stays visible.
+              for r = #ranges, 1, -1 do
+                local f = ranges[r]
+                if f[2] ~= line then break end
+                if line - 1 > f[1] then
+                  f[2] = line - 1
+                else
+                  table.remove(ranges, r)
+                end
+              end
+              last_closed_line = -1
+            end
+            stack[#stack + 1] = line
+            i = p + 1
+          elseif b == 125 then -- '}'
+            local start_line = table.remove(stack)
+            if start_line and line > start_line then
+              ranges[#ranges + 1] = { start_line, line }
+              last_closed_line = line
+            end
+            i = p + 1
+          else -- '"' or "'"
+            local q = b
+            local j = p + 1
+            while j <= len do
+              local cb = text:byte(j)
+              if cb == 92 then -- '\'
+                j = j + 2
+              elseif cb == q then
+                j = j + 1
+                break
+              else
+                j = j + 1
+              end
+            end
+            i = j
+          end
         end
       end
     end
@@ -927,6 +947,18 @@ commands.define("fold_close_all", function()
   local buf = v.buf
   if is_chrome_buf(buf) then return end
   local ranges = active_all_ranges(buf)
+  local is_narrow, min_line, max_line = narrow_line_bounds(buf)
+  if is_narrow and #ranges > 0 then
+    local kept = {}
+    for i = 1, #ranges do
+      local f = ranges[i]
+      if f[1] >= min_line and f[1] < max_line then
+        local e = math.min(f[2], max_line)
+        if e > f[1] then kept[#kept + 1] = { f[1], e } end
+      end
+    end
+    ranges = kept
+  end
   if #ranges == 0 then
     echo.show("Nothing to fold")
     return

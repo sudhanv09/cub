@@ -34,6 +34,7 @@ typedef struct {
   int fill_column;
   unsigned int show_whitespace;
   int tab_width;
+  int family;
   int reserved;
 } CubViewState;
 
@@ -127,6 +128,7 @@ typedef struct {
   unsigned int ul_color;
   unsigned int flags;
   int family_id;
+  float scale;
 } CubFace;
 
 typedef struct {
@@ -232,6 +234,8 @@ int     cub_view_recenter_anchor(int64_t view, int64_t pos, int where, CubScroll
 int64_t cub_view_visual_move(int64_t view, int64_t pos, int delta_rows, int goal_x, int* out_x);
 int     cub_view_visual_line_bounds(int64_t view, int64_t pos, int64_t* start_out, int64_t* end_out);
 int     cub_view_visible_range(int64_t view, CubVisibleRange* out);
+int     cub_view_set_layout_spans(int64_t view, const CubSpan* spans, int count);
+int     cub_view_page_rows(int64_t view, int dir);
 ]]
 ffi.cdef(CDEF)
 
@@ -582,7 +586,7 @@ function ui.view_new(b) return check(C.cub_view_new(b), "ui.view_new") end
 
 local state_out = ffi.new("CubViewState")
 -- st: { buf, point, mark, mark_active, scroll_line, scroll_row_byte, scroll_y_px,
---       scroll_x, wrap, fill_column, show_whitespace, tab_width }
+--       scroll_x, wrap, fill_column, show_whitespace, tab_width, family }
 function ui.view_set(view, st)
   state_out.buf = st.buf
   state_out.point = st.point
@@ -596,6 +600,7 @@ function ui.view_set(view, st)
   state_out.fill_column = st.fill_column or 0
   state_out.show_whitespace = st.show_whitespace or 0
   state_out.tab_width = st.tab_width or 0
+  state_out.family = st.family or 0
   state_out.reserved = 0
   check(C.cub_view_set(view, state_out), "ui.view_set")
 end
@@ -686,11 +691,12 @@ function ui.set_views(ids)
 end
 
 local face_out = ffi.new("CubFace")
--- f: { fg, bg, ul_color, flags, family_id } with raw ui.FACE flags (faces.lua builds these).
+-- f: { fg, bg, ul_color, flags, family_id, scale } with raw ui.FACE flags (faces.lua builds these).
 function ui.set_face(id, f)
   face_out.fg, face_out.bg, face_out.ul_color = f.fg or 0, f.bg or 0, f.ul_color or 0
   face_out.flags = f.flags or 0
   face_out.family_id = f.family_id or 0
+  face_out.scale = f.scale or 0
   check(C.cub_ui_set_face(id, face_out), "ui.set_face")
 end
 
@@ -772,6 +778,18 @@ function ui.visible_range(view)
     last_byte = tonumber(vis_range_out.last_byte),
     row_count = vis_range_out.row_count,
   }
+end
+
+-- spans: CubSpan[?] cdata of the faces that move geometry (scale > 0), whole
+-- buffer; n: count. C3 invalidates the row cache on every push.
+function ui.set_layout_spans(view, spans, n)
+  check(C.cub_view_set_layout_spans(view, spans, n), "ui.set_layout_spans")
+end
+
+-- Rows a page move takes from the view's current point, in `dir` (-1 or 1),
+-- whose cumulative height fits the viewport's text area.
+function ui.page_rows(view, dir)
+  return check(C.cub_view_page_rows(view, dir), "ui.page_rows")
 end
 
 return M

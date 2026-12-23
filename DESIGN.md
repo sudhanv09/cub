@@ -158,3 +158,114 @@ To unify rendering, hit-testing, cursor placement, visual motion, folding, narro
 - **O(1) scrollbar:** thumb height and position are computed from logical (unfolded, narrowed) lines in O(1), independent of wrapping or file size.
 - **Clusters and cells everywhere:** rows, drawing, `point_x`, `pos_at`, cursor and selection geometry, `display_column` and mode-line `%c`, `View:column` / `View:pos_at_column`, fill and tab stops, and rectangle slicing all step by grapheme cluster and measure with the display cells above. A tab or a wide character crossing a rectangle edge becomes the spaces of its columns outside the edge. Combining marks are drawn over their base glyph (at the pen after the base when the font's ink sits left of the origin, centred over the base's cells otherwise).
 - **Visual guides:** optional 1 px vertical fill-column ruler (`fill_column > 0`) and whitespace indicators (`CUB_WS_TABS`, `CUB_WS_TRAILING`, `CUB_WS_SPACES`) drawn in `CUB_FACE_WHITESPACE` (fallback `mode_line_border` for the ruler and `gutter_fg` for indicators).
++
++## 9. Variable Pitch and Face Scale (0.4.7)
++
++Per-view base font family (`CubViewState.family`, `0` = the default `mono` family), per-face `scale`
++(`CubFace.scale`, `0` = unset) and proportional advances. The main font still owns the gutter, mode
++line, tabs, echo, prompt and all monospace views; only a view whose base family is a proportional
++family draws text with per-run fonts.
++
++- **Run metrics.** `LineIter` walks a byte range as runs of one composed `(family, style, scale)`:
++  the paint `SpanSet` (draw) and the layout `SpanSet` (geometry only) both compose through
++  `SpanCursor`, but a layout run carries just the highest-priority `scale` that sets one and the
++  `family` of the first covering span, each resolved through `inherit` in Lua. A run's family is the
++  base family when the view is proportional and the face sets no family, the face's family when it
++  sets one, and the default family in a monospace view (so a `code` face inside prose still
++  measures with the main font's cells). A run's scale defaults to `1.0`.
++- **Advances and kerning.** In a monospace view every run takes the main font's advance scaled by
++  the run's scale (rounded, so scaled text is not cramped), kerning from the main font scaled the
++  same way. In a proportional view a run takes its own font's advance at the base pixel size times
++  the scale, rounded, and kerning between two glyphs of the same run and family only. A `family` of
++  the default family always takes the main font's cells, whatever the view. Tab stops are measured
++  in pixels from the line origin against the main font's space advance; a tab inside a scaled run
++  keeps that stop. Control characters render as `^X` in the run's font, both when measuring and when
++  drawing, so they agree.
++- **Row height and baseline.** `ensure_rows` gives each `VisualRow` the height of its tallest run
++  (each run's ascent, descent and line gap at its scaled size, `line_spacing` once per row) and
++  `baseline` = the row's ascent, the maximum ascent of its runs. Every glyph on the row is drawn on
++  that baseline; the row's `height` and `baseline` are what drawing, hit-testing, scrolling and
++  cursor placement use. A row with no layout span takes the base family's line height, so the
++  unwrapped fast path still does not scan characters. The glyph cache is keyed by the actual
++  pixel size and a natural-vs-cell flag, so a scale or a family never reuses the wrong bitmap.
++- **Chrome stays monospace.** Gutter numbers, mode lines, the prompt, fold markers, echo and tabs
++  keep `line_h` and the main font. Selection and span backgrounds fill the full row height; the
++  cursor takes the box of the run it sits in; underlines and whitespace marks are measured from the
++  row's baseline or the run's own height. A fold marker, like the gutter, is drawn on the row
++  baseline in the main font.
++- **Vertical motion.** `cub_view_visual_move` keeps pixel `goal_x` in a proportional view and the
++  display column in a monospace view (measured in unscaled cells, so a scaled span never moves the
++  goal). Paging steps rows whose cumulative height fills the viewport, so a tall heading never
++  scrolls past a line; `visible_lines` stays the base count for uniform rows. `ensure_visible`,
++  `scroll_by_px`, `scroll_by_rows` and `recenter` all work off `RowCursor.height`, never `line_h`.
++- **Prose.** `variable_pitch_mode` (buffer-local minor mode, lighter ` Variable Pitch`) switches a
++  buffer to the `prose` family, named by `prose_font_family` (default `sans`); a buffer-local
++  `variable_pitch` boolean (major modes set it in `init` via a local) is the source of truth the
++  mode mirrors. The mode is off for chrome buffers; `prose` is loaded lazily on first use and the
++  view's family is pushed through `CubViewState.family`.
++- **Faces.** `heading` (bold, scale `1.25`), `emphasis` (italic), `code` (family `mono`, background)
++  are built-in faces. `scale` and `family` are structural: themes state them only through the face
++  defaults (a palette theme does not carry them), while colours, underline, bold and italic stay
++  theme-derived.
++- **Performance.** Layout geometry is driven by the layout `SpanSet`, pushed in full by Lua on
++  every sync (memoized on the view's generation, so an unchanged view pushes nothing). A monospace
++  view with no scaled spans runs the same code as before: one predictable branch per character,
++  no allocation, no span walk. A scaled run changes only where `LineIter` branches.
+
+## Headless Screen Driver (for Agents and Scripts)
+
+`require("screen")` drives `cub` headlessly through the real event path (`cub_dispatch`), the real software renderer (`ui_draw`), and a real font, under a deterministic script-controlled clock. Nothing in normal windowed runs executes it or pays per-frame cost.
+
+### Example
+
+```lua
+local S = require("screen").open { width = 1000, height = 640, font_px = 20 }
+S.keys("C-x 3")
+S.type("hello world")
+S.click(400, 300)
+S.drag(996, 40, 996, 500, { steps = 8, delay_ms = 16 })
+S.wheel(400, 300, -3)
+S.step(16)
+S.resize(800, 600)
+S.shot("/tmp/a.png")
+print(S.dump())
+```
+
+Run with `./build/cub --batch script.lua`.
+
+### Lua API (`require("screen")`)
+
+- `screen.open(opts?) -> S`: opens an offscreen BGRA framebuffer with a real font and enables the deterministic virtual clock. Options: `width` (800), `height` (600), `font_px` (16), `font` / `font_path` (explicit font file), `font_family` (fontconfig family, default `"monospace"`), `load_init` (false; user `~/.config/cub/init.lua` is skipped unless true), `start_ms` (1000). Raises a clear error if the requested font file or family is missing.
+- `S.keys(seq)`: dispatches space-separated key chords (`"C-x 3"`, `"M-x"`, `"enter"`).
+- `S.type(text)`: dispatches UTF-8 `TEXT` events character by character.
+- `S.move(x, y, mods?)`: dispatches a hover `MOUSE_MOVE` event (`button = 0`).
+- `S.click(x, y, button?, mods?)`: dispatches `MOUSE_DOWN` + `MOUSE_UP` (default left button 1).
+- `S.drag(x0, y0, x1, y1, opts?)`: presses, interpolates `steps` (6) motion events with optional `delay_ms` (0) clock advances, and releases (`button`, `mods`).
+- `S.wheel(x, y, dy, dx?, mods?)`: dispatches `SCROLL` (positive `dy` = up, negative = down).
+- `S.resize(w, h)`: reallocates the framebuffer and dispatches `RESIZE`.
+- `S.step(ms)`: advances the virtual clock by `ms`, firing every due timer at its exact scheduled timestamp via `EV.TIMER`, then redraws. No timers or animations run outside `step`.
+- `S.shot(path, opts?)`: renders via `ui_draw` and writes a PNG (zero external dependencies). Options: `x`, `y`, `w`, `h` (crop region), `zoom` (integer pixel scale 1..16).
+- `S.dump(opts?)`: returns a compact, deterministic text representation read directly from the rendered `UiView.rows`, layout rects, cursor, selection, scrollbar, expanded mode line, and echo area (respects variable row heights). Option: `faces = true` appends per-row face span ranges.
+- `S.diff(path_a, path_b, opts?)`: compares two same-size PNGs and returns `{ width, height, x, y, w, h, total_pixels, diff_pixels, diff_ratio, out }`. Options: `out` (write a cropped magenta-highlighted difference PNG), `zoom` (scale factor, default 2 when pixels differ).
+- `S.now()`: current virtual clock in milliseconds.
+- `S.close()`: restores the real system clock.
+
+### Live Session (`cub --screen`)
+
+For step-by-step interactive control from an external process without restarting `cub`:
+
+- `./build/cub --screen [files...]` — reads one command per line from stdin, writes `OK <bytes>\n<payload>\n` or `ERR <bytes>\n<msg>\n` to stdout.
+- `./build/cub --screen --socket /tmp/cub.sock [files...]` — listens on a local Unix socket (`chmod 0600`, unlinked on `quit`).
+
+Supported commands: `open [w] [h] [font_px] [font_or_family]`, `keys <seq>`, `type <text>`, `move <x> <y> [mods]`, `click <x> <y> [btn] [mods]`, `drag <x0> <y0> <x1> <y1> [steps] [delay_ms]`, `wheel <x> <y> <dy> [dx] [mods]`, `resize <w> <h>`, `step <ms>`, `shot <path> [x y w h zoom]`, `dump [faces]`, `diff <a> <b> [out] [zoom]`, `eval <lua>`, `quit`.
+
+### Off-Screen Wayland (`scripts/offscreen.sh`)
+
+For features that require a real compositor (keyboard layouts, HiDPI scaling, fullscreen, drag-and-drop, touchpad gestures):
+
+```sh
+scripts/offscreen.sh --out /tmp/cub.png -- README.md
+scripts/offscreen.sh --driver 'python3 my_ei_driver.py' -- README.md
+```
+
+Runs `kwin_wayland --virtual` inside an isolated temporary `XDG_RUNTIME_DIR`, `HOME`, `XDG_CONFIG_HOME`, and `dbus-run-session` with `DISPLAY` unset, captures PNGs via KWin `ScreenShot2`, and cleans up processes and temporary files on exit.

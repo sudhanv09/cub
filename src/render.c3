@@ -95,7 +95,15 @@ struct Renderer
   int ascent_px;
   int line_h;
   int space_adv_px;
-  int cell_adv_px; // one display cell: the main font's advance for '0'
+  // Base metrics of the main font at the cached pixel size, kept untruncated
+  // so a scaled run scales them exactly. The int fields above are their
+  // truncations, for the chrome (mode line, gutter, prompt) and the fast path.
+  CInt base_ascent;
+  CInt base_descent;
+  CInt base_line_gap;
+  CInt base_space_adv;
+  CInt base_space_lsb;
+  int cell_adv_px; // one display cell at base size: the main font's advance for '0'
 }
 
 // Replaces the framebuffer. With a window, also creates the blit surface over it.
@@ -175,6 +183,11 @@ fn void Renderer.ensure_glyph_cache(&self, float pixel_size)
     self.line_h = HEADLESS_LINE_H + self.line_spacing;
     self.ascent_px = HEADLESS_LINE_H * 4 / 5;
     self.space_adv_px = HEADLESS_CHAR_W;
+    self.base_ascent = HEADLESS_LINE_H * 4 / 5;
+    self.base_descent = HEADLESS_LINE_H / 5;
+    self.base_line_gap = 0;
+    self.base_space_adv = HEADLESS_CHAR_W;
+    self.base_space_lsb = 0;
     self.cell_adv_px = HEADLESS_CHAR_W;
     return;
   }
@@ -185,6 +198,11 @@ fn void Renderer.ensure_glyph_cache(&self, float pixel_size)
     self.line_h = h + self.line_spacing;
     self.ascent_px = h * 4 / 5;
     self.space_adv_px = pixel_size >= 2.0f ? (int)(pixel_size / 2.0f) : 1;
+    self.base_ascent = h * 4 / 5;
+    self.base_descent = h / 5;
+    self.base_line_gap = 0;
+    self.base_space_adv = self.space_adv_px;
+    self.base_space_lsb = 0;
     self.cell_adv_px = self.space_adv_px;
     return;
   }
@@ -195,11 +213,16 @@ fn void Renderer.ensure_glyph_cache(&self, float pixel_size)
 
   CInt ascent, descent, line_gap;
   stbtt_get_font_vmetrics(info, &ascent, &descent, &line_gap);
+  self.base_ascent = ascent;
+  self.base_descent = descent;
+  self.base_line_gap = line_gap;
   self.ascent_px = (int)((float)ascent * self.scale);
   int font_h = (int)((float)(ascent - descent + line_gap) * self.scale);
 
   CInt space_adv, space_lsb;
   stbtt_get_codepoint_hmetrics(info, ' ', &space_adv, &space_lsb);
+  self.base_space_adv = space_adv;
+  self.base_space_lsb = space_lsb;
   self.space_adv_px = (int)((float)space_adv * self.scale);
   CInt cell_adv, cell_lsb;
   stbtt_get_codepoint_hmetrics(info, '0', &cell_adv, &cell_lsb);
@@ -213,47 +236,65 @@ fn void Renderer.ensure_glyph_cache(&self, float pixel_size)
 
 fn CInt clamp_cp(CInt cp) @inline => cp < 0 || cp > (CInt)MAX_CODEPOINT ? (CInt)REPLACEMENT_CHAR : cp;
 
-// The cached glyph of cp from the font in `slot` at the current size. Its advance
-// is the cell layout gives cp (the main font's), so layout never depends on which
-// font draws it. Any other font is rasterised at the main font's em size,
+// The cached glyph of cp from the font in `slot` at `size` pixels (the base size
+// times the run's scale). The advance is the main font's cell, rounded to the
+// nearest pixel, unless `natural`, where it is the font's own advance at `size`.
+// Any other font is rasterised at the main font's em size times the size ratio,
 // narrowed into the cell when wider and centred when narrower, on the shared
 // baseline.
-fn CachedGlyph* Renderer.get_glyph(&self, int slot, CInt cp)
+fn CachedGlyph* Renderer.get_glyph(&self, int slot, CInt cp, float size, bool natural)
 {
-  CachedGlyph* g = g_fonts[slot].glyph(self.cached_px, cp);
+  CachedGlyph* g = g_fonts[slot].glyph(size, cp, natural);
   if (g.loaded) return g;
 
-  CInt advance, lsb;
-  stbtt_get_codepoint_hmetrics(&g_fonts[self.main - 1].font.info, cp, &advance, &lsb);
-  g.loaded = true;
+  StbttFontInfo* info = &g_fonts[slot].font.info;
+  // The main font's scale at `size` pixels: exactly self.scale at the base
+  // size, so base-size cells and glyph boxes are bit-identical to before.
+  // Cell advances always come from the main font at this scale; other
+  // fonts rasterise at the main font's em size, scaled by the run's ratio.
+  float ratio = self.cached_px > 0.0f ? size / self.cached_px : 1.0f;
+  float main_scale = self.scale * ratio;
+  float scale_y = slot == self.main - 1 ? main_scale
+    : stbtt_scale_for_mapping_em_to_pixels(info, self.em_px * ratio);
   int cells = cp >= 0 ? gb_width(gb_props((uint)cp)) : 1;
-  int target = (int)((float)advance * self.scale);
-  if (cells == 2)
+  int target;
+  CInt advance, lsb;
+  if (natural)
   {
-    target = 2 * self.cell_adv_px;
+    stbtt_get_codepoint_hmetrics(info, cp, &advance, &lsb);
+    target = (int)((float)advance * scale_y + 0.5f);
   }
-  else if (cells == 0)
+  else
   {
-    target = 0;
-  }
-  else if (target <= 0)
-  {
-    target = self.cell_adv_px;
+    stbtt_get_codepoint_hmetrics(&g_fonts[self.main - 1].font.info, cp, &advance, &lsb);
+    // Base-size cells truncate, as they always did; scaled advances round,
+    // so a scaled run is not cramped by truncation.
+    float roundf = size != self.cached_px ? 0.5f : 0.0f;
+    target = (int)((float)advance * main_scale + roundf);
+    if (cells == 2)
+    {
+      CInt c0, l0;
+      stbtt_get_codepoint_hmetrics(&g_fonts[self.main - 1].font.info, '0', &c0, &l0);
+      target = 2 * (int)((float)c0 * main_scale + roundf);
+    }
+    else if (cells == 0)
+    {
+      target = 0;
+    }
+    else if (target <= 0)
+    {
+      CInt c0, l0;
+      stbtt_get_codepoint_hmetrics(&g_fonts[self.main - 1].font.info, '0', &c0, &l0);
+      target = (int)((float)c0 * main_scale + roundf);
+    }
   }
   g.advance_px = target;
-
-  StbttFontInfo* info = &g_fonts[slot].font.info;
-  float scale_x = self.scale;
-  float scale_y = self.scale;
+  g.loaded = true;
+  float scale_x = scale_y;
   int shift = 0;
-  if (slot != self.main - 1)
-  {
-    scale_y = stbtt_scale_for_mapping_em_to_pixels(info, self.em_px);
-    scale_x = scale_y;
-  }
-  // Zero-width marks keep the font's own shape at its own origin; a nonzero cell
-  // target may narrow or centre a glyph into its cells.
-  if (cells != 0 && (slot != self.main - 1 || cells != 1))
+  // Zero-width marks keep the font's own shape at its own origin; a nonzero
+  // cell target may narrow or centre a glyph into its cells.
+  if (!natural && cells != 0 && (slot != self.main - 1 || cells != 1))
   {
     CInt own, own_lsb;
     stbtt_get_codepoint_hmetrics(info, cp, &own, &own_lsb);
@@ -286,28 +327,222 @@ fn CachedGlyph* Renderer.get_glyph(&self, int slot, CInt cp)
   return g;
 }
 
+// The font that draws a run: family + style, at base size times scale.
+// `natural` is false for the main font's cell (default family, or any family
+// in a monospace view); a natural run takes its own advances.
+struct RunFont
+{
+  int family;   // 0 = default family
+  uint style;   // FONT_BOLD | FONT_ITALIC
+  float scale;  // 1.0 = base size
+  int slot;     // resolved font slot, or -1
+  float size;   // cached_px * scale
+  float scale_px; // the size's stb scale, for kerning
+  bool natural;
+  bool headless; // no fonts: fixed advances
+  int ascent;    // pixels at this size
+  int height;    // line height at this size, before line_spacing
+}
+
+// Metrics of a run's font at its scaled size, or the base font's when the
+// family is not loaded (headless). Ascent and height are the font's own;
+// the ascent is the baseline, the height the line height before line_spacing.
+fn RunFont Renderer.run_font(&self, int family, uint style, float scale)
+{
+  float size = self.cached_px * scale;
+  if (!self.use_font())
+  {
+    // Headless / no font: the fixed metrics, scaled by the run's scale.
+    // At scale 1.0 this is exactly ascent_px / line_h.
+    if (scale == 1.0f)
+    {
+      return {
+        .family = family, .style = style, .scale = scale, .slot = -1,
+        .size = size, .scale_px = 0.0f, .natural = false, .headless = true,
+        .ascent = self.ascent_px, .height = self.line_h,
+      };
+    }
+    int h = self.cached_px > 0.0f ? (int)((float)self.line_h * scale) : self.line_h;
+    return {
+      .family = family, .style = style, .scale = scale, .slot = -1,
+      .size = size, .scale_px = 0.0f, .natural = false, .headless = true,
+      .ascent = (int)((float)self.ascent_px * scale),
+      .height = h,
+    };
+  }
+  if (family == CUB_FAMILY_DEFAULT || family <= 0 || family >= MAX_FAMILIES || g_families[family].fonts[0] == 0)
+  {
+    if (scale == 1.0f)
+    {
+      return {
+        .family = family, .style = style, .scale = scale, .slot = self.main - 1,
+        .size = size, .scale_px = self.scale, .natural = false, .headless = false,
+        .ascent = self.ascent_px, .height = self.line_h,
+      };
+    }
+    return {
+      .family = family, .style = style, .scale = scale, .slot = self.main - 1,
+      .size = size, .scale_px = self.scale * scale, .natural = false, .headless = false,
+      .ascent = (int)((float)self.base_ascent * self.scale * scale),
+      .height = (int)((float)(self.base_ascent + self.base_descent + self.base_line_gap) * self.scale * scale) + self.line_spacing,
+    };
+  }
+  int slot = font_source(family, style, 32);
+  StbttFontInfo* info = &g_fonts[slot].font.info;
+  float scale_px = stbtt_scale_for_mapping_em_to_pixels(info, self.em_px * scale);
+  CInt ascent, descent, line_gap;
+  stbtt_get_font_vmetrics(info, &ascent, &descent, &line_gap);
+  return {
+    .family = family, .style = style, .scale = scale, .slot = slot,
+    .size = size, .scale_px = scale_px, .natural = true, .headless = false,
+    .ascent = (int)((float)ascent * scale_px),
+    .height = (int)((float)(ascent - descent + line_gap) * scale_px) + self.line_spacing,
+  };
+}
+
+// Metrics of the view's base family at the base size: the row height for a
+// row with no layout span. In a monospace view that is line_h and ascent_px.
+fn void Renderer.base_metrics(&self, int family, int* ascent, int* height)
+{
+  if (self.use_font() && family != CUB_FAMILY_DEFAULT && g_families[family].fonts[0] != 0)
+  {
+    RunFont run = self.run_font(family, 0, 1.0f);
+    *ascent = run.ascent;
+    *height = run.height;
+    return;
+  }
+  *ascent = self.ascent_px;
+  *height = self.line_h;
+}
+
+// The height and baseline of one visual row [start, end): the tallest run's
+// height (line_spacing once) and the greatest run ascent. A row with no
+// layout span is the base family at scale 1.0, without scanning characters.
+// With layout spans the walk is bounded by the span boundaries in the row.
+fn void Renderer.row_height(&self, TextBuf* text, sz start, sz end, UiConfig* cfg, int* ascent, int* height)
+{
+  if (cfg.layout_spans == null || cfg.layout_spans.is_empty())
+  {
+    self.base_metrics(cfg.family, ascent, height);
+    return;
+  }
+  SpanCursor sc @noinit;
+  sc.init(cfg.layout_spans, (long)start);
+  int max_ascent = 0;
+  int max_height = 0;
+  RunFont base = self.run_font(cfg.family, 0, 1.0f);
+  sz pos = start;
+  while (pos < end)
+  {
+    Composed* c = sc.at((long)pos);
+    RunFont run = self.run_for(c, cfg.family);
+    if (run.ascent > max_ascent) max_ascent = run.ascent;
+    if (run.height > max_height) max_height = run.height;
+    pos = clamp_sz((long)sc.next_boundary, (long)pos + 1, (long)end);
+  }
+  // The newline the row covers is part of the last run's height.
+  if (max_ascent == 0 || max_height == 0)
+  {
+    max_ascent = base.ascent;
+    max_height = base.height;
+  }
+  *ascent = max_ascent;
+  *height = max_height;
+}
+
+// The font of a composed layout run: its scale (1.0 when unset) and its
+// family, resolved against the view's base family. A monospace view always
+// measures with the default family, so a `code` span inside prose keeps the
+// main font's cells. A `family` of the default family is the main font's cell
+// in every view.
+fn RunFont Renderer.run_for(&self, Composed* c, int base_family)
+{
+  float scale = c.scale > 0.0f ? c.scale : 1.0f;
+  int family = c.family != 0 ? c.family : base_family;
+  RunFont run = self.run_font(family, c.style, scale);
+  if (!self.is_proportional(base_family) && c.family != 0)
+  {
+    // Monospace view: the face's family draws the glyph, but advances stay
+    // on the main font's cell. Mark the run as a cell run whose drawing
+    // font is the face's family.
+    run.natural = false;
+    run.family = c.family;
+  }
+  return run;
+}
+
+// Whether a view's base family is proportional (loaded and not the default).
+fn bool Renderer.is_proportional(&self, int base_family)
+{
+  return base_family != 0 && base_family != CUB_FAMILY_DEFAULT
+    && base_family < MAX_FAMILIES && g_families[base_family].fonts[0] != 0;
+}
+
+// The advance of cp in a run's font, in pixels.
+fn int Renderer.run_advance(&self, RunFont* run, CInt cp)
+{
+  if (run.natural) return self.natural_advance(font_source(run.family, run.style, cp), cp, run.size);
+  return self.cell_advance(cp, run.size);
+}
+
+// The main font's advance of cp at the current run's size, in pixels. In a
+// monospace view the run is the main font's cell; in a proportional view a
+// default-family run takes the main font's cell too, so both measure the same.
+fn int Renderer.cell_advance(&self, CInt cp, float size)
+{
+  if (!self.use_font()) return (int)((float)self.space_adv_px * size / self.cached_px + 0.5f);
+  return self.get_glyph(self.main - 1, clamp_cp(cp), size, false).advance_px;
+}
+
+// The font's own advance of cp at the current run's size, in pixels.
+fn int Renderer.natural_advance(&self, int slot, CInt cp, float size)
+{
+  if (!self.use_font()) return (int)((float)self.space_adv_px * size / self.cached_px + 0.5f);
+  return self.get_glyph(slot, clamp_cp(cp), size, true).advance_px;
+}
+
 // Horizontal advance of one codepoint (the fixed cell width without glyphs).
 fn int Renderer.advance(&self, CInt cp)
 {
-  return self.use_font() ? self.get_glyph(self.main - 1, clamp_cp(cp)).advance_px : self.space_adv_px;
+  return self.use_font() ? self.get_glyph(self.main - 1, clamp_cp(cp), self.cached_px, false).advance_px : self.space_adv_px;
 }
 
-// Advance of a whole cluster: a single one-cell character keeps the main font's
-// advance for its glyph; wide and multi-codepoint clusters take whole cells.
-fn int Renderer.cluster_advance_px(&self, uint cp, int cells, bool single_cp) @inline
+// Width of the two cells "^X" of a control character, in the run's font.
+fn int Renderer.control_width_in(&self, RunFont* run, uint cp)
 {
-  if (cells == 0) return 0;
-  if (cells == 1 && single_cp) return self.advance((CInt)cp);
-  return cells * self.cell_adv_px;
+  if (run != null && run.natural)
+  {
+    return self.natural_advance(font_source(run.family, run.style, '^'), '^', run.size)
+      + self.natural_advance(font_source(run.family, run.style, control_letter(cp)), control_letter(cp), run.size);
+  }
+  float size = run != null ? run.size : self.cached_px;
+  return self.cell_advance('^', size) + self.cell_advance(control_letter(cp), size);
 }
 
 // Width of the two cells "^X" of a control character.
-fn int Renderer.control_width(&self, uint cp) => self.advance('^') + self.advance(control_letter(cp));
+fn int Renderer.control_width(&self, uint cp) => self.cell_advance('^', self.cached_px) + self.cell_advance(control_letter(cp), self.cached_px);
 
 fn int Renderer.kern(&self, CInt prev, CInt cp)
 {
   if (prev < 0 || !self.use_font()) return 0;
   return (int)((float)stbtt_get_codepoint_kern_advance(&g_fonts[self.main - 1].font.info, prev, cp) * self.scale);
+}
+
+// Kerning of cp after prev, inside one run. Kerning only applies within a
+// family and a size, and is clamped to half the previous glyph's advance, so a
+// click in the gap can never round-trip to the wrong character.
+fn int Renderer.kern_run(&self, RunFont* run, CInt prev, CInt cp)
+{
+  if (prev < 0 || !self.use_font()) return 0;
+  int slot = run.natural ? font_source(run.family, run.style, cp) : run.slot;
+  int kern = (int)((float)stbtt_get_codepoint_kern_advance(&g_fonts[slot].font.info, prev, cp) * run.scale_px);
+  if (kern < 0)
+  {
+    int prev_adv = run.natural ? self.natural_advance(font_source(run.family, run.style, prev), prev, run.size)
+                               : self.cell_advance(prev, run.size);
+    if (kern < -prev_adv / 2) kern = -prev_adv / 2;
+  }
+  return kern;
 }
 
 // Layout of the 0.2 full-window view.
@@ -338,31 +573,51 @@ fn int Renderer.tab_stop(&self, UiConfig* cfg)
   return stop > 0 ? stop : 1;
 }
 
-// Walks grapheme clusters measuring their cells in pixels from the line origin. Tabs
-// run to the next stop measured from the line origin; '\r' and '\n' have no width;
-// other control characters take the two cells of "^X"; a cluster takes its display
-// cells (0, 1 or 2) except that a single one-cell codepoint keeps the main font's
-// advance and kerning against the previous character. draw_view, point_x and
-// pos_in_line all step with it, so drawing, cursor x and hit testing always agree.
+// Walks grapheme clusters measuring their pixels from the line origin; each cluster
+// belongs to the run at its first byte (a run boundary inside a cluster takes effect
+// at the next cluster). Tabs run to the next stop measured from the line origin;
+// '\r' and '\n' have no width; other control characters take the two cells of "^X".
+// A cell run takes its display cells times the cell width at the run's size; a
+// natural (proportional) run takes the base glyph's own advance, marks add nothing,
+// and kerning applies only between single-codepoint clusters. draw_view, point_x
+// and pos_in_line all step with it, so drawing, cursor x and hit testing agree.
 struct LineIter
 {
   Renderer* r;
+  UiConfig* cfg;
   ClusterIter chars;
   int tab_stop;
   CInt prev;
-  uint cp;        // first codepoint of the current cluster
-  bool single_cp; // the cluster is one codepoint
-  sz start;       // its first byte
-  sz n;           // its length in bytes
-  int cell_x;     // start of its cell
-  int rx;         // end of its cell
+  uint cp;         // first codepoint of the current cluster
+  bool single_cp;  // the cluster is one codepoint
+  sz start;        // its first byte
+  sz n;            // its length in bytes
+  int cell_x;      // start of its cell
+  int rx;          // end of its cell
+  RunFont run;     // font of the current run
+  bool has_run;    // the layout spans exist: pick the run per cluster
+  SpanCursor sc;   // layout span walk, only when has_run
+  sz run_start;    // first byte of the current run
+  int cell_w;      // one display cell in self.run (cell runs)
+  int base_w;      // advance of the cluster's base in the measured run
+  bool fast_ascii; // monospace cell run with no layout spans
+}
+
+// Sets the walk's current run and the cell width it uses in cell (monospace) runs.
+fn void LineIter.use_run(&self, RunFont run)
+{
+  self.run = run;
+  self.cell_w = run.natural ? 0 : self.r.cell_advance('0', run.size);
+  self.fast_ascii = !run.natural && !self.has_run;
 }
 
 // Starts at `pos`, which must begin a line.
 fn void LineIter.init(&self, Renderer* r, TextBuf* text, sz pos, UiConfig* cfg)
 {
   r.ensure_glyph_cache(cfg.font_px);
-  *self = { .r = r, .tab_stop = r.tab_stop(cfg) };
+  *self = { .r = r, .cfg = cfg, .tab_stop = r.tab_stop(cfg) };
+  self.has_run = cfg.layout_spans != null && !cfg.layout_spans.is_empty();
+  self.use_run(r.run_font(cfg.family, 0, 1.0f));
   self.restart(text, pos);
 }
 
@@ -371,15 +626,29 @@ fn void LineIter.restart(&self, TextBuf* text, sz pos)
 {
   self.chars = text.clusters_from(pos);
   self.new_line();
+  if (self.has_run)
+  {
+    self.sc.init(self.cfg.layout_spans, (long)pos);
+    self.run_start = pos;
+  }
 }
 
 // Starts mid-line at `pos`, continuing with the accumulated rx and kerning
-// predecessor of a previous walk that stopped there.
+// predecessor of a previous walk that stopped there. The predecessor is
+// resumed only when the run at `pos` is the same run as at the checkpoint:
+// otherwise `prev` is -1.
 fn void LineIter.init_at(&self, Renderer* r, TextBuf* text, sz pos, int rx, CInt prev, UiConfig* cfg)
 {
   r.ensure_glyph_cache(cfg.font_px);
-  *self = { .r = r, .tab_stop = r.tab_stop(cfg), .prev = prev, .rx = rx };
+  *self = { .r = r, .cfg = cfg, .tab_stop = r.tab_stop(cfg), .prev = prev, .rx = rx };
+  self.has_run = cfg.layout_spans != null && !cfg.layout_spans.is_empty();
+  self.use_run(r.run_font(cfg.family, 0, 1.0f));
   self.chars = text.clusters_from(pos);
+  if (self.has_run)
+  {
+    self.sc.init(cfg.layout_spans, (long)pos);
+    self.run_start = pos;
+  }
 }
 
 // The next character starts a new line (call after a '\n').
@@ -391,10 +660,11 @@ fn void LineIter.new_line(&self) @inline
 
 fn bool LineIter.next(&self)
 {
-  // Fast path for runs of printable ASCII: both bytes already in the chunk means
-  // this character is a whole cluster, so skip the cluster machinery entirely.
+  // Fast path for runs of printable ASCII in a monospace view with no layout
+  // spans: both bytes already in the chunk means this character is a whole
+  // cluster, so skip the cluster machinery, peek and run bookkeeping.
   CharIter* ch = &self.chars.chars;
-  if (!self.chars.has_pending && ch.back_len == 0 && ch.idx + 1 < ch.chunk.len)
+  if (self.fast_ascii && !self.chars.has_pending && ch.back_len == 0 && ch.idx + 1 < ch.chunk.len)
   {
     uint b = (uint)ch.chunk[ch.idx] & 0xFF;
     uint nb = (uint)ch.chunk[ch.idx + 1] & 0xFF;
@@ -409,7 +679,8 @@ fn bool LineIter.next(&self)
       self.n = 1;
       self.rx += self.r.kern(self.prev, (CInt)b);
       self.cell_x = self.rx;
-      self.rx += self.r.advance((CInt)b);
+      self.rx += self.cell_w;
+      self.base_w = self.cell_w;
       self.prev = (CInt)b;
       return true;
     }
@@ -436,20 +707,45 @@ fn bool LineIter.next(&self)
   if (is_control(cp))
   {
     self.cell_x = self.rx;
-    self.rx += self.r.control_width(cp);
+    self.rx += self.r.control_width_in(&self.run, cp);
     self.prev = -1;
     return true;
   }
-  if (cl.cells == 1 && cl.single_cp)
+  if (self.has_run)
   {
-    self.rx += self.r.kern(self.prev, (CInt)cp);
+    Composed* c = self.sc.at((long)self.start);
+    RunFont run = self.r.run_for(c, self.cfg.family);
+    if (run.family != self.run.family || run.style != self.run.style || run.scale != self.run.scale)
+    {
+      self.use_run(run);
+      self.prev = -1;
+    }
+  }
+  if (self.run.natural)
+  {
+    // Proportional run: the base glyph's own advance; marks add nothing and
+    // kerning applies only between single-codepoint clusters.
+    int adv = self.r.run_advance(&self.run, (CInt)cp);
+    if (cl.single_cp && self.prev >= 0) self.rx += self.r.kern_run(&self.run, self.prev, (CInt)cp);
     self.cell_x = self.rx;
-    self.rx += self.r.advance((CInt)cp);
+    self.rx += adv;
+    self.base_w = adv;
+    self.prev = cl.single_cp ? (CInt)cp : -1;
+    return true;
+  }
+  // Cell run: display cells times the cell width at the run's size.
+  self.cell_x = self.rx;
+  if (cl.single_cp && cl.cells == 1)
+  {
+    self.rx += self.r.kern_run(&self.run, self.prev, (CInt)cp);
+    self.cell_x = self.rx;
+    self.rx += self.cell_w;
+    self.base_w = self.cell_w;
     self.prev = (CInt)cp;
     return true;
   }
-  self.cell_x = self.rx;
-  self.rx += self.r.cluster_advance_px(cp, cl.cells, cl.single_cp);
+  self.rx += cl.cells * self.cell_w;
+  self.base_w = gb_width(cl.props) * self.cell_w;
   self.prev = -1;
   return true;
 }
@@ -487,7 +783,9 @@ struct PointXCache
   TextBuf* text;
   ulong edits;
   ulong layout_gen;
+  ulong layout_rev; // the view's layout-spans generation
   int tab_width;
+  int family;
   sz line_start;
   sz pos;
   int rx;
@@ -497,7 +795,9 @@ struct PointXCache
   TextBuf* cps_text;
   ulong cps_edits;
   ulong cps_layout_gen;
+  ulong cps_layout_rev;
   int cps_tab_width;
+  int cps_family;
   sz cps_line_start;
 }
 
@@ -535,12 +835,12 @@ fn void PointXCache.push(&self, sz pos, int rx, CInt prev)
 // Checkpoints stay valid for the same text, layout and line; after one edit only
 // the prefix up to the edit remains, and any other change drops them. Always stores
 // the new walk state and records missing checkpoints passed on the way.
-fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ulong layout_gen, PointXCache* cache)
+fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ulong layout_gen, ulong layout_rev, PointXCache* cache)
 {
   LineCol lc    = text.byte_to_line_col(point);
   sz line_start = point - lc.col;
 
-  if (cache.cps_text != text || cache.cps_layout_gen != layout_gen || cache.cps_tab_width != cfg.tab_width || cache.cps_line_start != line_start)
+  if (cache.cps_text != text || cache.cps_layout_gen != layout_gen || cache.cps_layout_rev != layout_rev || cache.cps_tab_width != cfg.tab_width || cache.cps_family != cfg.family || cache.cps_line_start != line_start)
   {
     cache.cp_len = 0;
   }
@@ -567,13 +867,17 @@ fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ul
   cache.cps_text = text;
   cache.cps_edits = text.edits;
   cache.cps_layout_gen = layout_gen;
+  cache.cps_layout_rev = layout_rev;
   cache.cps_tab_width = cfg.tab_width;
+  cache.cps_family = cfg.family;
   cache.cps_line_start = line_start;
 
   LineIter it;
   bool reuse = cache.text == text
     && cache.layout_gen == layout_gen
+    && cache.layout_rev == layout_rev
     && cache.tab_width == cfg.tab_width
+    && cache.family == cfg.family
     && cache.line_start == line_start
     && point >= cache.pos
     && (cache.edits == text.edits
@@ -638,7 +942,9 @@ fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ul
       cache.text = text;
       cache.edits = text.edits;
       cache.layout_gen = layout_gen;
+      cache.layout_rev = layout_rev;
       cache.tab_width = cfg.tab_width;
+      cache.family = cfg.family;
       cache.line_start = line_start;
       cache.pos = it.start;
       cache.rx = rx_before;
@@ -651,7 +957,9 @@ fn int Renderer.point_x_cached(&self, TextBuf* text, sz point, UiConfig* cfg, ul
   cache.text = text;
   cache.edits = text.edits;
   cache.layout_gen = layout_gen;
+  cache.layout_rev = layout_rev;
   cache.tab_width = cfg.tab_width;
+  cache.family = cfg.family;
   cache.line_start = line_start;
   cache.pos = pos;
   cache.rx = it.rx;
@@ -685,7 +993,49 @@ fn Clip Renderer.bound(&self, Clip clip) @inline => clip.meet({ 0, 0, self.fb_w,
 fn void Renderer.blit_glyph(&self, CInt cp, int cursor_x, int baseline, char[3] fg_rgb, Clip clip = NO_CLIP, int family = 0, uint style = 0)
 {
   cp = clamp_cp(cp);
-  CachedGlyph* g = self.get_glyph(font_source(family, style, cp), cp);
+  CachedGlyph* g = self.get_glyph(font_source(family, style, cp), cp, self.cached_px, false);
+  if (g.w <= 0 || g.h <= 0) return;
+
+  int gx0 = cursor_x + g.x0;
+  int gy0 = baseline + g.y0;
+  Clip c  = self.bound(clip).meet({ gx0, gy0, gx0 + g.w, gy0 + g.h });
+
+  uint fg         = 0xFF000000 | ((uint)fg_rgb[0] << 16) | ((uint)fg_rgb[1] << 8) | (uint)fg_rgb[2];
+  bool raw        = self.raw_blend;
+  BlendMemo* memo = blend_memo(fg, raw);
+  int width       = c.x1 - c.x0;
+
+  for (int dy = c.y0; dy < c.y1; dy++)
+  {
+    char* cover = g.bitmap.ptr + ((dy - gy0) * g.w + c.x0 - gx0);
+    uint* out   = (uint*)self.pixels.ptr + ((sz)dy * self.fb_w + c.x0);
+    for (int dx = 0; dx < width; dx++)
+    {
+      uint alpha = cover[dx];
+      if (alpha == 0) continue;
+      if (alpha == 255)
+      {
+        out[dx] = fg;
+        continue;
+      }
+      uint under = out[dx];
+      if (memo.under[alpha] != under)
+      {
+        memo.under[alpha] = under;
+        memo.over[alpha] = blend_pixel(fg, under, alpha, raw);
+      }
+      out[dx] = memo.over[alpha];
+    }
+  }
+}
+
+// Needs a font (use_font). Draws cp in `run`'s font at its scaled size, on
+// the shared row baseline. A natural run takes its own advance.
+fn void Renderer.blit_glyph_run(&self, CInt cp, int cursor_x, int baseline, char[3] fg_rgb, Clip clip = NO_CLIP, RunFont* run)
+{
+  cp = clamp_cp(cp);
+  int slot = font_source(run.family, run.style, cp);
+  CachedGlyph* g = self.get_glyph(slot, cp, run.size, run.natural);
   if (g.w <= 0 || g.h <= 0) return;
 
   int gx0 = cursor_x + g.x0;
@@ -750,25 +1100,27 @@ fn bool cluster_cp_noglyph(uint cp, ushort props) @inline
   return is_invisible((CInt)cp);
 }
 
-// Draws one codepoint of a cluster: pieces that take cells draw at `x`; combining
-// marks (which take no cell) draw over the base glyph whose cells span
-// [base_x, base_x + base_w). A mark whose ink lies left of the origin expects the
-// pen after the base; one designed around its own origin is centred over the base.
-fn void Renderer.draw_cluster_cp(&self, uint cp, ushort props, int cells, int x, int base_x, int base_w, int baseline,
-  char[3] fg, Clip clip, int family, uint style)
+// Draws one codepoint of a cluster: pieces that take cells draw at `x` in the
+// run's font; combining marks (which take no cell) draw over the base glyph whose
+// advance in that run is `base_w` at `base_x`. A mark whose ink lies left of the
+// origin expects the pen after the base; one designed around its own origin is
+// centred over the base.
+fn void Renderer.draw_cluster_piece(&self, uint cp, ushort props, int cells, int x, int base_x, int base_w, int baseline,
+  char[3] fg, Clip clip, RunFont* run)
 {
   if (cluster_cp_noglyph(cp, props)) return;
   if (cells > 0)
   {
-    self.blit_glyph((CInt)cp, x, baseline, fg, clip, family, style);
+    self.blit_glyph_run((CInt)cp, x, baseline, fg, clip, run);
     return;
   }
   if (gb_class(props) == GB_EXTEND)
   {
     CInt c = clamp_cp((CInt)cp);
-    CachedGlyph* g = self.get_glyph(font_source(family, style, c), c);
+    int slot = font_source(run.family, run.style, c);
+    CachedGlyph* g = self.get_glyph(slot, c, run.size, run.natural);
     if (g.w <= 0 || g.h <= 0) return;
-    int bw = base_w > 0 ? base_w : self.cell_adv_px;
+    int bw = base_w > 0 ? base_w : (run.natural ? self.run_advance(run, ' ') : self.cell_advance(' ', run.size));
     int mx;
     if (g.x0 + g.w / 2 < 0)
     {
@@ -778,13 +1130,14 @@ fn void Renderer.draw_cluster_cp(&self, uint cp, ushort props, int cells, int x,
     {
       mx = base_x + (bw - g.w) / 2 - g.x0;
     }
-    self.blit_glyph(c, mx, baseline, fg, clip, family, style);
+    self.blit_glyph_run(c, mx, baseline, fg, clip, run);
   }
 }
 
 fn int Renderer.measure_string(&self, String text, float pixel_size)
 {
   self.ensure_glyph_cache(pixel_size);
+  RunFont run = self.run_font(CUB_FAMILY_DEFAULT, 0, 1.0f);
   int w        =  0;
   CInt prev_cp = -1;
   sz i         =  0;
@@ -796,24 +1149,40 @@ fn int Renderer.measure_string(&self, String text, float pixel_size)
     next_cluster_slice(text, &i, &cp, &cells);
     if (is_control(cp))
     {
-      w += self.control_width(cp);
+      w += self.control_width_in(&run, (uint)cp);
       prev_cp = -1;
       continue;
     }
     if (cp == '\t')
     {
-      w += self.advance(' ');
+      w += self.cell_advance(' ', run.size);
       prev_cp = -1;
       continue;
     }
+    int cell_w = run.natural ? 0 : self.cell_advance('0', run.size);
     bool single = (i - start) == utf8_seq_len(text[start]);
+    if (run.natural)
+    {
+      int adv = self.run_advance(&run, (CInt)cp);
+      if (single)
+      {
+        w += self.kern_run(&run, prev_cp, (CInt)cp) + adv;
+        prev_cp = (CInt)cp;
+      }
+      else
+      {
+        w += adv;
+        prev_cp = -1;
+      }
+      continue;
+    }
     if (cells == 1 && single)
     {
-      w += self.kern(prev_cp, (CInt)cp) + self.advance((CInt)cp);
+      w += self.kern_run(&run, prev_cp, (CInt)cp) + cell_w;
       prev_cp = (CInt)cp;
       continue;
     }
-    w += self.cluster_advance_px(cp, cells, single);
+    w += cells * cell_w;
     prev_cp = -1;
   }
   return w;
@@ -847,6 +1216,7 @@ fn void Renderer.draw_string(&self, String text, int x, int y, float pixel_size,
   int cursor_x =  x;
   CInt prev_cp = -1;
   sz i         =  0;
+  RunFont run = self.run_font(family, style, 1.0f);
 
   while (i < text.len)
   {
@@ -858,31 +1228,40 @@ fn void Renderer.draw_string(&self, String text, int x, int y, float pixel_size,
     {
       Face* esc = face_get(CUB_FACE_ESCAPE);
       char[3] fg = esc != null && (esc.flags & CUB_FACE_HAS_FG) != 0 ? rgb_of(esc.fg) : fg_rgb;
-      self.blit_glyph('^', cursor_x, baseline, fg, clip, family, style);
-      cursor_x += self.advance('^');
-      CInt letter = control_letter(cp);
-      self.blit_glyph(letter, cursor_x, baseline, fg, clip, family, style);
-      cursor_x += self.advance(letter);
+      self.blit_glyph_run('^', cursor_x, baseline, fg, clip, &run);
+      cursor_x += self.run_advance(&run, '^');
+      CInt letter = control_letter((uint)cp);
+      self.blit_glyph_run(letter, cursor_x, baseline, fg, clip, &run);
+      cursor_x += self.run_advance(&run, letter);
       prev_cp = -1;
       continue;
     }
     if (cp == '\t')
     {
-      cursor_x += self.advance(' ');
+      cursor_x += self.cell_advance(' ', run.size);
       prev_cp = -1;
       continue;
     }
+    int cell_w = run.natural ? 0 : self.cell_advance('0', run.size);
     bool single = (i - start) == utf8_seq_len(text[start]);
-    if (cells == 1 && single)
+    int adv = run.natural ? self.run_advance(&run, (CInt)cp) : cells * cell_w;
+    if (single && cells > 0)
     {
-      cursor_x += self.kern(prev_cp, (CInt)cp);
-      self.blit_glyph((CInt)cp, cursor_x, baseline, fg_rgb, clip, family, style);
-      cursor_x += self.advance((CInt)cp);
+      if (prev_cp >= 0) cursor_x += self.kern_run(&run, prev_cp, (CInt)cp);
+      self.blit_glyph_run((CInt)cp, cursor_x, baseline, fg_rgb, clip, &run);
+      cursor_x += adv;
       prev_cp = (CInt)cp;
       continue;
     }
+    if (single)
+    {
+      self.draw_cluster_piece(cp, gb_props(cp), 0, cursor_x, cursor_x, 0, baseline, fg_rgb, clip, &run);
+      prev_cp = -1;
+      continue;
+    }
+    prev_cp = -1;
     int base_x = cursor_x;
-    int base_w = 0;
+    int base_w = run.natural ? adv : gb_width(gb_props(cp)) * cell_w;
     int off    = 0;
     GraphemeState gs = {};
     sz j = start;
@@ -892,14 +1271,12 @@ fn void Renderer.draw_string(&self, String text, int x, int y, float pixel_size,
       uint c = utf8_unit(text[j..], &u);
       ushort p = gb_props(c);
       int take = gs.has_prev ? cluster_join_cells(gs.prev, p, gs.ext) : gb_width(p);
-      if (!gs.has_prev) base_w = take * self.cell_adv_px;
-      self.draw_cluster_cp(c, p, take, base_x + off, base_x, base_w, baseline, fg_rgb, clip, family, style);
-      off += take * self.cell_adv_px;
+      self.draw_cluster_piece(c, p, take, base_x + off, base_x, base_w, baseline, fg_rgb, clip, &run);
+      if (!run.natural) off += take * cell_w;
       gs.consume(p);
       j += u;
     }
-    cursor_x = base_x + cells * self.cell_adv_px;
-    prev_cp = -1;
+    cursor_x = base_x + adv;
   }
 }
 
@@ -923,40 +1300,49 @@ fn void Renderer.draw_gutter_number(&self, sz line_idx, sz cur_line, int y_top, 
   };
 }
 
+// One line-high rect clipped to the text area, `h` tall.
+fn void Renderer.draw_text_rect_h(&self, int x, int y, int w, int h, char[3] rgb, UiLayout* layout)
+{
+  self.draw_rect(x, y, w, h, rgb, layout.clip_text);
+}
+
 // One line-high rect clipped to the text area.
 fn void Renderer.draw_text_rect(&self, int x, int y, int w, char[3] rgb, UiLayout* layout)
 {
-  self.draw_rect(x, y, w, self.line_h, rgb, layout.clip_text);
+  self.draw_text_rect_h(x, y, w, self.line_h, rgb, layout);
 }
 
 // A block or bar, or a hollow box for either style while the window lacks focus.
-fn void Renderer.draw_cursor(&self, int x, int y_top, int cell_w, UiConfig* cfg, UiLayout* layout)
+// `run` is the font of the character under the cursor (its own height when
+// given, else the row's); `baseline` is the row baseline.
+fn void Renderer.draw_cursor(&self, int x, int y_top, int cell_w, UiConfig* cfg, UiLayout* layout, int h, int baseline, int min_cell_w)
 {
-  int cell = cell_w > 2 ? cell_w : self.space_adv_px;
+  int cell = cell_w > 2 ? cell_w : min_cell_w;
+  int box_h = h > 0 ? h : self.line_h;
   if (self.unfocused)
   {
     self.draw_rect(x, y_top, cell, 1, cfg.cursor, layout.clip_text);
-    self.draw_rect(x, y_top + self.line_h - 1, cell, 1, cfg.cursor, layout.clip_text);
-    self.draw_text_rect(x, y_top, 1, cfg.cursor, layout);
-    self.draw_text_rect(x + cell - 1, y_top, 1, cfg.cursor, layout);
+    self.draw_rect(x, y_top + box_h - 1, cell, 1, cfg.cursor, layout.clip_text);
+    self.draw_text_rect_h(x, y_top, 1, box_h, cfg.cursor, layout);
+    self.draw_text_rect_h(x + cell - 1, y_top, 1, box_h, cfg.cursor, layout);
     return;
   }
-  self.draw_text_rect(x, y_top, cfg.cursor_style == BLOCK ? cell : 2, cfg.cursor, layout);
+  self.draw_text_rect_h(x, y_top, cfg.cursor_style == BLOCK ? cell : 2, box_h, cfg.cursor, layout);
 }
 
-// Underline under one cell, kept inside the line. LINE is a 1 px row 2 px below the
-// baseline; WAVY a zigzag of 2 px amplitude and 4 px period, phased on window x so
-// adjacent cells join up.
-fn void Renderer.draw_underline(&self, UlStyle style, int x, int w, int y_top, char[3] rgb, UiLayout* layout)
+// Underline under one cell, kept inside the row. LINE is a 1 px row 2 px below
+// the row baseline; WAVY a zigzag of 2 px amplitude and 4 px period, phased on
+// window x so adjacent cells join up.
+fn void Renderer.draw_underline(&self, UlStyle style, int x, int w, int y_top, char[3] rgb, UiLayout* layout, int h, int baseline)
 {
-  int last = y_top + self.line_h - 1;
+  int last = y_top + h - 1;
   if (style == LINE)
   {
-    int y = y_top + self.ascent_px + 2;
+    int y = baseline + 2;
     self.draw_rect(x, y < last ? y : last, w, 1, rgb, layout.clip_text);
     return;
   }
-  int top = y_top + self.ascent_px + 1;
+  int top = baseline + 1;
   if (top > last - 2) top = last - 2;
   if (top < y_top) top = y_top;
   for (int px = x; px < x + w; px++)
@@ -982,6 +1368,7 @@ fn void Renderer.draw_line_chrome(&self, sz line_idx, sz cur_line, int y_top, Ui
 // ============================================================================
 
 const sz WRAP_SEG_BYTES       = 4096;
+const sz WRAP_SEG_BACKTRACK   = 256;
 const sz WRAP_CHECKPOINT_STEP = 1024;
 
 // Single source of truth for viewport drawing, hit-testing, cursor/selection,
@@ -1396,6 +1783,8 @@ fn sz snap_utf8_start(TextBuf* text, sz pos, sz lo)
 
 // Deterministic canonical wrap segment boundary k for [line_start, line_end].
 // Lines <= WRAP_SEG_BYTES form a single segment [line_start, line_end).
+// Backtracks up to WRAP_SEG_BACKTRACK bytes to land after whitespace so prose
+// does not split words at segment boundaries.
 fn sz wrap_seg_bound(TextBuf* text, sz line_start, sz line_end, sz k)
 {
   if (k == 0) return line_start;
@@ -1403,7 +1792,20 @@ fn sz wrap_seg_bound(TextBuf* text, sz line_start, sz line_end, sz k)
   if (k > line_len / WRAP_SEG_BYTES) return line_end;
   sz raw = line_start + k * WRAP_SEG_BYTES;
   if (raw >= line_end) return line_end;
-  return snap_utf8_start(text, raw, line_start);
+  sz snapped = snap_utf8_start(text, raw, line_start);
+  sz scan_start = snapped > line_start + WRAP_SEG_BACKTRACK ? snapped - WRAP_SEG_BACKTRACK : line_start;
+  if (snapped > scan_start)
+  {
+    sz n = snapped - scan_start;
+    char[WRAP_SEG_BACKTRACK] buf;
+    text.read(scan_start, buf[:n]);
+    for (sz i = n; i > 0; i--)
+    {
+      char c = buf[i - 1];
+      if (c == ' ' || c == '\t') return scan_start + i;
+    }
+  }
+  return snapped;
 }
 
 // Returns the canonical segment [seg_start, seg_end) containing `pos` inside [line_start, line_end].
@@ -1921,87 +2323,101 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
         bg = swap;
         has_bg = true;
       }
-      if (has_bg) self.draw_text_rect(cell_x, y_top, w, bg, layout);
-      if (c != null && c.underline != NONE)
+    if (has_bg) self.draw_text_rect_h(cell_x, y_top, w, row_h, bg, layout);
+    if (c != null && c.underline != NONE)
+    {
+      self.draw_underline(c.underline, cell_x, w, y_top, c.has_ul_color ? c.ul_color : fg, layout, row_h, row_baseline);
+    }
+    // The run's font box for the cursor: the layout run when one is live,
+    // the paint face's otherwise (mono views), else the row.
+    RunFont* run_ptr = &it.run;
+    int cursor_h = run_ptr.height > 0 ? run_ptr.height : row_h;
+    if (cp == '\t')
+    {
+      if ((show_ws & CUB_WS_TABS) != 0 || (trailing_ws && start >= trail_start))
       {
-        self.draw_underline(c.underline, cell_x, w, y_top, c.has_ul_color ? c.ul_color : fg, layout);
+        int mid_y = y_top + cursor_h / 2;
+        int bx = cell_x + 2;
+        int bw = w - 4;
+        if (bw < 2) { bx = cell_x; bw = w > 0 ? w : 1; }
+        self.draw_rect(bx, mid_y, bw, 1, ws_fg, layout.clip_text);
+        if (bw >= 3) self.draw_rect(bx + bw - 1, mid_y - 2, 1, 5, ws_fg, layout.clip_text);
       }
-
-      if (cp == '\t')
+      if (is_cursor)
       {
-        if ((show_ws & CUB_WS_TABS) != 0 || (trailing_ws && start >= trail_start))
-        {
-          int mid_y = y_top + row_h / 2;
-          int bx = cell_x + 2;
-          int bw = w - 4;
-          if (bw < 2) { bx = cell_x; bw = w > 0 ? w : 1; }
-          self.draw_rect(bx, mid_y, bw, 1, ws_fg, layout.clip_text);
-          if (bw >= 3) self.draw_rect(bx + bw - 1, mid_y - 2, 1, 5, ws_fg, layout.clip_text);
-        }
-        if (is_cursor)
-        {
-          self.draw_cursor(cell_x, y_top, self.space_adv_px, cfg, layout);
-          cursor_drawn = true;
-        }
+        self.draw_cursor(cell_x, y_top, self.space_adv_px, cfg, layout, cursor_h, row_baseline, self.space_adv_px);
+        cursor_drawn = true;
       }
-      else
+    }
+    else
+    {
+      int first_w = control ? self.run_advance(&it.run, '^') : w;
+      bool solid = is_cursor && cfg.cursor_style == BLOCK && !self.unfocused;
+      if (solid) self.draw_cursor(cell_x, y_top, first_w, cfg, layout, cursor_h, row_baseline, self.space_adv_px);
+      if (glyphs)
       {
-        int first_w = control ? self.advance('^') : w;
-        bool solid = is_cursor && cfg.cursor_style == BLOCK && !self.unfocused;
-        if (solid) self.draw_cursor(cell_x, y_top, first_w, cfg, layout);
-        if (glyphs)
+        // Draw with the same run LineIter measured with, plus the paint
+        // face's bold/italic. The layout run is authoritative for family,
+        // size and natural mode, so measure and draw can never disagree.
+        RunFont draw_run = it.run;
+        if (c != null) draw_run.style = c.style;
+        if (c != null && c.family != 0)
         {
-          int family = c != null ? c.family : 0;
-          uint style = c != null ? c.style : 0;
-          char[3] draw_fg = solid ? plain_bg : fg;
-          if (control)
+          // A face's family draws its own glyphs; advances stay on the
+          // main font's cell in a monospace view (run_for handles that),
+          // and take the family's own advances in a proportional view.
+          draw_run = self.run_for(c, cfg.family);
+        }
+        char[3] draw_fg = solid ? plain_bg : fg;
+        if (control)
+        {
+          self.blit_glyph_run('^', cell_x, row_baseline, draw_fg, layout.clip_text, &draw_run);
+          self.blit_glyph_run(control_letter(cp), cell_x + first_w, row_baseline, fg, layout.clip_text, &draw_run);
+        }
+        else if (it.single_cp)
+        {
+          if (w > 0)
           {
-            self.blit_glyph('^', cell_x, row_baseline, draw_fg, layout.clip_text, family, style);
-            self.blit_glyph(control_letter(cp), cell_x + first_w, row_baseline, fg, layout.clip_text, family, style);
-          }
-          else if (it.single_cp)
-          {
-            ushort p1 = gb_props(cp);
-            if (w > 0)
-            {
-              self.blit_glyph((CInt)cp, cell_x, row_baseline, draw_fg, layout.clip_text, family, style);
-            }
-            else
-            {
-              self.draw_cluster_cp(cp, p1, 0, cell_x, cell_x, 0, row_baseline, draw_fg, layout.clip_text, family, style);
-            }
+            self.blit_glyph_run((CInt)cp, cell_x, row_baseline, draw_fg, layout.clip_text, &draw_run);
           }
           else
           {
-            CharIter ci = text.chars_from(start);
-            GraphemeState gs = {};
-            uint c2;
-            sz cs2;
-            sz cl2;
-            int off = 0;
-            int base_w = 0;
-            sz end = start + it.n;
-            while (ci.next(&c2, &cs2, &cl2) && cs2 < end)
-            {
-              ushort p2 = gb_props(c2);
-              int take = gs.has_prev ? cluster_join_cells(gs.prev, p2, gs.ext) : gb_width(p2);
-              if (!gs.has_prev) base_w = take * self.cell_adv_px;
-              self.draw_cluster_cp(c2, p2, take, cell_x + off, cell_x, base_w, row_baseline, draw_fg, layout.clip_text, family, style);
-              off += take * self.cell_adv_px;
-              gs.consume(p2);
-            }
+            self.draw_cluster_piece(cp, gb_props(cp), 0, cell_x, cell_x, 0, row_baseline, draw_fg, layout.clip_text, &draw_run);
           }
         }
-        if (cp == ' ' && ((show_ws & CUB_WS_SPACES) != 0 || (trailing_ws && start >= trail_start)))
+        else
         {
-          int dx = cell_x + w / 2 - 1;
-          int dy = y_top + row_h / 2 - 1;
-          int ds = (trailing_ws && start >= trail_start) ? 3 : 2;
-          self.draw_rect(dx, dy, ds, ds, ws_fg, layout.clip_text);
+          // Multi-codepoint cluster: the measured run decides cells and offsets;
+          // draw_run decides the glyph font and style.
+          int cell_w = it.run.natural ? 0 : self.cell_advance('0', it.run.size);
+          int base_w = it.base_w;
+          CharIter ci = text.chars_from(start);
+          GraphemeState gs = {};
+          uint c2;
+          sz cs2;
+          sz cl2;
+          int off = 0;
+          sz end = start + it.n;
+          while (ci.next(&c2, &cs2, &cl2) && cs2 < end)
+          {
+            ushort p2 = gb_props(c2);
+            int take = gs.has_prev ? cluster_join_cells(gs.prev, p2, gs.ext) : gb_width(p2);
+            self.draw_cluster_piece(c2, p2, take, cell_x + off, cell_x, base_w, row_baseline, draw_fg, layout.clip_text, &draw_run);
+            if (!it.run.natural) off += take * cell_w;
+            gs.consume(p2);
+          }
         }
-        if (is_cursor && !solid) self.draw_cursor(cell_x, y_top, first_w, cfg, layout);
-        if (is_cursor) cursor_drawn = true;
       }
+      if (cp == ' ' && ((show_ws & CUB_WS_SPACES) != 0 || (trailing_ws && start >= trail_start)))
+      {
+        int dx = cell_x + w / 2 - 1;
+        int dy = y_top + cursor_h / 2 - 1;
+        int ds = (trailing_ws && start >= trail_start) ? 3 : 2;
+        self.draw_rect(dx, dy, ds, ds, ws_fg, layout.clip_text);
+      }
+      if (is_cursor && !solid) self.draw_cursor(cell_x, y_top, first_w, cfg, layout, cursor_h, row_baseline, self.space_adv_px);
+      if (is_cursor) cursor_drawn = true;
+    }
 
       if (line_origin + it.rx >= layout.text_max_x) break;
     }
@@ -2021,12 +2437,13 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
         }
         else if (selected)
         {
-          self.draw_text_rect(eol_x, y_top, self.space_adv_px / 2, cfg.selection, layout);
+          self.draw_text_rect_h(eol_x, y_top, self.space_adv_px / 2, row_h, cfg.selection, layout);
         }
       }
       if (cursor_on && !cursor_drawn && point == row_end)
       {
-        self.draw_cursor(eol_x, y_top, self.space_adv_px, cfg, layout);
+        int eh = it.run.height > 0 ? it.run.height : row_h;
+        self.draw_cursor(eol_x, y_top, self.space_adv_px, cfg, layout, eh, row_baseline, self.space_adv_px);
         cursor_drawn = true;
       }
       if (row.is_folded)
@@ -2049,7 +2466,7 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
   // Empty viewport fallback cursor.
   if (cursor_on && !cursor_drawn && rows.len == 0 && point == nb.start_byte)
   {
-    self.draw_cursor(layout.text_x, layout.text_y, self.space_adv_px, cfg, layout);
+    self.draw_cursor(layout.text_x, layout.text_y, self.space_adv_px, cfg, layout, self.line_h, layout.text_y + self.ascent_px, self.space_adv_px);
   }
 
   // O(1) scrollbar from logical unfolded lines within the narrowed range.
