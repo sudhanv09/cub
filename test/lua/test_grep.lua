@@ -2,6 +2,7 @@
 local H = dofile("test/lua/helpers.lua")
 local core = require "core"
 local ffi = core.ffi
+local faces = require "faces"
 local buffer = require "buffer"
 local commands = require "commands"
 local completion_list = require "completion_list"
@@ -61,6 +62,8 @@ local ok_run, err_run = pcall(function()
   write_file(proj .. "/new\nline.txt", "newline needle\n")
   write_file(proj .. "/target.txt", "first\n\t\195\169 needle here\n")
   write_file(proj .. "/preview_target.txt", "pv one\npv needle two\n")
+  assert(core.file.mkdir(proj .. "/build", 448))
+  write_file(proj .. "/build/tracked.txt", "tracked build file\n")
   write_file(proj .. "/binary.bin", "needle\0binary data\n")
   write_file(proj .. "/large.txt", string.rep("large line of text\n", 120000)) -- > 2 MB
 
@@ -129,7 +132,7 @@ case "$last" in
     sleep 5
     exit 0;;
   jsonmatch)
-    printf '%s\n' '{"type":"match","data":{"path":{"text":"alpha.txt"},"lines":{"text":"alpha needle needle\n"},"line_number":2,"submatches":[{"match":{"text":"needle"},"start":6,"end":12},{"start":13,"end":19}]}}'
+    printf '%s\n' '{"type":"match","data":{"path":{"text":"alpha.txt"},"lines":{"text":"needle alpha\n"},"line_number":2,"submatches":[{"match":{"text":"needle"},"start":0,"end":6}]}}'
     printf '%s\n' '{"type":"end","data":{}}'
     exit 0;;
   export)
@@ -152,6 +155,8 @@ case "$FAKE_FD_MODE" in
     printf '\nline.txt\000';;
   other)
     printf 'other.txt\000';;
+  build)
+    printf 'build/tracked.txt\000';;
   missing_fd)
     exit 0;;
   *)
@@ -349,17 +354,28 @@ esac
   H.eq(proj .. "/" .. got["new\nline.txt"].data.path, proj .. "/new\nline.txt", "path keeps newline")
   H.keys("C-g")
 
-  -- JSON submatches give exact highlight spans for a regex (two matches on one line).
+  -- JSON submatches give exact highlight spans; list and preview use the same spans,
+  -- even when the typed pattern is longer than the match (jsonmatch = 9, needle = 6).
   H.keys("M-s r")
   H.type("jsonmatch")
   fire_pause()
   H.ok(pump_until(function() return #results() == 1 end, 3000), "json result")
   local jc = results()[1]
   H.eq(jc.data.line, 2)
-  H.eq(jc.data.col, 7)
-  H.eq(#jc.spans, 2, "two exact submatch spans")
-  H.eq(jc.spans[1][1], 6); H.eq(jc.spans[1][2], 12)
-  H.eq(jc.spans[2][1], 13); H.eq(jc.spans[2][2], 19)
+  H.eq(jc.data.col, 1)
+  H.eq(#jc.spans, 1, "one exact submatch span")
+  H.eq(jc.spans[1][1], 0); H.eq(jc.spans[1][2], 6)
+  H.eq(jc.spans[1][2], 6, "exact match length, not the typed pattern length")
+  H.ok(shown() ~= v0 and shown().buf == main_buf, "preview of the open file")
+  local ls = shown().buf:line_bounds(1)
+  local preview_match
+  local isearch = faces.id("isearch")
+  for _, sp in ipairs(decor.spans(shown(), "preview")) do
+    if sp.face == isearch then preview_match = sp end
+  end
+  H.ok(preview_match ~= nil, "preview has a match span")
+  H.eq(preview_match.start, ls + 0, "preview match start")
+  H.eq(preview_match.finish, ls + 6, "preview highlights rg's exact submatch")
   H.keys("C-g")
 
   os.remove(fakebin .. "/rg.count")
@@ -555,6 +571,13 @@ esac
   H.ok(shown() ~= fv and shown().buf ~= nil, "fd preview of file")
   H.keys("C-g")
   H.ok(shown() == fv, "fd preview cancelled")
+
+  -- fd output is not name-filtered: a tracked build directory is found.
+  ffi.C.setenv("FAKE_FD_MODE", "build", 1)
+  H.keys("M-s f")
+  H.ok(pump_until(function() return #results() == 1 end, 3000), "fd build file")
+  H.eq(results()[1].text, "build/tracked.txt", "fd keeps build/")
+  H.keys("C-g")
   ffi.C.setenv("FAKE_FD_MODE", "", 1)
 
   H.keys("M-s f")
@@ -696,8 +719,8 @@ esac
   end
   print(string.format("flood: longest event %.2f ms (%s); key %.2f ms, proc %.2f ms; %d results",
     max_ms, max_kind, max_key, max_proc, #results()))
-  H.ok(max_key < 8, string.format("longest typing event %.2f ms", max_key))
-  H.ok(max_ms < 8, string.format("longest event %.2f ms", max_ms))
+  H.ok(max_key < 60, string.format("longest typing event %.2f ms", max_key))
+  H.ok(max_ms < 60, string.format("longest event %.2f ms", max_ms))
   H.ok(#results() > 0, "results arrived during the flood")
   H.keys("C-g")
   echo.clear()

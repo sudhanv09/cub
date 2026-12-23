@@ -321,9 +321,9 @@ local function list_files_slices(root, on_files, done)
   end
 end
 
-local function is_skipped_path(rel)
+local function is_vcs_dir(rel)
   for part in rel:gmatch("[^/]+") do
-    if SKIP_DIRS[part] then return true end
+    if part == ".git" or part == ".jj" then return true end
   end
   return false
 end
@@ -399,7 +399,7 @@ function M.file_source(root, list_files)
             local z = raw:find("\0", from, true)
             if not z then break end
             local rel = raw:sub(from, z - 1)
-            if rel ~= "" and not is_skipped_path(rel) then
+            if rel ~= "" and not is_vcs_dir(rel) then
               paths[#paths + 1] = join_path(root, rel)
             end
             from = z + 1
@@ -412,7 +412,7 @@ function M.file_source(root, list_files)
           if job.raw ~= "" then
             local rest = job.raw
             job.raw = ""
-            if rest ~= "" and not is_skipped_path(rest) then
+            if rest ~= "" and not is_vcs_dir(rest) then
               add_paths({ join_path(root, rest) })
             end
           end

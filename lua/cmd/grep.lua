@@ -94,6 +94,8 @@ local function candidate_note(cand)
 end
 
 local function candidate_spans(cand)
+  if cand.spans then return cand.spans end
+  -- Only the older line format lacks rg's submatches; --json carries exact spans.
   local d = cand.data
   local text = d.text
   local n = #text

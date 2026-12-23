@@ -166,7 +166,9 @@ local function open_menu(category, value, cand, session)
   end
   keymap.push(map)
   menu = { map = map, session = session }
-  require("which_key").show_list("Actions", cells, { sticky = true })
+  local label = "Actions on " .. tostring(category or "text")
+  if value ~= nil then label = label .. " " .. tostring(value) end
+  require("which_key").show_list(label, cells, { sticky = true })
 end
 
 commands.define("actions_run", function()

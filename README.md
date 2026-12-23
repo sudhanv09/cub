@@ -98,10 +98,10 @@ as one character.
 | Search with a Lua pattern / replace with a pattern | `C-M-s`, `C-M-r` / `C-M-%` |
 | List matching lines (`C-u`: Lua pattern) / search symbol at point | `M-s o` / `M-s .` |
 | Pick a line with preview, in this buffer / in all open buffers | `M-s l` / `M-s L` |
-| Search the files of the project (`rg`) with preview / find a file (`fd`) | `M-s r` / `M-s f` |
+| Search the files of the project (`rg`) with preview / find a file in the project (fd) | `M-s r` / `M-s f` |
 | Recent files / insert file / replace buffer by another file | `C-x C-r` / `C-x i` / `C-x C-v` |
 | Actions on the selected candidate or thing at point | `C-.` (`w` copy, `i` insert; Escape / `C-g` goes back) |
-| Project: switch / buffer / Dired / kill buffers / find file | `C-x p p` / `C-x p b` / `C-x p d` / `C-x p k` / `C-x p f` |
+| Project: switch / buffer / Dired / kill buffers | `C-x p p` / `C-x p b` / `C-x p d` / `C-x p k` |
 | Next / previous buffer; buffer or file list actions | `C-x Right` / `C-x Left`; `C-x C-b` then `s` `d` `x` `o` `g` |
 | Window left, right, up, down / swap / turn the layout | `C-x C-arrow` / `C-x 4 s` / `C-x 4 t` |
 | Resize window / fit to text / equal sizes | `C-x ^` `C-x }` `C-x {` / `C-x -` / `C-x +` |
@@ -224,10 +224,11 @@ Known projects are remembered in the state table `projects`, most recent first, 
 in them is opened; vanished ones are dropped. `C-x p p` chooses a project and opens its
 directory in Dired, `C-x p b` switches to a buffer of the current project with preview like
 `C-x b`, `C-x p d` opens Dired at the root, `C-x p k` kills the project's buffers (asking
-once when some are modified), and `C-x p f` finds a file by name in the project: listing
-starts in short timer slices in the background while the prompt is already open, the list
-grows without moving the selection, and `.git`, `.jj`, `node_modules`, `target` and `build`
-are skipped. Outside a project these commands ask for the project root. See
+once when some are modified). `M-s f` (also `C-x p f`) finds a file by name in the project:
+it lists with `fd` when installed (following ignore files, so a tracked `build` directory is
+found) and otherwise walks the tree in short timer slices, skipping `.git`, `.jj`,
+`node_modules`, `target` and `build`; the prompt opens at once and the list grows without
+moving the selection. Outside a project these commands ask for the project root. See
 `lua/project.lua` and `lua/cmd/project.lua`.
 
 ### Dired & wdired (`dired-mode`)

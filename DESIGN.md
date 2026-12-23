@@ -96,10 +96,10 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | `api_types.c3` | ABI types, generational handle tables, status codes, rules and the full function list |
 | `api_text.c3`, `api_sys.c3`, `api_ui.c3` | The `cub_*` exports: text and filesystem operations, platform, pixels/views/faces/spans |
 | `csource/cub_fs.c` | Portable POSIX filesystem helpers (`lstat`, `readlink`, `renameat2`/no-overwrite rename, streamed copy, `mkdir`/`rmdir`, `chmod`, `symlink`, `touch`, `getpwuid`/`getgrgid`) |
-| `api_proc.c3`, `csource/cub_proc.c` | Background programs (§11): reader thread, bounded output, stdin queue, kills; spawn, pipes, reaping and signals |
+| `api_proc.c3`, `csource/cub_proc.c` | Background programs (§12): reader thread, bounded output, stdin queue, kills; spawn, pipes, reaping and signals |
 | `rope.c3`, `utf8.c3`, `grapheme.c3`, `unicode_tables.c3` | `TextBuf` SumTree, UTF-8 helpers, grapheme clusters and display width, generated Unicode tables |
 | `spans.c3` | `SpanSet`, overlap validation (`<= 32`), `SpanCursor` boundary-only face composition |
-| `inline.c3` | `InlineSet`: a view's text that is not in the buffer (§12); measured and drawn by `render.c3` |
+| `inline.c3` | `InlineSet`: a view's text that is not in the buffer (§19); measured and drawn by `render.c3` |
 | `fileio.c3` | Atomic write (`mkstemp` + `fsync` + `rename` + dir `fsync`, symlinks resolved, mode kept or set) |
 | `render.c3`, `fonts.c3`, `ui.c3` | Software renderer (BGRA8, glyph cache, rect-clipped multi-view drawing, spans, underlines, dividers, prompts, per-view mode lines), SFNT-validated fonts, `UiConfig` & `UiLayout` |
 
@@ -118,10 +118,10 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | `modes`, `keymap`, `commands`, `minibuffer`, `prompt`, `hooks`, `timer`, `echo` | Major/minor modes, layered keymaps & introspection, coroutine command loop & `C-u` prefix arg, real nestable minibuffer, hooks (`run` + `run_filter`), timers, echo + `*Messages*` |
 | `bindings`, `keys/{emacs,cua}` | Swappable Emacs (default) and CUA (opt-in) keymap presets |
 | `json`, `lsp/text` | Pure-LuaJIT JSON; LSP positions and records of edits (§11) |
-| `actions` | Actions on a completion candidate and on the thing at point (§12) |
-| `project`, `cmd/project` | Project roots, remembered projects, background file source; `C-x p` commands (§13) |
-| `vcs`, `vcs/{git,jj}` | Git and jj (§13) |
-| `lsp`, `lsp/client`, `lsp/servers` | Language server client (§13) |
+| `actions` | Actions on a completion candidate and on the thing at point (§15) |
+| `project`, `cmd/project` | Project roots, remembered projects, background file source; `C-x p` commands (§14) |
+| `vcs`, `vcs/{git,jj}` | Git and jj (§16) |
+| `lsp`, `lsp/client`, `lsp/servers` | Language server client (§18) |
 | `cmd/*` | Commands: `basic`, `indent`, `kill`, `word`, `line`, `search`, `nav`, `files`, `buffers`, `windows`, `help`, `dired`, `wdired`, `wrap`, `scroll_modes` |
 | `cmd/*` | Commands: `basic`, `indent`, `kill`, `word`, `line`, `search`, `nav`, `files`, `buffers`, `windows`, `help`, `dired`, `wdired`, `wrap`, `scroll_modes`, `grep` (`rg` search, `fd` files, `*Grep*`) |
 
@@ -179,6 +179,8 @@ To unify rendering, hit-testing, cursor placement, visual motion, folding, narro
 - **O(1) scrollbar:** thumb height and position are computed from logical (unfolded, narrowed) lines in O(1), independent of wrapping or file size.
 - **Clusters and cells everywhere:** rows, drawing, `point_x`, `pos_at`, cursor and selection geometry, `display_column` and mode-line `%c`, `View:column` / `View:pos_at_column`, fill and tab stops, and rectangle slicing all step by grapheme cluster and measure with the display cells above in cell runs (or the base glyph's own advance in a natural proportional run). A tab or a wide character crossing a rectangle edge becomes the spaces of its columns outside the edge. Combining marks are drawn over their base glyph (at the pen after the base when the font's ink sits left of the origin, centred over the base's cells otherwise), using the base's advance in the run that drew it.
 - **Visual guides:** optional 1 px vertical fill-column ruler (`fill_column > 0`) and whitespace indicators (`CUB_WS_TABS`, `CUB_WS_TRAILING`, `CUB_WS_SPACES`) drawn in `CUB_FACE_WHITESPACE` (fallback `mode_line_border` for the ruler and `gutter_fg` for indicators).
+
+---
 
 ## 9. Variable Pitch and Face Scale (0.4.7)
 
@@ -257,18 +259,6 @@ family draws text with per-run fonts.
 - **Positions** (`TextBuf.lsp_position` / `lsp_offset`): line and UTF-16 units (or UTF-8 bytes), counted in C3 on the rope from the line start, so long lines are not copied to Lua. A byte of malformed UTF-8 is one unit, as everywhere in cub. The `"\r\n"` of a mixed-ending file is one terminator, as in LSP (a lone `"\r"` does not end a line here).
 - **Record of edits** (`TextBuf.watches`, `lsp.text.watch`): `insert_bytes` and `delete` are the only ways text changes besides `load_bytes`, so undo, redo and C-side edits are all seen. Each watcher keeps its own list, with positions taken before the edit; nothing is done while the list is empty. Typed letters between two takes join into one change. The record is dropped (`take()` returns nil: send the whole text) past 1024 changes or 1 MiB of inserted text, on a load, and when an edit cannot be told in characters: it splits a character or `"\r\n"`, or joins malformed bytes into a character.
 
-## 12. Inline Text (0.6.2)
-
-Text a view shows but the buffer does not have: type hints and messages. Point, mark, selection, copying, search, mode line columns and byte positions know nothing of it.
-
-- **Core** (`src/inline.c3`, `cub_view_set_inline`): a view holds a copy of `{ pos, text, face, kind }` items sorted by pos; line breaks and control characters become a space. `AT` text is drawn before the character at pos; `END` text after the last character of pos's line.
-- **One walk**: `LineIter` adds the `AT` items before a cluster to the line's width, so drawing, the cursor, clicks, horizontal scrolling, wrapping and tab stops (measured from what is seen) agree. The cursor at pos is at the character, after the inline text, as in VS Code; moving by character skips the text, a click on it gives pos, the selection does not paint it.
-- **Wrapping**: the text goes with the character after it. At a line's end it goes with the last character and moves down with that word when it does not fit (a line of one word too long for that is split before its last character, as a long word is). Before one character it takes at most the row's width less two cells and is cut with an ellipsis.
-- **`END` text** takes no part in any measurement and never wraps: it starts one cell after the line's end (after the fold marker on a fold header) and is cut with an ellipsis at the window edge. A click on it gives the item's pos.
-- **Fonts**: the view's base family with the face's family, bold and italic; the face's scale is ignored, so inline text never changes a row's height.
-- **Caches**: the set has a revision, 0 when empty and never reused, in `MeasureKey` with the width cap; every measuring cache validates against it.
-- **Lua** (`lua/inline.lua`): named groups per buffer or view, like decoration namespaces. Items of buffer groups stay with their character (an insert at pos moves them, deleting the character removes them; undo does not bring them back). Only the visible lines and a page on either side are pushed. Vertical motion keeps the column seen (`View:visual_column`), except in a rectangle, which is made of buffer columns.
-
 ---
 
 ## 12. Background Programs (0.6.0)
@@ -283,44 +273,16 @@ Text a view shows but the buffer does not have: type hints and messages. Point, 
 - **Kill** sends `TERM` to the group and `KILL` 2 s later if the group still has members; output is discarded from then on. Leaving cub (`cub_sys_quit`, window closed, script finished or failed) sends `TERM`, waits up to 200 ms, sends `KILL`, reaps and joins the thread; `os.exit` still kills the groups. A signal that ends cub itself does not.
 - **`proc.run`** suspends the command like a prompt. Keys and clicks that arrive meanwhile are held and handled afterwards, so the command acts on the state it started with and typing is not lost; `C-g` kills the program and ends the command with `commands.QUIT`. A keyboard macro replay that runs such a command is a coroutine: it is left while the run is pending and goes on with the next key when the command has, within the same undo step and with the same stop on errors; `C-g` ends both.
 
-## 13. Language Servers (0.6.2)
+---
 
-`lua/lsp.lua` (API in its header) decides which servers serve a buffer and keeps them alive; `lua/lsp/client.lua` is one process and its protocol; `lua/lsp/servers.lua` is the table of servers per major mode. Diagnostics, hover, definition, symbols and completion are built on `lsp.request`, `lsp.clients`, the `lsp_attach` / `lsp_detach` / `lsp_notification` hooks and `lsp.apply_workspace_edit`.
+## 13. Grep and finding files (0.6.0)
 
-- **Processes.** One per (name, root), shared by buffers; a buffer may have several (pyright and ruff). The root is the nearest directory holding the first root marker, else the second, and so on, else the file's. Started after a window shows the buffer (a 0 ms timer, so mode hooks and `.dir-locals.lua` can still turn LSP off); ended `lsp_linger_ms` after the last buffer. A crash restarts with doubling pauses, five within five minutes give up. A protocol error (output that is not a message) ends the server without restart. Leaving cub runs the `exit` hook: `shutdown`, `exit`, at most 250 ms, then TERM/KILL as for every program.
-- **Nothing blocks.** `proc.start` with callbacks only. A message body is joined once from its pieces. Sync costs a `watch` per server while typing; the send happens before a request or after `lsp_sync_delay_ms` without an edit (one timer, not one per key). Nothing is armed when nothing is pending.
-- **Text.** `lsp.text.watch` gives incremental changes; full text for servers that want it and whenever `take()` says so. utf-8 is offered first. Malformed UTF-8 reaches a utf-16 server as one U+FFFD per byte and a utf-8 server as `?`, so both count the same units as cub does. Files above `lsp_max_file_bytes` are left out.
-- **Files on disk are not watched.** `client/registerCapability` is accepted and ignored; servers learn of changes from `didSave` and the open buffers, so a file changed outside cub and not open is seen only when the server looks for itself.
-- **Edits from servers** resolve every position against the text before the edit (inserts at a place first, in the order given), refuse overlaps, and are one undo step per buffer. Files not open are opened without being shown and left unsaved. Creating, renaming and deleting files is asked about first.
-- **Questions** (`window/showMessageRequest`) do not take the keyboard: they are shown, and `M-x lsp_answer` answers.
-- **Limits.** A server that stops reading its input lets the queued changes grow until it is restarted; nothing bounds that. A full-sync server costs one encoding of the whole text per pause (about 30 ms for 1 MB).
+`lua/cmd/grep.lua` builds on `lua/proc.lua`: `search_files` (`M-s r`) runs
+`rg --json --smart-case --max-columns 500 --max-columns-preview -- <regex>` in the project root from `project.root`, after 2 characters and an 80 ms pause; parsing is bounded to 50 records / 0.5 ms per event, with the rest picked up by timer events, so a burst of 10,000 results never holds up typing. JSON submatches give exact highlight spans; JSON `path.bytes`/`lines.bytes` are base64-decoded, so colons, spaces, newlines and non-UTF-8 bytes survive (the older `--null` line format is also understood). At most 10,000 results are kept and the program is stopped. A space then `#` switches to orderless filtering of the results already found. Candidates show the line, a `file:line` note and highlighted matches; the preview uses `preview.show_file` to load unopened files into a hidden buffer (no registry, recent files or saved places) and throws it away unless accepted. `M-o` exports the results to `*Grep*` (grep-mode: `n`/`p`, `RET`, `g`, `q`; the `occur_*` commands delegate to it). `find_file_in_project` (`M-s f`, also `C-x p f`) uses `project.file_source` (fd, timer-walk fallback) and filters names with the ordinary matcher. `C-u` asks for the directory first.
 
 ---
 
-## 14. Actions on a Candidate (0.6.0)
-
-`lua/actions.lua`:
-
-- `actions.define(category, key, name, fn, opts?)`: `fn(value, cand)`; categories are the
-  completion source categories (`command`, `buffer`, `file`, `variable`, `line`, `url`, ...;
-  `"*"` applies to all). `opts.keep = true` keeps the prompt open and calls
-  `minibuffer.refresh()` after the action (killing several buffers in a row); otherwise the
-  prompt is cancelled and the action runs through the ordinary command loop
-  (`actions_run`), so undo, `C-x z` repeat and error display work as for commands.
-- `actions.list(category)` returns the universal actions first, then the category's.
-- In any prompt with a candidate list, `C-.` opens a sticky `which_key.show_list` menu of
-  single keys and names for the selected (else first) candidate; Escape / `C-g` only closes
-  the menu, leaving the prompt's input and selection untouched.
-- Outside prompts, `C-.` (`actions_at_point`) acts on the selected region, the URL or file
-  name at point (resolved against the buffer's directory), the symbol at point, the Dired
-  entry of the line, or the `*Buffer List*` entry of the line.
-- Built-ins reuse existing commands (`describe_function`, `where_is`, `set_variable`,
-  `kill_buffer`, `save`, `rename_buffer`, `copy_buffer_path`, `rename_file_and_buffer`,
-  `delete_file_and_buffer`, `dired`, ...), passing the target buffer or path where the
-  command normally uses the current buffer; destructive actions keep those commands' own
-  questions.
-
-## 15. Projects (0.6.0)
+## 14. Projects (0.6.0)
 
 `lua/project.lua` and `lua/cmd/project.lua`:
 
@@ -346,6 +308,33 @@ Text a view shows but the buffer does not have: type hints and messages. Point, 
 - `minibuffer.refresh(source?)` recomputes the innermost prompt's candidate list keeping its
   input and selection index (used by actions and project.file_source's own listing hook).
 
+---
+
+## 15. Actions on a Candidate (0.6.0)
+
+`lua/actions.lua`:
+
+- `actions.define(category, key, name, fn, opts?)`: `fn(value, cand)`; categories are the
+  completion source categories (`command`, `buffer`, `file`, `variable`, `line`, `url`, ...;
+  `"*"` applies to all). `opts.keep = true` keeps the prompt open and calls
+  `minibuffer.refresh()` after the action (killing several buffers in a row); otherwise the
+  prompt is cancelled and the action runs through the ordinary command loop
+  (`actions_run`), so undo, `C-x z` repeat and error display work as for commands.
+- `actions.list(category)` returns the universal actions first, then the category's.
+- In any prompt with a candidate list, `C-.` opens a sticky `which_key.show_list` menu of
+  single keys and names for the selected (else first) candidate; Escape / `C-g` only closes
+  the menu, leaving the prompt's input and selection untouched.
+- Outside prompts, `C-.` (`actions_at_point`) acts on the selected region, the URL or file
+  name at point (resolved against the buffer's directory), the symbol at point, the Dired
+  entry of the line, or the `*Buffer List*` entry of the line.
+- Built-ins reuse existing commands (`describe_function`, `where_is`, `set_variable`,
+  `kill_buffer`, `save`, `rename_buffer`, `copy_buffer_path`, `rename_file_and_buffer`,
+  `delete_file_and_buffer`, `dired`, ...), passing the target buffer or path where the
+  command normally uses the current buffer; destructive actions keep those commands' own
+  questions.
+
+---
+
 ## 16. Git and jj (0.6.1)
 
 `lua/vcs.lua` finds the repository (the nearest parent with `.jj`, else `.git`) and runs programs; `lua/vcs/git.lua` and `lua/vcs/jj.lua` are the two backends behind one interface (in the header of `vcs.lua`); `lua/cmd/vcs.lua` owns the views. Everything goes through `proc.start`; nothing waits.
@@ -358,7 +347,7 @@ Text a view shows but the buffer does not have: type hints and messages. Point, 
 
 ---
 
-## 15. Dired Commands on File Contents (0.6.1)
+## 17. Dired Commands on File Contents (0.6.1)
 
 `lua/cmd/dired_tools.lua` (commands in its header): shell commands, differences, compression,
 search and replace.
@@ -378,6 +367,36 @@ search and replace.
   its output is shown in the same way (cut at 4 MB). Binary files go to `cmp`.
 - **Search** reads files (or their buffers) in 8 ms timer slices. Query replace is
   `cmd.search`'s loop run once per file with a match, one undo step each.
+
+---
+
+## 18. Language Servers (0.6.2)
+
+`lua/lsp.lua` (API in its header) decides which servers serve a buffer and keeps them alive; `lua/lsp/client.lua` is one process and its protocol; `lua/lsp/servers.lua` is the table of servers per major mode. Diagnostics, hover, definition, symbols and completion are built on `lsp.request`, `lsp.clients`, the `lsp_attach` / `lsp_detach` / `lsp_notification` hooks and `lsp.apply_workspace_edit`.
+
+- **Processes.** One per (name, root), shared by buffers; a buffer may have several (pyright and ruff). The root is the nearest directory holding the first root marker, else the second, and so on, else the file's. Started after a window shows the buffer (a 0 ms timer, so mode hooks and `.dir-locals.lua` can still turn LSP off); ended `lsp_linger_ms` after the last buffer. A crash restarts with doubling pauses, five within five minutes give up. A protocol error (output that is not a message) ends the server without restart. Leaving cub runs the `exit` hook: `shutdown`, `exit`, at most 250 ms, then TERM/KILL as for every program.
+- **Nothing blocks.** `proc.start` with callbacks only. A message body is joined once from its pieces. Sync costs a `watch` per server while typing; the send happens before a request or after `lsp_sync_delay_ms` without an edit (one timer, not one per key). Nothing is armed when nothing is pending.
+- **Text.** `lsp.text.watch` gives incremental changes; full text for servers that want it and whenever `take()` says so. utf-8 is offered first. Malformed UTF-8 reaches a utf-16 server as one U+FFFD per byte and a utf-8 server as `?`, so both count the same units as cub does. Files above `lsp_max_file_bytes` are left out.
+- **Files on disk are not watched.** `client/registerCapability` is accepted and ignored; servers learn of changes from `didSave` and the open buffers, so a file changed outside cub and not open is seen only when the server looks for itself.
+- **Edits from servers** resolve every position against the text before the edit (inserts at a place first, in the order given), refuse overlaps, and are one undo step per buffer. Files not open are opened without being shown and left unsaved. Creating, renaming and deleting files is asked about first.
+- **Questions** (`window/showMessageRequest`) do not take the keyboard: they are shown, and `M-x lsp_answer` answers.
+- **Limits.** A server that stops reading its input lets the queued changes grow until it is restarted; nothing bounds that. A full-sync server costs one encoding of the whole text per pause (about 30 ms for 1 MB).
+
+---
+
+## 19. Inline Text (0.6.2)
+
+Text a view shows but the buffer does not have: type hints and messages. Point, mark, selection, copying, search, mode line columns and byte positions know nothing of it.
+
+- **Core** (`src/inline.c3`, `cub_view_set_inline`): a view holds a copy of `{ pos, text, face, kind }` items sorted by pos; line breaks and control characters become a space. `AT` text is drawn before the character at pos; `END` text after the last character of pos's line.
+- **One walk**: `LineIter` adds the `AT` items before a cluster to the line's width, so drawing, the cursor, clicks, horizontal scrolling, wrapping and tab stops (measured from what is seen) agree. The cursor at pos is at the character, after the inline text, as in VS Code; moving by character skips the text, a click on it gives pos, the selection does not paint it.
+- **Wrapping**: the text goes with the character after it. At a line's end it goes with the last character and moves down with that word when it does not fit (a line of one word too long for that is split before its last character, as a long word is). Before one character it takes at most the row's width less two cells and is cut with an ellipsis.
+- **`END` text** takes no part in any measurement and never wraps: it starts one cell after the line's end (after the fold marker on a fold header) and is cut with an ellipsis at the window edge. A click on it gives the item's pos.
+- **Fonts**: the view's base family with the face's family, bold and italic; the face's scale is ignored, so inline text never changes a row's height.
+- **Caches**: the set has a revision, 0 when empty and never reused, in `MeasureKey` with the width cap; every measuring cache validates against it.
+- **Lua** (`lua/inline.lua`): named groups per buffer or view, like decoration namespaces. Items of buffer groups stay with their character (an insert at pos moves them, deleting the character removes them; undo does not bring them back). Only the visible lines and a page on either side are pushed. Vertical motion keeps the column seen (`View:visual_column`), except in a rectangle, which is made of buffer columns.
+
+---
 
 ## Headless Screen Driver (for Agents and Scripts)
 
@@ -437,8 +456,3 @@ scripts/offscreen.sh --driver 'python3 my_ei_driver.py' -- README.md
 ```
 
 Runs `kwin_wayland --virtual` inside an isolated temporary `XDG_RUNTIME_DIR`, `HOME`, `XDG_CONFIG_HOME`, and `dbus-run-session` with `DISPLAY` unset, captures PNGs via KWin `ScreenShot2`, and cleans up processes and temporary files on exit.
-
-## 17. Grep and finding files (0.6.0)
-
-`lua/cmd/grep.lua` builds on `lua/proc.lua`: `search_files` (`M-s r`) runs
-`rg --json --smart-case --max-columns 500 --max-columns-preview -- <regex>` in the project root from `project.root`, after 2 characters and an 80 ms pause; parsing is bounded to 50 records / 0.5 ms per event, with the rest picked up by timer events, so a burst of 10,000 results never holds up typing. JSON submatches give exact highlight spans; JSON `path.bytes`/`lines.bytes` are base64-decoded, so colons, spaces, newlines and non-UTF-8 bytes survive (the older `--null` line format is also understood). At most 10,000 results are kept and the program is stopped. A space then `#` switches to orderless filtering of the results already found. Candidates show the line, a `file:line` note and highlighted matches; the preview uses `preview.show_file` to load unopened files into a hidden buffer (no registry, recent files or saved places) and throws it away unless accepted. `M-o` exports the results to `*Grep*` (grep-mode: `n`/`p`, `RET`, `g`, `q`; the `occur_*` commands delegate to it). `find_file_in_project` (`M-s f`, also `C-x p f`) uses `project.file_source` (fd, timer-walk fallback) and filters names with the ordinary matcher. `C-u` asks for the directory first.

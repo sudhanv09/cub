@@ -61,6 +61,7 @@ do
   H.eq(H.selected(), "open_file", "M-x selection")
   H.keys("C-.")
   local txt = which_text()
+  H.eq(txt:match("^([^\n]*)"), "Actions on command open_file:", "action menu names the target")
   H.ok(txt:find("describe_function", 1, true), "command menu lists describe_function")
   H.ok(txt:find("where_is", 1, true), "command menu lists where_is")
   H.ok(txt:find("set_key", 1, true), "command menu lists set_key")
@@ -359,5 +360,29 @@ do
   H.eq(core.sys.clip_get(), buffer.normalize_path(ROOT .. "/blist_entry.txt"),
     "Buffer List entry copy path")
 end
+
+-- The head line names its target and long targets are cut in the middle.
+do
+  local long = string.rep("x", 400) .. "-tail.txt"
+  commands.define("zz_actions_long", function()
+    prompt.read("pick", {
+      source = {
+        category = "buffer",
+        candidates = function() return { { text = long } } end,
+      },
+    })
+  end, "long action target test prompt")
+  commands.run("zz_actions_long")
+  H.keys("C-.")
+  local head = which_text():match("^([^\n]*)")
+  H.ok(head:sub(1, #"Actions on buffer ") == "Actions on buffer ", "buffer target named")
+  H.ok(head:find("…", 1, true) ~= nil, "long target cut in the middle")
+  H.ok(head:find("-tail.txt:$") ~= nil, "end of the target kept")
+  H.ok(#head < #long, "head line shortened")
+  H.keys("escape")
+  H.keys("C-g")
+  H.eq(H.minibuffer(), nil, "prompt closed")
+end
+
 
 os.execute("rm -rf " .. ROOT)

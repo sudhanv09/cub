@@ -171,6 +171,7 @@ do
   write(F1 .. "/build/skip.o", "x")
   write(F1 .. "/target/skip", "x")
   write(F1 .. "/.git/hidden/skip", "x")
+  write(F1 .. "/.gitignore", "node_modules/\nbuild/\ntarget/\n")
   local OUT = BASE .. "/outside.txt"
   write(OUT, "out\n")
 
