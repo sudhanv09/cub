@@ -201,7 +201,7 @@ fn UiConfig view_cfg(UiState* u, UiView* v) @inline
   UiConfig cfg = u.cfg;
   cfg.tab_width = view_tab_width(u, v);
   cfg.family = v.state.family;
-  cfg.layout_spans = !v.layout_spans.is_empty() ? &v.layout_spans : (!v.syntax_layout_spans.is_empty() ? &v.syntax_layout_spans : &v.layout_spans);
+  cfg.layout_spans = !v.layout_spans.is_empty() ? &v.layout_spans : (!v.syntax_layout_spans.is_empty() ? &v.syntax_layout_spans : null);
   return cfg;
 }
 
@@ -447,7 +447,7 @@ fn void ensure_rows(UiState* u, UiView* v, TextBuf* text, CubViewRect* rect, UiL
       UiConfig vcfg = view_cfg(u, v);
       int base_ascent, base_height;
       u.r.base_metrics(vcfg.family, &base_ascent, &base_height);
-      bool has_layout = vcfg.layout_spans != null && !vcfg.layout_spans.is_empty();
+      bool has_layout = vcfg.layout_spans != null;
       while (y_top < layout.text_y1 && line <= nb.end_line)
       {
         bool has_nl = vis_line_has_nl(nb, line);

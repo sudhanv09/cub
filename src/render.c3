@@ -462,7 +462,7 @@ fn void Renderer.base_metrics(&self, int family, int* ascent, int* height)
 // With layout spans the walk is bounded by the span boundaries in the row.
 fn void Renderer.row_height(&self, TextBuf* text, sz start, sz end, UiConfig* cfg, int* ascent, int* height)
 {
-  if (cfg.layout_spans == null || cfg.layout_spans.is_empty())
+  if (cfg.layout_spans == null)
   {
     self.base_metrics(cfg.family, ascent, height);
     return;
@@ -654,7 +654,7 @@ fn void LineIter.init(&self, Renderer* r, TextBuf* text, sz pos, UiConfig* cfg)
 {
   r.ensure_glyph_cache(cfg.font_px);
   *self = { .r = r, .cfg = cfg, .tab_stop = r.tab_stop(cfg) };
-  self.has_run = cfg.layout_spans != null && !cfg.layout_spans.is_empty();
+  self.has_run = cfg.layout_spans != null;
   self.use_run(r.run_font(cfg.family, 0, 1.0f));
   self.restart(text, pos);
 }
@@ -679,7 +679,7 @@ fn void LineIter.init_at(&self, Renderer* r, TextBuf* text, sz pos, int rx, CInt
 {
   r.ensure_glyph_cache(cfg.font_px);
   *self = { .r = r, .cfg = cfg, .tab_stop = r.tab_stop(cfg), .prev = prev, .rx = rx };
-  self.has_run = cfg.layout_spans != null && !cfg.layout_spans.is_empty();
+  self.has_run = cfg.layout_spans != null;
   self.use_run(r.run_font(cfg.family, 0, 1.0f));
   self.chars = text.clusters_from(pos);
   if (self.has_run)
