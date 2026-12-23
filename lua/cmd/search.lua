@@ -1064,8 +1064,10 @@ local function isearch(backward_init, pattern_mode, initial_opts)
     state.error = (not searching) and (invalid or failing)
   end
 
-  local function push_state()
+  -- `unfinished`: the search for this query was cut off, so m is not its match yet.
+  local function push_state(unfinished)
     states[#states + 1] = {
+      unfinished = unfinished,
       query = query, backward = backward, m = m, anchor = anchor,
       failing = failing, wrapped = wrapped, invalid = invalid,
       case_override = case_override, point = v:point(),
@@ -1120,13 +1122,29 @@ local function isearch(backward_init, pattern_mode, initial_opts)
     end
   end
 
+  -- Finishes the running search now. For keys that act on its result: they must not see the
+  -- match of the query before.
+  local function settle(state)
+    local job = active_job
+    if not job then return end
+    cancel_search()
+    if not buf.alive or buf.gen ~= job.gen then return end
+    local status, pos, err
+    repeat status, pos, err = job.step() until status ~= "more"
+    finish_job(pos, err, state, job.opts)
+  end
+
   local function run_search(job, state, opts)
     cancel_search()
-    local status, pos, err = job.step()
+    local macro = package.loaded["cmd.macro"]
+    local at_once = macro and macro.running() -- the next key of the macro follows immediately
+    local status, pos, err
+    repeat status, pos, err = job.step() until status ~= "more" or not at_once
     if status ~= "more" then
       finish_job(pos, err, state, opts)
       return
     end
+    job.opts = opts
     active_job = job
     active_isearch_job = job
     searching = true
@@ -1180,6 +1198,9 @@ local function isearch(backward_init, pattern_mode, initial_opts)
   end
 
   local function on_change(text, state)
+    -- A repeat (DEL returns to its match) and a backward pattern decide where the next search starts.
+    if active_job and (active_job.opts or (backward and pattern_mode)) then settle(state) end
+    local unfinished = searching
     cancel_search()
     if restoring then
       query = text
@@ -1195,7 +1216,13 @@ local function isearch(backward_init, pattern_mode, initial_opts)
       relabel(state)
       return
     end
-    push_state()
+    push_state(unfinished)
+    -- The longer query starts at or before the match of the shorter one, which would have ended
+    -- at or before the origin.
+    if unfinished and backward and not anchor and #text > #query then
+      local start = math.min(origin, select(2, bounds())) - #query
+      if start >= bounds() then anchor = start end
+    end
     query = text
     do_search(state)
   end
@@ -1216,6 +1243,10 @@ local function isearch(backward_init, pattern_mode, initial_opts)
       snap.m, snap.anchor, snap.failing, snap.wrapped, snap.invalid, snap.case_override
     v:set_point(snap.point)
     v:ensure_visible()
+    if snap.unfinished then
+      do_search(state)
+      return
+    end
     local lo, hi = bounds()
     if invalid or not m then
       highlight(v, query, nil, nil, effective_fold(), pattern_mode, lo, hi)
@@ -1227,7 +1258,7 @@ local function isearch(backward_init, pattern_mode, initial_opts)
 
   local function step(to_backward)
     return function(state)
-      cancel_search()
+      settle(state)
       local switched = to_backward ~= backward
       if query == "" then
         if last_search then
@@ -1318,7 +1349,7 @@ local function isearch(backward_init, pattern_mode, initial_opts)
   end
 
   local function yank_word(state)
-    cancel_search()
+    settle(state)
     local lo, hi = bounds()
     local new_query
     if backward then
@@ -1341,7 +1372,7 @@ local function isearch(backward_init, pattern_mode, initial_opts)
   end
 
   local function yank_line(state)
-    cancel_search()
+    settle(state)
     local lo, hi = bounds()
     local base = v:point()
     local line = buf:byte_to_line(math.min(base, buf:len()))
@@ -1361,7 +1392,7 @@ local function isearch(backward_init, pattern_mode, initial_opts)
   end
 
   local function yank_kill(state)
-    cancel_search()
+    settle(state)
     local text = core.sys.clip_get()
     if text == "" then return end
     push_state()
@@ -1370,7 +1401,7 @@ local function isearch(backward_init, pattern_mode, initial_opts)
   end
 
   local function start_query_replace(state)
-    cancel_search()
+    settle(state)
     if pattern_mode and query ~= "" and not M.valid_pattern(query) then
       state.error = true
       state.label = "Invalid pattern" .. (backward and " backward" or "")
@@ -1398,7 +1429,7 @@ local function isearch(backward_init, pattern_mode, initial_opts)
   end
 
   local function toggle_case(state)
-    cancel_search()
+    settle(state)
     push_state()
     case_override = not effective_fold()
     if query == "" or pattern_mode then
@@ -1450,7 +1481,7 @@ local function isearch(backward_init, pattern_mode, initial_opts)
       ["M-e"] = function(_state) editing = true end,
       ["M-c"] = toggle_case,
       ["enter"] = function(state)
-        cancel_search()
+        settle(state)
         if pattern_mode and query ~= "" and not M.valid_pattern(query) then
           state.error = true
           state.label = "Invalid pattern" .. (backward and " backward" or "")
