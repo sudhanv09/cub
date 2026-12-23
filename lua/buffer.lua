@@ -398,9 +398,14 @@ function Buffer:set_path(path)
   recompute_file_names()
 end
 
+-- Remembers the file as `st` found it. The hash settles what the stat alone cannot: whether
+-- a file with the same size and time but another inode or ctime still has this content.
 function Buffer:stamp(st)
   self.mtime_ns = st and st.mtime_ns or nil
   self.disk_size = st and st.size or nil
+  self.disk_dev, self.disk_ino = st and st.dev, st and st.ino
+  self.disk_ctime = st and st.ctime_ns
+  self.disk_hash = st and not st.is_dir and core.file.hash(self.path) or nil
   self.disk_reported = nil
 end
 
@@ -408,6 +413,12 @@ function Buffer:disk_state()
   local st = core.file.stat(self.path)
   if not st then return self.mtime_ns and "deleted" or "same" end
   if st.mtime_ns ~= self.mtime_ns or st.size ~= self.disk_size then return "changed", st end
+  if st.ino == self.disk_ino and st.dev == self.disk_dev and st.ctime_ns == self.disk_ctime then
+    return "same", st
+  end
+  -- chmod, rename, link and the like, or content replaced with its time put back.
+  if not self.disk_hash or core.file.hash(self.path) ~= self.disk_hash then return "changed", st end
+  self.disk_dev, self.disk_ino, self.disk_ctime = st.dev, st.ino, st.ctime_ns
   return "same", st
 end
 

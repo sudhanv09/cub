@@ -65,12 +65,13 @@ import std;
 //   int     cub_file_load(int64_t buf, const char* path, int64_t path_len);
 //           a file whose line endings are all "\r\n" is loaded with "\n" and marks the buffer CRLF
 //   int     cub_file_write(int64_t buf, const char* path, int64_t path_len, int mode);
-//           mode >= 0 sets the file mode; mode < 0 keeps the existing mode (0644 when new);
+//           mode >= 0 sets the file mode; mode < 0 keeps the existing mode (0666 less the umask when new);
 //           a CRLF buffer is written with "\r\n"
 //   int     cub_buf_crlf(int64_t buf);                   1 when the buffer is CRLF, else 0
 //   int     cub_buf_set_crlf(int64_t buf, int crlf);
 //   int     cub_file_stat(const char* path, int64_t path_len, CubStat* out);
 //   int     cub_file_writable(const char* path, int64_t len);            1 | 0
+//   int     cub_file_hash(const char* path, int64_t len, int64_t* hash); of a regular file's bytes
 //   int64_t cub_file_realpath(const char* path, int64_t len, char* out, int64_t cap);
 //           canonical name; a missing last component is kept under its resolved directory
 //   int     cub_file_remove(const char* path, int64_t path_len);
@@ -565,6 +566,9 @@ struct CubStat
   int reserved;
   long size;
   long mtime_ns;
+  long ctime_ns;
+  long dev;
+  long ino;
 }
 
 // ---------------------------------------------------------------------------

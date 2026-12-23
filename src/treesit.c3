@@ -668,11 +668,11 @@ fn bool ts_grammar_file_exists(String name)
         String path = string::tformat("%s/libtree-sitter-%s.so%s", dir, name, suffix);
         CInt is_dir, mode;
         long size, mtime;
-        if (cub_fs_stat(path.zstr_tcopy(), &is_dir, &mode, &size, &mtime) == 0) return true;
+        if (cub_fs_stat(path.zstr_tcopy(), &is_dir, &mode, &size, &mtime, null) == 0) return true;
         if (alt_name.len > 0)
         {
           String alt_path = string::tformat("%s/libtree-sitter-%s.so%s", dir, alt_name, suffix);
-          if (cub_fs_stat(alt_path.zstr_tcopy(), &is_dir, &mode, &size, &mtime) == 0) return true;
+          if (cub_fs_stat(alt_path.zstr_tcopy(), &is_dir, &mode, &size, &mtime, null) == 0) return true;
         }
       }
     }

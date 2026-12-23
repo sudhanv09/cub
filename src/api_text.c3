@@ -8,7 +8,7 @@ import libc;
 // calls Lua and no fault escapes.
 // ============================================================================
 
-extern fn CInt cub_fs_stat(ZString path, CInt* is_dir, CInt* mode, long* size, long* mtime_ns) @cname("cub_fs_stat");
+extern fn CInt cub_fs_stat(ZString path, CInt* is_dir, CInt* mode, long* size, long* mtime_ns, long* id) @cname("cub_fs_stat");
 extern fn CInt cub_fs_remove(ZString path) @cname("cub_fs_remove");
 extern fn CInt cub_fs_list_dir(ZString path, char** out, long* len) @cname("cub_fs_list_dir");
 extern fn CInt cub_fs_lstat(ZString path, CInt* type, CInt* mode, CInt* nlink, CInt* uid, CInt* gid,
@@ -24,6 +24,7 @@ extern fn CInt cub_fs_touch(ZString path) @cname("cub_fs_touch");
 extern fn CInt cub_fs_user_name(CInt uid, char* out, long cap, long* len) @cname("cub_fs_user_name");
 extern fn CInt cub_fs_group_name(CInt gid, char* out, long cap, long* len) @cname("cub_fs_group_name");
 extern fn CInt cub_fs_writable(ZString path) @cname("cub_fs_writable");
+extern fn CInt cub_fs_hash(ZString path, long* hash) @cname("cub_fs_hash");
 extern fn CInt cub_fs_realpath(ZString path, char* out, long cap, long* len) @cname("cub_fs_realpath");
 
 // Maps a C helper's portable cub_fs_error_code status to CUB_E_* per the contract.
@@ -383,7 +384,8 @@ fn int cub_file_stat(char* path, long path_len, CubStat* out) @export("cub_file_
   {
     CInt is_dir, mode;
     long size, mtime;
-    CInt rc = cub_fs_stat(p.zstr_tcopy(), &is_dir, &mode, &size, &mtime);
+    long[3] id;
+    CInt rc = cub_fs_stat(p.zstr_tcopy(), &is_dir, &mode, &size, &mtime, &id[0]);
     if (rc == 0)
     {
       out.exists = 1;
@@ -391,6 +393,9 @@ fn int cub_file_stat(char* path, long path_len, CubStat* out) @export("cub_file_
       out.mode = mode;
       out.size = size;
       out.mtime_ns = mtime;
+      out.ctime_ns = id[0];
+      out.dev = id[1];
+      out.ino = id[2];
     }
     else if (rc != 1)
     {
@@ -475,6 +480,16 @@ fn int cub_file_writable(char* path, long len) @export("cub_file_writable")
   CInt rc;
   @pool() { rc = cub_fs_writable(p.zstr_tcopy()); };
   return rc;
+}
+
+// CUB_E_IO when the path is not a readable regular file.
+fn int cub_file_hash(char* path, long len, long* out) @export("cub_file_hash")
+{
+  if (path == null || len <= 0 || out == null) return CUB_E_INVALID;
+  String p = (String)api_bytes(path, len);
+  CInt rc;
+  @pool() { rc = cub_fs_hash(p.zstr_tcopy(), out); };
+  return rc == 0 ? CUB_OK : CUB_E_IO;
 }
 
 // Full length of the canonical name; copies only when it fits in cap.

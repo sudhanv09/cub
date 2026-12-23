@@ -259,7 +259,7 @@ do
   H.type("sub/child")
   H.keys("C-.")
   H.keys("d")
-  H.eq(H.minibuffer(), "Delete file and buffer? (y/n): ", "delete asks")
+  H.eq(H.minibuffer(), "Delete " .. require("buffer").normalize_path(copy) .. " and kill its buffer? (y/n): ", "delete asks")
   H.keys("n")
   H.ok(io.open(copy, "rb") ~= nil, "declined delete kept the file")
   -- open target path from dired prompt instead: use open prompt for child again

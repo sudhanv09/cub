@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <grp.h>
+#include <limits.h>
+#include <stdint.h>
 #include <pwd.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -34,7 +36,8 @@ int cub_fsync_path(const char* path)
 #include <string.h>
 
 // stat(path). Returns 0 on success, 1 when the path does not exist, -1 on other errors.
-int cub_fs_stat(const char* path, int* is_dir, int* mode, long* size, long* mtime_ns)
+// id (may be NULL): ctime in ns, device, inode.
+int cub_fs_stat(const char* path, int* is_dir, int* mode, long* size, long* mtime_ns, long* id)
 {
   struct stat st;
   if (stat(path, &st) != 0) return (errno == ENOENT || errno == ENOTDIR) ? 1 : -1;
@@ -42,6 +45,12 @@ int cub_fs_stat(const char* path, int* is_dir, int* mode, long* size, long* mtim
   *mode = (int)(st.st_mode & 07777);
   *size = (long)st.st_size;
   *mtime_ns = (long)st.st_mtim.tv_sec * 1000000000L + (long)st.st_mtim.tv_nsec;
+  if (id)
+  {
+    id[0] = (long)st.st_ctim.tv_sec * 1000000000L + (long)st.st_ctim.tv_nsec;
+    id[1] = (long)st.st_dev;
+    id[2] = (long)st.st_ino;
+  }
   return 0;
 }
 
@@ -498,6 +507,78 @@ int cub_fs_group_name(int gid, char* out, long cap, long* len)
   if (out != NULL && cap >= *len && n > 0) memcpy(out, gr.gr_name, n);
   free(buf);
   return 0;
+}
+
+// A 64-bit hash of a regular file's bytes, to tell whether its content changed. Returns 0,
+// or -1 when it cannot be read or is not a regular file.
+int cub_fs_hash(const char* path, long* out)
+{
+  // O_NONBLOCK: a FIFO must not block the open.
+  int fd = open(path, O_RDONLY | O_NONBLOCK);
+  if (fd < 0) return -1;
+  struct stat st;
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
+  {
+    close(fd);
+    return -1;
+  }
+  uint64_t buf[8192];
+  uint64_t h = 0xcbf29ce484222325ULL, total = 0;
+  for (;;)
+  {
+    size_t have = 0;
+    while (have < sizeof buf)
+    {
+      ssize_t n = read(fd, (char*)buf + have, sizeof buf - have);
+      if (n < 0 && errno == EINTR) continue;
+      if (n < 0)
+      {
+        close(fd);
+        return -1;
+      }
+      if (n == 0) break;
+      have += (size_t)n;
+    }
+    if (have == 0) break;
+    total += have;
+    memset((char*)buf + have, 0, (8 - have % 8) % 8);
+    for (size_t i = 0; i < (have + 7) / 8; i++)
+    {
+      h ^= buf[i];
+      h = ((h << 27) | (h >> 37)) * 0x9e3779b97f4a7c15ULL;
+    }
+    if (have < sizeof buf) break;
+  }
+  close(fd);
+  *out = (long)((h ^ total) * 0x9e3779b97f4a7c15ULL);
+  return 0;
+}
+
+// The path a write to `path` should replace: what its chain of symlinks leads to, whether or
+// not anything is there yet. Returns 0, or -1 for a loop or a name too long.
+int cub_fs_follow(const char* path, char* out, long cap)
+{
+  if (snprintf(out, (size_t)cap, "%s", path) >= cap) return -1;
+  for (int hops = 0; hops < 40; hops++)
+  {
+    char target[PATH_MAX];
+    ssize_t n = readlink(out, target, sizeof target - 1);
+    if (n < 0) return 0; // not a link, or nothing there
+    target[n] = 0;
+    char* slash = strrchr(out, '/');
+    size_t keep = target[0] == '/' || !slash ? 0 : (size_t)(slash - out) + 1;
+    if (keep + (size_t)n >= (size_t)cap) return -1;
+    memcpy(out + keep, target, (size_t)n + 1);
+  }
+  return -1;
+}
+
+// Replaces the (empty) temp file by one made with the permissions of an ordinary new file:
+// 0666 less the umask, or what a default ACL says. Returns its descriptor, or -1.
+int cub_fs_create_plain(const char* path)
+{
+  if (unlink(path) != 0) return -1;
+  return open(path, O_WRONLY | O_CREAT | O_EXCL, 0666);
 }
 
 // 1 when the effective user may write `path` (for a directory: create entries in it),

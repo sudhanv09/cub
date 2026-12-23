@@ -11,10 +11,12 @@
 --                                   a load failure leaves the old buffer current
 --   rename_file_and_buffer          prompt "Rename file" (initial: current path) and move the
 --                                   current buffer's file with fileops.move, updating the buffer
---                                   path/name; an existing target asks "File exists; overwrite?"
+--                                   path/name; a directory as target takes the file, as mv
+--                                   does; an existing target asks "File <to> exists; overwrite?"
 --                                   first, and a failed move leaves buffer and disk unchanged
---   delete_file_and_buffer          asks "Delete file and buffer?" then deletes the current
---                                   buffer's file with fileops.delete and kills the buffer; a
+--   delete_file_and_buffer          asks "Delete <path> and kill its buffer?" (adding ", losing
+--                                   its unsaved changes"), then deletes the current buffer's
+--                                   file with fileops.delete and kills the buffer; a
 --                                   failure keeps both
 --   copy_buffer_path                copy the current buffer's absolute file path to the clipboard
 --   recent_files          C-x C-r   prompt "Recent files" with completion over the recent files
@@ -482,28 +484,47 @@ commands.define("rename_file_and_buffer", function(path)
     return
   end
   local to = sources.expand(text)
+  -- Onto a directory: into it, as mv does.
+  local dst = core.file.stat(to)
+  if dst and dst.is_dir then
+    to = to:gsub("/+$", "") .. "/" .. from:match("[^/]*$")
+  elseif to:sub(-1) == "/" then
+    echo.error("Rename failed: " .. to .. " is not a directory")
+    return
+  end
+  if to == from then return end
+  if fileops.same_file(from, to) then
+    echo.error("Rename refused: " .. to .. " is the same file as " .. from)
+    return
+  end
   if buffer.normalize_path(to) == buffer.normalize_path(from) then return end
   local backup
-  if fileops.exists(to) then
-    if not prompt.yes_no("File exists; overwrite?") then
+  local there = core.file.lstat(to)
+  if there then
+    if there.type == "dir" then
+      echo.error("Rename failed: " .. to .. " is a directory")
+      return
+    end
+    if not prompt.yes_no("File " .. to .. " exists; overwrite?") then
       echo.show("Rename cancelled")
       return
     end
+    -- Not fileops.move: a buffer visiting `to` stays on that name, never on the backup.
     backup = backup_path(to)
-    local bok, berr = fileops.move(to, backup)
+    local bok, berr = core.file.rename(to, backup)
     if not bok then
-      echo.error("Rename failed: " .. tostring(berr))
+      echo.error("Rename failed: " .. to .. ": " .. tostring(berr))
       return
     end
   end
   local ok, err = fileops.move(from, to)
   if not ok then
-    if backup then fileops.move(backup, to) end
+    if backup then core.file.rename(backup, to) end
     echo.error("Rename failed: " .. tostring(err))
     return
   end
   if backup then
-    local dok, derr = fileops.delete(backup, { recursive = true })
+    local dok, derr = fileops.delete(backup)
     if not dok then echo.error("Rename cleaned up with backup left at " .. backup .. ": " .. tostring(derr)) end
   end
   echo.show("Renamed " .. from .. " to " .. to)
@@ -520,7 +541,14 @@ commands.define("delete_file_and_buffer", function(path)
     return
   end
   local target = path
-  if not prompt.yes_no("Delete file and buffer?") then
+  local question = "Delete " .. buffer.normalize_path(target) .. " and kill its buffer"
+  for _, b in ipairs(buf and { buf } or fileops.visiting(target)) do
+    if b:is_dirty() then
+      question = question .. ", losing its unsaved changes"
+      break
+    end
+  end
+  if not prompt.yes_no(question .. "?") then
     echo.show("Delete cancelled")
     return
   end

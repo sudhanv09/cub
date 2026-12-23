@@ -14,8 +14,8 @@ eq(ffi.sizeof("CubViewState"), 80, "CubViewState size")
 eq(ffi.sizeof("CubFoldRange"), 16, "CubFoldRange size")
 eq(ffi.sizeof("CubScrollAnchor"), 24, "CubScrollAnchor size")
 eq(ffi.sizeof("CubVisibleRange"), 40, "CubVisibleRange size")
-eq(ffi.sizeof("CubStat"), 32, "CubStat size")
 eq(ffi.sizeof("CubLstat"), 40, "CubLstat size")
+eq(ffi.sizeof("CubStat"), 56, "CubStat size")
 eq(ffi.sizeof("CubUiConfig"), 23 * 4, "CubUiConfig size")
 eq(ffi.sizeof("CubChange"), 48, "CubChange size")
 eq(ffi.sizeof("CubUiMetrics"), 24, "CubUiMetrics size")
@@ -139,6 +139,7 @@ local checks = {
     eq(st.is_dir, 0)
     eq(n(st.size), #text - 6)
     assert(st.mtime_ns > 0)
+    assert(st.ctime_ns > 0 and st.ino > 0)
   end,
   cub_dir_list = function()
     os.execute("mkdir -p " .. tmp .. "/sub")
@@ -301,6 +302,23 @@ local checks = {
     local small = ffi.new("char[2]")
     eq(n(C.cub_group_name(st.gid, small, 2)), len)
     eq(n(C.cub_group_name(2147483647, out, 64)), -4)
+  end,
+  cub_file_hash = function()
+    local p = tmp .. "/hash_file"
+    local function hash(text)
+      local f = assert(io.open(p, "wb"))
+      f:write(text)
+      f:close()
+      local out = ffi.new("int64_t[1]")
+      eq(C.cub_file_hash(p, #p, out), 0)
+      return out[0]
+    end
+    local long = string.rep("x", 70000)
+    assert(hash("abc") == hash("abc"))
+    assert(hash("abc") ~= hash("abd"))
+    assert(hash("abc") ~= hash("abc\0"))
+    assert(hash(long .. "a") ~= hash(long .. "b"))
+    assert(C.cub_file_hash(tmp, #tmp, ffi.new("int64_t[1]")) ~= 0)
   end,
   cub_file_writable = function()
     local missing = tmp .. "/no-such-file"
@@ -861,7 +879,7 @@ local run_order = {
   "cub_view_set_layout_spans", "cub_view_set_inline", "cub_view_page_rows",
   "cub_view_free",
   "cub_buf_delete", "cub_buf_crlf", "cub_buf_set_crlf", "cub_file_write", "cub_file_load", "cub_file_stat", "cub_dir_list",
-  "cub_file_writable", "cub_file_realpath",
+  "cub_file_writable", "cub_file_realpath", "cub_file_hash",
   "cub_file_remove", "cub_file_lstat", "cub_file_readlink", "cub_file_rename", "cub_file_copy",
   "cub_dir_create", "cub_dir_remove", "cub_file_chmod", "cub_file_symlink", "cub_file_touch",
   "cub_user_name", "cub_group_name",
