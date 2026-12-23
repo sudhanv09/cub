@@ -2,6 +2,9 @@
 --
 -- API
 --   undo.record(buf, kind, pos, text)   kind "insert" | "delete"; called by edit only
+--   undo.set_crlf(buf, on, pos)         changes the buffer's line ending, undone and redone
+--                                       with the current step (hook before_crlf(buf) runs
+--                                       before each such change)
 --   undo.boundary(buf)                  ends the current undo step
 --   undo.mark(buf) -> mark              ends the current step and names the newest one
 --   undo.amalgamate(buf, mark)          merges the steps made since mark into one (keyboard
@@ -131,7 +134,11 @@ local function inverse(step, state)
   local out = { state = state }
   for i = #step, 1, -1 do
     local en = step[i]
-    out[#out + 1] = { kind = en.kind == "insert" and "delete" or "insert", pos = en.pos, text = en.text }
+    if en.kind == "eol" then
+      out[#out + 1] = { kind = "eol", pos = en.pos, text = "", on = not en.on }
+    else
+      out[#out + 1] = { kind = en.kind == "insert" and "delete" or "insert", pos = en.pos, text = en.text }
+    end
   end
   return out
 end
@@ -221,6 +228,22 @@ function M.record(buf, kind, pos, text, opts)
   end
   top[#top + 1] = { kind = kind, pos = pos, text = text }
   st.bytes = st.bytes + #text + RECORD_BYTES
+end
+
+local function set_eol(buf, on)
+  hooks.run("before_crlf", buf)
+  core.buf.set_crlf(buf.id, on)
+  require("modes").update_mode_line()
+end
+
+-- Changes the line ending as part of the current step. `pos` is where point goes when the
+-- step holds nothing else.
+function M.set_crlf(buf, on, pos)
+  if core.buf.crlf(buf.id) == on then return end
+  set_eol(buf, on)
+  M.record(buf, "eol", pos, "")
+  local step = states[buf].done[#states[buf].done]
+  step[#step].on = on
 end
 
 -- Callers consume the returned list before the next take, so rotate two reusable lists.
@@ -426,7 +449,9 @@ local function apply(buf, step)
   local edit = require "edit"
   for i = 1, #step do
     local en = step[i]
-    if en.kind == "insert" then
+    if en.kind == "eol" then
+      set_eol(buf, en.on)
+    elseif en.kind == "insert" then
       edit.insert(buf, en.pos, en.text, { undo = false })
     else
       edit.delete(buf, en.pos, en.pos + #en.text, { undo = false })
@@ -551,6 +576,7 @@ function M.redo(buf)
   push(st, step)
   end_step(st)
   local last = step[#step]
+  if last.kind == "eol" and #step > 1 then last = step[#step - 1] end
   if last.kind == "insert" then return last.pos + #last.text end
   return last.pos
 end

@@ -849,4 +849,87 @@ resolve()
 decor.set = real_set
 gone("an error while opening")
 
+---------------------------------------------------------------------------
+-- line endings changed on disk
+---------------------------------------------------------------------------
+
+reset()
+-- Edits line one of `from`, lets the disk become `to`, saves; returns buffer and bytes.
+local function endings(name, from, to)
+  local b, path = edited(name, from, "X")
+  change(path, to)
+  focus(true)
+  local said = echo.last
+  H.keys("C-x C-s")
+  H.eq(prompt.active(), false, name)
+  H.eq(busy(), false, name)
+  return slurp(path), said, b, path
+end
+local function says(said, ending, name)
+  H.ok(said:find("; line endings are now " .. ending, 1, true), name .. ": " .. said)
+end
+
+local bytes, said = endings("e1", "a\nb\n", "a\r\nb\r\n")
+H.eq(bytes, "Xa\r\nb\r\n", "LF -> CRLF")
+says(said, "CRLF", "e1")
+bytes, said = endings("e2", "a\r\nb\r\n", "a\nb\n")
+H.eq(bytes, "Xa\nb\n", "CRLF -> LF")
+says(said, "LF", "e2")
+bytes, said = endings("e3", "a\nb\nc\n", "a\r\nb\r\nC\r\n")
+H.eq(bytes, "Xa\r\nb\r\nC\r\n", "endings together with a change")
+says(said, "CRLF", "e3")
+-- CRLF buffer, the disk turns mixed: the bytes a fresh read would keep, never \r\r\n
+bytes, said = endings("e4", "a\r\nb\r\n", "a\r\nb\r\nc\n")
+H.eq(bytes, "Xa\r\nb\r\nc\n", "CRLF -> mixed")
+says(said, "mixed", "e4")
+bytes = endings("e5", "a\r\nb\r\nc\r\n", "a\r\nb\nc\r\nd\r\n")
+H.eq(bytes, "Xa\r\nb\nc\r\nd\r\n", "one LF line among CRLF")
+bytes = endings("e6", "a\nb\n", "a\nb\r\n")
+H.eq(bytes, "Xa\nb\r\n", "LF -> mixed")
+bytes, said = endings("e7", "a\r\nb\nc\n", "a\r\nb\r\nc\r\n")
+H.eq(bytes, "Xa\r\nb\r\nc\r\n", "mixed -> CRLF")
+says(said, "CRLF", "e7")
+bytes = endings("e8", "a\nb\r\nc\n", "a\nb\nc\n")
+H.eq(bytes, "Xa\nb\nc\n", "mixed -> LF")
+
+-- a clash on a line that also changed its ending
+local b, path = edited("e9", "a\r\nb\r\n", "X")
+change(path, "A\r\nb\n")
+H.keys("C-x C-s")
+H.keys("t")
+H.keys("f")
+H.eq(slurp(path), "A\r\nb\n")
+
+-- only the endings changed, and the merge is one undo step that takes them back
+b, path = edited("e10", "a\r\nb\r\n", "X")
+change(path, "a\r\nb\r\nc\n")
+focus(true)
+undo_step()
+H.eq(b:text(), "Xa\nb\n")
+H.ok(core.buf.crlf(b.id), "undo restores CRLF")
+H.keys("C-?")
+H.ok(not core.buf.crlf(b.id))
+H.keys("C-x C-s")
+H.eq(slurp(path), "Xa\r\nb\r\nc\n")
+
+b, path = edited("e11", "a\nb\n", "X")
+change(path, "a\r\nb\r\n")
+focus(true)
+H.eq(echo.last, "Merged 0 changes from disk; line endings are now CRLF")
+H.ok(b:is_dirty())
+H.keys("C-x C-s")
+H.eq(slurp(path), "Xa\r\nb\r\n")
+
+-- a reload that changes the endings can be undone with them
+reset()
+path = dir .. "/e12"
+change(path, "a\r\nb\r\n")
+b = open(path)
+change(path, "a\r\nb\n")
+focus(true)
+undo_step()
+H.keys("C-x C-s")
+H.type("y")
+H.eq(slurp(path), "a\r\nb\r\n")
+
 os.execute("rm -rf " .. dir)
