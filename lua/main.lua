@@ -17,6 +17,9 @@ local init = require "init"
 require "cmd.windows"
 local state = require "state"
 state.attach()
+local config = require "config"
+local window_state = require "window_state"
+window_state.attach()
 
 local keymap = require "keymap"
 local commands = require "commands"
@@ -29,8 +32,18 @@ local hooks = require "hooks"
 
 -- Not view.current(): a startup prompt (recover autosave) makes that the minibuffer view.
 window.init(init.view)
+window_state.apply()
 
 local EV = core.EV
+local applied_scale = core.ui.display_scale()
+
+local function sync_display_scale()
+  local s = core.ui.display_scale()
+  if s == applied_scale then return end
+  applied_scale = s
+  local ok, err = pcall(config.apply)
+  if not ok then echo.error(tostring(err)) end
+end
 
 local function route(ev)
   local kind = ev.kind
@@ -40,7 +53,16 @@ local function route(ev)
       or kind == EV.SCROLL or kind == EV.FOCUS then
     mouse.handle(ev)
   elseif kind == EV.RESIZE then
+    sync_display_scale()
+    window_state.note()
     window.layout()
+  elseif kind == EV.DROP then
+    local data = core.sys.drop_get()
+    if data ~= "" then
+      local paths = {}
+      for p in data:gmatch("[^%z]+") do paths[#paths + 1] = p end
+      init.open_dropped(paths)
+    end
   elseif kind == EV.CLOSE then
     if commands.get("quit") then
       commands.run("quit")

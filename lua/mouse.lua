@@ -131,7 +131,7 @@ local function hit(x, y)
   local near_bar = false
   if target then
     local bar_x, _, top, height = core.ui.scrollbar(target.view.id)
-    if bar_x and y >= top and y < top + height and x >= bar_x - SCROLLBAR_SLOP then
+    if bar_x and y >= top and y < top + height and x >= bar_x - core.ui.scale_px(SCROLLBAR_SLOP) then
       if x >= bar_x then return "scrollbar", target end
       near_bar = true
     end
@@ -280,7 +280,7 @@ end
 -- 1, 2 or 3: the unit a left press selects.
 local function count_click(v, ev)
   local again = ev.time_ms - click.time <= vars.get("double_click_time")
-    and math.abs(ev.x - click.x) <= CLICK_SLOP and math.abs(ev.y - click.y) <= CLICK_SLOP
+    and math.abs(ev.x - click.x) <= core.ui.scale_px(CLICK_SLOP) and math.abs(ev.y - click.y) <= core.ui.scale_px(CLICK_SLOP)
     and click.view == v.id and click.buf == v.buf
   click.count = again and click.count % 3 + 1 or 1
   click.time, click.x, click.y, click.view, click.buf = ev.time_ms, ev.x, ev.y, v.id, v.buf
@@ -490,7 +490,7 @@ end
 
 local function move(ev)
   if not drag_alive() then return end
-  if math.abs(ev.x - drag.x) > CLICK_SLOP or math.abs(ev.y - drag.y) > CLICK_SLOP then
+  if math.abs(ev.x - drag.x) > core.ui.scale_px(CLICK_SLOP) or math.abs(ev.y - drag.y) > core.ui.scale_px(CLICK_SLOP) then
     drag.moved = true
   end
   if drag.kind == "text" then

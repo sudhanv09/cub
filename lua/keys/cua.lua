@@ -80,6 +80,7 @@ function M.apply(map)
   bind("C-S-r", "revert")
   bind("C-q", "quit")
   bind("C-S-q", "quit")
+  bind("f11", "toggle_fullscreen")
 end
 
 return M

@@ -60,6 +60,17 @@ fn int cub_screen_timer_take_due() @export("cub_screen_timer_take_due")
   return sys_timer_take_due() ? 1 : 0;
 }
 
+// Sets the display scale of a headless session, where no platform reports one.
+// The caller re-applies the config and the font size, then sends RESIZE, as a
+// backend's scale change does.
+fn int cub_screen_set_scale(float scale) @export("cub_screen_set_scale")
+{
+  if (g_win != null || !(scale >= DISPLAY_SCALE_MIN && scale <= DISPLAY_SCALE_MAX)) return CUB_E_INVALID;
+  g_display_scale = scale;
+  ui_state().redraw = true;
+  return CUB_OK;
+}
+
 fn int cub_screen_open(int w, int h) @export("cub_screen_open")
 {
   if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return CUB_E_INVALID;

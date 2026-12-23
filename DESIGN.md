@@ -56,7 +56,7 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | Minibuffer | Real `Buffer` + bottom `View` with a C3-rendered read-only prompt prefix (`cub_view_set_prompt`) so byte `0` is always user input. Nestable via a coroutine session stack; `prompt.lua` delegates to `minibuffer.lua`. |
 | Completion | Three layers: sources (`completion_sources.lua`), matching styles and the completion step (`completion.lua`), and the `*Completions*` window (`completion_list.lua`). Prompts opt in with `prompt.read(label, { source = src })`. |
 | Faces & decorations | C3 stores `CubFace` (`MAX_FACES = 256`, per-attribute presence flags, underline/wavy/inverse/extend) and per-view `CubSpan` (`{start, end, face, priority}`, sorted stably, `MAX_OVERLAP = 32`, composed only at span boundaries). Region sits at fixed priority 100; current-line highlight below all spans. Lua `decor.lua` owns unlimited named namespaces (per-line buckets + multi-line list, `after_change` shift/drop/`on_invalidate`, 32-overlap cap, visible-line slicing). |
-| Keymaps & modes | Layered lookup: overlay stack (minibuffer/transient) → buffer minor-mode maps → major-mode map → user `keymap.global` → preset (`emacs` default, `cua` opt-in). US shifted Ctrl/Alt symbols (`M-<`, `M->`, `M-%`, `C-_`) resolve cleanly. Reverse lookup (`where_is`), `active_bindings`, `read_key_sequence`, and 100-entry lossage ring power `C-h` introspection. |
+| Keymaps & modes | Layered lookup: overlay stack (minibuffer/transient) → buffer minor-mode maps → major-mode map → user `keymap.global` → preset (`emacs` default, `cua` opt-in). Key names come from XKB translation of the active layout (`src/keys.c3`), not a US table: shifted symbols, AltGr, dead keys and Compose are covered, with the Latin key in the same position as fallback for Ctrl/Alt on non-Latin layouts. Reverse lookup (`where_is`), `active_bindings`, `read_key_sequence`, and 100-entry lossage ring power `C-h` introspection. |
 | Variables & config | `defcustom`-style `vars.lua` registry (types, defaults, docs, source location, buffer-local overrides). `cub.config` is a metatable proxy over `vars` so `init.lua` stays concise while every setting is validated and inspectable via `C-h v`. |
 | Undo | Entirely Lua: one step per command across all modified buffers (`undo.take_touched`), typed runs merged (up to 20 characters, split at whitespace changes), runs of backspace / forward delete likewise (split at newlines and point moves), oldest steps dropped beyond `undo_limit` bytes, undone steps and their reversals stay in the history once you edit, undo in region reverts the newest step inside the region, dirty = text state ≠ saved state. |
 | Key events | A keystroke may arrive as a KEY and a TEXT event in either order (X11 vs Wayland); `keymap` de-duplicates them. AltGr is not Alt: it produces text and never Meta bindings. |
@@ -87,7 +87,9 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | :--- | :--- |
 | `app.c3` | `main`: window mode and `--batch` headless mode, event loop, render |
 | `events.c3` | Drains and normalizes gfx events into `CubEvent` (KEY/TEXT/mouse/scroll/resize/close/timer/focus) |
-| `desktop.c3` | Pointer shapes and the primary selection, inside the `std::gfx` Wayland and X11 backends |
+| `desktop.c3` | Pointer shapes, primary selection, X11 `Xft.dpi`, and hooks into `platform.c3`, inside the `std::gfx` Wayland and X11 backends |
+| `platform.c3` | Wayland/X11 platform layer: fractional-scale/viewporter, display-scale live updates, XKB/Compose key translation, client-side key repeat, fullscreen and drop data sources |
+| `keys.c3`, `scale.c3`, `uri.c3` | Pure helpers: key translation from `(keysym, modifiers, layout)`, scale/rounding conversion (`scale/120`, `Xft.dpi`), and `text/uri-list` parsing with percent decoding |
 | `lua.c3`, `lua_embed.c3` | `LuaRt`: LuaJIT state, embedded module loader, startup, one `pcall` per event |
 | `api_types.c3` | ABI types, generational handle tables, status codes, rules and the full function list |
 | `api_text.c3`, `api_sys.c3`, `api_ui.c3` | The `cub_*` exports: text and filesystem operations, platform, pixels/views/faces/spans |
@@ -102,7 +104,8 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | Module | Role |
 | :--- | :--- |
 | `core` | `ffi.cdef` and thin wrappers (`core.buf`, `core.file`, `core.sys`, `core.ui`) |
-| `main`, `init`, `mouse`, `smooth_scroll`, `vars`, `config` | `cub_dispatch`, startup order (`cub DIR` support), mouse hit-testing/drag/scroll, frame-paced smooth scrolling, variable registry, `cub.config` proxy |
+| `main`, `init`, `mouse`, `smooth_scroll`, `vars`, `config` | `cub_dispatch`, startup order (`cub DIR` support), dropped-file opening, mouse hit-testing/drag/scroll, frame-paced smooth scrolling, variable registry, `cub.config` proxy |
+| `state`, `window_state` | State files in `~/.local/state/cub`; remembered window size and maximized/fullscreen state (never read or written in `--batch`) |
 | `buffer`, `window`, `view`, `edit`, `undo` | Multi-buffer MRU registry, window split tree, per-view state, read-only & protected-range mutation funnel, multi-buffer undo |
 | `fold`, `narrow` | Per-view code folding (provider registry, marker/delimiter/indent providers, search reveal) and per-buffer marker-tracked narrowing (`C-x n n`/`w`) |
 | `dired`, `fileops` | Directory listing core (columns/sorters/filters, single-line mark/hide updates, faces) and recursive/EXDEV-safe file operations |
@@ -129,6 +132,7 @@ Measured for `0.4` (10 MB document, JIT on): `Right` **1.5 µs/op**, `Down` **2.
 - **`0.2` (`v0.2.0`):** rebuilt as a C3 core plus LuaJIT. All `0.1` features moved to Lua with word/line/indent editing, backward & smart-case search, query-replace, mark/kill rings, autosave/recovery, and user `init.lua`.
 - **`0.3` (`v0.3.0`):** multi-buffer registry (`*scratch*`, `*Messages*`, `*Help*`, `*Buffer List*`, Emacs uniquify naming, read-only), binary split windows with rect-clipped multi-view rendering, real nestable minibuffer, priority-based faces & decorations (`spans.c3`, `faces.lua`, `decor.lua`), major/minor modes, layered keymaps with shifted Ctrl/Alt resolution, `defcustom`-style `vars.lua` registry, Emacs default bindings (CUA opt-in), Emacs `C-s`/`C-r` isearch, `C-u` prefix arguments, `M-x`, and full `C-h` introspection.
 - **`0.4` (`v0.4.0`):** C3 filesystem ABI (`lstat`, `readlink`, no-overwrite `rename`, streamed `copy`, `mkdir`/`rmdir`, `chmod`, `symlink`, `touch`, user/group names) + `CUB_VIEW_HIDE_CURSOR`, native customizable **Dired** (`dired-mode`, 48 commands, DWIM other-window copy/rename, single-line incremental marks/hide, 10k-entry listings in ~43 ms), **wdired** (`C-x C-q` inline batch renaming backed by `edit.protect` read-only ranges, conflict detection, `*Dired Plan*` preview, cycle-safe temp renames), true multi-buffer `find-file` (`C-x C-f`, `C-x 4 f/b/d`), live font zoom (`C-x C-+`/`C--`/`C-0`), basic mouse support (`mouse.lua`), and native Wayland + X11 windowing.
+- **`0.4.8` (platform):** Wayland fractional scaling with viewporter (or integer buffer scale) and X11 `Xft.dpi`, live rescaling separated from face `scale` as `display_scale`; XKB layout-aware key translation with AltGr, Compose and Latin fallback on non-Latin layouts; `F11` fullscreen; remembered window size and maximized/fullscreen state; file drops through the command-line open path.
 
 ---
 
@@ -220,6 +224,17 @@ family draws text with per-run fonts.
   view with no scaled spans runs the same code as before: one predictable branch per character,
   no allocation, no span walk. A scaled run changes only where `LineIter` branches.
 
+---
+
+## 10. Platform (0.4.8)
+
+- **`display_scale` vs face `scale`:** `display_scale` is whole-UI pixel scaling and is separate from the face attribute `scale`. On Wayland `wp_fractional_scale_manager_v1` + `wp_viewporter` supply fractional scales (integer buffer scale when absent); on X11 `Xft.dpi` does (`96 dpi = 1x`). The scale is applied once where font pixel sizes and C3 pixel constants (padding, scrollbar, dividers, cursor) are computed; the framebuffer and pointer coordinates stay in physical pixels while Lua sees logical coordinates (`core.ui.scale_px` / `scale_coord`). Changes are applied live without a restart.
+- **Keys:** backends feed `(keycode, base keysym, effective keysym, Latin-group keysym, mods)` to the shared XKB/Compose translation. `keys.c3` resolves key names and text from the active layout; Control/Meta chords use the Latin-group keysym on non-Latin layouts. Wayland repeats via a client timer driven by `repeat_info`; X11 uses server repeat through translated KeyPress events. Focus loss releases modifier state.
+- **Window state and fullscreen:** normal size, maximized and fullscreen are saved via `window_state.lua` in the state files, limited to the monitor work area, never touched in batch mode. Fullscreen uses the backend toplevel state; leaving fullscreen restores the saved normal size.
+- **Drops:** Wayland `wl_data_device.drop` and X11 XDND feed `CUB_EV_DROP` with raw `text/uri-list`; `uri.c3` parses and percent-decodes paths. `init.open_dropped` opens them through `cmd.files.visit` as a command (so prompts such as the large-file question work), queuing them while another prompt is active.
+
+---
+
 ## Headless Screen Driver (for Agents and Scripts)
 
 `require("screen")` drives `cub` headlessly through the real event path (`cub_dispatch`), the real software renderer (`ui_draw`), and a real font, under a deterministic script-controlled clock. Nothing in normal windowed runs executes it or pays per-frame cost.
@@ -243,7 +258,7 @@ Run with `./build/cub --batch script.lua`.
 
 ### Lua API (`require("screen")`)
 
-- `screen.open(opts?) -> S`: opens an offscreen BGRA framebuffer with a real font and enables the deterministic virtual clock. Options: `width` (800), `height` (600), `font_px` (16), `font` / `font_path` (explicit font file), `font_family` (fontconfig family, default `"monospace"`), `load_init` (false; user `~/.config/cub/init.lua` is skipped unless true), `start_ms` (1000). Raises a clear error if the requested font file or family is missing.
+- `screen.open(opts?) -> S`: opens an offscreen BGRA framebuffer with a real font and enables the deterministic virtual clock. Options: `width` (800), `height` (600), `font_px` (16), `font` / `font_path` (explicit font file), `font_family` (fontconfig family, default `"monospace"`), `load_init` (false; user `~/.config/cub/init.lua` is skipped unless true), `start_ms` (1000), `scale` (1, the display scale, 0.5..4; `width`/`height` stay physical pixels). Headless runs never read or write window state and never touch a display. Raises a clear error if the requested font file or family is missing.
 - `S.keys(seq)`: dispatches space-separated key chords (`"C-x 3"`, `"M-x"`, `"enter"`).
 - `S.type(text)`: dispatches UTF-8 `TEXT` events character by character.
 - `S.move(x, y, mods?)`: dispatches a hover `MOUSE_MOVE` event (`button = 0`).
@@ -251,6 +266,7 @@ Run with `./build/cub --batch script.lua`.
 - `S.drag(x0, y0, x1, y1, opts?)`: presses, interpolates `steps` (6) motion events with optional `delay_ms` (0) clock advances, and releases (`button`, `mods`).
 - `S.wheel(x, y, dy, dx?, mods?)`: dispatches `SCROLL` (positive `dy` = up, negative = down).
 - `S.resize(w, h)`: reallocates the framebuffer and dispatches `RESIZE`.
+- `S.set_scale(s)`: changes the display scale as a compositor would (same framebuffer, `RESIZE`, config re-applied).
 - `S.step(ms)`: advances the virtual clock by `ms`, firing every due timer at its exact scheduled timestamp via `EV.TIMER`, then redraws. No timers or animations run outside `step`.
 - `S.shot(path, opts?)`: renders via `ui_draw` and writes a PNG (zero external dependencies). Options: `x`, `y`, `w`, `h` (crop region), `zoom` (integer pixel scale 1..16).
 - `S.dump(opts?)`: returns a compact, deterministic text representation read directly from the rendered `UiView.rows`, layout rects, cursor, selection, scrollbar, expanded mode line, and echo area (respects variable row heights). Option: `faces = true` appends per-row face span ranges.
@@ -265,7 +281,7 @@ For step-by-step interactive control from an external process without restarting
 - `./build/cub --screen [files...]` — reads one command per line from stdin, writes `OK <bytes>\n<payload>\n` or `ERR <bytes>\n<msg>\n` to stdout.
 - `./build/cub --screen --socket /tmp/cub.sock [files...]` — listens on a local Unix socket (`chmod 0600`, unlinked on `quit`).
 
-Supported commands: `open [w] [h] [font_px] [font_or_family]`, `keys <seq>`, `type <text>`, `move <x> <y> [mods]`, `click <x> <y> [btn] [mods]`, `drag <x0> <y0> <x1> <y1> [steps] [delay_ms]`, `wheel <x> <y> <dy> [dx] [mods]`, `resize <w> <h>`, `step <ms>`, `shot <path> [x y w h zoom]`, `dump [faces]`, `diff <a> <b> [out] [zoom]`, `eval <lua>`, `quit`.
+Supported commands: `open [w] [h] [font_px] [font_or_family] [scale]`, `scale <s>`, `keys <seq>`, `type <text>`, `move <x> <y> [mods]`, `click <x> <y> [btn] [mods]`, `drag <x0> <y0> <x1> <y1> [steps] [delay_ms]`, `wheel <x> <y> <dy> [dx] [mods]`, `resize <w> <h>`, `step <ms>`, `shot <path> [x y w h zoom]`, `dump [faces]`, `diff <a> <b> [out] [zoom]`, `eval <lua>`, `quit`.
 
 ### Off-Screen Wayland (`scripts/offscreen.sh`)
 

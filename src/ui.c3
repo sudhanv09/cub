@@ -135,7 +135,7 @@ const uint DEFAULT_VIEW_FLAGS = CUB_VIEW_SHOW_GUTTER | CUB_VIEW_SHOW_SCROLLBAR |
   | CUB_VIEW_HIGHLIGHT_LINE | CUB_VIEW_ACTIVE;
 
 // Height of a mode line and of the echo line.
-fn int bar_height(int line_h) @inline => line_h + 8;
+fn int bar_height(int line_h) @inline => line_h + scale_px(8, g_display_scale);
 
 // The 0.2 view: full window width, everything above the echo line.
 fn CubViewRect default_view_rect(int fb_w, int fb_h, int line_h)
@@ -194,7 +194,7 @@ fn UiLayout compute_view_layout(UiConfig* cfg, CubViewRect* rect, int fb_h, int 
   bool gutter  = (flags & CUB_VIEW_SHOW_GUTTER) != 0 && cfg.line_numbers != NONE;
   int gutter_w = gutter ? (gutter_digits + 2) * char_w : 0;
 
-  int scrollbar_w = (flags & CUB_VIEW_SHOW_SCROLLBAR) != 0 && cfg.show_scrollbar ? 4 : 0;
+  int scrollbar_w = (flags & CUB_VIEW_SHOW_SCROLLBAR) != 0 && cfg.show_scrollbar ? scale_px(4, g_display_scale) : 0;
   int scrollbar_x = clamp_int((long)x1 - (long)scrollbar_w);
   int prompt_x    = clamp_int((long)x0 + (long)gutter_w + (long)cfg.pad_x);
   int text_x      = clamp_int((long)prompt_x + (long)prompt_w);

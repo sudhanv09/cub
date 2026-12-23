@@ -267,6 +267,7 @@ function M.apply(map)
 
   -- Kill ring.
   bind("C-M-w", "append_next_kill")
+  bind("f11", "toggle_fullscreen")
 end
 
 return M

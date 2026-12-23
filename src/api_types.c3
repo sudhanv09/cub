@@ -96,6 +96,20 @@ import std;
 //   int64_t cub_primary_get(char* out, int64_t cap);
 //           the primary selection (Wayland, X11), with the clipboard's in-memory fallback
 //   int     cub_sys_set_pointer(int shape);              a CUB_POINTER_* value
+// Platform 0.4.8 [src/api_sys.c3, src/desktop.c3]
+//   float   cub_sys_display_scale(void);                 physical pixels per logical pixel
+//   int     cub_sys_window_info(CubWindowInfo* out);     logical window/state/screen size
+//   int     cub_sys_window_resize(int w, int h);         logical window size
+//   int     cub_sys_window_set_state(int state);         CUB_WIN_* (0 normal, 1 maximized, 2 fullscreen)
+//   int64_t cub_sys_drop_get(char* out, int64_t cap);    NUL-separated paths of the last file drop
+//   int64_t cub_uri_list_parse(const char* data, int64_t len, char* out, int64_t cap);
+//           NUL-separated decoded local paths from a text/uri-list
+//   int     cub_key_translate(uint keysym, uint base, uint latin, uint mods, uint composed, CubKeyResult* out);
+//           pure key translation (see src/keys.c3); 1 when a KEY/TEXT event results
+//   float   cub_display_scale_from_wayland(int scale_120);
+//   float   cub_display_scale_from_xft(const char* resources, int64_t len);
+//   int     cub_scale_px(int logical, float display_scale);
+//   int     cub_scale_coord(int logical, float display_scale);
 // Pixels [src/api_ui.c3]
 //   int     cub_ui_set_config(const CubUiConfig* cfg);
 //   int64_t cub_view_new(int64_t buf);
@@ -207,6 +221,7 @@ const int CUB_EV_RESIZE     = 7;
 const int CUB_EV_FOCUS      = 8; // button = 1 focus in, 0 focus out
 const int CUB_EV_CLOSE      = 9; // window close requested; Lua decides (cub_sys_quit)
 const int CUB_EV_TIMER      = 10; // one-shot timer from cub_sys_set_timer fired
+const int CUB_EV_DROP       = 11; // files were dropped on the window; cub_sys_drop_get reads the paths
 
 // Modifier bits.
 const uint CUB_MOD_SHIFT = 1;
@@ -224,9 +239,9 @@ const int CUB_POINTER_RESIZE_V = 4; // up-down
 // Key names (lowercase, not NUL-terminated, length in key_len):
 //   "a".."z" (also with Shift), "0".."9", "space", "enter", "tab", "backspace",
 //   "delete", "escape", "insert", "left", "right", "up", "down", "home", "end",
-//   "pageup", "pagedown", "f1".."f12", and unshifted punctuation:
-//   "-" "=" "[" "]" "\\" ";" "'" "," "." "/" "`".
-// Modifier keys alone (Shift/Ctrl/Alt/Super) produce no KEY event.
+//   "pageup", "pagedown", "f1".."f12", and every printable ASCII symbol as the layout
+//   produces it ("!" "<" "/" "{" ...; Shift is cleared because the symbol is the shifted
+//   level). Non-ASCII text arrives as TEXT only. Modifier keys alone produce no event.
 struct CubEvent
 {
   int kind;
@@ -324,6 +339,36 @@ struct CubUiConfig
   uint echo_fg;
   uint echo_error_fg;
   uint scrollbar_fg;
+}
+
+// Window state and screen size for cub_sys_window_info. Sizes are logical window units
+// (Wayland surface-local coordinates, X11 pixels); screen_w/h is the current monitor's
+// work area in the same units.
+const int CUB_WIN_NORMAL     = 0;
+const int CUB_WIN_MAXIMIZED  = 1;
+const int CUB_WIN_FULLSCREEN = 2;
+
+struct CubWindowInfo
+{
+  int width;
+  int height;
+  int normal_w;
+  int normal_h;
+  int state;    // CUB_WIN_*
+  int screen_w;
+  int screen_h;
+}
+
+// Result of cub_key_translate. mods are the adjusted CUB_MOD_* bits, key the key name,
+// text the UTF-8 committed text (empty while Ctrl/Alt is held or for named keys).
+struct CubKeyResult
+{
+  uint mods;
+  int key_len;
+  char[16] key;
+  int text_len;
+  char[16] text;
+  int emit_key; // 1 when key_len > 0 (a KEY event is produced)
 }
 
 // Pixel metrics for laying out views (cub_ui_metrics).

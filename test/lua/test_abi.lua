@@ -22,6 +22,8 @@ eq(ffi.sizeof("CubViewRect"), 20, "CubViewRect size")
 eq(ffi.sizeof("CubFace"), 24, "CubFace size")
 eq(ffi.sizeof("CubFamily"), 32, "CubFamily size")
 eq(ffi.sizeof("CubSpan"), 24, "CubSpan size")
+eq(ffi.sizeof("CubWindowInfo"), 28, "CubWindowInfo size")
+eq(ffi.sizeof("CubKeyResult"), 48, "CubKeyResult size")
 
 local tmp = "build/abi_test_tmp"
 os.execute("rm -rf " .. tmp .. " && mkdir -p " .. tmp)
@@ -548,6 +550,61 @@ local checks = {
     eq(C.cub_buf_free(b), -1, "double free")
   end,
   cub_sys_quit = function() C.cub_sys_quit() end,
+  cub_sys_display_scale = function()
+    assert(math.abs(C.cub_sys_display_scale() - 1.0) < 1e-6, "headless scale is 1")
+  end,
+  cub_sys_window_info = function()
+    local w = ffi.new("CubWindowInfo")
+    eq(C.cub_sys_window_info(w), -7, "no window in batch")
+    eq(C.cub_sys_window_info(nil), -7)
+  end,
+  cub_sys_window_resize = function()
+    eq(C.cub_sys_window_resize(800, 600), 0)
+    eq(C.cub_sys_window_resize(0, 600), -7)
+    eq(C.cub_sys_window_resize(800, -1), -7)
+  end,
+  cub_sys_window_set_state = function()
+    eq(C.cub_sys_window_set_state(core.WIN.MAXIMIZED), 0)
+    eq(C.cub_sys_window_set_state(99), -7)
+    eq(C.cub_sys_window_set_state(core.WIN.NORMAL), 0)
+  end,
+  cub_sys_drop_get = function()
+    local out = ffi.new("char[8]")
+    eq(n(C.cub_sys_drop_get(out, 8)), 0, "nothing dropped")
+    eq(n(C.cub_sys_drop_get(nil, 0)), 0)
+    eq(n(C.cub_sys_drop_get(nil, 4)), -7)
+  end,
+  cub_uri_list_parse = function()
+    local src = "file:///tmp/a%20b\r\n# c\nfile:///tmp/\195\188.txt\nhttp://x/\n"
+    local len = n(C.cub_uri_list_parse(src, #src, nil, 0))
+    local out = ffi.new("char[?]", len)
+    eq(n(C.cub_uri_list_parse(src, #src, out, len)), len)
+    eq(ffi.string(out, len), "/tmp/a b\0/tmp/\195\188.txt\0")
+    eq(n(C.cub_uri_list_parse(nil, 4, nil, 0)), -7)
+  end,
+  cub_key_translate = function()
+    local res = ffi.new("CubKeyResult")
+    eq(C.cub_key_translate(0x61, 0x61, 0, 0, 0, res), 1)
+    eq(res.key_len, 1)
+    eq(res.emit_key, 1)
+    eq(ffi.string(res.key, 1), "a")
+    eq(ffi.string(res.text, res.text_len), "a")
+    eq(C.cub_key_translate(0x61, 0x61, 0, 0, 0, nil), -7)
+  end,
+  cub_display_scale_from_wayland = function()
+    assert(math.abs(C.cub_display_scale_from_wayland(180) - 1.5) < 1e-6)
+  end,
+  cub_display_scale_from_xft = function()
+    local s = "Xft.dpi: 144"
+    assert(math.abs(C.cub_display_scale_from_xft(s, #s) - 1.5) < 1e-6)
+  end,
+  cub_scale_px = function()
+    eq(C.cub_scale_px(16, 1.5), 24)
+    eq(C.cub_scale_px(10, 1.25), 13)
+  end,
+  cub_scale_coord = function()
+    eq(C.cub_scale_coord(10, 1.5), 15)
+  end,
 }
 
 -- Run in declaration order; every declared function must have a check.
@@ -586,6 +643,9 @@ local run_order = {
   "cub_user_name", "cub_group_name",
   "cub_sys_now_ms", "cub_sys_set_timer", "cub_sys_set_title", "cub_sys_headless",
   "cub_clip_set", "cub_clip_get", "cub_primary_set", "cub_primary_get", "cub_sys_set_pointer",
+  "cub_sys_display_scale", "cub_sys_window_info", "cub_sys_window_resize", "cub_sys_window_set_state",
+  "cub_sys_drop_get", "cub_uri_list_parse", "cub_key_translate",
+  "cub_display_scale_from_wayland", "cub_display_scale_from_xft", "cub_scale_px", "cub_scale_coord",
   "cub_buf_free", "cub_sys_quit",
 }
 eq(#run_order, #order, "run order covers every declared function")
