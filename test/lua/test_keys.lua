@@ -228,9 +228,10 @@ eq(C.cub_key_translate(0xfe51, 0, 0, 0, 0xe9, res), 1, "dead key + compose produ
 eq(ffi.string(res.text, res.text_len), "\195\169")
 eq(res.key_len, 0)
 r = translate(us, find_kc(us, 0x65), { composed = 0xe9 })
-eq(r.key, "e"); eq(r.text, "\195\169", "composed text replaces the plain letter")
+eq(r.emit_key, 0, "composed sequence emits no KEY event"); eq(r.key_len, 0)
+eq(r.text, "\195\169", "composed text replaces the plain letter")
 r = translate(us, find_kc(us, 0x65), { composed = 0x20 })
-eq(r.key, "e"); eq(r.text, " ", "composed space")
+eq(r.emit_key, 0); eq(r.key_len, 0); eq(r.text, " ", "composed space")
 
 -- Direct keysym translation: AltGr symbol, non-ASCII, modifier keysyms.
 eq(C.cub_key_translate(0x40, 0x40, 0, 0, 0, res), 1)

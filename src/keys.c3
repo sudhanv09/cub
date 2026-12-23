@@ -106,6 +106,13 @@ fn int key_translate(uint sym, uint base, uint latin, uint mods, uint composed, 
   {
     // Only a completed Compose/dead-key sequence yields text (from `composed`).
   }
+  else if (!chord && composed != 0)
+  {
+    // Completed Compose/dead-key sequence emits text only (no KEY for the final key).
+    uint ccp = cub_keysym_to_utf32(composed);
+    if (ccp >= 32 && ccp != 127) key_result_set_text(out, ccp);
+    return out.text_len > 0 ? 1 : 0;
+  }
   else
   {
     uint cp = cub_keysym_to_utf32(sym);
@@ -138,13 +145,7 @@ fn int key_translate(uint sym, uint base, uint latin, uint mods, uint composed, 
 
     if (!chord && out.text_len == 0)
     {
-      uint tcp = cp;
-      if (composed != 0)
-      {
-        uint ccp = cub_keysym_to_utf32(composed);
-        if (ccp >= 32 && ccp != 127) tcp = ccp;
-      }
-      if (tcp >= 32 && tcp != 127) key_result_set_text(out, tcp);
+      if (cp >= 32 && cp != 127) key_result_set_text(out, cp);
     }
     return out.key_len > 0 || out.text_len > 0 ? 1 : 0;
   }

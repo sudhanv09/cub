@@ -17,6 +17,7 @@ extern fn int cub_xkb_keymap_num_layouts(void* keymap) @cname("xkb_keymap_num_la
 extern fn int cub_xkb_keymap_key_repeats(void* keymap, uint key) @cname("xkb_keymap_key_repeats");
 extern fn void* cub_xkb_compose_state_new(void* table, int flags) @cname("xkb_compose_state_new");
 extern fn void cub_xkb_compose_state_reset(void* state) @cname("xkb_compose_state_reset");
+extern fn int cub_xkb_compose_state_get_utf8(void* state, char* buf, usz size) @cname("xkb_compose_state_get_utf8");
 extern fn void* cub_xkb_context_new(int flags) @cname("xkb_context_new");
 extern fn void* cub_xkb_compose_table_new_from_locale(void* ctx, ZString locale, int flags) @cname("xkb_compose_table_new_from_locale");
 extern fn void cub_xkb_compose_table_unref(void* table) @cname("xkb_compose_table_unref");
@@ -405,16 +406,23 @@ fn void platform_compose_init()
 }
 
 // Feeds `sym` to Compose; returns the composed keysym when a sequence completed,
-// else 0. `consumed` is true while composing or after a cancelled sequence (the key
-// produced no text).
-fn uint platform_compose_feed(uint sym, bool* consumed)
+// else 0, and fills `utf8_out`/`utf8_len` with any completed UTF-8 string (including
+// multi-codepoint sequences where get_one_sym returns NoSymbol). `consumed` is true
+// while composing or after a cancelled sequence (no KEY or TEXT should be emitted).
+fn uint platform_compose_feed(uint sym, bool* consumed, char* utf8_out, int* utf8_len)
 {
   *consumed = false;
+  if (utf8_len != null) *utf8_len = 0;
   if (g_compose_state == null || sym == 0) return 0;
   if (wl::xkb_compose_state_feed(g_compose_state, sym) != 1 /* ACCEPTED */) return 0;
   switch (wl::xkb_compose_state_get_status(g_compose_state))
   {
     case 2: // COMPOSED
+      if (utf8_out != null && utf8_len != null)
+      {
+        int n = cub_xkb_compose_state_get_utf8(g_compose_state, utf8_out, 16);
+        if (n > 0) *utf8_len = n > 15 ? 15 : n;
+      }
       return (uint)wl::xkb_compose_state_get_one_sym(g_compose_state);
     case 1: // COMPOSING
     case 3: // CANCELLED
@@ -430,16 +438,28 @@ fn void platform_compose_reset()
   if (g_compose_state != null) cub_xkb_compose_state_reset(g_compose_state);
 }
 
-// Shared translation of one non-modifier key press from its physical keycode, keysyms
-// and modifier bits; queues the resulting KEY/TEXT markers. Backends pass the keysyms
-// from their XKB state and platform_mods().
-fn void platform_key_event(uint keycode, uint base, uint sym, uint latin, uint mods, uint composed, bool consumed, bool can_repeat)
+fn bool platform_compose_apply_utf8(uint mods, char* utf8, int utf8_len, CubKeyResult* res)
 {
+  if ((mods & (CUB_MOD_CTRL | CUB_MOD_ALT)) != 0 || utf8 == null || utf8_len <= 0) return false;
+  *res = { .mods = mods, .text_len = utf8_len > 15 ? 15 : utf8_len };
+  mem::copy(&res.text, utf8, (usz)res.text_len);
+  return true;
+}
+
+// Shared translation of one non-modifier key press from its physical keycode, keysyms
+// and modifier bits; queues the resulting KEY/TEXT events.
+fn void platform_key_event(uint keycode, uint base, uint sym, uint latin, uint mods, uint composed, bool consumed, bool can_repeat, char* composed_utf8 = null, int composed_utf8_len = 0)
+{
+  if (consumed) return;
   CubKeyResult res;
+  if (platform_compose_apply_utf8(mods, composed_utf8, composed_utf8_len, &res))
+  {
+    platform_key_emit(&res, keycode, false);
+    return;
+  }
   if (key_translate(sym, base, latin, mods, composed, &res) == 0) return;
-  if (consumed) res.text_len = 0;
   if (res.key_len == 0 && res.text_len == 0) return;
-  platform_key_emit(&res, keycode, can_repeat);
+  platform_key_emit(&res, keycode, can_repeat && composed == 0);
 }
 
 fn void platform_focus_lost()
@@ -760,9 +780,11 @@ fn void platform_wl_key(void* data, wl::WlProxy* keyboard, uint serial, uint key
     latin = wl_level_sym(km, kc, (uint)g_wl_latin_group, level);
   }
   bool consumed;
-  uint composed = platform_compose_feed(sym, &consumed);
+  char[16] comp_utf8;
+  int comp_len;
+  uint composed = platform_compose_feed(sym, &consumed, &comp_utf8, &comp_len);
   bool can_repeat = cub_xkb_keymap_key_repeats(km, kc) != 0;
-  platform_key_event(kc, base, sym, latin, mods, composed, consumed, can_repeat);
+  platform_key_event(kc, base, sym, latin, mods, composed, consumed, can_repeat, &comp_utf8, comp_len);
 }
 
 // ---------------------------------------------------------------------------
@@ -1230,22 +1252,16 @@ fn void x11_translate_key(X11KeyRecord rec, CubEvent* key_out, bool* has_key, Cu
     if (latin_sym == 0) latin_sym = x11::xkbKeycodeToKeysym(d, kc, g_x11_latin_group, (state & 1) != 0 ? 1 : 0);
   }
   bool consumed;
-  uint composed = platform_compose_feed((uint)sym, &consumed);
+  char[16] comp_utf8;
+  int comp_len;
+  uint composed = platform_compose_feed((uint)sym, &consumed, &comp_utf8, &comp_len);
+  if (consumed) return;
   CubKeyResult res;
-  if (key_translate((uint)sym, (uint)base_sym, (uint)latin_sym, mods, composed, &res) == 0) return;
-  if (consumed) res.text_len = 0;
-  if (res.emit_key != 0 && res.key_len > 0)
+  if (!platform_compose_apply_utf8(mods, &comp_utf8, comp_len, &res))
   {
-    *key_out = { .kind = CUB_EV_KEY, .mods = res.mods, .key_len = res.key_len };
-    mem::copy(&key_out.key, &res.key, (usz)res.key_len);
-    *has_key = true;
+    if (key_translate((uint)sym, (uint)base_sym, (uint)latin_sym, mods, composed, &res) == 0) return;
   }
-  if (res.text_len > 0)
-  {
-    *text_out = { .kind = CUB_EV_TEXT, .mods = res.mods, .text_len = res.text_len };
-    mem::copy(&text_out.text, &res.text, (usz)res.text_len);
-    *has_text = true;
-  }
+  platform_key_fill_events(&res, key_out, has_key, text_out, has_text);
 }
 
 fn void x11_on_repaint_cb(GfxWindow* win, GfxRect bounds)

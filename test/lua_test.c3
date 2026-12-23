@@ -469,3 +469,23 @@ fn void test_wayland_drop_nonblocking_and_gating() @test
   libc::close(pfds[1]);
   assert(g_wl_drop.fd < 0 && !platform_queue_has_events());
 }
+
+// Compose: intermediate consumed keys emit neither KEY nor TEXT; completed Compose
+// emits TEXT only (including multi-codepoint UTF-8 strings).
+fn void test_compose_suppresses_key_and_supports_utf8() @test
+{
+  reset_key_path();
+  defer platform_queue_clear();
+
+  // Intermediate key of Compose (consumed = true) emits nothing.
+  platform_key_event(38, 'a', 'a', 0, 0, 0, true, false);
+  assert(!platform_queue_has_events(), "consumed compose key emits neither KEY nor TEXT");
+
+  // Multi-codepoint UTF-8 Compose result emits TEXT only (no KEY).
+  String multi = "e\xcc\x81!";
+  platform_key_event(26, 'e', 'e', 0, 0, 0, false, false, multi.ptr, (int)multi.len);
+  CubEvent ev;
+  assert(pop_cub_event(&ev) && ev.kind == CUB_EV_TEXT && ev.text_len == (int)multi.len);
+  assert(((String)ev.text[:ev.text_len]) == multi);
+  assert(!platform_queue_has_events(), "no KEY event alongside composed UTF-8");
+}
