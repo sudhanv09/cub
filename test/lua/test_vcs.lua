@@ -591,6 +591,214 @@ do
   has(group("Staged changes"), "later")
 end
 
+-- push goes where plain "git push" would, and asks instead of guessing a name
+do
+  local origin, fork = tmp .. "/p-origin.git", tmp .. "/p-fork.git"
+  git(tmp, "init", "-q", "--bare", origin)
+  git(tmp, "init", "-q", "--bare", fork)
+  local dir = new_repo("topics")
+  write(dir .. "/f", "1\n")
+  commit_all(dir, "one")
+  git(dir, "remote", "add", "origin", origin)
+  git(dir, "remote", "add", "fork", fork)
+  git(dir, "push", "-q", "-u", "origin", "main")
+  local first = git(origin, "rev-parse", "main")
+  local function tip(remote, branch)
+    local out, code = run({ "git", "rev-parse", "-q", "--verify", branch }, remote)
+    return code == 0 and out or nil
+  end
+  local function work(message)
+    write(dir .. "/f", message .. "\n")
+    commit_all(dir, message)
+    return git(dir, "rev-parse", "HEAD")
+  end
+  local function log() return buffer.get("*vcs-log: topics*"):text() end
+
+  git(dir, "switch", "-q", "-c", "topic", "origin/main")
+  local mine = work("WIP do not publish")
+  open_status(dir)
+  press("S-p")
+  has(H.minibuffer(), "Upstream is origin/main; push topic to origin/topic")
+  press("n")
+  H.eq(tip(origin, "main"), first)
+  H.eq(tip(origin, "topic"), nil)
+  press("S-p")
+  press("y")
+  H.eq(tip(origin, "topic"), mine)
+  H.eq(tip(origin, "main"), first, "main is not touched")
+  H.eq(H.echo(), "Pushed topic to origin/topic")
+  H.eq(head(), "topic -> origin/topic  (up to date)")
+  has(log(), "origin refs/heads/topic:refs/heads/topic")
+
+  -- a fork: branch.X.pushRemote, then remote.pushDefault; nothing is asked
+  git(dir, "switch", "-q", "-c", "feature", "origin/main")
+  mine = work("feature")
+  git(dir, "config", "branch.feature.pushRemote", "fork")
+  press("g")
+  press("S-p")
+  H.eq(H.minibuffer(), nil)
+  H.eq(H.echo(), "Pushed feature to fork/feature")
+  H.eq(tip(fork, "feature"), mine)
+  H.eq(tip(origin, "feature"), nil)
+  H.eq(tip(origin, "main"), first)
+  git(dir, "config", "--unset", "branch.feature.pushRemote")
+  git(dir, "config", "remote.pushDefault", "fork")
+  mine = work("more feature")
+  press("S-p")
+  H.eq(tip(fork, "feature"), mine)
+  git(dir, "config", "--unset", "remote.pushDefault")
+
+  -- the user's push.default
+  git(dir, "config", "push.default", "nothing")
+  press("S-p")
+  has(H.echo(), "push.default is nothing")
+  git(dir, "config", "push.default", "current")
+  press("S-p")
+  H.eq(H.minibuffer(), nil)
+  H.eq(tip(origin, "feature"), mine)
+  git(dir, "config", "push.default", "upstream")
+  press("S-p")
+  H.eq(H.echo(), "Pushed feature to origin/main")
+  H.eq(tip(origin, "main"), mine, "upstream: asked for by the user's setting")
+  git(dir, "branch", "-q", "-f", "main", "origin/main")
+  git(dir, "config", "push.default", "matching")
+  git(dir, "switch", "-q", "topic")
+  mine = work("matched")
+  press("S-p")
+  H.eq(tip(origin, "topic"), mine)
+  has(H.echo(), "matching branches to origin")
+end
+
+-- a commit holds what the summary showed, or does not happen
+do
+  local dir = new_repo("recheck")
+  write(dir .. "/a", "a1\na2\na3\na4\na5\na6\na7\na8\na9\n")
+  write(dir .. "/b", "b\n")
+  commit_all(dir, "base")
+  local function count() return tonumber(git(dir, "rev-list", "--count", "HEAD")) end
+  local function summary() return buffer.get("*commit summary: recheck*"):text() end
+  local function stopped(why)
+    press("C-c C-c")
+    has(H.echo(), "what would be committed has changed")
+    H.eq(H.buf().name, "*commit: recheck*", why)
+    H.eq(H.text(), "message", why)
+    H.ok(not H.buf().read_only, why)
+  end
+
+  -- partly staged: in both groups, each with its own diff
+  write(dir .. "/a", "A1\na2\na3\na4\na5\na6\na7\na8\na9\n")
+  git(dir, "add", "a")
+  write(dir .. "/a", "A1\na2\na3\na4\na5\na6\na7\na8\nA9\n")
+  open_status(dir)
+  has(group("Unstaged changes"), "modified   a")
+  has(group("Staged changes"), "modified   a")
+  goto_line("modified   a")
+  press("tab")
+  goto_line("modified   a", "Staged changes")
+  press("tab")
+  has(group("Unstaged changes"), "+A9")
+  lacks(group("Unstaged changes"), "+A1")
+  has(group("Staged changes"), "+A1")
+  lacks(group("Staged changes"), "+A9")
+
+  press("c")
+  H.type("message")
+  -- more of the same file staged: the list reads the same, the content does not
+  git(dir, "add", "a")
+  stopped("same file, more content")
+  H.eq(count(), 1)
+  -- another file staged
+  write(dir .. "/b", "B\n")
+  git(dir, "add", "b")
+  stopped("another file")
+  has(summary(), "modified   b")
+  H.eq(count(), 1)
+  press("C-c C-c")
+  H.eq(count(), 2)
+  H.eq(git(dir, "show", "--name-only", "--format=%s", "HEAD"), "message\n\na\nb\n")
+
+  -- commit -a: a change made meanwhile
+  write(dir .. "/a", "x\n")
+  open_status(dir)
+  press("c")
+  press("y")
+  H.type("message")
+  write(dir .. "/a", "y\n")
+  stopped("commit -a, same file")
+  write(dir .. "/b", "y\n")
+  stopped("commit -a, another file")
+  has(summary(), "every change to a tracked file")
+  has(summary(), "modified   b")
+  H.eq(count(), 2)
+  -- something got staged: it would not be all any more
+  git(dir, "add", "b")
+  stopped("staged meanwhile")
+  lacks(summary(), "modified   a")
+  press("C-c C-c")
+  H.eq(git(dir, "show", "--name-only", "--format=%s", "HEAD"), "message\n\nb\n")
+end
+
+-- a submodule with a new commit
+do
+  local lib = new_repo("lib")
+  write(lib .. "/l", "1\n")
+  commit_all(lib, "lib one")
+  local dir = new_repo("super")
+  git(dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "dep")
+  commit_all(dir, "with dep")
+  write(dir .. "/dep/l", "2\n")
+  commit_all(dir .. "/dep", "lib two")
+  open_status(dir)
+  has(group("Unstaged changes"), "modified   dep")
+  goto_line("modified   dep")
+  press("tab")
+  has(H.text(), "Subproject commit")
+  press("s")
+  has(group("Staged changes"), "modified   dep")
+  press("c")
+  H.type("bump")
+  press("C-c C-c")
+  H.eq(git(dir, "status", "--porcelain"), "")
+  -- only dirty inside: listed, and nothing of it can be staged here
+  write(dir .. "/dep/l", "3\n")
+  press("g")
+  has(group("Unstaged changes"), "modified   dep")
+  goto_line("modified   dep")
+  press("s")
+  has(group("Unstaged changes"), "modified   dep")
+end
+
+-- the repository goes while its view is open: nothing may reach an outer one
+do
+  local outer = new_repo("outer")
+  write(outer .. "/o", "o\n")
+  commit_all(outer, "outer")
+  local dir = outer .. "/inner"
+  git(outer, "init", "-q", dir)
+  write(dir .. "/i", "i\n")
+  open_status(dir)
+  has(group("Untracked files"), "i")
+  local status = H.buf()
+  goto_line("untracked  i")
+  run { "rm", "-rf", dir .. "/.git" }
+  press("s")
+  has(H.echo(), "repository is gone")
+  H.eq(git(outer, "diff", "--cached", "--name-only"), "")
+  has(status:text(), "The repository is gone")
+  lacks(status:text(), "inner/")
+  press("c")
+  press("S-p")
+  press("S-f")
+  press("tab")
+  press("enter")
+  run { "rm", "-rf", dir }
+  press("g")
+  has(H.text(), "The repository is gone")
+  H.keys("q")
+  H.ok(not H.buf().vcs)
+  no_hook_errors("without a repository")
+end
+
 ---------------------------------------------------------------------------
 -- jj
 ---------------------------------------------------------------------------
@@ -665,7 +873,7 @@ else
   jj(dir, "bookmark", "set", "main", "-r", "@-")
   jj(dir, "bookmark", "create", "private", "-r", "@-")
   press("S-p")
-  H.eq(H.echo(), "Pushed")
+  H.eq(H.echo(), "Pushed main to origin")
   has(git(bare, "log", "-1", "--format=%s", "main"), "a start")
   local branches = git(bare, "for-each-ref", "--format=%(refname:short)")
   H.eq(branches, "main\n", "an untracked bookmark stays")
@@ -689,6 +897,39 @@ else
   press("S-f")
   H.eq(H.echo(), "Fetched")
   has(jj(dir, "log", "--no-graph", "-r", "main@origin", "-T", "description"), "theirs")
+
+  -- the working copy changes, or @ moves, while the message is written
+  local r = tmp .. "/jjcheck"
+  jj(tmp, "git", "init", r)
+  write(r .. "/f", "f\n")
+  jj(r, "describe", "-m", "other work")
+  local other_id = jj(r, "log", "--no-graph", "-r", "@", "-T", "change_id")
+  jj(r, "new", "root()")
+  write(r .. "/mine", "m\n")
+  local function description(rev) return jj(r, "log", "--no-graph", "-r", rev, "-T", "description") end
+  open_status(r)
+  press("c")
+  H.type("my message")
+  write(r .. "/late", "l\n")
+  press("C-c C-c")
+  has(H.echo(), "what would be committed has changed")
+  has(buffer.get("*commit summary: jjcheck*"):text(), "new file   late")
+  H.eq(H.text(), "my message")
+  H.eq(description("@"), "")
+  -- described by someone else: neither lost nor silently replaced
+  jj(r, "describe", "-m", "their words")
+  press("C-c C-c")
+  has(H.echo(), "another description")
+  H.eq(H.text(), "my message\ntheir words\n")
+  H.eq(description("@"), "their words\n")
+  -- @ is another change now: its description is safe too
+  jj(r, "edit", other_id)
+  press("C-c C-c")
+  has(H.echo(), "another description")
+  H.eq(description(other_id), "other work\n")
+  has(H.text(), "other work")
+  press("C-c C-c")
+  H.eq(description(other_id), "my message\ntheir words\n\nother work\n")
 
   -- a conflict
   local c = tmp .. "/conflict"
@@ -733,6 +974,52 @@ do
   print(string.format("5000 changed files: %d ms in all, longest event %d ms", now() - start, worst))
   H.ok(worst < 200, "an event took " .. worst .. " ms")
   buffer.kill(probe)
+end
+
+-- 40,000 untracked files: only the first of a group are built, more on demand
+do
+  local dir = new_repo("huge")
+  for i = 1, 40000 do write(string.format("%s/u%05d", dir, i), "") end
+  window.delete_others()
+  local probe = buffer.new("probe", { path = dir .. "/probe" })
+  window.set_buffer(window.current(), probe)
+  local worst, dispatch = 0, cub_dispatch
+  cub_dispatch = function(ev)
+    local t = os.clock()
+    dispatch(ev)
+    worst = math.max(worst, (os.clock() - t) * 1000)
+  end
+  local function timed(what, keys)
+    worst = 0
+    press(keys)
+    print(string.format("40000 untracked, %s: longest event %.1f ms", what, worst))
+    -- The budget is 8 ms; the margin is for a busy machine.
+    H.ok(worst < 30, what .. " took " .. worst .. " ms in one event")
+  end
+  collectgarbage()
+  timed("open", "C-x g")
+  buffer.kill(probe)
+  has(H.text(), "Untracked files (40000)")
+  has(H.text(), "  39500 more (TAB lists them)")
+  H.eq(H.buf():line_count(), 502)
+  timed("read again", "g")
+  goto_line("u00002")
+  timed("unfold", "tab")
+  timed("fold", "tab")
+  goto_line(" more (TAB")
+  local line = H.buf():byte_to_line(H.point())
+  timed("more", "tab")
+  has(H.text(), "  39000 more (TAB lists them)")
+  H.eq(H.buf():byte_to_line(H.point()), line, "the cursor is on the first of the new files")
+  has(current_line(), "u00501")
+  cub_dispatch = dispatch
+  -- the group title still stands for all of it
+  goto_line("Untracked files")
+  press("s")
+  has(H.text(), "Staged changes (40000)")
+  press("S-u")
+  has(H.text(), "Untracked files (40000)")
+  H.keys("q")
 end
 
 no_hook_errors("in all of it")

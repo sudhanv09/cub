@@ -17,11 +17,16 @@
 --                     waiting ones; job.on_cancel() runs for each
 --   job:run(argv, opts, cb)               proc.start in the repository; cb(r) with
 --                     r = { code, out, err } (code 127: could not be started). opts:
---                     stdin, env, parse (LC_ALL=C), log (reported to vcs.on_log).
---                     A cancelled job calls no callback and ends.
+--                     stdin, env, parse (LC_ALL=C), log (reported to vcs.on_log),
+--                     on_stdout(chunk) (r.out is then ""). A cancelled job calls no
+--                     callback and ends. Nothing runs once the repository is gone.
 --   job:done()
 --   vcs.network_env(job, cb)              cb(env) for a program that may ask for a password:
 --                     the askpass when there is one, otherwise ssh in BatchMode
+--   vcs.records(each) -> feed(chunk)      each(data, from, to) for the NUL-terminated
+--                     records as their chunks arrive, so that a long list is read in
+--                     slices; the record is data:sub(from, to)
+--   vcs.entry(group, i) -> entry          the i-th of group.entries
 --   vcs.parse_diff(text, max) -> lines    { text, kind = "hunk"|"added"|"removed"|nil,
 --                     line = 1-based line in the new file } without the file headers
 --   vcs.on_log(repo, argv, r), vcs.on_change()   set by cmd.vcs
@@ -29,19 +34,26 @@
 -- A backend:
 --   status(job, snapshot, cb(model | nil, message))
 --       model = { head, groups = { { name, title, entries = { { path, orig?, word } } } } }
+--       An entry may be left as its path (a string) until vcs.entry asks for it,
+--       which takes the group's `word`: building tens of thousands is slow.
 --   diff(job, group, entry, cb(text | nil, message))
---   commit_info(job, cb(info | nil, message))   info = { files = { line }, initial,
---       question? (ask before committing) }
+--   commit_info(job, cb(info | nil, message))   info = { files = { line } (at most
+--       vcs.SHOWN), count, initial, state (differs when what would be committed does),
+--       question? (ask before committing), all?, change?, description? (jj) }
 --   commit(job, message, info, cb(r))
---   stage / unstage(job, paths, cb(r))    only where there is an index
+--   stage / unstage(job, paths | nil, cb(r))    only where there is an index;
+--       nil: everything (not to be used while there are conflicts)
 --   pull(job, cb(r))
---   push(job, cb(r, message, question))   message without r: nothing was run.
---       question = { text, run(job, cb) }: push after a yes
+--   push(job, cb(r, message, question))   r.pushed says what went where. message
+--       without r: nothing was run. question = { text, run(job, cb) }: push after a yes
 local core = require "core"
 local proc = require "proc"
 local echo = require "echo"
 
 local M = {}
+
+-- How many files of a group are listed before "N more".
+M.SHOWN = 500
 
 local function exists(path) return core.file.stat(path) end
 
@@ -122,10 +134,15 @@ function Job:run(argv, opts, cb)
       self:done()
     end
   end
+  -- Without its own directory git would find a repository further up.
+  if not exists(self.repo.root .. "/." .. self.repo.kind) then
+    err[1] = "The repository is gone: " .. self.repo.root
+    return finish(127)
+  end
   local p, message
   p, message = proc.start {
     cmd = argv, cwd = self.repo.root, env = env, stdin = opts.stdin,
-    on_stdout = function(data) out[#out + 1] = data end,
+    on_stdout = opts.on_stdout or function(data) out[#out + 1] = data end,
     on_stderr = function(data) err[#err + 1] = data end,
     on_exit = function(code)
       self.procs[p] = nil
@@ -189,6 +206,34 @@ function M.network_env(job, cb)
       or "ssh"
     cb { GIT_SSH_COMMAND = ssh .. " -o BatchMode=yes" }
   end)
+end
+
+---------------------------------------------------------------------------
+-- Machine-readable lists
+---------------------------------------------------------------------------
+
+function M.records(each)
+  local rest = ""
+  return function(chunk)
+    local data = rest .. chunk
+    local from = 1
+    while true do
+      local nul = data:find("\0", from, true)
+      if not nul then break end
+      each(data, from, nul - 1)
+      from = nul + 1
+    end
+    rest = data:sub(from)
+  end
+end
+
+function M.entry(group, i)
+  local e = group.entries[i]
+  if type(e) == "string" then
+    e = { path = e, word = group.word }
+    group.entries[i] = e
+  end
+  return e
 end
 
 ---------------------------------------------------------------------------

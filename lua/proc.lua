@@ -46,6 +46,8 @@ local EV = core.EV
 local EVENT_SIZE = ffi.sizeof("CubEvent")
 -- One event delivers at most this much, so typing and drawing go on under a flood.
 local EVENT_BYTES, EVENT_PIECES = 256 * 1024, 64
+-- And callbacks that take time (parsing many short records) end the event early.
+local EVENT_MS = 2
 
 local jobs = {}       -- handle -> process that has not ended
 local runs = {}       -- proc.run calls waiting, innermost last
@@ -175,7 +177,8 @@ end
 
 function M.pump()
   local bytes, pieces = 0, 0
-  while bytes < EVENT_BYTES and pieces < EVENT_PIECES do
+  local deadline = C.now() + EVENT_MS
+  while bytes < EVENT_BYTES and pieces < EVENT_PIECES and (pieces == 0 or C.now() < deadline) do
     local handle, kind, a, b = C.next()
     if not handle then break end
     local p = jobs[handle]
