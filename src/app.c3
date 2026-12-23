@@ -21,6 +21,21 @@ fn int lua_run_batch(String script, String[] args, bool jit = true)
   return rt.run_file(script) ? 0 : 1;
 }
 
+// Shortest wait until the next pending parse slice, Lua timer, key repeat or drop
+// pump. A pending parse only shortens the wait.
+fn Duration state_wait_time(bool pending, double timer_ms, double repeat_ms, double drop_ms)
+{
+  Duration wait_for = pending ? time::us(100) : gfx::WAIT_FOREVER;
+  double[3] deadlines = { timer_ms, repeat_ms, drop_ms };
+  foreach (ms : deadlines)
+  {
+    if (ms < 0.0) continue;
+    Duration d = time::us((long)(ms * 1000.0) + 1);
+    if (wait_for == gfx::WAIT_FOREVER || d < wait_for) wait_for = d;
+  }
+  return wait_for;
+}
+
 fn int run_window(String[] args)
 {
   if (catch err = gfx::init("cub"))
@@ -88,20 +103,8 @@ fn int run_window(String[] args)
     platform_wl_drop_pump();
     double drop_ms = platform_drop_wait_ms();
 
-    Duration wait_for = gfx::WAIT_FOREVER;
-    if (treesit_has_pending()) wait_for = time::us(100);
     double remaining = sys_timer_remaining_ms();
-    if (remaining >= 0) wait_for = time::us((long)(remaining * 1000.0) + 1);
-    if (repeat_ms >= 0.0)
-    {
-      Duration rep = time::us((long)(repeat_ms * 1000.0) + 1);
-      if (wait_for == gfx::WAIT_FOREVER || rep < wait_for) wait_for = rep;
-    }
-    if (drop_ms >= 0.0)
-    {
-      Duration drp = time::us((long)(drop_ms * 1000.0) + 1);
-      if (wait_for == gfx::WAIT_FOREVER || drp < wait_for) wait_for = drp;
-    }
+    Duration wait_for = state_wait_time(treesit_has_pending(), remaining, repeat_ms, drop_ms);
 
     // Drain every queued event in arrival order before redrawing so fast typing never
     // drops keys or reorders them relative to mouse and focus events.
