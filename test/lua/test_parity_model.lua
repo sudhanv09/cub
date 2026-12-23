@@ -68,6 +68,29 @@ local function line_end(p)
   return p
 end
 
+-- Display columns of the model's characters: the emoji in TYPED is two cells,
+-- everything else one.
+local function cell_width(ch)
+  return ch == "😀" and 2 or 1
+end
+
+local function line_col(s, p)
+  local col = 0
+  for i = s + 1, p do col = col + cell_width(M.t[i]) end
+  return col
+end
+
+local function line_pos(s, e, col)
+  local at = 0
+  for i = s + 1, e do
+    local w = cell_width(M.t[i])
+    if at + w > col then return i - 1 end
+    at = at + w
+    if at >= col then return i end
+  end
+  return e
+end
+
 local function vertical(delta, shift)
   local starts, cur = { 0 }, 0
   for i, ch in ipairs(M.t) do
@@ -76,11 +99,11 @@ local function vertical(delta, shift)
   for i, s in ipairs(starts) do
     if s <= M.point then cur = i end
   end
-  local col = M.point - starts[cur]
+  local col = line_col(starts[cur], M.point)
   local goal = M.goal or col
   local target = math.max(1, math.min(cur + delta, #starts))
   local s = starts[target]
-  move(s + math.min(goal, line_end(s) - s), shift, true)
+  move(line_pos(s, line_end(s), goal), shift, true)
   M.goal = goal
 end
 

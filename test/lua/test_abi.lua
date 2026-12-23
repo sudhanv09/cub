@@ -46,6 +46,32 @@ local checks = {
   cub_buf_char_to_byte = function() eq(n(C.cub_buf_char_to_byte(b, 11)), 12) end,
   cub_buf_next_char = function() eq(n(C.cub_buf_next_char(b, 8)), 10, "step over é") end,
   cub_buf_prev_char = function() eq(n(C.cub_buf_prev_char(b, 10)), 8) end,
+  cub_buf_column = function()
+    eq(n(C.cub_buf_column(b, 8, 4)), 5, "tab to 4, then b")
+    eq(n(C.cub_buf_column(b, 8, 2)), 3, "width 2 tab")
+  end,
+  cub_buf_at_column = function()
+    eq(n(C.cub_buf_at_column(b, 1, 4, 4)), 7)
+    eq(n(C.cub_buf_at_column(b, 1, 9, 4)), 12, "past the line end")
+  end,
+  cub_buf_cluster_count = function() eq(n(C.cub_buf_cluster_count(b, 6, 12)), 5) end,
+  cub_buf_cluster_start = function() eq(n(C.cub_buf_cluster_start(b, 9)), 8) end,
+  cub_text_width = function()
+    eq(n(C.cub_text_width("a\tb", 3, 4)), 5)
+    eq(n(C.cub_text_width("\230\177\137\229\173\151", 6, 4)), 4, "CJK two cells each")
+    eq(n(C.cub_text_width("e\204\129x", 4, 4)), 2, "combining mark takes no cell")
+  end,
+  cub_text_fit = function()
+    eq(n(C.cub_text_fit("a\tb", 3, 4, 4)), 2, "a and the tab to column 4 fit")
+    eq(n(C.cub_text_fit("a\tb", 3, 3, 4)), 1, "tab would exceed 3")
+    eq(n(C.cub_text_fit("\230\177\137\229\173\151a", 7, 4, 4)), 6)
+    eq(n(C.cub_text_fit("\230\177\137\229\173\151a", 7, 3, 4)), 3, "never splits a wide char")
+  end,
+  cub_text_clusters = function()
+    eq(n(C.cub_text_clusters("e\204\129x", 4)), 2)
+    eq(n(C.cub_text_clusters("\240\159\145\168\226\128\141\240\159\145\169\226\128\141\240\159\145\167\226\128\141\240\159\145\166", 25)), 1, "ZWJ family")
+    eq(n(C.cub_text_clusters("", 0)), 0)
+  end,
   cub_buf_read = function()
     local out = ffi.new("char[8]")
     eq(n(C.cub_buf_read(b, 0, 5, out)), 5)
@@ -521,7 +547,8 @@ end
 local run_order = {
   "cub_buf_new", "cub_buf_insert", "cub_buf_len", "cub_buf_line_count", "cub_buf_line_to_byte",
   "cub_buf_byte_to_line", "cub_buf_char_index", "cub_buf_char_to_byte", "cub_buf_next_char",
-  "cub_buf_prev_char", "cub_buf_read", "cub_buf_find",
+  "cub_buf_prev_char", "cub_buf_column", "cub_buf_at_column", "cub_buf_cluster_start", "cub_buf_cluster_count",
+  "cub_text_width", "cub_text_fit", "cub_text_clusters", "cub_buf_read", "cub_buf_find",
   "cub_font_load", "cub_font_free", "cub_family_set", "cub_family_set_fallbacks", "cub_ui_set_font_size",
   "cub_ui_set_config", "cub_view_new", "cub_view_set", "cub_view_visible_lines",
   "cub_view_text_width", "cub_view_point_x", "cub_view_pos_at",

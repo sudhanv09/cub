@@ -123,6 +123,7 @@ fn void test_utf8_malformed_bytes_stay_navigable() @test
   char[] bad = { 'a', 0x80, 'b', 0xE2, 0x82, 'c', 0xFF, 0xC3, 0xA9 };
   text.append_bytes(bad);
 
+  // Invalid bytes are one unit each: a, 80, b, E2, 82, c, FF, é.
   sz pos   = 0;
   sz steps = 0;
   while (pos < bad.len)
@@ -132,7 +133,18 @@ fn void test_utf8_malformed_bytes_stay_navigable() @test
     pos = next;
     steps += 1;
   }
-  assert(steps == count_chars_slice(bad));
+  assert(steps == 8, "got %d units", steps);
+
+  // Backward stepping agrees, each byte of an invalid sequence is its own unit.
+  sz back = bad.len;
+  while (back > 0)
+  {
+    sz prev = text.prev_char_boundary(back);
+    assert(prev < back);
+    back = prev;
+  }
+  assert(text.next_char_boundary(3) == 4, "truncated 3-byte E2 is one byte");
+  assert(text.prev_char_boundary(5) == 4, "stray continuation 82 is one byte");
 
   // Rendering decode never stalls and consumes every byte exactly once.
   CharIter it = text.chars_from(0);
@@ -161,9 +173,10 @@ fn void test_utf8_malformed_bytes_stay_navigable() @test
   // A run of stray continuation bytes longer than the boundary fast-path window.
   char[] run = { 'x', 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 'y' };
   text.append_bytes(run);
-  assert(text.next_char_boundary(0) == 11);
-  assert(text.prev_char_boundary(11) == 0);
+  assert(text.next_char_boundary(0) == 1);
+  assert(text.next_char_boundary(5) == 6, "from inside the run, the next byte is a unit");
+  assert(text.prev_char_boundary(11) == 10);
   assert(text.prev_char_boundary(12) == 11);
-  assert(text.next_char_boundary(5) == 11, "from inside the run, the next lead is 'y'");
+  assert(text.next_char_boundary(11) == 12);
 }
 
