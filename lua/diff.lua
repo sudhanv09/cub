@@ -17,23 +17,12 @@
 --       theirs = string, ours_line = n, theirs_line = n } (the 1-based line of `ours`
 --       and `theirs` where that side's text starts), in order. `conflicts` is the number of conflict pieces.
 --       Changes on one side only are combined; an identical change on both sides is
---       taken once and is not a conflict. Overlapping changes (or insertions at the
---       same line, or an insertion strictly inside the other side's changed lines)
---       that differ give a conflict piece holding each side's text for the region and
+--       taken once and is not a conflict. Changes of the two sides that overlap or
+--       merely touch (no unchanged line of `base` between them), as in diff3, and are
+--       not identical give a conflict piece holding each side's text for the region and
 --       the base text it replaces. Choosing "both" for a conflict means ours .. theirs.
---       A side's last line without newline stays a line of its own when the other side
---       appends behind it.
 --
--- Differences compare interned line ids (strings hashed once per distinct line). Common
--- lines at both ends are removed, then patience anchors (lines unique on both sides) split
--- the rest; small or anchorless parts use Myers. Beyond a cost limit a part becomes one
--- replacement hunk: the result is still a correct (not minimal) difference and the work
--- stays bounded.
 local M = {}
-
-local MAX_EDITS = 1000 -- Myers edit distance bound for one part
-local SMALL = 32       -- ranges this small go straight to Myers
-local MAX_DEPTH = 12   -- patience recursion depth before Myers takes over
 
 -- Splits `text` into lines that include their "\n" (when present).
 local function split_lines(text)
@@ -52,200 +41,282 @@ local function split_lines(text)
   return lines
 end
 
--- Myers' shortest edit script on interned line arrays A and B (1-based, full arrays),
--- restricted to A[alo+1..ahi] and B[blo+1..bhi] (0-based ranges). Emits 0-based hunks into
--- `out`, or one replacement hunk for the range when the edit distance exceeds MAX_EDITS.
-local function myers_range(A, B, alo, ahi, blo, bhi, out)
-  local n, m = ahi - alo, bhi - blo
-  if n == 0 and m == 0 then return end
-  if n == 0 then out[#out + 1] = { alo, 0, blo, m } return end
-  if m == 0 then out[#out + 1] = { alo, n, blo, 0 } return end
-  local maxd = math.min(MAX_EDITS, n + m)
-  local off = maxd + 2
-  local v = {}
-  for i = 1, 2 * maxd + 5 do v[i] = 0 end
-  local rows = {}
-  local D
-  for d = 0, maxd do
-    local row = {}
-    local done = false
-    for k = -d, d, 2 do
-      local x
-      if k == -d or (k ~= d and v[off + k - 1] < v[off + k + 1]) then
-        x = v[off + k + 1]
+-- The line difference is git's (xdiff's Myers), so that merges agree with git's: common
+-- ends are trimmed, lines without a partner are set aside before the search, and changed
+-- groups are slid to the position git gives them.
+
+local LINE_MAX = 2 ^ 31
+local MIN_COST = 256 -- edit cost after which the search for a middle may give up minimality
+local WINDOW = 100   -- lines looked at around a line that matches very often
+
+local function bogosqrt(n)
+  local i = 1
+  while n > 0 do
+    n = math.floor(n / 4)
+    i = i * 2
+  end
+  return i
+end
+
+-- Line ids of both sides and how often each id occurs on each.
+local function classify(a_lines, b_lines)
+  local map, next_id, count_a, count_b = {}, 0, {}, {}
+  local function ids(lines, count)
+    local out = {}
+    for i = 1, #lines do
+      local line = lines[i]
+      local id = map[line]
+      if not id then
+        next_id = next_id + 1
+        id = next_id
+        map[line], count_a[id], count_b[id] = id, 0, 0
+      end
+      out[i] = id
+      count[id] = count[id] + 1
+    end
+    return out
+  end
+  return ids(a_lines, count_a), ids(b_lines, count_b), count_a, count_b
+end
+
+local DISCARD, KEEP, INVESTIGATE = 0, 1, 2
+
+-- Whether line i, which matches many lines, sits among so many unmatched ones that it is
+-- left out of the search too.
+local function among_discards(action, i, first, last)
+  first, last = math.max(first, i - WINDOW), math.min(last, i + WINDOW)
+  local function run(step, stop)
+    local discarded, often = 0, 1
+    for k = i + step, stop, step do
+      if action[k] == DISCARD then
+        discarded = discarded + 1
+      elseif action[k] == INVESTIGATE then
+        often = often + 1
       else
-        x = v[off + k - 1] + 1
-      end
-      local y = x - k
-      while x < n and y < m and A[alo + x + 1] == B[blo + y + 1] do
-        x = x + 1
-        y = y + 1
-      end
-      v[off + k] = x
-      row[k + d + 1] = x
-      if x >= n and y >= m then
-        D = d
-        done = true
         break
       end
     end
-    rows[d] = row
-    if done then break end
+    return discarded, often
   end
-  if not D then
-    out[#out + 1] = { alo, n, blo, m }
-    return
-  end
-  -- Backtrack; record each edit at its "before" coordinates in the range.
-  local edits = {}
-  local x, y = n, m
-  for d = D, 1, -1 do
-    local prev = rows[d - 1]
-    local k = x - y
-    local insert
-    if k == -d then
-      insert = true
-    elseif k == d then
-      insert = false
-    else
-      local base = d - 1 + 1
-      insert = (prev[k - 1 + base] or 0) < (prev[k + 1 + base] or 0)
-    end
-    local pk = insert and k + 1 or k - 1
-    local px = prev[pk + (d - 1) + 1] or 0
-    local py = px - pk
-    edits[#edits + 1] = { insert and 2 or 1, px, py }
-    x, y = px, py
-  end
-  local has, hac, hbs, hbc
-  for i = #edits, 1, -1 do
-    local en = edits[i]
-    local kind, bx, by = en[1], en[2], en[3]
-    if has and bx == has + hac and by == hbs + hbc then
-      if kind == 1 then hac = hac + 1 else hbc = hbc + 1 end
-    else
-      if has then out[#out + 1] = { alo + has, hac, blo + hbs, hbc } end
-      has, hac, hbs, hbc = bx, 0, by, 0
-      if kind == 1 then hac = 1 else hbc = 1 end
-    end
-  end
-  if has then out[#out + 1] = { alo + has, hac, blo + hbs, hbc } end
+  local d0, p0 = run(-1, first)
+  if d0 == 0 then return false end
+  local d1, p1 = run(1, last)
+  if d1 == 0 then return false end
+  return (p0 + p1) * 4 < (p0 + p1) + (d0 + d1)
 end
 
--- 1-based hunks between two arrays of lines, computed with interned ids.
+-- The lines of [first, last] that take part in the search, 0-based, with their positions;
+-- the others are marked changed.
+local function candidates(ids, other_count, first, last, total, changed)
+  local limit = math.min(bogosqrt(total), 1024)
+  local action = {}
+  for i = first, last do
+    local matches = other_count[ids[i]]
+    action[i] = matches == 0 and DISCARD or matches >= limit and INVESTIGATE or KEEP
+  end
+  local lines, at, n = {}, {}, 0
+  for i = first, last do
+    if action[i] == KEEP or (action[i] == INVESTIGATE and not among_discards(action, i, first, last)) then
+      lines[n], at[n] = ids[i], i
+      n = n + 1
+    else
+      changed[i] = true
+    end
+  end
+  return lines, at, n
+end
+
+-- Marks in ch1 / ch2 the lines of h1[0, n1) and h2[0, n2) that are not common.
+local function search(h1, at1, n1, ch1, h2, at2, n2, ch2)
+  local forward, backward = {}, {}
+  local mid = n2 + 1 -- shifts diagonals to array indices
+  for i = 1, n1 + n2 + 3 do forward[i], backward[i] = 0, 0 end
+  local max_cost = math.max(bogosqrt(n1 + n2 + 3), MIN_COST)
+
+  -- A point both searches pass through: i1, i2, and whether each half must be minimal.
+  local function split(off1, lim1, off2, lim2, minimal)
+    local dmin, dmax = off1 - lim2, lim1 - off2
+    local fmid, bmid = off1 - off2, lim1 - lim2
+    local odd = (fmid - bmid) % 2 == 1
+    local fmin, fmax, bmin, bmax = fmid, fmid, bmid, bmid
+    forward[mid + fmid + 1], backward[mid + bmid + 1] = off1, lim1
+    local cost = 0
+    while true do
+      cost = cost + 1
+      if fmin > dmin then
+        fmin = fmin - 1
+        forward[mid + fmin] = -1
+      else
+        fmin = fmin + 1
+      end
+      if fmax < dmax then
+        fmax = fmax + 1
+        forward[mid + fmax + 2] = -1
+      else
+        fmax = fmax - 1
+      end
+      for d = fmax, fmin, -2 do
+        local k = mid + d + 1
+        local i1 = forward[k - 1] >= forward[k + 1] and forward[k - 1] + 1 or forward[k + 1]
+        local i2 = i1 - d
+        while i1 < lim1 and i2 < lim2 and h1[i1] == h2[i2] do i1, i2 = i1 + 1, i2 + 1 end
+        forward[k] = i1
+        if odd and bmin <= d and d <= bmax and backward[k] <= i1 then return i1, i2, true, true end
+      end
+      if bmin > dmin then
+        bmin = bmin - 1
+        backward[mid + bmin] = LINE_MAX
+      else
+        bmin = bmin + 1
+      end
+      if bmax < dmax then
+        bmax = bmax + 1
+        backward[mid + bmax + 2] = LINE_MAX
+      else
+        bmax = bmax - 1
+      end
+      for d = bmax, bmin, -2 do
+        local k = mid + d + 1
+        local i1 = backward[k - 1] < backward[k + 1] and backward[k - 1] or backward[k + 1] - 1
+        local i2 = i1 - d
+        while i1 > off1 and i2 > off2 and h1[i1 - 1] == h2[i2 - 1] do i1, i2 = i1 - 1, i2 - 1 end
+        backward[k] = i1
+        if not odd and fmin <= d and d <= fmax and i1 <= forward[k] then return i1, i2, true, true end
+      end
+      if not minimal and cost >= max_cost then
+        -- Too different: go on from the point that got furthest.
+        local fbest, fbest1 = -1, -1
+        for d = fmax, fmin, -2 do
+          local i1 = math.min(forward[mid + d + 1], lim1)
+          local i2 = i1 - d
+          if lim2 < i2 then i1, i2 = lim2 + d, lim2 end
+          if fbest < i1 + i2 then fbest, fbest1 = i1 + i2, i1 end
+        end
+        local bbest, bbest1 = LINE_MAX, LINE_MAX
+        for d = bmax, bmin, -2 do
+          local i1 = math.max(off1, backward[mid + d + 1])
+          local i2 = i1 - d
+          if i2 < off2 then i1, i2 = off2 + d, off2 end
+          if i1 + i2 < bbest then bbest, bbest1 = i1 + i2, i1 end
+        end
+        if (lim1 + lim2) - bbest < fbest - (off1 + off2) then
+          return fbest1, fbest - fbest1, true, false
+        end
+        return bbest1, bbest - bbest1, false, true
+      end
+    end
+  end
+
+  local function compare(off1, lim1, off2, lim2, minimal)
+    while off1 < lim1 and off2 < lim2 and h1[off1] == h2[off2] do off1, off2 = off1 + 1, off2 + 1 end
+    while off1 < lim1 and off2 < lim2 and h1[lim1 - 1] == h2[lim2 - 1] do
+      lim1, lim2 = lim1 - 1, lim2 - 1
+    end
+    if off1 == lim1 then
+      for i = off2, lim2 - 1 do ch2[at2[i]] = true end
+    elseif off2 == lim2 then
+      for i = off1, lim1 - 1 do ch1[at1[i]] = true end
+    else
+      local i1, i2, min_low, min_high = split(off1, lim1, off2, lim2, minimal)
+      compare(off1, i1, off2, i2, min_low)
+      compare(i1, lim1, i2, lim2, min_high)
+    end
+  end
+  compare(0, n1, 0, n2, false)
+end
+
+-- A group is a run of changed lines [s, e), possibly empty, between two unchanged ones.
+local function first_group(changed)
+  local e = 1
+  while changed[e] do e = e + 1 end
+  return { s = 1, e = e }
+end
+
+local function next_group(g, changed, n)
+  if g.e == n + 1 then return false end
+  g.s = g.e + 1
+  g.e = g.s
+  while changed[g.e] do g.e = g.e + 1 end
+  return true
+end
+
+local function previous_group(g, changed)
+  g.e = g.s - 1
+  g.s = g.e
+  while changed[g.s - 1] do g.s = g.s - 1 end
+end
+
+local function slide_down(g, ids, changed, n)
+  if g.e > n or ids[g.s] ~= ids[g.e] then return false end
+  changed[g.s], changed[g.e] = false, true
+  g.s, g.e = g.s + 1, g.e + 1
+  while changed[g.e] do g.e = g.e + 1 end
+  return true
+end
+
+local function slide_up(g, ids, changed)
+  if g.s <= 1 or ids[g.s - 1] ~= ids[g.e - 1] then return false end
+  g.s, g.e = g.s - 1, g.e - 1
+  changed[g.s], changed[g.e] = true, false
+  while changed[g.s - 1] do g.s = g.s - 1 end
+  return true
+end
+
+-- Slides each changed group as far down as equal lines allow, or back to where it lines
+-- up with a change of the other side.
+local function compact(ids, changed, n, other_changed, other_n)
+  local g, other = first_group(changed), first_group(other_changed)
+  repeat
+    if g.e > g.s then
+      local size, earliest_end, matching_end
+      repeat
+        size, matching_end = g.e - g.s, nil
+        while slide_up(g, ids, changed) do previous_group(other, other_changed) end
+        earliest_end = g.e
+        if other.e > other.s then matching_end = g.e end
+        while slide_down(g, ids, changed, n) do
+          next_group(other, other_changed, other_n)
+          if other.e > other.s then matching_end = g.e end
+        end
+      until size == g.e - g.s
+      if g.e ~= earliest_end and matching_end then
+        while other.e == other.s do
+          slide_up(g, ids, changed)
+          previous_group(other, other_changed)
+        end
+      end
+    end
+    local more = next_group(g, changed, n)
+    if more then next_group(other, other_changed, other_n) end
+  until not more
+end
+
+-- 1-based hunks between two arrays of lines.
 local function diff_hunks_lines(a_lines, b_lines)
   local n, m = #a_lines, #b_lines
+  local a, b, count_a, count_b = classify(a_lines, b_lines)
   local pre = 0
-  while pre < n and pre < m and a_lines[pre + 1] == b_lines[pre + 1] do pre = pre + 1 end
+  while pre < n and pre < m and a[pre + 1] == b[pre + 1] do pre = pre + 1 end
   local suf = 0
-  while suf < n - pre and suf < m - pre and a_lines[n - suf] == b_lines[m - suf] do
-    suf = suf + 1
-  end
-  local an, bm = n - pre - suf, m - pre - suf
-  if an == 0 and bm == 0 then return {} end
-  if an == 0 then return { { pre + 1, 0, pre + 1, bm } } end
-  if bm == 0 then return { { pre + 1, an, pre + 1, 0 } } end
-
-  local map, next_id = {}, 0
-  local A, B = {}, {}
-  for i = pre + 1, n - suf do
-    local line = a_lines[i]
-    local id = map[line]
-    if not id then
-      next_id = next_id + 1
-      id = next_id
-      map[line] = id
-    end
-    A[i] = id
-  end
-  for j = pre + 1, m - suf do
-    local line = b_lines[j]
-    local id = map[line]
-    if not id then
-      next_id = next_id + 1
-      id = next_id
-      map[line] = id
-    end
-    B[j] = id
-  end
-
-  local ca, cb, posB = {}, {}, {}
-  local hunks = {}
-  local function rec(alo, ahi, blo, bhi, depth)
-    local an2, bm2 = ahi - alo, bhi - blo
-    if an2 == 0 and bm2 == 0 then return end
-    if an2 == 0 then hunks[#hunks + 1] = { alo, 0, blo, bm2 } return end
-    if bm2 == 0 then hunks[#hunks + 1] = { alo, an2, blo, 0 } return end
-    if an2 + bm2 <= SMALL or depth >= MAX_DEPTH then
-      myers_range(A, B, alo, ahi, blo, bhi, hunks)
-      return
-    end
-    local touchedA, touchedB = {}, {}
-    for i = alo + 1, ahi do
-      local id = A[i]
-      local c = ca[id]
-      if c then ca[id] = c + 1 else ca[id] = 1; touchedA[#touchedA + 1] = id end
-    end
-    for j = blo + 1, bhi do
-      local id = B[j]
-      local c = cb[id]
-      if c then cb[id] = c + 1 else cb[id] = 1; touchedB[#touchedB + 1] = id end
-    end
-    local pairsA, pairsB, k = {}, {}, 0
-    for j = blo + 1, bhi do
-      local id = B[j]
-      if ca[id] == 1 and cb[id] == 1 then posB[id] = j - 1 end
-    end
-    for i = alo + 1, ahi do
-      local id = A[i]
-      if ca[id] == 1 and cb[id] == 1 then
-        k = k + 1
-        pairsA[k] = i - 1
-        pairsB[k] = posB[id]
-      end
-    end
-    for i = 1, #touchedA do ca[touchedA[i]] = nil end
-    for i = 1, #touchedB do cb[touchedB[i]] = nil end
-    if k == 0 then
-      myers_range(A, B, alo, ahi, blo, bhi, hunks)
-      return
-    end
-    -- Longest increasing subsequence of the B positions of the anchors.
-    local tails, tail_idx, prev = {}, {}, {}
-    local len = 0
-    for idx = 1, k do
-      local b = pairsB[idx]
-      local lo, hi = 1, len + 1
-      while lo < hi do
-        local mid = math.floor((lo + hi) / 2)
-        if tails[mid] < b then lo = mid + 1 else hi = mid end
-      end
-      tails[lo] = b
-      tail_idx[lo] = idx
-      prev[idx] = lo > 1 and tail_idx[lo - 1] or 0
-      if lo > len then len = lo end
-    end
-    local anchors = {}
-    local cur = tail_idx[len]
-    while cur > 0 do
-      anchors[#anchors + 1] = cur
-      cur = prev[cur]
-    end
-    local pa, pb = alo, blo
-    for i = #anchors, 1, -1 do
-      local idx = anchors[i]
-      local ai, bj = pairsA[idx], pairsB[idx]
-      if pa < ai or pb < bj then rec(pa, ai, pb, bj, depth + 1) end
-      pa, pb = ai + 1, bj + 1
-    end
-    if pa < ahi or pb < bhi then rec(pa, ahi, pb, bhi, depth + 1) end
-  end
-  rec(pre, n - suf, pre, m - suf, 0)
+  while suf < n - pre and suf < m - pre and a[n - suf] == b[m - suf] do suf = suf + 1 end
+  local ch1, ch2 = {}, {}
+  local h1, at1, n1 = candidates(a, count_b, pre + 1, n - suf, n, ch1)
+  local h2, at2, n2 = candidates(b, count_a, pre + 1, m - suf, m, ch2)
+  search(h1, at1, n1, ch1, h2, at2, n2, ch2)
+  compact(a, ch1, n, ch2, m)
+  compact(b, ch2, m, ch1, n)
 
   local out = {}
-  for i = 1, #hunks do
-    local h = hunks[i]
-    out[i] = { h[1] + 1, h[2], h[3] + 1, h[4] }
+  local i, j = 1, 1
+  while i <= n or j <= m do
+    if ch1[i] or ch2[j] then
+      local si, sj = i, j
+      while ch1[i] do i = i + 1 end
+      while ch2[j] do j = j + 1 end
+      out[#out + 1] = { si, i - si, sj, j - sj }
+    else
+      i, j = i + 1, j + 1
+    end
   end
   return out
 end
@@ -291,102 +362,77 @@ local function side_text(base_lines, side_lines, edits, gs, ge)
   return table.concat(out)
 end
 
+-- Whether both sides made the very same changes: hunks o[from_o, to_o) and t[from_t, to_t).
+local function same_changes(o, from_o, to_o, ol, t, from_t, to_t, tl)
+  if to_o - from_o ~= to_t - from_t then return false end
+  for k = 0, to_o - from_o - 1 do
+    local x, y = o[from_o + k], t[from_t + k]
+    if x.s ~= y.s or x.e ~= y.e or x.bc ~= y.bc then return false end
+    for i = 1, x.bc do
+      if ol[x.bs + i] ~= tl[y.bs + i] then return false end
+    end
+  end
+  return true
+end
+
 function M.merge(base, ours, theirs)
   local bl = split_lines(base)
   local ol = split_lines(ours)
   local tl = split_lines(theirs)
   local O = to_edits(diff_hunks_lines(bl, ol))
   local T = to_edits(diff_hunks_lines(bl, tl))
-  local nb = #bl
   local pieces = {}
   local conflicts = 0
   local function add_text(s)
-    if not s or s == "" then return end
+    if s == "" then return end
     local last = pieces[#pieces]
     if last and last.text then
-      if last.text:sub(-1) ~= "\n" then s = "\n" .. s end
       last.text = last.text .. s
     else
       pieces[#pieces + 1] = { text = s }
     end
   end
-  local function add_conflict(o, b, t, o_line, t_line)
-    pieces[#pieces + 1] = { ours = o, base = b, theirs = t, ours_line = o_line, theirs_line = t_line }
-    conflicts = conflicts + 1
-  end
   local io, it = 1, 1
   local pos = 0
   local shift_o, shift_t = 0, 0 -- lines each side gained before the current position
-  while pos < nb or io <= #O or it <= #T do
-    local o, t = O[io], T[it]
-    local next_pos = nb
-    if o and o.s < next_pos then next_pos = o.s end
-    if t and t.s < next_pos then next_pos = t.s end
-    if next_pos > pos then
-      add_text(concat_lines(bl, pos, next_pos))
-      pos = next_pos
-    end
-    if io > #O and it > #T then break end
-    o, t = O[io], T[it]
-    local oins = o and o.s == pos and o.e == pos
-    local tins = t and t.s == pos and t.e == pos
-    local o_line, t_line = pos + shift_o + 1, pos + shift_t + 1
+  while O[io] or T[it] do
+    -- One region: the earliest change and every change overlapping or touching it.
     local first_o, first_t = io, it
-    if oins or tins then
-      local os, ts = "", ""
-      if oins then io = io + 1; os = side_text(bl, ol, { o }, pos, pos) end
-      if tins then it = it + 1; ts = side_text(bl, tl, { t }, pos, pos) end
-      if oins and tins then
-        if os == ts then add_text(os) else add_conflict(os, "", ts, o_line, t_line) end
-      elseif oins then
-        add_text(os)
-      else
-        add_text(ts)
+    local gs = math.min(O[io] and O[io].s or math.huge, T[it] and T[it].s or math.huge)
+    local ge = gs
+    local moved
+    repeat
+      moved = false
+      while O[io] and O[io].s <= ge do
+        ge, io, moved = math.max(ge, O[io].e), io + 1, true
       end
+      while T[it] and T[it].s <= ge do
+        ge, it, moved = math.max(ge, T[it].e), it + 1, true
+      end
+    until not moved
+    add_text(concat_lines(bl, pos, gs))
+    local in_o, in_t = {}, {}
+    for i = first_o, io - 1 do in_o[#in_o + 1] = O[i] end
+    for i = first_t, it - 1 do in_t[#in_t + 1] = T[i] end
+    if #in_t == 0 then
+      add_text(side_text(bl, ol, in_o, gs, ge))
+    elseif #in_o == 0 then
+      add_text(side_text(bl, tl, in_t, gs, ge))
+    elseif same_changes(O, first_o, io, ol, T, first_t, it, tl) then
+      add_text(side_text(bl, ol, in_o, gs, ge))
     else
-      local compO, compT = {}, {}
-      local gs, ge = pos, pos
-      o, t = O[io], T[it]
-      if o and o.s == pos and o.e > pos then
-        compO[1] = o; io = io + 1
-        if o.e > ge then ge = o.e end
-      end
-      if t and t.s == pos and t.e > pos then
-        compT[1] = t; it = it + 1
-        if t.e > ge then ge = t.e end
-      end
-      if #compO == 0 and #compT == 0 then break end
-      while true do
-        local moved = false
-        local oo = O[io]
-        if oo and oo.s < ge then
-          compO[#compO + 1] = oo; io = io + 1
-          if oo.e > ge then ge = oo.e end
-          moved = true
-        end
-        local tt = T[it]
-        if tt and tt.s < ge then
-          compT[#compT + 1] = tt; it = it + 1
-          if tt.e > ge then ge = tt.e end
-          moved = true
-        end
-        if not moved then break end
-      end
-      local base_text = concat_lines(bl, gs, ge)
-      local otext = #compO > 0 and side_text(bl, ol, compO, gs, ge) or nil
-      local ttext = #compT > 0 and side_text(bl, tl, compT, gs, ge) or nil
-      if otext and ttext then
-        if otext == ttext then add_text(otext) else add_conflict(otext, base_text, ttext, o_line, t_line) end
-      elseif otext then
-        add_text(otext)
-      else
-        add_text(ttext)
-      end
-      pos = ge
+      pieces[#pieces + 1] = {
+        ours = side_text(bl, ol, in_o, gs, ge), base = concat_lines(bl, gs, ge),
+        theirs = side_text(bl, tl, in_t, gs, ge),
+        ours_line = gs + shift_o + 1, theirs_line = gs + shift_t + 1,
+      }
+      conflicts = conflicts + 1
     end
-    for i = first_o, io - 1 do shift_o = shift_o + O[i].bc - (O[i].e - O[i].s) end
-    for i = first_t, it - 1 do shift_t = shift_t + T[i].bc - (T[i].e - T[i].s) end
+    for i = 1, #in_o do shift_o = shift_o + in_o[i].bc - (in_o[i].e - in_o[i].s) end
+    for i = 1, #in_t do shift_t = shift_t + in_t[i].bc - (in_t[i].e - in_t[i].s) end
+    pos = ge
   end
+  add_text(concat_lines(bl, pos, #bl))
   return pieces, conflicts
 end
 

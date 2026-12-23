@@ -22,6 +22,10 @@
 -- and on the timer merge clash-free changes (not while a prompt, command or macro is
 -- active, nor within a second of an edit) and otherwise only say so once per disk
 -- version, with "Disk-changed" in the mode line (buf.disk_clash). They never open a view.
+-- To stay under 8 ms per event, files above 1 MiB are only reported, not reloaded, and
+-- merges only happen up to 256 KiB and 4000 lines.
+-- Undoing a merge or reload makes the disk's version unseen again (the next save merges or
+-- asks); redoing it ends that.
 --
 -- The view, from resolve_revert_conflict or saving: two side-by-side windows (*Conflict:
 -- yours*, *Conflict: disk*) with the current clash highlighted among numbered context
@@ -45,7 +49,8 @@
 --                                                 "changed" when that would be needed.
 --                                                 Other errs: "cancelled", "busy",
 --                                                 "unavailable", "deleted", a load error
---   autorevert.check_all()                        one round over all buffers
+--   autorevert.check_all()                        one round over all buffers, as far as fits
+--                                                 one event; the rest follows on a timer
 --   autorevert.common_affixes(a, b) -> head, tail bytes the two strings share at each end,
 --                                                 not overlapping, on UTF-8 boundaries
 -- Commands: auto_revert_mode (toggle), resolve_revert_conflict,
@@ -72,6 +77,10 @@ local M = {}
 
 local CHUNK = 4096
 local QUIET_MS = 1000 -- a background merge waits this long after the buffer's last edit
+-- What a check on focus or on the timer does by itself, to block for under 8 ms per event.
+-- A merge costs about four reloads of the same size, and grows with the number of lines.
+local BACKGROUND_BYTES = 1024 * 1024 -- reload of one file, and of all files of one event
+local MERGE_BYTES, MERGE_LINES = BACKGROUND_BYTES / 4, 4000
 
 local function continuation(byte)
   return byte ~= nil and byte >= 128 and byte < 192
@@ -155,6 +164,8 @@ end
 -- Reload
 ---------------------------------------------------------------------------
 
+local disk_step -- defined with the merging below
+
 function M.reload(buf)
   local st = core.file.stat(buf.path)
   local tmp = core.buf.new()
@@ -177,6 +188,9 @@ function M.reload(buf)
     end
     undo.boundary(buf)
     buf.reverting = true
+    local before = { delta = #old <= vars.get("revert_conflict_max_bytes") and { 0, 0, "" } or nil,
+      crlf = core.buf.crlf(buf.id) }
+    disk_step(buf, head, st, before, nil)
     edit.replace(buf, head, #old - tail, text:sub(head + 1, #text - tail), { force = true })
     undo.set_crlf(buf, crlf, head)
     buf.reverting = nil
@@ -257,8 +271,11 @@ local function set_clash(buf, st)
   modes.update_mode_line()
 end
 
+-- After a save the disk holds what was written: older disk steps of the undo history no
+-- longer say anything about it.
 hooks.add("after_save", function(buf)
   set_clash(buf, nil)
+  buf.disk_token, buf.disk_epoch = nil, (buf.disk_epoch or 0) + 1
 end)
 
 modes.define_segment("disk_changed", "right", 56, function(v)
@@ -283,13 +300,56 @@ local function line_offsets(text)
   return off
 end
 
+-- The edit that turns `from` into `to`: what differs between the ends they share.
+local function delta(from, to)
+  local head, tail = M.common_affixes(from, to)
+  return { head, #from - tail, to:sub(head + 1, #to - tail) }
+end
+
+local function patch(text, edit_)
+  return text:sub(1, edit_[1]) .. edit_[3] .. text:sub(edit_[2] + 1)
+end
+
+local last_token = 0
+
+-- Makes the disk version `st`, which the buffer is taking in, part of the current undo
+-- step. Undone, the file counts as changed and unseen again, with the base from before, so
+-- the next save merges or asks; redone, it counts as seen. `old` and `new` are the bases
+-- before and after as { delta = the edit from the text before this step, crlf }; old.delta is
+-- nil for a base too large to keep, `new` is nil when the text becomes the disk's.
+function disk_step(buf, pos, st, old, new)
+  last_token = last_token + 1
+  local token, previous, epoch = last_token, buf.disk_token, buf.disk_epoch
+  buf.disk_token = token
+  undo.on_step(buf, pos, function(b, forward)
+    if b.disk_epoch ~= epoch then return end
+    if forward == nil then
+      b:stamp(nil)
+      keep_base(b, false, old.crlf)
+      set_clash(b, core.file.stat(b.path))
+    elseif not forward and b.disk_token == token then
+      b.disk_token = previous
+      b:stamp(nil)
+      keep_base(b, old.delta and patch(b:text(), old.delta) or false, old.crlf)
+      -- Not merged again behind the user's back.
+      set_clash(b, core.file.stat(b.path))
+    elseif forward and b.disk_token == previous then
+      b.disk_token = token
+      b:stamp(st)
+      if new then keep_base(b, patch(b:text(), new.delta), new.crlf) else b.base_text = nil end
+      set_clash(b, nil)
+    end
+  end)
+end
+
 -- Replaces the buffer's text with `new_text` and sets its line ending as one undo step,
 -- applying only the differing lines so point, marks and scroll stay with their text.
-local function apply_text(buf, new_text, crlf)
+-- `record` runs first inside that step.
+local function apply_text(buf, new_text, crlf, record, hunks)
   local old = buf:text()
   local old_crlf = core.buf.crlf(buf.id)
   if old == new_text and crlf == old_crlf then return end
-  local hunks = diff.lines(old, new_text)
+  hunks = hunks or diff.lines(old, new_text)
   local old_off = line_offsets(old)
   local new_off = line_offsets(new_text)
   local window = require "window"
@@ -329,6 +389,7 @@ local function apply_text(buf, new_text, crlf)
   undo.boundary(buf)
   buf.reverting = true
   local ok, err = pcall(function()
+    if record then record() end
     for i = #hunks, 1, -1 do
       local h = hunks[i]
       local s = old_off[h[1] - 1]
@@ -423,7 +484,8 @@ end
 -- anywhere they are the files' bytes, so each line keeps its own.
 local function prepare(buf, base, base_crlf, disk, disk_crlf)
   local m = {
-    buf = buf, ours = buf:text(), disk = disk, disk_crlf = disk_crlf,
+    buf = buf, ours = buf:text(), base = base, base_crlf = base_crlf,
+    disk = disk, disk_crlf = disk_crlf,
     base_side = base, disk_side = disk,
   }
   m.ours_side = m.ours
@@ -446,12 +508,18 @@ end
 -- state of the text counts as saved afterwards: only the disk's does.
 local function take_disk(m, result, st)
   local buf, disk = m.buf, m.disk
-  local n = #diff.lines(m.ours_side, result)
+  local hunks = diff.lines(m.ours_side, result)
+  local n = #hunks
   local merged, crlf = result, m.crlf
   if m.bytes then merged, crlf = from_bytes(result) end
   local old_crlf = core.buf.crlf(buf.id)
+  local old = { delta = m.base and delta(m.ours, m.base), crlf = m.base_crlf }
+  local new = merged ~= disk and { delta = delta(m.ours, disk), crlf = m.disk_crlf } or nil
   keep_base(buf, disk, m.disk_crlf)
-  apply_text(buf, merged, crlf)
+  apply_text(buf, merged, crlf, function()
+    disk_step(buf, view.current() and view.current().buf == buf and view.current():point()
+      or buf.saved_point or 0, st, old, new)
+  end, not m.bytes and hunks or nil)
   local now_crlf = core.buf.crlf(buf.id)
   if merged == disk and (now_crlf == m.disk_crlf or not disk:find("\n", 1, true)) then
     undo.mark_saved(buf)
@@ -766,53 +834,71 @@ commands.define("resolve_revert_conflict", function()
 end, "Merge the file's changes on disk into the modified buffer, choosing where they clash")
 
 -- A check on focus or on the timer: merges what does not clash once the user paused, and
--- only reports the rest. It never opens the view.
+-- only reports the rest, and files too large to merge between two keystrokes. It never
+-- opens the view.
+local function report(buf, st, clash)
+  set_clash(buf, st)
+  echo.show(buf.name .. " changed on disk" .. (clash and " and clashes with your changes" or "")
+    .. "; M-x resolve_revert_conflict" .. (buf:is_dirty() and ", or save" or ""))
+end
+
+local function seen(buf, st)
+  local clash = buf.disk_clash
+  return clash and clash.mtime_ns == st.mtime_ns and clash.size == st.size
+end
+
+-- Returns what the check cost, in bytes of reloading.
 local function check_modified(buf, st)
-  local seen = buf.disk_clash
-  if seen and seen.mtime_ns == st.mtime_ns and seen.size == st.size then return end
   local macro = package.loaded["cmd.macro"]
   if (macro and macro.recording())
       or (buf.edited_at and core.sys.now() - buf.edited_at < QUIET_MS) then
-    return
+    return 0
+  end
+  if st.size > MERGE_BYTES or buf:len() > MERGE_BYTES or buf:line_count() > MERGE_LINES then
+    report(buf, st)
+    return 0
   end
   local ok, err = M.merge_file(buf, false)
-  if not ok and (err == "clash" or err == "changed") then
-    set_clash(buf, st)
-    echo.show(buf.name .. " changed on disk"
-      .. (err == "clash" and " and clashes with your changes" or "")
-      .. "; M-x resolve_revert_conflict, or save")
-  end
+  if not ok and (err == "clash" or err == "changed") then report(buf, st, err == "clash") end
+  return 4 * st.size
 end
 
-local function check(buf)
+-- Looks after one buffer; `room` is what this event may still cost. Returns the cost, or
+-- nil when the buffer has to wait for the next event.
+local function check(buf, room)
   if buf.dired then
     -- A wdired buffer is being edited; only a plain listing is re-read.
-    if buf.major_mode ~= "dired-mode" then return end
+    if buf.major_mode ~= "dired-mode" then return 0 end
     local st = core.file.stat(buf.dired.dir)
     if st and st.mtime_ns ~= buf.dired_mtime then
       buf.dired_mtime = st.mtime_ns
       require("dired").refresh(buf)
     end
-    return
+    return 0
   end
-  if not buf.path or buf.special then return end
+  if not buf.path or buf.special then return 0 end
   local state, st = buf:disk_state()
   if state == "deleted" then
     if not buf.disk_reported then
       buf.disk_reported = true
       echo.show("File " .. buf.path .. " was deleted on disk")
     end
-    return
+    return 0
   end
   buf.disk_reported = nil
   if state == "same" then
     set_clash(buf, nil)
-    return
+    return 0
   end
-  if st.is_dir then return end
-  if buf:is_dirty() then
-    if vars.get("revert_conflict") ~= "ask" then check_modified(buf, st) end
-    return
+  if st.is_dir or seen(buf, st) then return 0 end
+  local dirty = buf:is_dirty()
+  if dirty and vars.get("revert_conflict") == "ask" then return 0 end
+  local need = dirty and 4 * st.size or st.size -- beyond BACKGROUND_BYTES it is only reported
+  if need <= BACKGROUND_BYTES and need > room then return nil end
+  if dirty then return check_modified(buf, st) end
+  if st.size > BACKGROUND_BYTES or buf:len() > BACKGROUND_BYTES then
+    report(buf, st)
+    return 0
   end
   local ok, err = M.reload(buf)
   if ok then
@@ -822,18 +908,34 @@ local function check(buf)
     buf.reload_failed = st.mtime_ns
     echo.error("Cannot revert " .. buf.path .. ": " .. tostring(err))
   end
+  return ok and st.size or 0
 end
 
+local continuing
+
+-- One event's work; what does not fit is left to the next one.
 function M.check_all()
   -- A suspended command or running macro may hold positions in any buffer.
   local macro = package.loaded["cmd.macro"]
   if not vars.get("auto_revert_mode") or commands.busy() or (macro and macro.running()) then
     return
   end
+  local room = BACKGROUND_BYTES
   for _, buf in ipairs(buffer.list()) do
-    if buf.alive then check(buf) end
+    if buf.alive then
+      local cost = check(buf, room)
+      if cost then
+        room = room - cost
+      elseif not continuing then
+        continuing = timer.after(1, function()
+          continuing = nil
+          M.check_all()
+        end)
+      end
+    end
   end
 end
+
 
 ---------------------------------------------------------------------------
 -- Triggers
