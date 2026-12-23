@@ -539,21 +539,6 @@ fn void ts_grammar_update_faces(TsGrammar* g)
   g.has_layout_captures = any_layout;
 }
 
-fn void ts_update_all_grammar_faces()
-{
-  TsState* st = ts_state();
-  for (sz i = 0; i < st.grammar_count; i++)
-  {
-    if (st.grammars[i] != null && st.grammars[i].hl_query != null) ts_grammar_update_faces(st.grammars[i]);
-  }
-}
-
-fn bool ts_predicate_known(String name)
-{
-  return name == "eq?" || name == "any-of?" || name == "lua-match?"
-      || name == "not-eq?" || name == "not-any-of?" || name == "not-lua-match?";
-}
-
 fn void ts_collect_unknown_predicates(TsGrammar* g)
 {
   if (g.hl_query == null) return;
@@ -578,7 +563,8 @@ fn void ts_collect_unknown_predicates(TsGrammar* g)
       expect_name = false;
       if (step[i].type != TS_QUERY_PREDICATE_STEP_TYPE_STRING) continue;
       String name = ts_query_string(g.hl_query, step[i].value_id);
-      if (!ts_predicate_known(name))
+      if (name != "eq?" && name != "any-of?" && name != "lua-match?"
+        && name != "not-eq?" && name != "not-any-of?" && name != "not-lua-match?")
       {
         bool dup = false;
         foreach (u : unknown)
@@ -664,17 +650,6 @@ fn bool ts_grammar_file_exists(String name)
   return false;
 }
 
-fn TsGrammar* ts_find_grammar_cached(String name)
-{
-  TsState* st = ts_state();
-  for (sz i = 0; i < st.grammar_count; i++)
-  {
-    TsGrammar* g = st.grammars[i];
-    if (g != null && g.name == name) return g;
-  }
-  return null;
-}
-
 fn void ts_grammar_free(TsGrammar* g)
 {
   if (g == null) return;
@@ -756,7 +731,16 @@ fn TsGrammar* ts_load_grammar_impl(String raw_name, bool retry_failed, bool fenc
   if (raw_name.len == 0) return null;
   String name = ts_canonical_lang(raw_name);
   TsState* st = ts_state();
-  TsGrammar* existing = ts_find_grammar_cached(name);
+  TsGrammar* existing = null;
+  for (sz i = 0; i < st.grammar_count; i++)
+  {
+    TsGrammar* g = st.grammars[i];
+    if (g != null && g.name == name)
+    {
+      existing = g;
+      break;
+    }
+  }
   if (existing != null)
   {
     if (!existing.failed) return existing;
@@ -860,7 +844,6 @@ fn TsGrammar* ts_load_grammar_impl(String raw_name, bool retry_failed, bool fenc
 
 fn TsGrammar* ts_load_grammar(String name, bool retry_failed) => ts_load_grammar_impl(name, retry_failed, false);
 
-fn TsGrammar* ts_load_grammar_for_fence(String name) => ts_load_grammar_impl(name, false, true);
 
 fn void ts_reset_all()
 {
@@ -2084,7 +2067,7 @@ fn void ts_collect_injections(TsBuf* tb, sz start_byte, sz end_byte,
     lang_name = ts_normalize_inj_lang(lang_name);
     if (lang_name.len == 0 || lang_name == tb.grammar.name) continue;
 
-    TsGrammar* inj_g = ts_load_grammar_for_fence(lang_name);
+    TsGrammar* inj_g = ts_load_grammar_impl(lang_name, false, true);
     if (inj_g == null || inj_g.failed || inj_g.hl_query == null) continue;
 
     uint rs = ts_node_start_byte(content_node);
@@ -2275,7 +2258,10 @@ fn int cub_ts_set_face_id(char* name_ptr, long name_len, int face_id) @export("c
     {
       st.face_ids[i] = face_id;
       st.face_gen += 1;
-      ts_update_all_grammar_faces();
+      for (sz k = 0; k < st.grammar_count; k++)
+      {
+        if (st.grammars[k] != null && st.grammars[k].hl_query != null) ts_grammar_update_faces(st.grammars[k]);
+      }
       ui_state().redraw = true;
       return CUB_OK;
     }
