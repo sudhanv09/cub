@@ -2,6 +2,11 @@
 --
 -- API
 --   undo.record(buf, kind, pos, text)   kind "insert" | "delete"; called by edit only
+--   undo.on_step(buf, pos, fn)          makes fn part of the current step: fn(buf, false) when
+--                                       the step is undone, fn(buf, true) when redone, in the
+--                                       place of the call among the step's edits (pos is where
+--                                       point goes when the step holds no edit), and
+--                                       fn(buf, nil) when undo in region takes back its edits
 --   undo.set_crlf(buf, on, pos)         changes the buffer's line ending, undone and redone
 --                                       with the current step (hook before_crlf(buf) runs
 --                                       before each such change)
@@ -134,8 +139,8 @@ local function inverse(step, state)
   local out = { state = state }
   for i = #step, 1, -1 do
     local en = step[i]
-    if en.kind == "eol" then
-      out[#out + 1] = { kind = "eol", pos = en.pos, text = "", on = not en.on }
+    if en.kind == "call" then
+      out[#out + 1] = { kind = "call", pos = en.pos, text = "", fn = en.fn, forward = not en.forward }
     else
       out[#out + 1] = { kind = en.kind == "insert" and "delete" or "insert", pos = en.pos, text = en.text }
     end
@@ -236,14 +241,20 @@ local function set_eol(buf, on)
   require("modes").update_mode_line()
 end
 
--- Changes the line ending as part of the current step. `pos` is where point goes when the
--- step holds nothing else.
+function M.on_step(buf, pos, fn)
+  M.record(buf, "call", pos, "")
+  local done = states[buf].done
+  local en = done[#done][#done[#done]]
+  en.fn, en.forward = fn, true
+end
+
+-- Changes the line ending as part of the current step.
 function M.set_crlf(buf, on, pos)
   if core.buf.crlf(buf.id) == on then return end
   set_eol(buf, on)
-  M.record(buf, "eol", pos, "")
-  local step = states[buf].done[#states[buf].done]
-  step[#step].on = on
+  M.on_step(buf, pos, function(b, forward)
+    if forward ~= nil then set_eol(b, forward == on) end
+  end)
 end
 
 -- Callers consume the returned list before the next take, so rotate two reusable lists.
@@ -418,6 +429,20 @@ function M.command_done(buf, name)
   trim(st)
 end
 
+-- The index of the first edit at or after `i` going by `by`; `i` when there is none.
+local function edit_index(step, i, by)
+  local k = i
+  while step[k] and step[k].kind == "call" do k = k + by end
+  return step[k] and k or i
+end
+
+-- Undo in region took back edits of `step`: its calls hear of it.
+local function partly_undone(buf, step)
+  for i = 1, #step do
+    if step[i].kind == "call" then step[i].fn(buf, nil) end
+  end
+end
+
 local function step_in_narrow(buf, step)
   local narrow = package.loaded.narrow
   if not (narrow and narrow.active and narrow.active(buf)) then return true end
@@ -449,8 +474,8 @@ local function apply(buf, step)
   local edit = require "edit"
   for i = 1, #step do
     local en = step[i]
-    if en.kind == "eol" then
-      set_eol(buf, en.on)
+    if en.kind == "call" then
+      en.fn(buf, en.forward)
     elseif en.kind == "insert" then
       edit.insert(buf, en.pos, en.text, { undo = false })
     else
@@ -485,6 +510,7 @@ local function undo_past_auto_outside(buf, st)
       end
       apply(buf, edits)
       push(st, edits)
+      partly_undone(buf, cand)
       chain.hunks, chain.e, chain.gen, chain.count = hunks, finish, buf.gen, chain.count + 1
       local first = edits[#edits]
       if first.kind == "delete" then return first.pos end
@@ -533,11 +559,12 @@ function M.undo(buf)
   end_step(st)
   apply(buf, inv)
   st.redo[#st.redo + 1] = step
-  local first = step[1]
+  local at = edit_index(step, 1, 1)
+  local first = step[at]
   if first.kind == "insert" then return first.pos end
   -- A run of forward deletes removed one contiguous text, entry by entry.
   local pos = first.pos + #first.text
-  for i = 2, #step do
+  for i = at + 1, #step do
     local en = step[i]
     if en.kind ~= "delete" or en.pos ~= first.pos then break end
     pos = pos + #en.text
@@ -575,8 +602,7 @@ function M.redo(buf)
   apply(buf, step)
   push(st, step)
   end_step(st)
-  local last = step[#step]
-  if last.kind == "eol" and #step > 1 then last = step[#step - 1] end
+  local last = step[edit_index(step, #step, -1)]
   if last.kind == "insert" then return last.pos + #last.text end
   return last.pos
 end
@@ -603,6 +629,7 @@ end
 
 -- Leaves `en` in place: S goes back to before it while B stays.
 compose = function(hunks, en)
+  if en.kind == "call" then return end
   local a = en.pos
   local x = en.kind == "insert" and #en.text or 0 -- bytes of S after `en` ...
   local y = #en.text - x -- ... that were this many before it
@@ -629,18 +656,21 @@ reversal = function(chain, step)
   local edits, s, e = { state = 0 }, chain.s, chain.e
   for i = #step, 1, -1 do
     local en = step[i]
-    local q = locate(hunks, en)
-    local n = #en.text
-    local inserted = en.kind == "insert"
-    if not q or q < s or q + (inserted and n or 0) > e then return nil end
-    edits[#edits + 1] = { kind = inserted and "delete" or "insert", pos = q, text = en.text }
-    local from, delta = en.pos, n
-    if inserted then from, delta = en.pos + n, -n end
-    for _, h in ipairs(hunks) do
-      if h.s >= from then h.s = h.s + delta end
+    if en.kind ~= "call" then
+      local q = locate(hunks, en)
+      local n = #en.text
+      local inserted = en.kind == "insert"
+      if not q or q < s or q + (inserted and n or 0) > e then return nil end
+      edits[#edits + 1] = { kind = inserted and "delete" or "insert", pos = q, text = en.text }
+      local from, delta = en.pos, n
+      if inserted then from, delta = en.pos + n, -n end
+      for _, h in ipairs(hunks) do
+        if h.s >= from then h.s = h.s + delta end
     end
     e = e + delta
+    end
   end
+  if #edits == 0 then return nil end
   return edits, hunks, e
 end
 
@@ -690,6 +720,7 @@ function M.undo_in_region(buf, s, e)
       end
       apply(buf, edits)
       push(st, edits)
+      partly_undone(buf, step)
       chain.hunks, chain.e, chain.gen, chain.count = hunks, finish, buf.gen, chain.count + 1
       return chain.s, finish
     end

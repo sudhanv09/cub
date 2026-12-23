@@ -14,8 +14,8 @@ local window = require "window"
 local config = require "config"
 require "autorevert"
 
-local dir = "/tmp/cub_test_diff"
-os.execute("rm -rf " .. dir .. " && mkdir -p " .. dir)
+local dir = os.tmpname() .. ".diff"
+assert(os.execute("mkdir " .. dir) == 0)
 config.autosave_idle_ms = 0
 config.autosave_keystrokes = 0
 
@@ -210,12 +210,19 @@ end
 -- non-overlapping changes combine; boundary insertions stay ordered
 local p, c = diff.merge("a\nb\nc\nd\n", "A\nb\nc\nd\n", "a\nb\nc\nD\n")
 H.eq(c, 0); H.eq(joined_text(p), "A\nb\nc\nD\n")
-p, c = diff.merge("a\nb\n", "X\na\nb\n", "A\nb\n")
-H.eq(c, 0); H.eq(joined_text(p), "X\nA\nb\n", "insertion at start then replacement")
-p, c = diff.merge("a\nb\n", "A\nb\n", "a\nY\nb\n")
-H.eq(c, 0); H.eq(joined_text(p), "A\nY\nb\n", "insertion at end boundary")
-p, c = diff.merge("a\nb\n", "a\nX\nb\n", "a\nb\nY\n")
-H.eq(c, 0); H.eq(joined_text(p), "a\nX\nb\nY\n")
+-- changes that touch clash, as in diff3
+for _, case in ipairs {
+  { "a\nb\n", "X\na\nb\n", "A\nb\n" },
+  { "a\nb\n", "A\nb\n", "a\nY\nb\n" },
+  { "a\nb\n", "A\nb\n", "a\nB\n" },
+  { "end\n", "end\nx = 1\n", "CHANGED\nx = 1\n" },
+  { "a\nb\n", "a\nB", "a\nb\nc\n" },
+} do
+  p, c = diff.merge(case[1], case[2], case[3])
+  H.eq(c, 1, "touching changes clash: " .. case[2])
+end
+p, c = diff.merge("a\nb\nc\n", "a\nX\nb\nc\n", "a\nb\nc\nY\n")
+H.eq(c, 0); H.eq(joined_text(p), "a\nX\nb\nc\nY\n", "one unchanged line between is enough")
 -- insertion at the same point
 p, c = diff.merge("a\nb\n", "a\nX\nb\n", "a\nX\nb\n")
 H.eq(c, 0); H.eq(joined_text(p), "a\nX\nb\n", "same insertion is no conflict")
@@ -263,6 +270,48 @@ local far = diff.lines(table.concat(other50), table.concat(different))
 elapsed = os.clock() - t0
 H.ok(#far >= 1 and far[1][1] == 1 and far[1][2] == 50000, "entirely different is one replacement")
 H.ok(elapsed < 0.25, "50k different diff took " .. elapsed .. " s")
+
+---------------------------------------------------------------------------
+-- against git merge-file: repetitive lines, fixed seed
+---------------------------------------------------------------------------
+
+if os.execute("git --version >/dev/null 2>&1") ~= 0 then
+  io.write("SKIP test_diff: git not found, merges not compared with git merge-file\n")
+else
+  math.randomseed(1224)
+  local letters = { "a\n", "b\n", "c\n", "\n", "}\n" }
+  local function put(name, text) spit(dir .. "/git-" .. name, text) end
+  for trial = 1, 250 do
+    local k = math.random(2, #letters)
+    local base = {}
+    for i = 1, math.random(0, trial % 10 == 0 and 200 or 14) do base[i] = letters[math.random(k)] end
+    local function mutate()
+      local t = {}
+      for i = 1, #base do t[i] = base[i] end
+      for _ = 1, math.random(1, 3) do
+        local at, kind = math.random(1, #t + 1), math.random(3)
+        if kind ~= 1 then for _ = 1, math.random(1, 3) do table.remove(t, at) end end
+        if kind ~= 2 then for _ = 1, math.random(1, 3) do table.insert(t, at, letters[math.random(k)]) end end
+      end
+      local text = table.concat(t)
+      if math.random(10) == 1 then text = text:gsub("\n$", "") end
+      return text
+    end
+    local b, o, t = table.concat(base), mutate(), mutate()
+    put("b", b); put("o", o); put("t", t)
+    local pipe = io.popen("cd " .. dir .. " && git merge-file -p --diff3 git-o git-b git-t; echo \"#$?\"")
+    local out = pipe:read("*a")
+    pipe:close()
+    local git, status = out:match("^(.*)#(%d+)\n$")
+    local p, c = diff.merge(b, o, t)
+    local what = string.format("trial %d b=%q o=%q t=%q", trial, b, o, t)
+    if tonumber(status) > 0 then
+      H.ok(c > 0, "git reports a conflict: " .. what)
+    elseif c == 0 then
+      H.eq(joined_text(p), git, what)
+    end
+  end
+end
 
 ---------------------------------------------------------------------------
 -- Files changed on disk and modified buffers
@@ -477,42 +526,42 @@ change(tp, "a\nb\nc\nd\n")
 local tbuf = open(tp)
 H.view():set_point(0)
 H.type("X")
-change(tp, "a\nB\nc\nd\n")
+change(tp, "a\nb\nC\nd\n")
 focus(true)
-H.eq(tbuf:text(), "Xa\nB\nc\nd\n")
+H.eq(tbuf:text(), "Xa\nb\nC\nd\n")
 H.eq(echo.last, "Merged 1 change from disk")
-change(tp, "a\nB\nc\nD\n")
+change(tp, "a\nb\nC\nD\n")
 focus(true)
-H.eq(tbuf:text(), "Xa\nB\nc\nD\n")
+H.eq(tbuf:text(), "Xa\nb\nC\nD\n")
 H.eq(echo.last, "Merged 1 change from disk")
 H.ok(tbuf:is_dirty())
 kill(tbuf)
 
 -- CRLF buffers stay CRLF, and final-newline settings apply on save after a merge
 local crp = dir .. "/crlf.txt"
-change(crp, "a\r\nb\r\n")
+change(crp, "a\r\nb\r\nc\r\n")
 local crbuf = open(crp)
 H.ok(core.buf.crlf(crbuf.id))
 H.view():set_point(0)
 H.type("X")
-change(crp, "a\r\nB\r\n")
+change(crp, "a\r\nb\r\nC\r\n")
 focus(true)
-H.eq(crbuf:text(), "Xa\nB\n")
+H.eq(crbuf:text(), "Xa\nb\nC\n")
 H.keys("C-x C-s")
-H.eq(slurp(crp), "Xa\r\nB\r\n")
+H.eq(slurp(crp), "Xa\r\nb\r\nC\r\n")
 kill(crbuf)
 
 local nlp = dir .. "/finalnl.txt"
-change(nlp, "a\nb")
+change(nlp, "a\nb\nc")
 local nlbuf = open(nlp)
 H.view():set_point(0)
 H.type("X")
 config.ensure_final_newline = true
-change(nlp, "a\nB")
+change(nlp, "a\nb\nC")
 focus(true)
-H.eq(nlbuf:text(), "Xa\nB")
+H.eq(nlbuf:text(), "Xa\nb\nC")
 H.keys("C-x C-s")
-H.eq(slurp(nlp), "Xa\nB\n")
+H.eq(slurp(nlp), "Xa\nb\nC\n")
 config.ensure_final_newline = false
 kill(nlbuf)
 
@@ -678,10 +727,10 @@ focus(true)
 H.eq(m4:text(), "A\nb\nc\n")
 undo_step()
 H.ok(m4:is_dirty())
-H.eq(m4.base_text, "A\nb\nc\n", "base is what was read last")
+H.eq(m4.base_text, "a\nb\nc\n", "the undone version is unseen")
 change(q4, "A\nb\nC\n")
 focus(true)
-H.eq(m4:text(), "a\nb\nC\n")
+H.eq(m4:text(), "A\nb\nC\n", "a new version merges with everything not seen")
 
 -- a merge that ends in the disk's text is clean
 local m5, q5 = edited("m5", "a\nb\n", "X")
@@ -708,8 +757,10 @@ H.eq(n1:text(), "ours\ntheirs\n")
 local n2, r2 = edited("n2", "a\nb\n", "")
 require("edit").replace(n2, 0, n2:len(), "a\nB")
 change(r2, "a\nb\nc\n")
-focus(true)
-H.eq(n2:text(), "a\nB\nc\n", "an appended line stays a line")
+resolve()
+H.keys("b")
+H.keys("f")
+H.eq(n2:text(), "a\nB\nb\nc\n", "both sides keep their lines apart")
 
 ---------------------------------------------------------------------------
 -- review 4: the disk changes, vanishes or cannot be read while saving
@@ -882,14 +933,14 @@ says(said, "CRLF", "e3")
 bytes, said = endings("e4", "a\r\nb\r\n", "a\r\nb\r\nc\n")
 H.eq(bytes, "Xa\r\nb\r\nc\n", "CRLF -> mixed")
 says(said, "mixed", "e4")
-bytes = endings("e5", "a\r\nb\r\nc\r\n", "a\r\nb\nc\r\nd\r\n")
-H.eq(bytes, "Xa\r\nb\nc\r\nd\r\n", "one LF line among CRLF")
-bytes = endings("e6", "a\nb\n", "a\nb\r\n")
-H.eq(bytes, "Xa\nb\r\n", "LF -> mixed")
-bytes, said = endings("e7", "a\r\nb\nc\n", "a\r\nb\r\nc\r\n")
+bytes = endings("e5", "a\r\nb\r\nc\r\n", "a\r\nb\r\nc\nd\r\n")
+H.eq(bytes, "Xa\r\nb\r\nc\nd\r\n", "one LF line among CRLF")
+bytes = endings("e6", "a\nb\nc\n", "a\nb\nc\r\n")
+H.eq(bytes, "Xa\nb\nc\r\n", "LF -> mixed")
+bytes, said = endings("e7", "a\r\nb\r\nc\n", "a\r\nb\r\nc\r\n")
 H.eq(bytes, "Xa\r\nb\r\nc\r\n", "mixed -> CRLF")
 says(said, "CRLF", "e7")
-bytes = endings("e8", "a\nb\r\nc\n", "a\nb\nc\n")
+bytes = endings("e8", "a\nb\nc\r\n", "a\nb\nc\n")
 H.eq(bytes, "Xa\nb\nc\n", "mixed -> LF")
 
 -- a clash on a line that also changed its ending
@@ -928,8 +979,164 @@ b = open(path)
 change(path, "a\r\nb\n")
 focus(true)
 undo_step()
+H.ok(core.buf.crlf(b.id), "the undo takes the endings back")
+vars.set("revert_conflict", "ask")
 H.keys("C-x C-s")
 H.type("y")
 H.eq(slurp(path), "a\r\nb\r\n")
+vars.set("revert_conflict", "merge")
+
+---------------------------------------------------------------------------
+-- an undone merge leaves the disk's changes unseen until redone
+---------------------------------------------------------------------------
+
+reset()
+local text9 = "a\nb\nc\nd\ne\n"
+-- Line 1 typed into, line 3 then changed on disk and merged by the background check.
+local function merged_then_undone(name)
+  local b, path = edited(name, text9, "X")
+  change(path, (text9:gsub("c\n", "C\n")))
+  focus(true)
+  H.eq(b:text(), "Xa\nb\nC\nd\ne\n")
+  undo_step()
+  H.eq(b:text(), "Xa\nb\nc\nd\ne\n", name)
+  H.eq((b:disk_state()), "changed", name .. ": the disk's version counts as unseen")
+  return b, path
+end
+
+local g1, h1 = merged_then_undone("g1")
+focus(true)
+H.eq(g1:text(), "Xa\nb\nc\nd\ne\n", "the background check does not merge it again")
+H.ok(mode_right():find("Disk-changed", 1, true))
+H.keys("C-x C-s")
+H.eq(slurp(h1), "Xa\nb\nC\nd\ne\n", "save merges the disk's change back in")
+
+-- redo ends the state
+local g2, h2 = merged_then_undone("g2")
+H.keys("C-?")
+H.eq((g2:disk_state()), "same")
+H.ok(not mode_right():find("Disk-changed", 1, true))
+H.eq(g2.base_text, "a\nb\nC\nd\ne\n")
+change(h2, (text9:gsub("c\n", "C\n"):gsub("e\n", "E\n")))
+focus(true)
+H.eq(g2:text(), "Xa\nb\nC\nd\nE\n", "and later changes merge against it")
+
+-- ask mode asks
+local g3, h3 = merged_then_undone("g3")
+vars.set("revert_conflict", "ask")
+H.keys("C-x C-s")
+H.eq(H.minibuffer(), "File changed on disk; overwrite? (y/n): ")
+H.type("n")
+H.eq(slurp(h3), "a\nb\nC\nd\ne\n")
+vars.set("revert_conflict", "merge")
+
+-- two merges, both undone, then one redone
+local g4, h4 = edited("g4", text9, "X")
+change(h4, (text9:gsub("c\n", "C\n")))
+focus(true)
+change(h4, (text9:gsub("c\n", "C\n"):gsub("e\n", "E\n")))
+focus(true)
+undo_step()
+undo_step()
+H.eq(g4:text(), "Xa\nb\nc\nd\ne\n")
+H.eq(g4.base_text, text9, "both disk versions are unseen")
+H.keys("C-?")
+H.eq(g4.base_text, "a\nb\nC\nd\ne\n")
+H.eq((g4:disk_state()), "changed", "the second one still is")
+H.keys("C-x C-s")
+H.eq(slurp(h4), "Xa\nb\nC\nd\nE\n")
+
+-- an auto-revert of an unmodified buffer, undone
+reset()
+local h5 = dir .. "/g5"
+change(h5, text9)
+local g5 = open(h5)
+change(h5, (text9:gsub("c\n", "C\n")))
+focus(true)
+undo_step()
+H.eq(g5:text(), text9)
+H.eq((g5:disk_state()), "changed")
+H.keys("C-?")
+H.eq((g5:disk_state()), "same")
+H.ok(not g5:is_dirty())
+undo_step()
+H.keys("C-x C-s")
+H.eq(slurp(h5), "a\nb\nC\nd\ne\n", "saving brings the change back, not the old text")
+
+-- saved after the merge: undoing past the save is an ordinary undo
+local g6, h6 = edited("g6", text9, "X")
+change(h6, (text9:gsub("c\n", "C\n")))
+focus(true)
+H.keys("C-x C-s")
+undo_step()
+H.eq((g6:disk_state()), "same")
+H.keys("C-x C-s")
+H.eq(slurp(h6), "Xa\nb\nc\nd\ne\n")
+H.eq(prompt.active(), false)
+
+-- undo in a region that takes back merged lines: the next save asks
+local g7, h7 = edited("g7", text9, "X")
+change(h7, (text9:gsub("c\n", "C\n")))
+focus(true)
+H.view():set_point(g7:line_to_byte(2))
+H.view():set_mark(g7:line_to_byte(3), true)
+H.keys("C-/")
+H.eq(g7:text(), "Xa\nb\nc\nd\ne\n")
+H.keys("C-x C-s")
+H.eq(H.minibuffer(), "File changed on disk; overwrite? (y/n): ")
+H.type("n")
+
+---------------------------------------------------------------------------
+-- big files are reported, not reloaded or merged by themselves
+---------------------------------------------------------------------------
+
+reset()
+local timer = require "timer"
+local many = string.rep("line\n", 4100) -- more than the background merges
+local b10, h10 = edited("big-merge", many, "X")
+change(h10, many .. "tail\n")
+focus(true)
+H.eq(b10:text(), "X" .. many, "too many lines to merge in the background")
+H.eq(echo.last, "big-merge changed on disk; M-x resolve_revert_conflict, or save")
+H.ok(mode_right():find("Disk-changed", 1, true))
+resolve()
+H.eq(b10:text(), "X" .. many .. "tail\n", "merged on demand")
+
+reset()
+local huge = string.rep(string.rep("x", 99) .. "\n", 11000) -- above 1 MiB
+local h11 = dir .. "/big-reload"
+change(h11, huge)
+local b11 = open(h11)
+change(h11, huge .. "tail\n")
+focus(true)
+H.eq(b11:len(), #huge, "too large to reload in the background")
+H.eq(echo.last, "big-reload changed on disk; M-x resolve_revert_conflict")
+resolve()
+H.eq(b11:len(), #huge + 5)
+
+-- several changed files: what does not fit one event follows on a timer
+reset()
+local part = string.rep(string.rep("x", 99) .. "\n", 7000) -- two exceed one event's work
+local many_bufs = {}
+for i = 1, 3 do
+  local path = dir .. "/part" .. i
+  change(path, part)
+  many_bufs[i] = open(path)
+  change(path, part .. i .. "\n")
+end
+local function reloaded()
+  local n = 0
+  for i = 1, 3 do
+    if many_bufs[i]:len() > #part then n = n + 1 end
+  end
+  return n
+end
+focus(true)
+H.eq(reloaded(), 1, "one per event")
+for _ = 1, 2 do
+  later = later + 10
+  timer.fire(core.sys.now())
+end
+H.eq(reloaded(), 3)
 
 os.execute("rm -rf " .. dir)
