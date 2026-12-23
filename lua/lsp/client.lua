@@ -182,7 +182,13 @@ M.capabilities = {
     synchronization = { didSave = true },
     completion = {
       contextSupport = true,
+      completionItemKind = { valueSet = symbol_kinds() },
       completionItem = {
+        insertReplaceSupport = true,
+        preselectSupport = true,
+        deprecatedSupport = true,
+        tagSupport = { valueSet = { 1 } },
+        commitCharactersSupport = true,
         snippetSupport = false,
         documentationFormat = { "markdown", "plaintext" },
         labelDetailsSupport = true,

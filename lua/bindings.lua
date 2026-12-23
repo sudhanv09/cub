@@ -46,6 +46,7 @@ local MODULES = {
   "cmd.tabs",    -- tabs and the tab bar
   "winner",      -- undo and redo of window layouts
   "lsp",         -- language servers (lsp_info, lsp_restart, lsp_stop, lsp_answer)
+  "lsp.completion", -- what language servers offer, in the completion popup
 }
 
 for _, name in ipairs(MODULES) do

@@ -95,3 +95,86 @@ for _, n in ipairs { 1000, 10000, 50000 } do
     matches, longest))
   buffer.kill(buf)
 end
+
+-- A language server's answer of 5,000 items: the longest of the events that read it, decode
+-- it and join it to the list (test/lua/fake_lsp.py answers).
+do
+  local commands = require "commands"
+  local lsp = require "lsp"
+  local json = require "json"
+  local ITEMS = 5000
+  local dir = os.tmpname()
+  os.remove(dir)
+  assert(core.file.mkdir(dir))
+  assert(core.file.touch(dir .. "/.root"))
+  assert(core.file.touch(dir .. "/a.lua"))
+  cub.config.lsp = true
+  cub.config.lsp_servers = { ["lua-mode"] = { {
+    name = "bench", root_markers = { ".root" },
+    cmd = { "python3", os.getenv("PWD") .. "/test/lua/fake_lsp.py", "--completion" },
+  } } }
+  commands.run(function() require("cmd.files").visit(dir .. "/a.lua") end)
+  local buf = buffer.current()
+
+  local function event(kind)
+    local ev = ffi.new("CubEvent")
+    ev.kind, ev.time_ms = kind, core.sys.now()
+    local t = now_ms()
+    H.dispatch(ev)
+    return now_ms() - t
+  end
+  -- Pumps until done() holds; returns the longest event.
+  local function pump(done)
+    local longest, deadline = 0, now_ms() + 10000
+    while not done() do
+      longest = math.max(longest, event(core.EV.TIMER))
+      if core.proc.wait(2) then longest = math.max(longest, event(core.EV.PROC)) end
+      assert(now_ms() < deadline, "no answer")
+    end
+    return longest
+  end
+  local client
+  pump(function()
+    client = lsp.clients(buf)[1]
+    return client and client.state == "ready" and client.docs[buf].open
+  end)
+  local items = {}
+  for i = 1, ITEMS do
+    local name = "con" .. PARTS[i % #PARTS + 1] .. "_item" .. i
+    items[i] = {
+      label = " " .. name .. "(int value)", filterText = name, insertText = name, kind = 3,
+      detail = "int", sortText = string.format("%08d", i),
+      textEdit = { newText = name, range = { start = { line = 0, character = 0 },
+        ["end"] = { line = 0, character = 3 } } },
+    }
+  end
+  vars.set("completion_popup", true)
+  local answered = false
+  client:request("fake/completion-answer", { items = items }, function() answered = true end)
+  pump(function() return answered end)
+  local joins, keys, size = {}, {}, #json.encode(items)
+  for round = 1, 11 do
+    H.set_text("", 0)
+    H.keys("f13")
+    collectgarbage()
+    H.type("co")
+    typed(keys, function() H.type("n") end)
+    local longest = pump(function()
+      local st = popup.state()
+      return st and st.count >= ITEMS
+    end)
+    if round > 1 then joins[#joins + 1] = longest end
+    for ch in ("list"):gmatch(".") do typed(keys, function() H.type(ch) end) end
+    for _ = 1, 4 do typed(keys, function() H.keys("backspace") end) end
+    H.keys("escape")
+  end
+  table.sort(joins)
+  table.sort(keys)
+  print(string.format("\n== a server answer of %d items (%d KB) ==", ITEMS, math.floor(size / 1024)))
+  print(string.format("decode and join, the longest event: median %.2f ms, worst %.2f ms", joins[5], joins[#joins]))
+  print(string.format("keystrokes with it on screen: median %.3f ms, worst %.3f ms",
+    keys[math.floor(#keys / 2)], keys[#keys]))
+  require("undo").mark_saved(buf)
+  buffer.kill(buf)
+  os.execute("rm -rf '" .. dir .. "'")
+end
