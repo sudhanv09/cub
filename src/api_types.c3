@@ -492,6 +492,9 @@ struct CubStat
   int reserved;
   long size;
   long mtime_ns;
+  long ctime_ns;
+  long dev;
+  long ino;
 }
 
 // ---------------------------------------------------------------------------

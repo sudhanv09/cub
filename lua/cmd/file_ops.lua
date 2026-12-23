@@ -488,6 +488,11 @@ commands.define("rename_file_and_buffer", function()
     echo.error("Rename failed: " .. to .. " is not a directory")
     return
   end
+  if to == from then return end
+  if fileops.same_file(from, to) then
+    echo.error("Rename refused: " .. to .. " is the same file as " .. from)
+    return
+  end
   if buffer.normalize_path(to) == buffer.normalize_path(from) then return end
   local backup
   local there = core.file.lstat(to)

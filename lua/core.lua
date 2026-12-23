@@ -92,6 +92,9 @@ typedef struct {
   int reserved;
   int64_t size;
   int64_t mtime_ns;
+  int64_t ctime_ns;
+  int64_t dev;
+  int64_t ino;
 } CubStat;
 
 typedef struct {
@@ -478,7 +481,8 @@ function file.realpath(path)
 end
 
 local stat_out = ffi.new("CubStat")
--- nil when the path does not exist. mtime_ns stays int64 cdata (compare with ==).
+-- nil when the path does not exist. Follows symlinks. The times, dev and ino stay int64
+-- cdata (compare with ==).
 function file.stat(path)
   local rc = C.cub_file_stat(path, #path, stat_out)
   if rc < 0 then return nil, err_name(rc) end
@@ -488,6 +492,9 @@ function file.stat(path)
     mode = stat_out.mode,
     size = tonumber(stat_out.size),
     mtime_ns = stat_out.mtime_ns + 0LL,
+    ctime_ns = stat_out.ctime_ns + 0LL,
+    dev = stat_out.dev + 0LL,
+    ino = stat_out.ino + 0LL,
   }
 end
 

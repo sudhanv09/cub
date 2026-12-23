@@ -34,7 +34,8 @@ int cub_fsync_path(const char* path)
 #include <string.h>
 
 // stat(path). Returns 0 on success, 1 when the path does not exist, -1 on other errors.
-int cub_fs_stat(const char* path, int* is_dir, int* mode, long* size, long* mtime_ns)
+// id (may be NULL): ctime in ns, device, inode.
+int cub_fs_stat(const char* path, int* is_dir, int* mode, long* size, long* mtime_ns, long* id)
 {
   struct stat st;
   if (stat(path, &st) != 0) return (errno == ENOENT || errno == ENOTDIR) ? 1 : -1;
@@ -42,6 +43,12 @@ int cub_fs_stat(const char* path, int* is_dir, int* mode, long* size, long* mtim
   *mode = (int)(st.st_mode & 07777);
   *size = (long)st.st_size;
   *mtime_ns = (long)st.st_mtim.tv_sec * 1000000000L + (long)st.st_mtim.tv_nsec;
+  if (id)
+  {
+    id[0] = (long)st.st_ctim.tv_sec * 1000000000L + (long)st.st_ctim.tv_nsec;
+    id[1] = (long)st.st_dev;
+    id[2] = (long)st.st_ino;
+  }
   return 0;
 }
 

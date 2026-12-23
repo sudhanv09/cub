@@ -8,7 +8,7 @@ import libc;
 // calls Lua and no fault escapes.
 // ============================================================================
 
-extern fn CInt cub_fs_stat(ZString path, CInt* is_dir, CInt* mode, long* size, long* mtime_ns) @cname("cub_fs_stat");
+extern fn CInt cub_fs_stat(ZString path, CInt* is_dir, CInt* mode, long* size, long* mtime_ns, long* id) @cname("cub_fs_stat");
 extern fn CInt cub_fs_remove(ZString path) @cname("cub_fs_remove");
 extern fn CInt cub_fs_list_dir(ZString path, char** out, long* len) @cname("cub_fs_list_dir");
 extern fn CInt cub_fs_lstat(ZString path, CInt* type, CInt* mode, CInt* nlink, CInt* uid, CInt* gid,
@@ -320,7 +320,8 @@ fn int cub_file_stat(char* path, long path_len, CubStat* out) @export("cub_file_
   {
     CInt is_dir, mode;
     long size, mtime;
-    CInt rc = cub_fs_stat(p.zstr_tcopy(), &is_dir, &mode, &size, &mtime);
+    long[3] id;
+    CInt rc = cub_fs_stat(p.zstr_tcopy(), &is_dir, &mode, &size, &mtime, &id[0]);
     if (rc == 0)
     {
       out.exists = 1;
@@ -328,6 +329,9 @@ fn int cub_file_stat(char* path, long path_len, CubStat* out) @export("cub_file_
       out.mode = mode;
       out.size = size;
       out.mtime_ns = mtime;
+      out.ctime_ns = id[0];
+      out.dev = id[1];
+      out.ino = id[2];
     }
     else if (rc != 1)
     {

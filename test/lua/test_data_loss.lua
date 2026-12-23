@@ -99,6 +99,46 @@ local function run()
   H.eq(slurp("sub/deep/more"), "M\n", "a directory is not replaced by a file")
   H.eq(slurp("deep"), "D\n")
   reset()
+
+  -- Another name of the same file is not a place to rename, copy or save to.
+  local function others()
+    spit("real", "CONTENT\n")
+    sh("mkdir -p d && ln -s real ln && ln real hard && ln -s . here && ln -sf ../real d/back")
+  end
+  others()
+  for _, case in ipairs { { "ln", "real" }, { "real", "ln" }, { "real", "hard" }, { "real", "here/real" },
+      { "real", "d/back" } } do
+    buf = open(case[1])
+    to_path("rename_file_and_buffer", case[2])
+    yes_if_asked()
+    H.eq(slurp("real"), "CONTENT\n", case[1] .. " -> " .. case[2])
+    H.eq(kind("real"), "file", case[2] .. " still the file")
+    H.eq(kind("ln"), "symlink")
+    H.eq(kind("hard"), "file")
+    H.eq(buf.path, dir .. "/" .. case[1])
+    buffer.kill(buf)
+  end
+  for _, case in ipairs { { "ln", "real" }, { "real", "ln" }, { "real", "hard" }, { "real", "here/real" } } do
+    buf = open(case[1])
+    H.type("!")
+    to_path("save_as", case[2])
+    yes_if_asked()
+    H.eq(echo.last_error, true, "save " .. case[1] .. " as " .. case[2] .. " is refused")
+    H.eq(slurp("real"), "CONTENT\n")
+    H.eq(kind("ln"), "symlink")
+    H.eq(buf.path, dir .. "/" .. case[1])
+    require("undo").undo(buf)
+    buffer.kill(buf)
+  end
+  -- Copying a directory into itself through a link.
+  local fileops = require "fileops"
+  sh("mkdir -p tree/sub && ln -s tree/sub into && echo x > tree/f")
+  local copied, why = fileops.copy(dir .. "/tree", dir .. "/into/tree")
+  H.eq(copied, nil, "copy into itself")
+  H.ok(why:find("into itself", 1, true), why)
+  H.eq(kind("tree/sub/tree"), nil)
+  H.eq(slurp("tree/f"), "x\n")
+  reset()
 end
 
 local ok, err = xpcall(run, debug.traceback)

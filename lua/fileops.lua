@@ -16,6 +16,8 @@
 --   fileops.chmod(path, spec)       spec: number (mode) or string "644" / "u+x,go-w"
 --   fileops.touch(path)
 --   fileops.exists(path) -> bool    lstat-based (dangling symlinks exist)
+--   fileops.same_file(a, b) -> bool both name the same existing file (device and inode), through
+--                                   symlinks, hard links and other spellings
 local core = require "core"
 
 local M = {}
@@ -51,6 +53,21 @@ local function absolute(path)
     end
   end
   return "/" .. table.concat(parts, "/")
+end
+
+function M.same_file(a, b)
+  local x, y = core.file.stat(a), core.file.stat(b)
+  return x ~= nil and y ~= nil and x.dev == y.dev and x.ino == y.ino
+end
+
+-- Whether `to`, resolved, is `dir` or lies inside it.
+local function inside(to, dir)
+  local p = core.file.realpath(to) or to
+  while p do
+    if M.same_file(p, dir) then return true end
+    p = p:match("^(.+)/[^/]*$")
+  end
+  return false
 end
 
 local function is_under(path, dir)
@@ -191,7 +208,7 @@ function M.copy(from, to)
   local st, err = core.file.lstat(from)
   if not st then return fail(from, err) end
   if st.type == "dir" then
-    if is_under(absolute(to), absolute(from)) then
+    if is_under(absolute(to), absolute(from)) or inside(to, from) then
       return nil, to .. ": cannot copy a directory into itself"
     end
     return copy_dir(from, to, st.mode)

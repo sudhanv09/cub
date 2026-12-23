@@ -73,6 +73,7 @@ local view = require "view"
 local edit = require "edit"
 local undo = require "undo"
 local hooks = require "hooks"
+local fileops = require "fileops"
 local timer = require "timer"
 local config = require "config"
 local echo = require "echo"
@@ -287,6 +288,13 @@ end)
 -- write-protected. Returns whether it was saved.
 local function save_to(buf, path)
   path = path or buf.path
+  if buf.path and path ~= buf.path and fileops.same_file(path, buf.path) then
+    if buffer.normalize_path(path) ~= buffer.normalize_path(buf.path) then
+      echo.error("Save refused: " .. path .. " is another name of " .. buf.path)
+      return false
+    end
+    path = buf.path
+  end
   local subject = buf == buffer.current() and "File" or "File " .. path
   local st = core.file.stat(path)
   if (path == buf.path and buf:disk_state() == "changed"
