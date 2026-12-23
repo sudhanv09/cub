@@ -56,6 +56,7 @@ const TsLangAlias[*] TS_LANG_ALIASES = {
   { "py",      "python" },
   { "python3", "python" },
   { "rs",      "rust" },
+  { "golang",  "go" },
   { "md",      "markdown" },
   { "yml",     "yaml" },
 };
@@ -1810,12 +1811,7 @@ fn String ts_normalize_inj_lang(String raw)
 {
   while (raw.len > 0 && (raw[0] == ' ' || raw[0] == '\t' || raw[0] == '\r' || raw[0] == '\n')) raw = raw[1..];
   while (raw.len > 0 && (raw[raw.len - 1] == ' ' || raw[raw.len - 1] == '\t' || raw[raw.len - 1] == '\r' || raw[raw.len - 1] == '\n')) raw = raw[:raw.len - 1];
-  if (raw == "py") return "python";
-  if (raw == "rs") return "rust";
-  if (raw == "golang") return "go";
-  if (raw == "yml") return "yaml";
-  if (raw == "md") return "markdown";
-  return raw;
+  return ts_canonical_lang(raw);
 }
 
 fn String ts_query_set_directive(TSQuery* q, uint pattern, String key)
@@ -1845,6 +1841,42 @@ fn String ts_query_set_directive(TSQuery* q, uint pattern, String key)
     i = end + 1;
   }
   return "";
+}
+
+// Content ranges of an injection node, leaving out block_continuation markers
+// (`> ` and list indents) so quoted and list code parses cleanly.
+fn void ts_content_ranges(TSNode content, List{TsByteRange}* out)
+{
+  sz rs = ts_node_start_byte(content);
+  sz re = ts_node_end_byte(content);
+  if (re <= rs) return;
+  uint count = ts_node_child_count(content);
+  sz cursor = rs;
+  for (uint i = 0; i < count; i++)
+  {
+    TSNode child = ts_node_child(content, i);
+    if (ts_node_is_null(child)) continue;
+    char* tptr = ts_node_type(child);
+    String tname = tptr != null ? ((ZString)tptr).str_view() : "";
+    if (tname != "block_continuation") continue;
+    sz cs = ts_node_start_byte(child);
+    sz ce = ts_node_end_byte(child);
+    if (cs > cursor) out.push({ .start = cursor, .end = cs });
+    if (ce > cursor) cursor = ce;
+  }
+  if (re > cursor) out.push({ .start = cursor, .end = re });
+}
+
+fn TSRange ts_make_range(TextBuf* text, TsByteRange r)
+{
+  LineCol slc = text.byte_to_line_col(r.start);
+  LineCol elc = text.byte_to_line_col(r.end);
+  return {
+    .start_point = { .row = (uint)slc.line, .column = (uint)slc.col },
+    .end_point = { .row = (uint)elc.line, .column = (uint)elc.col },
+    .start_byte = (uint)r.start,
+    .end_byte = (uint)r.end,
+  };
 }
 
 const sz TS_MAX_INJECTION_BYTES = 64 * 1024;
@@ -1914,12 +1946,15 @@ fn void ts_collect_injections(TextBuf* text, TsGrammar* parent_g, TSTree* parent
     if (re <= rs) continue;
     if ((sz)(re - rs) > TS_MAX_INJECTION_BYTES) continue;
 
-    TSRange range = {
-      .start_point = ts_node_start_point(content_node),
-      .end_point = ts_node_end_point(content_node),
-      .start_byte = rs,
-      .end_byte = re,
-    };
+    List{TsByteRange} content_ranges;
+    content_ranges.init(mem);
+    defer content_ranges.free();
+    ts_content_ranges(content_node, &content_ranges);
+    if (content_ranges.len() == 0) continue;
+    List{TSRange} ranges;
+    ranges.init(mem);
+    defer ranges.free();
+    foreach (r : content_ranges.array_view()) ranges.push(ts_make_range(text, r));
 
     if (st.inj_parser == null)
     {
@@ -1927,7 +1962,7 @@ fn void ts_collect_injections(TextBuf* text, TsGrammar* parent_g, TSTree* parent
       if (st.inj_parser == null) return;
     }
     if (!ts_parser_set_language(st.inj_parser, inj_g.lang)) continue;
-    if (!ts_parser_set_included_ranges(st.inj_parser, &range, 1)) continue;
+    if (!ts_parser_set_included_ranges(st.inj_parser, ranges.array_view().ptr, (uint)ranges.len())) continue;
 
     TsRopeInput ri = { .text = text };
     TSInput input = ts_make_rope_input(&ri);

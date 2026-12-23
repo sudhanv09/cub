@@ -502,6 +502,71 @@ fn void test_treesit_step_round_robin() @test
   assert(btb.slice_count >= 1, "buffer B must get a turn");
 }
 
+fn bool ts_test_span_face_at(UiView* ui, int face, long pos)
+{
+  foreach (sp : ui.syntax_spans.spans)
+  {
+    if (sp.face == face && pos >= sp.start && pos < sp.end) return true;
+  }
+  return false;
+}
+
+fn bool ts_test_injected_covers(UiView* ui, long pos)
+{
+  foreach (sp : ui.syntax_spans.spans)
+  {
+    if (sp.priority >= 10000 && pos >= sp.start && pos < sp.end) return true;
+  }
+  return false;
+}
+
+fn void test_treesit_injections_skip_block_continuation() @test
+{
+  defer ts_reset_all();
+  ts_set_test_extra_dir();
+  long buf;
+  long view = ts_test_open_view(&buf);
+  defer ts_test_close_view(buf);
+
+  assert(cub_ts_set_face_id("keyword", 7, 1) == CUB_OK);
+  assert(cub_ts_set_face_id("emphasis", 8, 2) == CUB_OK);
+  assert(cub_ts_set_face_id("strong", 6, 3) == CUB_OK);
+
+  String md_lang = "markdown";
+  if (cub_ts_attach(buf, md_lang.ptr, (long)md_lang.len) != CUB_OK)
+  {
+    ts_test_skip("markdown", "grammar not found for block continuation test");
+    return;
+  }
+  String src =
+    "> ```lua\n"
+    "> local x = 1\n"
+    "> local y = 2\n"
+    "> ```\n"
+    "\n"
+    "> one *emph* two\n"
+    "> more **strong** three\n";
+  api_buf(buf).insert(0, src);
+  assert(cub_ts_parse_now(buf) == CUB_OK);
+  ts_test_view_set(view, buf, 0);
+  ui_draw(null);
+  UiView* ui = ui_view(view);
+  assert(ui != null);
+
+  sz off_line2 = 9;
+  sz off_line3 = 23;
+  sz off_line7 = 61;
+  assert(ts_test_span_face_at(ui, 1, (long)(off_line2 + 2)), "quoted fence line 2: local must be a keyword");
+  assert(ts_test_span_face_at(ui, 1, (long)(off_line3 + 2)), "quoted fence line 3: local must be a keyword");
+  assert(!ts_test_injected_covers(ui, (long)off_line3), "injected code must not cover the quote marker");
+  assert(!ts_test_injected_covers(ui, (long)(off_line3 + 1)), "injected code must not cover the quote marker");
+
+  assert(ts_test_span_face_at(ui, 2, 44 + 8), "inline emphasis in quote must be coloured");
+  assert(ts_test_span_face_at(ui, 3, (long)(off_line7 + 10)), "inline strong in quote must be coloured");
+  assert(!ts_test_injected_covers(ui, (long)off_line7), "inline injection must not cover the quote marker");
+  assert(!ts_test_injected_covers(ui, (long)(off_line7 + 1)), "inline injection must not cover the quote marker");
+}
+
 fn void test_treesit_query_only_visible_bytes() @test
 {
   defer ts_reset_all();
