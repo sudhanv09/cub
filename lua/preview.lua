@@ -6,6 +6,14 @@
 --   p.show(buf, pos?, spans?)    shows buf with point at pos, in the middle when it would be off
 --                                screen or under the candidate list; without pos where the window
 --                                last showed buf. spans: decorations { start, finish, face, priority? }
+--   p.show_file(path, pos?, spans?, name?) -> bool
+--                                shows a file that no buffer visits, loaded into a hidden buffer
+--                                pos and spans may be functions(buf) (computed after loading)
+--                                that is not in buffer.list(), runs no buffer_opened hooks (so
+--                                recent files and saved places are untouched) and is killed on
+--                                p.finish() / p.stop(). Files above 2 MB, binary files (a NUL in
+--                                the first 8 KB) and unreadable files are not shown. spans may
+--                                be a function(buf) to compute them from the loaded buffer.
 --   p.reset()                    shows the window's own view again
 --   p.finish()                   reset, and remembers where the preview was scrolled to. Has to run
 --                                before the prompt closes: pass it as opts.on_done
@@ -28,6 +36,8 @@ local M = {}
 
 local NS = "preview"
 local open -- the preview on screen
+
+local MAX_FILE_BYTES = 2 * 1024 * 1024
 
 hooks.add("windows_will_change", function()
   if open then open.stop() end
@@ -68,7 +78,16 @@ function M.start()
   local own = win and win.view
   local active = own ~= nil and own == view.current()
   local shown, scrolled
+  local file_buf, file_path
   local p = {}
+
+  local function drop_file()
+    if not file_buf then return end
+    if shown and shown.buf == file_buf then p.reset() end
+    local b = file_buf
+    file_buf, file_path = nil, nil
+    if b.alive then buffer.kill(b) end
+  end
 
   function p.reset()
     if not shown then return end
@@ -83,6 +102,7 @@ function M.start()
   function p.stop()
     active = false
     p.reset()
+    drop_file()
   end
 
   function p.show(buf, pos, spans)
@@ -104,14 +124,51 @@ function M.start()
     decor.set(shown, NS, spans or {})
   end
 
+  function p.show_file(path, pos, spans, name)
+    if not active then return false end
+    local st = core.file.stat(path)
+    if not st or st.is_dir or st.size > MAX_FILE_BYTES then
+      drop_file()
+      return false
+    end
+    local hb = file_buf
+    if file_path ~= path or not hb or not hb.alive then
+      drop_file()
+      hb = buffer.new(name or path, { hidden = true, special = true, read_only = true })
+      local ok = core.file.load(hb.id, path)
+      if not ok then
+        buffer.kill(hb)
+        return false
+      end
+      local len = core.buf.len(hb.id)
+      local head = len > 0 and core.buf.read(hb.id, 0, math.min(len, 8192)) or ""
+      if head:find("\0", 1, true) then
+        buffer.kill(hb)
+        return false
+      end
+      hb.gen = (hb.gen or 0) + 1
+      hb.binary = false
+      hb.path = path
+      hb.read_only = true
+      file_buf, file_path = hb, path
+    end
+    if type(pos) == "function" then pos = pos(hb) end
+    if type(spans) == "function" then spans = spans(hb) end
+    p.show(hb, pos, spans)
+    return true
+  end
+
   function p.finish()
-    if shown then
+    if shown and shown.buf ~= file_buf then
       scrolled = {
         buf = shown.buf, line = shown.scroll_line, row_byte = shown.scroll_row_byte,
         y_px = shown.scroll_y_px, x = shown.scroll_x,
       }
+    else
+      scrolled = nil
     end
     p.reset()
+    drop_file()
   end
 
   function p.settle()

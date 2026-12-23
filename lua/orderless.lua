@@ -41,7 +41,7 @@ local function char_at(s, i)
 end
 
 local function split_words(field)
-  local words, word = {}, nil
+  local words, seen, word = {}, {}, nil
   local i, len = 1, #field
   while i <= len do
     local b = field:byte(i)
@@ -62,7 +62,15 @@ local function split_words(field)
     end
   end
   if word then words[#words + 1] = table.concat(word) end
-  return words
+  local unique, n = {}, 0
+  for i = 1, #words do
+    if not seen[words[i]] then
+      seen[words[i]] = true
+      n = n + 1
+      unique[n] = words[i]
+    end
+  end
+  return unique
 end
 
 local function compile_word(word)

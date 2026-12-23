@@ -8,9 +8,9 @@
 --   project_find_file    C-x p f   find a file by name in the project
 -- Outside a project these commands ask for one ("Project root": known projects first when
 -- there are any, otherwise file completion over directories).
--- project_find_file uses project.file_source, whose default list_files walks the directory
--- tree in short timer slices; the prompt opens at once and its list grows without moving the
--- selection.
+-- project_find_file is the same command as find_file_in_project (M-s f): it uses
+-- project.file_source (fd when available, timer-sliced walk otherwise) through the streaming
+-- completion source; the prompt opens at once and its list grows without moving the selection.
 local buffer = require "buffer"
 local commands = require "commands"
 local echo = require "echo"
@@ -160,21 +160,7 @@ commands.define("project_kill_buffers", function()
 end, "Kill the buffers visiting files of this project")
 
 commands.define("project_find_file", function()
-  local root = ask_root(false)
-  if not root then return end
-  local source, stop = project.file_source(root)
-  local answer = prompt.read("find file in project", {
-    source = source,
-    on_done = function() stop() end,
-  })
-  stop()
-  if answer == nil or answer == "" then return end
-  local path = answer
-  if path:sub(1, 1) ~= "/" then
-    path = root == "/" and ("/" .. path) or (root .. "/" .. path)
-  end
-  path = buffer.normalize_path(sources.expand(path))
-  require("cmd.files").visit(path)
-end, "Find a file by name in the project")
+  require("cmd.grep").find_file()
+end, "Find a file by name in the project (same command as find_file_in_project)")
 
 return M

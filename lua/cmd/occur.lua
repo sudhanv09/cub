@@ -51,6 +51,16 @@ local M = {}
 
 local OCCUR_BUF_NAME = "*Occur*"
 
+-- *Grep* (cmd.grep) shares the next-error-like commands of *Occur*.
+local function grep_mode_fn(name)
+  local buf = buffer.current()
+  if buf and buf.major_mode == "grep-mode" then
+    local ok, mod = pcall(require, "cmd.grep")
+    if ok and mod[name] then return mod[name] end
+  end
+  return nil
+end
+
 -- buf -> editable *Occur* session { orig_text, orig_spans, orig_point, line_count }.
 local edit_sessions = setmetatable({}, { __mode = "k" })
 
@@ -210,6 +220,8 @@ commands.define("occur", function(query_arg, pattern_arg)
 end, "Show lines matching a query (C-u: Lua pattern) in *Occur*")
 
 commands.define("occur_visit", function()
+  local grep = grep_mode_fn("grep_visit")
+  if grep then return grep() end
   local obuf, v = buffer.current(), view.current()
   if not obuf or obuf.major_mode ~= "occur-mode" or not v or v.buf ~= obuf then return end
   local src = obuf._occur_source
@@ -278,10 +290,20 @@ local function move_entry(dir)
   end
 end
 
-commands.define("occur_next", function() move_entry(1) end, "Move to the next *Occur* entry")
-commands.define("occur_prev", function() move_entry(-1) end, "Move to the previous *Occur* entry")
+commands.define("occur_next", function()
+  local grep = grep_mode_fn("grep_next")
+  if grep then return grep() end
+  move_entry(1)
+end, "Move to the next *Occur* entry")
+commands.define("occur_prev", function()
+  local grep = grep_mode_fn("grep_prev")
+  if grep then return grep() end
+  move_entry(-1)
+end, "Move to the previous *Occur* entry")
 
 commands.define("occur_rerun", function()
+  local grep = grep_mode_fn("grep_rerun")
+  if grep then return grep() end
   local obuf, v = buffer.current(), view.current()
   if not obuf or obuf.major_mode ~= "occur-mode" or not v or v.buf ~= obuf then return end
   local src = obuf._occur_source
@@ -304,6 +326,8 @@ commands.define("occur_rerun", function()
 end, "Rerun *Occur* with the same query and mode")
 
 commands.define("occur_quit", function()
+  local grep = grep_mode_fn("grep_quit")
+  if grep then return grep() end
   local buf = buffer.current()
   if not buf or buf.major_mode ~= "occur-mode" then
     echo.show("Not in an *Occur* buffer")

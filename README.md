@@ -98,6 +98,7 @@ as one character.
 | Search with a Lua pattern / replace with a pattern | `C-M-s`, `C-M-r` / `C-M-%` |
 | List matching lines (`C-u`: Lua pattern) / search symbol at point | `M-s o` / `M-s .` |
 | Pick a line with preview, in this buffer / in all open buffers | `M-s l` / `M-s L` |
+| Search the files of the project (`rg`) with preview / find a file (`fd`) | `M-s r` / `M-s f` |
 | Recent files / insert file / replace buffer by another file | `C-x C-r` / `C-x i` / `C-x C-v` |
 | Actions on the selected candidate or thing at point | `C-.` (`w` copy, `i` insert; Escape / `C-g` goes back) |
 | Project: switch / buffer / Dired / kill buffers / find file | `C-x p p` / `C-x p b` / `C-x p d` / `C-x p k` / `C-x p f` |
