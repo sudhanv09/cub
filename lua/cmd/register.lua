@@ -198,6 +198,18 @@ local function lookup(label)
   return registers[name]
 end
 
+local function notify_if_outside_narrow(buf, pos)
+  local n = package.loaded.narrow
+  if n and n.active and n.active(buf) then
+    local lo, hi = n.bounds(buf)
+    if pos < lo or pos > hi then
+      echo.show("Position is outside the narrowed part")
+      return true
+    end
+  end
+  return false
+end
+
 commands.define("jump_to_register", function()
   if in_prompt() then return end
   local r = lookup("Jump to register")
@@ -205,11 +217,17 @@ commands.define("jump_to_register", function()
   if r.kind == "point" then
     push_mark(view.current():point())
     window.set_buffer(window.current(), r.buf)
-    view.current():set_point(r.marker.pos)
+    local pos = r.marker.pos
+    view.current():set_point(pos)
+    notify_if_outside_narrow(r.buf, pos)
   elseif r.kind == "file" then
     if not prompt.yes_no("Visit file " .. r.path .. " again?") then return end
     push_mark(view.current():point())
-    if visit(r.path) then view.current():set_point(r.pos) end
+    local target = visit(r.path)
+    if target then
+      view.current():set_point(r.pos)
+      notify_if_outside_narrow(target, r.pos)
+    end
   elseif r.kind == "window" then
     restore_windows(r)
   elseif r.kind == "dead" then
@@ -517,7 +535,7 @@ local function jump(name)
   if not buf then return end
   local pos, found = relocate(buf, m)
   view.current():set_point(pos)
-  if not found then
+  if not notify_if_outside_narrow(buf, pos) and not found then
     echo.show("Bookmark " .. name .. ": text not found, using the saved position")
   end
 end
@@ -689,7 +707,12 @@ commands.define("bookmark_menu_rename", function()
 end, "Rename the bookmark on this line")
 
 commands.define("bookmark_menu_refresh", function()
-  if load_marks(true) then render(buffer.current()) end
+  local buf = buffer.current()
+  if buf.major_mode ~= "bookmark-menu-mode" then
+    echo.error("Not in a bookmark list buffer")
+    return
+  end
+  if load_marks(true) then render(buf) end
 end, "Reread the bookmarks")
 
 return M

@@ -18,11 +18,11 @@ local function log_message(text)
     local edit = require "edit"
     local msg = buffer.get_or_create("*Messages*", { special = true, read_only = true })
     buffer.with_writable(msg, function()
-      edit.insert(msg, msg:len(), text .. "\n", { undo = false })
+      edit.insert(msg, msg:len(), text .. "\n", { undo = false, force = true })
       -- Trailing newline produces one extra empty line in line_count().
       local excess = msg:line_count() - (MAX_LINES + 1)
       if excess > 0 then
-        edit.delete(msg, 0, msg:line_to_byte(excess), { undo = false })
+        edit.delete(msg, 0, msg:line_to_byte(excess), { undo = false, force = true })
       end
     end)
   end)

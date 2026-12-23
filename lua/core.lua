@@ -26,9 +26,37 @@ typedef struct {
   int64_t point;
   int64_t mark;
   int64_t scroll_line;
+  int64_t scroll_row_byte;
+  int scroll_y_px;
   int mark_active;
   int scroll_x;
+  int wrap;
+  int fill_column;
+  unsigned int show_whitespace;
+  int tab_width;
+  int reserved;
 } CubViewState;
+
+typedef struct {
+  int64_t start_line;
+  int64_t end_line;
+} CubFoldRange;
+
+typedef struct {
+  int64_t line;
+  int64_t row_byte;
+  int y_px;
+  int reserved;
+} CubScrollAnchor;
+
+typedef struct {
+  int64_t first_line;
+  int64_t last_line;
+  int64_t first_byte;
+  int64_t last_byte;
+  int row_count;
+  int reserved;
+} CubVisibleRange;
 
 typedef struct {
   int pad_x;
@@ -187,6 +215,16 @@ int     cub_ui_set_views(const int64_t* ids, int count);
 int     cub_ui_set_face(int id, const CubFace* face);
 int     cub_view_set_spans(int64_t view, const CubSpan* spans, int count);
 int     cub_view_scrollbar(int64_t view, int* out);
+
+int     cub_view_set_folds(int64_t view, const CubFoldRange* folds, int count);
+int     cub_view_set_narrow(int64_t view, int64_t start, int64_t end);
+int     cub_view_scroll_by_px(int64_t view, int delta_px, CubScrollAnchor* out);
+int     cub_view_scroll_by_rows(int64_t view, int delta_rows, CubScrollAnchor* out);
+int     cub_view_ensure_visible(int64_t view, int64_t pos, int margin_rows, int conservative, CubScrollAnchor* out);
+int     cub_view_recenter_anchor(int64_t view, int64_t pos, int where, CubScrollAnchor* out);
+int64_t cub_view_visual_move(int64_t view, int64_t pos, int delta_rows, int goal_x, int* out_x);
+int     cub_view_visual_line_bounds(int64_t view, int64_t pos, int64_t* start_out, int64_t* end_out);
+int     cub_view_visible_range(int64_t view, CubVisibleRange* out);
 ]]
 ffi.cdef(CDEF)
 
@@ -518,14 +556,22 @@ end
 function ui.view_new(b) return check(C.cub_view_new(b), "ui.view_new") end
 
 local state_out = ffi.new("CubViewState")
--- st: { buf, point, mark, mark_active, scroll_line, scroll_x }
+-- st: { buf, point, mark, mark_active, scroll_line, scroll_row_byte, scroll_y_px,
+--       scroll_x, wrap, fill_column, show_whitespace, tab_width }
 function ui.view_set(view, st)
   state_out.buf = st.buf
   state_out.point = st.point
   state_out.mark = st.mark or 0
   state_out.mark_active = st.mark_active and 1 or 0
   state_out.scroll_line = st.scroll_line or 0
+  state_out.scroll_row_byte = st.scroll_row_byte or 0
+  state_out.scroll_y_px = st.scroll_y_px or 0
   state_out.scroll_x = st.scroll_x or 0
+  state_out.wrap = st.wrap and 1 or 0
+  state_out.fill_column = st.fill_column or 0
+  state_out.show_whitespace = st.show_whitespace or 0
+  state_out.tab_width = st.tab_width or 0
+  state_out.reserved = 0
   check(C.cub_view_set(view, state_out), "ui.view_set")
 end
 
@@ -567,6 +613,9 @@ ui.FACE = {
 ui.FACE_MODE_LINE = 1
 ui.FACE_MODE_LINE_INACTIVE = 2
 ui.FACE_ESCAPE = 3
+ui.FACE_FOLD = 4
+ui.FACE_WHITESPACE = 5
+ui.WS = { TABS = 1, TRAILING = 2, SPACES = 4 }
 ui.FAMILY_DEFAULT = 1
 ui.MAX_FAMILIES = 32
 ui.MAX_FACES = 256
@@ -623,6 +672,81 @@ end
 -- spans: CubSpan[?] cdata (decor.lua keeps a reusable array), n: count.
 function ui.set_spans(view, spans, n)
   check(C.cub_view_set_spans(view, spans, n), "ui.set_spans")
+end
+
+-- 0.4.6 visual row model, wrap, folds, narrowing.
+
+-- folds: array of { start_line, end_line } tables (or nil/empty to clear).
+function ui.set_folds(view, folds)
+  local n = folds and #folds or 0
+  if n == 0 then
+    check(C.cub_view_set_folds(view, nil, 0), "ui.set_folds")
+    return
+  end
+  local arr = ffi.new("CubFoldRange[?]", n)
+  for i = 1, n do
+    arr[i - 1].start_line = folds[i].start_line or folds[i][1]
+    arr[i - 1].end_line = folds[i].end_line or folds[i][2]
+  end
+  check(C.cub_view_set_folds(view, arr, n), "ui.set_folds")
+end
+
+-- end_byte < 0 (or nil) clears narrowing.
+function ui.set_narrow(view, start_byte, end_byte)
+  if end_byte == nil then
+    check(C.cub_view_set_narrow(view, 0, -1), "ui.set_narrow")
+  else
+    check(C.cub_view_set_narrow(view, start_byte, end_byte), "ui.set_narrow")
+  end
+end
+
+local anchor_out = ffi.new("CubScrollAnchor")
+local function unpack_anchor()
+  return { line = tonumber(anchor_out.line), row_byte = tonumber(anchor_out.row_byte), y_px = anchor_out.y_px }
+end
+
+function ui.scroll_by_px(view, delta_px)
+  check(C.cub_view_scroll_by_px(view, delta_px, anchor_out), "ui.scroll_by_px")
+  return unpack_anchor()
+end
+
+function ui.scroll_by_rows(view, delta_rows)
+  check(C.cub_view_scroll_by_rows(view, delta_rows, anchor_out), "ui.scroll_by_rows")
+  return unpack_anchor()
+end
+
+function ui.ensure_visible(view, pos, margin_rows, conservative)
+  check(C.cub_view_ensure_visible(view, pos, margin_rows or 0, conservative or 0, anchor_out), "ui.ensure_visible")
+  return unpack_anchor()
+end
+
+function ui.recenter_anchor(view, pos, where)
+  check(C.cub_view_recenter_anchor(view, pos, where or 0, anchor_out), "ui.recenter_anchor")
+  return unpack_anchor()
+end
+
+local move_x_out = ffi.new("int[1]")
+function ui.visual_move(view, pos, delta_rows, goal_x)
+  local dst = check(C.cub_view_visual_move(view, pos, delta_rows, goal_x or -1, move_x_out), "ui.visual_move")
+  return dst, move_x_out[0]
+end
+
+local bounds_out = ffi.new("int64_t[2]")
+function ui.visual_line_bounds(view, pos)
+  check(C.cub_view_visual_line_bounds(view, pos, bounds_out, bounds_out + 1), "ui.visual_line_bounds")
+  return tonumber(bounds_out[0]), tonumber(bounds_out[1])
+end
+
+local vis_range_out = ffi.new("CubVisibleRange")
+function ui.visible_range(view)
+  check(C.cub_view_visible_range(view, vis_range_out), "ui.visible_range")
+  return {
+    first_line = tonumber(vis_range_out.first_line),
+    last_line = tonumber(vis_range_out.last_line),
+    first_byte = tonumber(vis_range_out.first_byte),
+    last_byte = tonumber(vis_range_out.last_byte),
+    row_count = vis_range_out.row_count,
+  }
 end
 
 return M

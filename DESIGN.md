@@ -100,13 +100,14 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | Module | Role |
 | :--- | :--- |
 | `core` | `ffi.cdef` and thin wrappers (`core.buf`, `core.file`, `core.sys`, `core.ui`) |
-| `main`, `init`, `mouse`, `vars`, `config` | `cub_dispatch`, startup order (`cub DIR` support), mouse hit-testing/drag/scroll, variable registry, `cub.config` proxy |
+| `main`, `init`, `mouse`, `smooth_scroll`, `vars`, `config` | `cub_dispatch`, startup order (`cub DIR` support), mouse hit-testing/drag/scroll, frame-paced smooth scrolling, variable registry, `cub.config` proxy |
 | `buffer`, `window`, `view`, `edit`, `undo` | Multi-buffer MRU registry, window split tree, per-view state, read-only & protected-range mutation funnel, multi-buffer undo |
+| `fold`, `narrow` | Per-view code folding (provider registry, marker/delimiter/indent providers, search reveal) and per-buffer marker-tracked narrowing (`C-x n n`/`w`) |
 | `dired`, `fileops` | Directory listing core (columns/sorters/filters, single-line mark/hide updates, faces) and recursive/EXDEV-safe file operations |
-| `faces`, `decor` | Named faces & theme sync, priority-based decoration namespaces & visible-line slicing |
+| `faces`, `decor` | Named faces & theme sync, priority-based decoration namespaces & visible-range slicing |
 | `modes`, `keymap`, `commands`, `minibuffer`, `prompt`, `hooks`, `timer`, `echo` | Major/minor modes, layered keymaps & introspection, coroutine command loop & `C-u` prefix arg, real nestable minibuffer, hooks (`run` + `run_filter`), timers, echo + `*Messages*` |
 | `bindings`, `keys/{emacs,cua}` | Swappable Emacs (default) and CUA (opt-in) keymap presets |
-| `cmd/*` | Commands: `basic`, `indent`, `kill`, `word`, `line`, `search`, `nav`, `files`, `buffers`, `windows`, `help`, `dired`, `wdired` |
+| `cmd/*` | Commands: `basic`, `indent`, `kill`, `word`, `line`, `search`, `nav`, `files`, `buffers`, `windows`, `help`, `dired`, `wdired`, `wrap`, `scroll_modes` |
 
 ---
 
@@ -134,3 +135,24 @@ Measured for `0.4` (10 MB document, JIT on): `Right` **1.5 µs/op**, `Down` **2.
 - **`0.5` (Base Completions & Subprocesses):** async subprocesses & I/O events in C3 (unlocking Dired shell commands, diff, grep).
 - **`0.6+` (Vertico / Orderless / Consult / Marginalia / Corfu & LSP):** anchored row panels & inline virtual text in C3; native Vertico/Orderless/Consult/Marginalia/Corfu/Embark completion stack; vendored `lua-cjson`, edit journal, UTF-16 positions, and multi-server LSP client.
 - **Later:** tree-sitter / semantic syntax highlighting, regex search, proportional font families.
+
+---
+
+## 8. Visual Row Model (0.4.6)
+
+To unify rendering, hit-testing, cursor placement, visual motion, folding, narrowing, and smooth sub-row scrolling, each `UiView` caches a **viewport-only `VisualRow[]` list** that serves as the single source of truth for `draw_view`, `cub_view_pos_at`, `cub_view_point_x`, cursor/selection geometry, gutter numbering, visual motion, and scrolling.
+
+- **`VisualRow` layout:** `line`, `byte_start`, `byte_end`, `y_top`, `height`, `baseline`, `is_first`, `is_last`, `is_folded`, `fold_end_line`. Each row carries its own `height` and `baseline` (equal to `line_h` and `ascent_px` in `0.4.6`), ready for per-face `scale` in `0.4.7` without reworking row geometry or scrolling.
+- **Cache validity:** `ensure_rows` rebuilds the viewport list only when the buffer handle, buffer edit counter (`text.edits`), `layout_gen`, view rect/flags, view state, folds generation, or narrow range changes.
+- **Scroll anchor `(scroll_line, scroll_row_byte, scroll_y_px)`:**
+  - `scroll_line`: 0-based logical line.
+  - `scroll_row_byte`: byte offset within `scroll_line` where the top visual row starts (`>= 0`).
+  - `scroll_y_px`: sub-row pixel offset inside that top visual row (`>= 0`).
+  - Viewport drawing and hit-testing clip smoothly at `clip_text` / `clip_gutter` / `clip_line`, so `scroll_y_px` scrolls pixel-by-pixel cleanly across row boundaries.
+- **Bounded, canonical wrap on giant lines:** when `wrap == 1`, lines longer than `WRAP_SEG_BYTES = 4096` are partitioned from `line_start` into fixed canonical segments snapped to valid UTF-8 character starts (using `snap_utf8_start`, which treats lone invalid continuation bytes as 1-byte units matching `CharIter`). Each segment wraps independently so row breaks depend only on `(line_start, line_end, wrap_w, layout_gen, tab_width)` and never on the query position, while keeping every frame, scroll, and motion query bounded to `<= 4 KiB`. A per-view `WrapCache` records row-start checkpoints inside the active segment and invalidates on any edit, `line_end`, width, `layout_gen`, or `tab_width` change. On `visual_line_bounds`, word-wrapped rows ending with whitespace stop on the trailing space (keeping `C-e` idempotent); hard-split words return the full `row_end`.
+- **Per-view `tab_width`:** `CubViewState.tab_width` (`0` = global `cfg.tab_width`, `> 0` = per-view override) drives rendering, `point_x`, `pos_at`, mode-line `%c`, and wrapping independently per view, and is included in `RowCacheKey`, `WrapCache`, and `PointXCache`.
+- **Unwrapped fast path & `scroll_x` skipping:** when `wrap == 0`, row construction does not scan characters (`line_to_byte` only, O(visible lines)). When scrolled horizontally (`scroll_x > 0`), off-left text in `draw_view` and `pos_in_line` is skipped via checkpoints so scrolling deep into a 10 MB unwrapped line stays fast.
+- **Per-view folds (`CubFoldRange`):** sorted, coalesced (overlapping/nested ranges merged) `[start_line, end_line]` intervals per view. Lines `start_line + 1 .. end_line` are hidden; `start_line` remains visible and renders `" ..."` after the end of its last visual row in `CUB_FACE_FOLD` (fallback `gutter_fg`).
+- **Per-view narrowing (`[narrow_start, narrow_end]`):** byte range limiting what a view exposes. Viewport rows, gutter/line visibility, `pos_at`, scrollbar, and mode-line `%p`/`%L` are all clamped to the narrowed range.
+- **O(1) scrollbar:** thumb height and position are computed from logical (unfolded, narrowed) lines in O(1), independent of wrapping or file size.
+- **Visual guides:** optional 1 px vertical fill-column ruler (`fill_column > 0`) and whitespace indicators (`CUB_WS_TABS`, `CUB_WS_TRAILING`, `CUB_WS_SPACES`) drawn in `CUB_FACE_WHITESPACE` (fallback `mode_line_border` for the ruler and `gutter_fg` for indicators).

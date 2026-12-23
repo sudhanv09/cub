@@ -125,6 +125,16 @@ import std;
 //   int     cub_view_scrollbar(int64_t view, int* out);
 //           1 when the view draws a scrollbar, else 0; out[0..5] = x, width, track y,
 //           track height, thumb y, thumb height in window pixels
+// Visual row model, wrap, folds, narrowing (0.4.6) [src/api_ui.c3, src/render.c3]
+//   int     cub_view_set_folds(int64_t view, const CubFoldRange* folds, int count);
+//   int     cub_view_set_narrow(int64_t view, int64_t start, int64_t end);
+//   int     cub_view_scroll_by_px(int64_t view, int delta_px, CubScrollAnchor* out);
+//   int     cub_view_scroll_by_rows(int64_t view, int delta_rows, CubScrollAnchor* out);
+//   int     cub_view_ensure_visible(int64_t view, int64_t pos, int margin_rows, int conservative, CubScrollAnchor* out);
+//   int     cub_view_recenter_anchor(int64_t view, int64_t pos, int where, CubScrollAnchor* out);
+//   int64_t cub_view_visual_move(int64_t view, int64_t pos, int delta_rows, int goal_x, int* out_x);
+//   int     cub_view_visual_line_bounds(int64_t view, int64_t pos, int64_t* start_out, int64_t* end_out);
+//   int     cub_view_visible_range(int64_t view, CubVisibleRange* out);
 //
 // Handles (0.3): buffer and view ids are generational, (gen << 16) | (slot + 1) with gen >= 1
 // bumped when a slot is freed, so a freed id never aliases a later allocation.
@@ -214,16 +224,56 @@ struct CubEvent
   double time_ms; // monotonic milliseconds
 }
 
+// Whitespace indicator bitmask for CubViewState.show_whitespace.
+const uint CUB_WS_TABS     = 1;
+const uint CUB_WS_TRAILING = 2;
+const uint CUB_WS_SPACES   = 4;
+
 // View state pushed by Lua before drawing. Selection is drawn when
-// mark_active != 0 and mark != point.
+// mark_active != 0 and mark != point. All 0.4.6 fields default to 0.
 struct CubViewState
 {
   long buf;
   long point;
   long mark;
   long scroll_line;
+  long scroll_row_byte; // byte offset within scroll_line of top visual row (>= 0)
+  int scroll_y_px;      // sub-row pixel offset inside top visual row (>= 0)
   int mark_active;
-  int scroll_x;   // pixels
+  int scroll_x;         // horizontal scroll in pixels (>= 0)
+  int wrap;             // 0 = off, 1 = word wrap (long words split at char boundary)
+  int fill_column;      // 0 = off, >0 = vertical 1px ruler at this column
+  uint show_whitespace; // bitmask: CUB_WS_TABS=1, CUB_WS_TRAILING=2, CUB_WS_SPACES=4
+  int tab_width;        // 0 = use global cfg.tab_width, >0 = per-view override
+  int reserved;
+}
+
+// Logical line fold range: lines start_line+1 .. end_line are hidden; start_line
+// stays visible and draws " ..." after its last visual row.
+struct CubFoldRange
+{
+  long start_line;
+  long end_line;
+}
+
+// Viewport scroll anchor returned by scroll/ensure_visible/recenter queries.
+struct CubScrollAnchor
+{
+  long line;
+  long row_byte;
+  int y_px;
+  int reserved;
+}
+
+// Visible logical lines, byte span, and visual row count of a view's viewport.
+struct CubVisibleRange
+{
+  long first_line;
+  long last_line;
+  long first_byte;
+  long last_byte;
+  int row_count;
+  int reserved;
 }
 
 // Colors are 0xRRGGBB. Fonts go through cub_family_set, their size through
@@ -311,11 +361,14 @@ struct CubFamily
 }
 
 // Face ids 1..255 (0 = no face). C3 reads ids 1 and 2 for the active and inactive mode
-// lines (when unset, the CubUiConfig mode-line colors are used) and id 3 for the "^X"
-// of control characters.
+// lines (when unset, the CubUiConfig mode-line colors are used), id 3 for the "^X"
+// of control characters, id 4 for fold indicators (" ..."), and id 5 for fill-column
+// ruler and whitespace indicators.
 const int CUB_FACE_MODE_LINE          = 1;
 const int CUB_FACE_MODE_LINE_INACTIVE = 2;
 const int CUB_FACE_ESCAPE             = 3;
+const int CUB_FACE_FOLD               = 4;
+const int CUB_FACE_WHITESPACE         = 5;
 
 struct CubFace
 {

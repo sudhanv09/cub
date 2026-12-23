@@ -87,13 +87,46 @@ local function move(pos, opts)
   view.current():set_point(pos, opts)
 end
 
+local function narrow_bounds(buf)
+  local n = package.loaded.narrow
+  if n and n.bounds then return n.bounds(buf) end
+  return 0, buf:len()
+end
+
+local function narrow_line_bounds(buf)
+  local n = package.loaded.narrow
+  if n and n.line_bounds then return n.line_bounds(buf) end
+  return 0, buf:line_count() - 1
+end
+
 -- Vertical motion by `delta` lines keeping the goal column.
 local function vertical(delta)
   local buf, v = buffer.current(), view.current()
   local pos = v:point()
   local goal = v.goal_col or v:column(pos)
-  local line = math.max(0, math.min(buf:byte_to_line(pos) + delta, buf:line_count() - 1))
-  move(v:pos_at_column(line, goal), { keep_goal = true })
+  local first_line, last_line = narrow_line_bounds(buf)
+  local line = buf:byte_to_line(pos)
+  local fold = package.loaded.fold
+  if fold and fold.next_visible_line and delta ~= 0 then
+    local steps = math.abs(delta)
+    if delta > 0 then
+      for _ = 1, steps do
+        local nxt = fold.next_visible_line(v, line)
+        if nxt > last_line then break end
+        line = nxt
+      end
+    else
+      for _ = 1, steps do
+        local prev = fold.prev_visible_line(v, line)
+        if prev < first_line then break end
+        line = prev
+      end
+    end
+  else
+    line = math.max(first_line, math.min(line + delta, last_line))
+  end
+  local lo, hi = narrow_bounds(buf)
+  move(math.max(lo, math.min(v:pos_at_column(line, goal), hi)), { keep_goal = true })
   v.goal_col = goal
 end
 
@@ -116,17 +149,19 @@ define("insert_tab", function() insert_text("\t") end, "Insert a tab")
 
 local function step_chars(delta)
   local buf, v = buffer.current(), view.current()
+  local lo, hi = narrow_bounds(buf)
   local pos = v:point()
   if delta > 0 then
-    local len = buf:len()
     for _ = 1, delta do
-      if pos >= len then break end
+      if pos >= hi then break end
       pos = buf:next_char(pos)
+      if pos > hi then pos = hi; break end
     end
   elseif delta < 0 then
     for _ = 1, -delta do
-      if pos <= 0 then break end
+      if pos <= lo then break end
       pos = buf:prev_char(pos)
+      if pos < lo then pos = lo; break end
     end
   end
   return pos
@@ -135,14 +170,18 @@ end
 define("delete_backward", function()
   if delete_selection() then return end
   local n = commands.numeric_prefix()
-  if n == 0 or (n == 1 and require("cmd.pairs").delete_pair()) then return end
+  if n == 0 then return end
   local buf, v = buffer.current(), view.current()
   local pos = v:point()
+  local lo, hi = narrow_bounds(buf)
   if n > 0 then
+    if pos <= lo then return end
+    if n == 1 and pos < hi and require("cmd.pairs").delete_pair() then return end
     local prev = step_chars(-n)
     edit.delete(buf, prev, pos)
     v:set_point(prev)
   else
+    if pos >= hi then return end
     local nxt = step_chars(-n)
     edit.delete(buf, pos, nxt)
     v:set_point(pos)
@@ -155,11 +194,14 @@ define("delete_forward", function()
   if n == 0 then return end
   local buf, v = buffer.current(), view.current()
   local pos = v:point()
+  local lo, hi = narrow_bounds(buf)
   if n > 0 then
+    if pos >= hi then return end
     local nxt = step_chars(n)
     edit.delete(buf, pos, nxt)
     v:set_point(pos)
   else
+    if pos <= lo then return end
     local prev = step_chars(n)
     edit.delete(buf, prev, pos)
     v:set_point(prev)
@@ -190,8 +232,11 @@ define("line_end", function()
   local _, finish = buf:line_bounds(buf:byte_to_line(view.current():point()))
   move(finish)
 end, "Move to the end of the line")
-define("buffer_start", function() move(0) end, "Move to the start of the buffer")
-define("buffer_end", function() move(buffer.current():len()) end, "Move to the end of the buffer")
+define("buffer_start", function() move((narrow_bounds(buffer.current()))) end, "Move to the start of the buffer")
+define("buffer_end", function()
+  local _, hi = narrow_bounds(buffer.current())
+  move(hi)
+end, "Move to the end of the buffer")
 
 local MARK_RING_MAX = 16
 local global_ring = {} -- markers, newest last
@@ -221,6 +266,13 @@ local function show_at(buf, pos)
     buffer.set_current(buf)
   end
   v:set_point(pos)
+  local n = package.loaded.narrow
+  if n and n.active and n.active(buf) then
+    local lo, hi = n.bounds(buf)
+    if pos < lo or pos > hi then
+      echo.show("Position is outside the narrowed part")
+    end
+  end
 end
 
 function M.go_back()
@@ -238,6 +290,13 @@ function M.go_back()
     end
     if pos ~= v:point() then
       v:set_point(pos)
+      local n = package.loaded.narrow
+      if n and n.active and n.active(buf) then
+        local lo, hi = n.bounds(buf)
+        if pos < lo or pos > hi then
+          echo.show("Position is outside the narrowed part")
+        end
+      end
       return true
     end
   end
@@ -290,6 +349,14 @@ define("set_mark", function()
     else
       v:deactivate_mark()
     end
+    local n = package.loaded.narrow
+    if n and n.active and n.active(buf) then
+      local lo, hi = n.bounds(buf)
+      if cur_mark < lo or cur_mark > hi then
+        echo.show("Position is outside the narrowed part")
+        return
+      end
+    end
     echo.show("Mark popped")
     return
   end
@@ -318,8 +385,9 @@ end, "Exchange point and mark; with C-u, activate the mark without moving")
 
 define("select_all", function()
   local v = view.current()
-  v:set_point(buffer.current():len())
-  v:set_mark(0)
+  local lo, hi = narrow_bounds(buffer.current())
+  v:set_point(hi)
+  v:set_mark(lo)
 end, "Select the whole buffer")
 
 define("keyboard_quit", function()

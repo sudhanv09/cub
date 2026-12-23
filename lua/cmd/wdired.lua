@@ -477,7 +477,7 @@ end
 local function show_plan(plan)
   local plan_buf = buffer.new("*Dired Plan*", { special = true, read_only = true })
   buffer.with_writable(plan_buf, function()
-    edit.replace(plan_buf, 0, plan_buf:len(), format_plan(plan), { undo = false })
+    edit.replace(plan_buf, 0, plan_buf:len(), format_plan(plan), { undo = false, force = true })
   end)
   local win = window.display_buffer(plan_buf, { split = "below" })
   return win, plan_buf

@@ -65,6 +65,18 @@ local function release_entries(buf)
   buf._occur_entries = nil
 end
 
+local function narrow_bounds(buf)
+  local n = package.loaded.narrow
+  if n and n.bounds then return n.bounds(buf) end
+  return 0, buf:len()
+end
+
+local function narrow_line_bounds(buf)
+  local n = package.loaded.narrow
+  if n and n.line_bounds then return n.line_bounds(buf) end
+  return 0, buf:line_count() - 1
+end
+
 -- Scans the source buffer line by line and fills occur_buf with entries, markers and spans.
 -- Returns the number of matching lines.
 local function fill_occur(occur_buf, source, query, pattern_mode)
@@ -80,11 +92,15 @@ local function fill_occur(occur_buf, source, query, pattern_mode)
   local parts, spans, entries = {}, {}, {}
   local pos = 0
   local occur_line = 0
-  local line_count = source:line_count()
-  for line = 0, line_count - 1 do
+  local nlo, nhi = narrow_bounds(source)
+  local first_line, last_line = narrow_line_bounds(source)
+  for line = first_line, last_line do
     local ls = source:line_to_byte(line)
     local le = select(2, source:line_bounds(line))
-    local text = source:read(ls, le - ls)
+    local clip_s = math.max(ls, nlo)
+    local clip_e = math.min(le, nhi)
+    local text = clip_e > clip_s and source:read(clip_s, clip_e - clip_s) or ""
+    local rel_off = clip_s - ls
     local matches, err = search.line_matches(text, query, pattern_mode)
     if not matches then
       echo.error("Invalid pattern: " .. tostring(err))
@@ -101,7 +117,7 @@ local function fill_occur(occur_buf, source, query, pattern_mode)
         matches = {},
       }
       for i, mt in ipairs(matches) do
-        local marker = edit.marker(source, ls + mt.start)
+        local marker = edit.marker(source, clip_s + mt.start)
         entry.matches[i] = {
           rel = mt.start,
           len = mt.finish - mt.start,
@@ -121,9 +137,11 @@ local function fill_occur(occur_buf, source, query, pattern_mode)
       pos = pos + #out_line + 1
     end
   end
+  local narrow = package.loaded.narrow
+  if narrow and narrow.widen then narrow.widen(occur_buf) end
   local text = #parts > 0 and (table.concat(parts, "\n") .. "\n") or ""
   buffer.with_writable(occur_buf, function()
-    edit.replace(occur_buf, 0, occur_buf:len(), text, { undo = false })
+    edit.replace(occur_buf, 0, occur_buf:len(), text, { undo = false, force = true })
   end)
   undo.reset(occur_buf)
   decor.set(occur_buf, "occur", spans)
@@ -231,6 +249,13 @@ commands.define("occur_visit", function()
   target_win.view:set_point(pos)
   target_win.view:ensure_visible()
   window.select(target_win)
+  local narrow = package.loaded.narrow
+  if narrow and narrow.active and narrow.active(src) then
+    local lo, hi = narrow.bounds(src)
+    if pos < lo or pos > hi then
+      echo.show("Position is outside the narrowed part")
+    end
+  end
 end, "Jump to the match of the current *Occur* entry in its source buffer")
 
 local function move_entry(dir)
@@ -305,7 +330,9 @@ local function close_occur_edit(obuf, restore)
   edit_sessions[obuf] = nil
   edit.unprotect_all(obuf)
   if restore then
-    edit.replace(obuf, 0, obuf:len(), session.orig_text, { undo = false })
+    local narrow = package.loaded.narrow
+    if narrow and narrow.widen then narrow.widen(obuf) end
+    edit.replace(obuf, 0, obuf:len(), session.orig_text, { undo = false, force = true })
     decor.set(obuf, "occur", session.orig_spans)
     local v = view.current()
     if v and v.buf == obuf then
@@ -427,6 +454,16 @@ commands.define("occur_apply_edits", function()
     local s, e = source:line_bounds(c.src_line)
     edits[#edits + 1] = { s = s, e = e, text = c.text, entry = c.entry }
   end
+  local narrow = package.loaded.narrow
+  if narrow and narrow.active and narrow.active(source) then
+    local lo, hi = narrow.bounds(source)
+    for _, ed in ipairs(edits) do
+      if ed.s < lo or ed.e > hi then
+        echo.error("Text is outside the narrowed part")
+        return
+      end
+    end
+  end
   table.sort(edits, function(a, b) return a.s > b.s end)
   for _, ed in ipairs(edits) do
     edit.replace(source, ed.s, ed.e, ed.text)
@@ -479,6 +516,10 @@ modes.define_major("occur-edit-mode", {
 -- stops the scan. text is the part of the line inside the range.
 local function each_target_line(buf, start_pos, end_pos, fn)
   if end_pos <= start_pos then return end
+  local lo, hi = narrow_bounds(buf)
+  start_pos = math.max(start_pos, lo)
+  end_pos = math.min(end_pos, hi)
+  if end_pos <= start_pos then return end
   local len = buf:len()
   local first = buf:byte_to_line(math.min(start_pos, len))
   local last = buf:byte_to_line(math.min(end_pos - 1, len))
@@ -500,14 +541,19 @@ local function each_target_line(buf, start_pos, end_pos, fn)
 end
 
 local function target_range(v)
+  local lo, hi = narrow_bounds(v.buf)
   local s, e = v:selection()
-  if s then return s, e end
-  return v:point(), v.buf:len()
+  if s then return math.max(s, lo), math.min(e, hi) end
+  return math.max(v:point(), lo), hi
 end
 
 local function delete_lines(buf, ranges)
+  local lo, hi = narrow_bounds(buf)
   for i = #ranges, 1, -1 do
-    edit.delete(buf, ranges[i].start, ranges[i].finish)
+    local s, e = ranges[i].start, ranges[i].finish
+    if s >= lo and e <= hi then
+      edit.delete(buf, s, e)
+    end
   end
 end
 
@@ -525,7 +571,10 @@ commands.define("flush_lines", function()
     local matches, err = search.line_matches(text, query, pattern_mode)
     if not matches then err_seen = err; return false end
     if #matches > 0 then
-      ranges[#ranges + 1] = { start = ls, finish = full_end }
+      local lo, hi = narrow_bounds(buf)
+      if ls >= lo and full_end <= hi then
+        ranges[#ranges + 1] = { start = ls, finish = full_end }
+      end
     end
   end)
   if err_seen then
@@ -554,7 +603,10 @@ commands.define("keep_lines", function()
     if #matches > 0 then
       kept = kept + 1
     else
-      ranges[#ranges + 1] = { start = ls, finish = full_end }
+      local lo, hi = narrow_bounds(buf)
+      if ls >= lo and full_end <= hi then
+        ranges[#ranges + 1] = { start = ls, finish = full_end }
+      end
     end
   end)
   if err_seen then

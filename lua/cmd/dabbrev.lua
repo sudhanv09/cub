@@ -86,8 +86,15 @@ local function is_word_char(ch, wc)
   return ch == "_" or wc(ch)
 end
 
+local function narrow_bounds(buf)
+  local n = package.loaded.narrow
+  if n and n.bounds then return n.bounds(buf) end
+  return 0, buf:len()
+end
+
 -- Start and end of the full word around point, and the prefix before point.
 local function word_context(buf, point)
+  local lo, len = narrow_bounds(buf)
   local wc, default = word_predicate(buf)
   local function char_at(pos)
     local nxt = buf:next_char(pos)
@@ -102,6 +109,7 @@ local function word_context(buf, point)
   end
   local function word_before_pos(pos)
     local prev = buf:prev_char(pos)
+    if prev < lo then return false end
     if default then
       local b = buf:read(prev, pos - prev):byte()
       -- The last byte is the final byte of the previous character; ASCII < 128.
@@ -112,11 +120,10 @@ local function word_context(buf, point)
   end
 
   local start = point
-  while start > 0 and word_before_pos(start) do
+  while start > lo and word_before_pos(start) do
     start = buf:prev_char(start)
   end
   local finish = point
-  local len = buf:len()
   while finish < len and word_at_pos(finish) do
     finish = buf:next_char(finish)
   end
@@ -253,13 +260,13 @@ end
 -- Segments in search order. `cap_all` caps the current buffer too (dabbrev_completion).
 local function make_segments(buf, word_start, word_end, cap_all)
   local cap = vars.get("dabbrev_max_scan_bytes") or 0
-  local len = buf:len()
+  local nlo, len = narrow_bounds(buf)
   local segs = {}
   local function add(b, dir, lo, hi)
     if hi > lo then segs[#segs + 1] = { buf = b, dir = dir, lo = lo, hi = hi } end
   end
-  local blo = 0
-  if cap_all and cap > 0 then blo = math.max(0, word_start - cap) end
+  local blo = nlo
+  if cap_all and cap > 0 then blo = math.max(nlo, word_start - cap) end
   add(buf, -1, blo, word_start)
   local fhi = len
   if cap_all and cap > 0 then fhi = math.min(len, word_end + cap) end

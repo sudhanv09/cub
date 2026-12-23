@@ -228,6 +228,7 @@ H.eq(w0.view:selection(), nil, "empty drag selection")
 up(x, y)
 
 -- wheel scrolls the hovered non-selected window, or the selected one outside windows
+vars.set("smooth_scroll", false)
 H.ok(window.current() == w0, "w0 selected before scrolling")
 w0.view.scroll_line, w1.view.scroll_line = 0, 0
 scroll(w1.rect.x + math.floor(w1.rect.w / 2), w1.rect.y + math.floor(w1.rect.h / 2), -1)
@@ -238,6 +239,7 @@ local m = core.ui.metrics()
 scroll(5, m.fb_h - 1, -1)
 H.eq(w0.view.scroll_line, 13, "wheel outside windows scrolls selected window")
 H.eq(w1.view.scroll_line, 3, "hovered window unchanged")
+vars.set("smooth_scroll", true)
 
 -- click in the minibuffer row positions point in the prompt text
 local sel_before = window.current()
@@ -702,6 +704,7 @@ end
 do
   local win = fresh(lines(100) .. "\n" .. ("w"):rep(300))
   local v = win.view
+  vars.set("smooth_scroll", false)
   vars.set("mouse_wheel_scroll_lines", 5)
   scroll(50, 50, -1)
   H.eq(v.scroll_line, 5)
@@ -719,4 +722,72 @@ do
   H.dispatch(ev)
   H.eq(v.scroll_x, 0)
   vars.reset("mouse_wheel_scroll_lines")
+  vars.reset("smooth_scroll")
+end
+
+-- scrollbar drag with wrap, folds, and narrowing
+do
+  local fold = require "fold"
+  local modes = require "modes"
+  local narrow = require "narrow"
+
+  local function drag_check(v, tag)
+    v.scroll_line, v.scroll_row_byte, v.scroll_y_px = 0, 0, 0
+    v.follow = false
+    v:sync()
+    local bx, bw, top, h, ty, th = core.ui.scrollbar(v.id)
+    H.ok(bx ~= nil, tag .. " has scrollbar")
+    local gx = bx + math.floor(bw / 2)
+    down(gx, ty + 2)
+    local prev_y = ty
+    for _, frac in ipairs { 0.25, 0.5, 0.75, 1.0 } do
+      local want = math.floor(top + (h - th) * frac)
+      H.dispatch(event(EV.MOUSE_MOVE, gx, want + 2, 1))
+      v:sync()
+      local _, _, _, _, got_y = core.ui.scrollbar(v.id)
+      H.ok(got_y >= prev_y, tag .. " thumb monotonic at " .. frac)
+      H.ok(math.abs(got_y - want) <= 8, tag .. " thumb near want at " .. frac
+        .. " (want=" .. want .. " got=" .. got_y .. ")")
+      H.eq(v.scroll_row_byte, 0, tag .. " row_byte reset to 0")
+      H.eq(v.scroll_y_px, 0, tag .. " y_px reset to 0")
+      prev_y = got_y
+    end
+    up(gx, top + h)
+    return prev_y, top + h - th
+  end
+
+  -- Wrapped lines: dragging to bottom reaches near end of logical lines.
+  local wlines = {}
+  for i = 1, 100 do wlines[i] = i .. " " .. string.rep("word ", 60) end
+  local win = fresh(table.concat(wlines, "\n"))
+  modes.enable_minor(win.view.buf, "visual-line-mode")
+  win.view:sync()
+  local got_bottom, want_bottom = drag_check(win.view, "wrap")
+  H.eq(got_bottom, want_bottom, "wrap scrollbar reaches bottom")
+  H.eq(win.view.scroll_line, 100 - win.view:visible_lines(), "wrap drag reaches final scroll_line")
+  modes.disable_minor(win.view.buf, "visual-line-mode")
+
+  -- Folded lines: thumb tracks smoothly without jumping backward/forward.
+  local flines = {}
+  for i = 1, 400 do flines[i] = "line " .. i end
+  win = fresh(table.concat(flines, "\n"))
+  for i = 0, 7 do fold.close(win.view, i * 40 + 1, i * 40 + 35) end
+  win.view:sync()
+  got_bottom, want_bottom = drag_check(win.view, "folded")
+  H.eq(got_bottom, want_bottom, "folded scrollbar reaches bottom")
+  fold.open_all(win.view)
+
+  -- Narrowed buffer: scrollbar stays within narrowed line bounds.
+  local b = win.view.buf
+  narrow.narrow(b, b:line_to_byte(50), b:line_to_byte(200))
+  win.view:sync()
+  local bx, bw, top, h, ty, th = core.ui.scrollbar(win.view.id)
+  H.ok(bx ~= nil, "narrowed view has scrollbar")
+  local gx = bx + math.floor(bw / 2)
+  down(gx, ty + 2)
+  H.dispatch(event(EV.MOUSE_MOVE, gx, top + h - th + 2, 1))
+  win.view:sync()
+  H.ok(win.view.scroll_line >= 50 and win.view.scroll_line <= 200, "narrowed scrollbar stays in bounds")
+  up(gx, top + h)
+  narrow.widen(b)
 end

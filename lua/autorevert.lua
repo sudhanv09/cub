@@ -130,6 +130,14 @@ function M.reload(buf)
   if old ~= text then
     local head, tail = M.common_affixes(old, text)
     local saved = save_positions(buf)
+    local narrow = package.loaded.narrow
+    if narrow and narrow.active and narrow.active(buf) then
+      local lo, hi = narrow.bounds(buf)
+      local s, e = head, #old - tail
+      if (s < lo and e > lo) or (s < hi and e > hi) or (lo == hi and s <= lo and e > hi) then
+        narrow.widen(buf)
+      end
+    end
     undo.boundary(buf)
     buf.reverting = true
     edit.replace(buf, head, #old - tail, text:sub(head + 1, #text - tail), { force = true })

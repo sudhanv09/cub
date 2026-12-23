@@ -7,9 +7,11 @@ local F = core.ui.FACE
 H.eq(faces.id("mode_line"), core.ui.FACE_MODE_LINE, "mode_line id")
 H.eq(faces.id("mode_line_inactive"), core.ui.FACE_MODE_LINE_INACTIVE, "mode_line_inactive id")
 H.eq(faces.id("escape"), core.ui.FACE_ESCAPE, "escape id")
+H.eq(faces.id("fold"), core.ui.FACE_FOLD, "fold id")
+H.eq(faces.id("whitespace"), core.ui.FACE_WHITESPACE, "whitespace id")
 local builtin = { "default", "minibuffer_prompt", "match", "isearch", "link", "heading",
   "error", "warning", "code", "shadow" }
-for i, name in ipairs(builtin) do H.eq(faces.id(name), i + 3, "builtin id " .. name) end
+for i, name in ipairs(builtin) do H.eq(faces.id(name), i + 5, "builtin id " .. name) end
 H.eq(faces.id("nope"), nil, "unknown id")
 H.eq(faces.get("nope"), nil, "unknown get")
 local list = faces.list()
@@ -37,7 +39,7 @@ H.eq(p.flags, F.HAS_FG + F.HAS_BG + F.HAS_UL_COLOR + F.WAVY + F.EXTEND, "flags")
 local info = faces.get("t_base")
 H.eq(info.name, "t_base", "get name"); H.eq(info.id, base, "get id"); H.eq(info.doc, "Base face.", "doc")
 H.ok(info.source_file:match("test_faces%.lua$"), "source file " .. tostring(info.source_file))
-H.eq(info.source_line, 30, "source line")
+H.eq(info.source_line, 32, "source line")
 
 -- inherit: parent under own attributes, false clears inherited booleans
 local child = faces.define("t_child", { inherit = "t_base", fg = 0x010101, underline = true,

@@ -24,6 +24,7 @@ local MODULES = {
   "cmd.pairs",
   "cmd.comment",
   "cmd.text",
+  "cmd.scroll_modes", -- scroll policy, follow/scroll-all, ruler, whitespace
   "cmd.sexp",
   "cmd.occur",
   "cmd.macro",
@@ -32,6 +33,9 @@ local MODULES = {
   "cmd.themes",  -- load_theme
   "cmd.file_ops",
   "cmd.wdired",  -- editable Dired file names
+  "cmd.wrap",    -- soft wrap visual-line-mode
+  "fold",        -- code folding with provider interface
+  "narrow",      -- narrowing (C-x n n / C-x n w)
   "cmd.tabs",    -- tabs and the tab bar
   "winner",      -- undo and redo of window layouts
 }

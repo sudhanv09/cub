@@ -170,9 +170,15 @@ local function line_string_intervals(buf, line)
   return intervals
 end
 
+local function narrow_bounds(buf)
+  local n = package.loaded.narrow
+  if n and n.bounds then return n.bounds(buf) end
+  return 0, buf:len()
+end
+
 -- Forward skipping of ASCII whitespace.
 local function skip_ws_forward(buf, pos)
-  local len = buf:len()
+  local _, len = narrow_bounds(buf)
   while pos < len do
     local n = math.min(CHUNK, len - pos)
     local chunk = buf:read(pos, n)
@@ -185,15 +191,16 @@ end
 
 -- Backward skipping of ASCII whitespace.
 local function skip_ws_backward(buf, pos)
-  while pos > 0 do
-    local n = math.min(CHUNK, pos)
+  local lo = narrow_bounds(buf)
+  while pos > lo do
+    local n = math.min(CHUNK, pos - lo)
     local start = pos - n
     local chunk = buf:read(start, n)
     local idx = chunk:match(".*()([^%s])")
     if idx then return start + idx end
     pos = start
   end
-  return 0
+  return lo
 end
 
 local function char_before(buf, pos)
@@ -218,7 +225,7 @@ local function apostrophe_joinable(buf, pos)
 end
 
 local function scan_symbol_forward(buf, pos)
-  local limit = buf:len()
+  local _, limit = narrow_bounds(buf)
   local r = new_char_reader(buf, pos, limit)
   local last = pos
   while true do
@@ -226,7 +233,7 @@ local function scan_symbol_forward(buf, pos)
     if not ch then return last end
     if symbol_char(ch) then
       last = abs + #ch
-    elseif ch == "'" and apostrophe_joinable(buf, abs) then
+    elseif ch == "'" and apostrophe_joinable(buf, abs) and abs + 1 <= limit then
       last = abs + 1
     else
       return last
@@ -235,7 +242,8 @@ local function scan_symbol_forward(buf, pos)
 end
 
 local function scan_symbol_backward(buf, pos)
-  local r = new_back_char_reader(buf, pos, 0)
+  local lo = narrow_bounds(buf)
+  local r = new_back_char_reader(buf, pos, lo)
   local cur = pos
   while true do
     local ch, abs = r:prev()
@@ -275,7 +283,7 @@ local function match_forward(buf, open_pos)
   local b0 = buf:read(open_pos, 1):byte()
   local stack = { CLOSER_OF[b0] }
   local p = open_pos + 1
-  local len = buf:len()
+  local _, len = narrow_bounds(buf)
   local cache = {}
   while p < len do
     local n = math.min(CHUNK, len - p)
@@ -318,9 +326,10 @@ local function match_backward(buf, close_pos)
   local b0 = buf:read(close_pos, 1):byte()
   local stack = { OPENER_OF[b0] }
   local p = close_pos - 1
+  local lo = narrow_bounds(buf)
   local cache = {}
-  while p >= 0 do
-    local start = math.max(0, p + 1 - CHUNK)
+  while p >= lo do
+    local start = math.max(lo, p + 1 - CHUNK)
     local n = p + 1 - start
     local chunk = buf:read(start, n)
     local positions = chunk_brackets(chunk)
@@ -346,9 +355,10 @@ end
 local function find_enclosing_opener(buf, pos)
   local stack = {}
   local p = pos - 1
+  local lo = narrow_bounds(buf)
   local cache = {}
-  while p >= 0 do
-    local start = math.max(0, p + 1 - CHUNK)
+  while p >= lo do
+    local start = math.max(lo, p + 1 - CHUNK)
     local n = p + 1 - start
     local chunk = buf:read(start, n)
     local positions = chunk_brackets(chunk)
@@ -372,7 +382,7 @@ local function find_enclosing_opener(buf, pos)
 end
 
 local function find_next_opener(buf, pos)
-  local len = buf:len()
+  local _, len = narrow_bounds(buf)
   local p = pos
   local cache = {}
   while p < len do
@@ -414,17 +424,18 @@ local function string_before(buf, pos)
 end
 
 local function forward_one(buf, pos)
-  local len = buf:len()
+  local _, len = narrow_bounds(buf)
+  if pos >= len then return len end
   local iv = string_at(buf, pos)
   if iv then
-    if not iv[3] then return nil, "Unbalanced string" end
+    if not iv[3] or iv[2] > len then return nil, "Unbalanced string" end
     return iv[2]
   end
   pos = skip_ws_forward(buf, pos)
-  if pos >= len then return pos end
+  if pos >= len then return len end
   iv = string_at(buf, pos)
   if iv then
-    if not iv[3] then return nil, "Unbalanced string" end
+    if not iv[3] or iv[2] > len then return nil, "Unbalanced string" end
     return iv[2]
   end
   local nxt = buf:next_char(pos)
@@ -439,19 +450,21 @@ local function forward_one(buf, pos)
   elseif symbol_char(ch) or (ch == "'" and apostrophe_joinable(buf, pos)) then
     return scan_symbol_forward(buf, pos)
   end
-  return nxt
+  return math.min(nxt, len)
 end
 
 local function backward_one(buf, pos)
-  if pos <= 0 then return 0 end
+  local lo = narrow_bounds(buf)
+  if pos <= lo then return lo end
   local iv = string_before(buf, pos)
   if iv then
-    if not iv[3] then return nil, "Unbalanced string" end
+    if not iv[3] or iv[1] < lo then return nil, "Unbalanced string" end
     return iv[1]
   end
   pos = skip_ws_backward(buf, pos)
-  if pos <= 0 then return 0 end
+  if pos <= lo then return lo end
   local prv = buf:prev_char(pos)
+  if prv < lo then return lo end
   local ch = buf:read(prv, pos - prv)
   local b = ch:byte()
   if OPENER_OF[b] then
@@ -463,7 +476,7 @@ local function backward_one(buf, pos)
   elseif symbol_char(ch) or (ch == "'" and apostrophe_joinable(buf, prv)) then
     return scan_symbol_backward(buf, pos)
   end
-  return prv
+  return math.max(prv, lo)
 end
 
 local function move_sexps(buf, pos, delta)

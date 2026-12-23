@@ -59,6 +59,7 @@ local vars = require "vars"
 local hooks = require "hooks"
 local completion_list = require "completion_list"
 local minibuffer = require "minibuffer"
+local smooth_scroll = require "smooth_scroll"
 
 local M = {}
 
@@ -231,6 +232,13 @@ commands.define("mouse_yank_primary", function(v, pos)
   local text = core.sys.primary_get()
   if text == "" then return echo.error("No selection is available") end
   local start = pos or v:point()
+  local narrow = package.loaded.narrow
+  if narrow and narrow.active and narrow.active(v.buf) then
+    local lo, hi = narrow.bounds(v.buf)
+    if start < lo or start > hi then
+      return echo.error("Text is outside the narrowed part")
+    end
+  end
   v:set_point(edit.insert(v.buf, start, text))
   v:set_mark(start)
   v:deactivate_mark()
@@ -418,9 +426,54 @@ local function move_scrollbar(ev)
   local range = height - thumb_h
   if want == thumb_y or range <= 0 then return end
   want = math.max(0, math.min(range, want - top))
-  local max = v.buf:line_count() - v:visible_lines()
-  -- The first line whose thumb is at `want` or just past it.
-  v:scroll(math.floor((want * max + range - 1) / range) - v.scroll_line)
+
+  local narrow = package.loaded.narrow
+  local first_line, last_line
+  if narrow and narrow.active and narrow.active(v.buf) then
+    first_line, last_line = narrow.line_bounds(v.buf)
+  else
+    first_line, last_line = 0, math.max(0, v.buf:line_count() - 1)
+  end
+  local line_count = last_line - first_line + 1
+
+  local fold = package.loaded.fold
+  local ranges = (fold and fold.ranges) and fold.ranges(v) or nil
+  local hidden = 0
+  if ranges then
+    for i = 1, #ranges do
+      local f = ranges[i]
+      if f[1] >= first_line and f[1] < last_line then
+        local he = math.min(f[2], last_line)
+        if he > f[1] then hidden = hidden + (he - f[1]) end
+      end
+    end
+  end
+
+  local vis_total = math.max(1, line_count - hidden)
+  local max_scroll = vis_total - v:visible_lines()
+  if max_scroll <= 0 then return end
+  -- The first unfolded line whose thumb is at `want` or just past it.
+  local rel = math.min(max_scroll, math.floor((want * max_scroll + range - 1) / range))
+  local target_line = first_line + rel
+  if ranges then
+    for i = 1, #ranges do
+      local f = ranges[i]
+      if f[1] >= first_line and f[1] < last_line then
+        local hs = f[1] + 1
+        local he = math.min(f[2], last_line)
+        if hs <= target_line and he >= hs then
+          target_line = target_line + (he - hs + 1)
+        elseif hs > target_line then
+          break
+        end
+      end
+    end
+  end
+  target_line = math.max(first_line, math.min(target_line, last_line))
+  v:set_anchor({ line = target_line, row_byte = 0, y_px = 0 })
+  v.follow = false
+  v:push()
+  hooks.run("view_scrolled", v, 0, 0)
 end
 
 local function move_divider(ev)
@@ -492,7 +545,12 @@ local function scroll(ev)
   if not v then return end
   local per_step = vars.get("mouse_wheel_scroll_lines")
   local lines, cols = scroll_steps(ev.dy, per_step), scroll_steps(ev.dx, per_step)
-  if band(ev.mods, MOD_SHIFT) ~= 0 and cols == 0 then lines, cols = 0, lines end
+  if band(ev.mods, MOD_SHIFT) ~= 0 and cols == 0 then
+    lines, cols = 0, lines
+  elseif ev.dy ~= 0 then
+    smooth_scroll.wheel(v, ev.dy, per_step)
+    lines = 0
+  end
   if lines ~= 0 then v:scroll(lines) end
   if cols ~= 0 then v:scroll_columns(cols) end
 end

@@ -27,11 +27,11 @@
 --                                       replaces the theme's specs ({ [face] = spec }, unknown
 --                                       faces ignored) and re-pushes every face (lua/themes.lua)
 --
--- Built-in faces are defined at load, in this order so mode_line = 1, mode_line_inactive = 2
--- and escape = 3 match the ids C3 draws with: mode_line, mode_line_inactive, escape, default,
--- minibuffer_prompt, match, isearch, link, heading, error, warning, code, shadow,
--- completions_highlight, hi_lock_1..4, then syntax_<name> for tree-sitter captures. Their
--- looks come from the current theme (lua/themes.lua).
+-- Built-in faces are defined at load, in this order so mode_line = 1, mode_line_inactive = 2,
+-- escape = 3, fold = 4 and whitespace = 5 match the ids C3 draws with: mode_line,
+-- mode_line_inactive, escape, fold, whitespace, default, minibuffer_prompt, match, isearch,
+-- link, heading, error, warning, code, shadow, completions_highlight, hi_lock_1..4, then
+-- syntax_<name> for tree-sitter captures. Their looks come from the current theme (lua/themes.lua).
 local core = require "core"
 local fonts = require "fonts"
 local vars = require "vars"
@@ -246,6 +246,8 @@ M.define("mode_line", { fg = d.mode_line_fg, bg = d.mode_line_bg },
 M.define("mode_line_inactive", { fg = d.gutter_fg, bg = d.current_line_bg },
   "Mode line of the other windows.")
 M.define("escape", { fg = 0x56b6c2 }, "Control characters, shown as ^X.")
+M.define("fold", { fg = d.gutter_fg, bg = d.current_line_bg }, "Fold ellipsis indicators.")
+M.define("whitespace", { fg = d.gutter_fg }, "Whitespace indicators and fill-column ruler.")
 M.define("default", { fg = d.fg, bg = d.bg }, "Plain text colors.")
 M.define("minibuffer_prompt", { fg = d.cursor }, "Prompt text in front of minibuffer input.")
 M.define("match", { bg = d.match_bg }, "Search matches other than the current one.")

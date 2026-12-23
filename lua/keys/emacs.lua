@@ -87,11 +87,23 @@ function M.apply(map)
   bind("M-;", "comment_dwim")
   bind("C-x C-;", "comment_line")
 
+  -- Code folding.
+  bind("C-c f f", "fold_toggle")
+  bind("C-c tab", "fold_toggle")
+  bind("C-c f c", "fold_close")
+  bind("C-c f o", "fold_open")
+  bind("C-c f S-m", "fold_close_all")
+  bind("C-c f S-r", "fold_open_all")
+
   -- Region.
   bind("C-space", "set_mark")
   bind("C-x C-space", "pop_global_mark")
   bind("C-x C-x", "exchange_point_and_mark")
   bind("C-x h", "select_all")
+
+  -- Narrowing.
+  bind("C-x n n", "narrow_to_region")
+  bind("C-x n w", "widen")
 
   -- Kill / yank / word.
   bind("C-w", "kill_region")

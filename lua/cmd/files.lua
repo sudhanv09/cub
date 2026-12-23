@@ -351,7 +351,7 @@ local function load_file(buf, path)
     return true
   end
   if err ~= "not_found" then return nil, err end
-  edit.replace(buf, 0, buf:len(), "", { undo = false })
+  edit.replace(buf, 0, buf:len(), "", { undo = false, allow_outside_narrow = true })
   undo.reset(buf)
   buf:visit_new(path)
   reset_view(buf)
@@ -392,8 +392,12 @@ commands.define("recover_autosave", function()
     -- The file is not CRLF, so the autosave's "\r" belong to the text.
     text = text:gsub("\n", "\r\n")
   end
+  local narrow = package.loaded.narrow
+  if narrow and narrow.widen then narrow.widen(buf) end
   -- The user said yes: a read-only verdict on the file does not stand in the way.
-  buffer.with_writable(buf, function() edit.replace(buf, 0, buf:len(), text) end)
+  buffer.with_writable(buf, function()
+    edit.replace(buf, 0, buf:len(), text, { allow_outside_narrow = true })
+  end)
   view.current():set_point(0)
   echo.show("Recovered " .. apath)
 end, "restore the text from the autosave file")
@@ -752,8 +756,10 @@ end
 local function show_diff(buf)
   local text = diff_text(buf)
   local out = buffer.get_or_create("*Diff*", { special = true, read_only = true })
+  local narrow = package.loaded.narrow
+  if narrow and narrow.widen then narrow.widen(out) end
   buffer.with_writable(out, function()
-    edit.replace(out, 0, out:len(), text, { undo = false })
+    edit.replace(out, 0, out:len(), text, { undo = false, force = true })
   end)
   undo.reset(out)
   local win = require("window").display_buffer(out)

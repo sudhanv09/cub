@@ -64,10 +64,16 @@ function M.new(buf)
     id = core.ui.view_new(buf.id),
     mark_active = false,
     goal_col = nil,
+    goal_x = nil,
     scroll_line = 0,
+    scroll_row_byte = 0,
+    scroll_y_px = 0,
     scroll_x = 0,
+    wrap = false,
+    fill_column = 0,
+    show_whitespace = 0,
     follow = true,
-    _scroll = setmetatable({}, { __mode = "k" }), -- buf -> { line, x, follow }
+    _scroll = setmetatable({}, { __mode = "k" }), -- buf -> { line, row_byte, y_px, x, follow }
   }, View)
   v._point = edit.marker(buf, 0, false)
   v._mark = edit.marker(buf, 0, false)
@@ -84,7 +90,13 @@ function View:set_buffer(buf)
     old.saved_point = self._point.pos
     old.saved_mark = self._mark.pos
     old.saved_mark_active = self.mark_active
-    self._scroll[old] = { line = self.scroll_line, x = self.scroll_x, follow = self.follow }
+    self._scroll[old] = {
+      line = self.scroll_line,
+      row_byte = self.scroll_row_byte,
+      y_px = self.scroll_y_px,
+      x = self.scroll_x,
+      follow = self.follow,
+    }
   end
   edit.release(self._point)
   edit.release(self._mark)
@@ -96,18 +108,23 @@ function View:set_buffer(buf)
   self._mark = edit.marker(buf, mk, false)
   self.mark_active = buf.saved_mark_active or false
   self.goal_col = nil
+  self.goal_x = nil
   local kept = self._scroll[buf]
   if kept then
     self.scroll_line = math.min(kept.line, buf:line_count() - 1)
+    self.scroll_row_byte = kept.row_byte or 0
+    self.scroll_y_px = kept.y_px or 0
     self.scroll_x, self.follow = kept.x, kept.follow
   else
-    self.scroll_line, self.scroll_x, self.follow = 0, 0, true
+    self.scroll_line, self.scroll_row_byte, self.scroll_y_px, self.scroll_x, self.follow = 0, 0, 0, 0, true
   end
+  require("hooks").run("view_buffer_changed", self, buf, old)
   self:invalidate()
   self:push()
 end
 
 function View:destroy()
+  require("hooks").run("view_destroyed", self)
   edit.release(self._point)
   edit.release(self._mark)
   decor.forget(self)
@@ -127,9 +144,19 @@ function View:set_point(pos, opts)
   elseif not opts.extend and self.mark_active == "shift" then
     self.mark_active = false
   end
-  self._point.pos = math.max(0, math.min(pos, self.buf:len()))
-  if not opts.keep_goal then self.goal_col = nil end
+  local lo, hi = 0, self.buf:len()
+  local narrow = package.loaded.narrow
+  if narrow and narrow.bounds and not opts.raw then
+    lo, hi = narrow.bounds(self.buf)
+  end
+  local clamped = math.max(lo, math.min(pos, hi))
+  self._point.pos = clamped
+  if not opts.keep_goal then
+    self.goal_col = nil
+    self.goal_x = nil
+  end
   self.follow = true
+  require("hooks").run("view_set_point", self, clamped)
 end
 
 function View:mark() return self.mark_active and self._mark.pos or nil end
@@ -163,10 +190,16 @@ local function each_tab(buf, s, e, fn)
   end
 end
 
+local function effective_tab_width(buf)
+  local tw = buf and vars.info("tab_width") and vars.get("tab_width", buf)
+  if tw then return tw end
+  return (vars.info("ui.tab_width") and vars.get("ui.tab_width")) or 2
+end
+
 function View:column(pos)
   local buf = self.buf
   local start = buf:line_to_byte(buf:byte_to_line(pos))
-  local width = vars.get("ui.tab_width")
+  local width = effective_tab_width(buf)
   local col, ci = 0, buf:char_index(start) -- the character with index ci is in column col
   each_tab(buf, start, pos, function(t)
     local ti = buf:char_index(t)
@@ -180,7 +213,7 @@ end
 function View:pos_at_column(line, col)
   local buf = self.buf
   local start, finish = buf:line_bounds(line)
-  local width = vars.get("ui.tab_width")
+  local width = effective_tab_width(buf)
   col = math.max(col, 0)
   local at, ci = 0, buf:char_index(start)
   local found
@@ -198,10 +231,26 @@ function View:pos_at_column(line, col)
   return found or buf:char_to_byte(math.min(ci + col - at, buf:char_index(finish)))
 end
 
+function View:set_anchor(a)
+  self.scroll_line = a.line or 0
+  self.scroll_row_byte = a.row_byte or 0
+  self.scroll_y_px = a.y_px or 0
+end
+
 function View:scroll(lines)
-  local max = self.buf:line_count() - 1
-  self.scroll_line = math.max(0, math.min(self.scroll_line + lines, max))
+  self:push()
+  local a = core.ui.scroll_by_rows(self.id, lines)
+  self:set_anchor(a)
   self.follow = false
+  require("hooks").run("view_scrolled", self, lines, 0)
+end
+
+function View:scroll_by_px(delta_px)
+  self:push()
+  local a = core.ui.scroll_by_px(self.id, delta_px)
+  self:set_anchor(a)
+  self.follow = false
+  require("hooks").run("view_scrolled", self, 0, delta_px)
 end
 
 function View:visible_lines()
@@ -234,21 +283,32 @@ function View:push()
     mark = self._mark.pos,
     mark_active = self.mark_active and not self.buf.rectangle_mark,
     scroll_line = self.scroll_line,
+    scroll_row_byte = self.scroll_row_byte,
+    scroll_y_px = self.scroll_y_px,
     scroll_x = self.scroll_x,
+    wrap = self.wrap,
+    fill_column = self.fill_column,
+    show_whitespace = self.show_whitespace,
+    tab_width = (vars.info("tab_width") and vars.get("tab_width", self.buf)) or 0,
   })
 end
 
 -- Scrolls so point is visible. Pushes the state to core (point_x reads it) and returns
--- true when the pushed state is current. `line` is point's line when already known.
-function View:ensure_visible(line)
-  line = line or self.buf:byte_to_line(self._point.pos)
-  local visible = math.max(1, self:visible_lines())
-  if line < self.scroll_line then
-    self.scroll_line = line
-  elseif line > self.scroll_line + visible - 1 then
-    self.scroll_line = line - visible + 1
-  end
+-- true when the pushed state is current.
+function View:ensure_visible(_line)
   self:push()
+  local margin = vars.info("scroll_margin") and vars.get("scroll_margin") or 0
+  local conservative = vars.info("scroll_conservatively") and vars.get("scroll_conservatively") or 10000
+  local a = core.ui.ensure_visible(self.id, self._point.pos, margin, conservative)
+  self:set_anchor(a)
+  self:push()
+  if self.wrap then
+    if self.scroll_x ~= 0 then
+      self.scroll_x = 0
+      return false
+    end
+    return true
+  end
   local x = core.ui.point_x(self.id)
   local right = math.max(0, core.ui.text_width(self.id) - H_MARGIN)
   local scroll_x = self.scroll_x
@@ -275,11 +335,16 @@ local function same_as_last(self, dirty)
   local buf = self.buf
   return s ~= nil and s.gen == buf.gen and s.point == self._point.pos and s.mark == self._mark.pos
     and s.mark_active == self.mark_active and s.scroll_line == self.scroll_line
-    and s.scroll_x == self.scroll_x and s.follow == self.follow and s.name == buf.name
+    and s.scroll_row_byte == self.scroll_row_byte and s.scroll_y_px == self.scroll_y_px
+    and s.scroll_x == self.scroll_x and s.wrap == self.wrap
+    and s.fill_column == self.fill_column and s.show_whitespace == self.show_whitespace
+    and s.tab_width == effective_tab_width(buf)
+    and s.follow == self.follow and s.name == buf.name
     and s.dirty == dirty and s.read_only == buf.read_only and s.mode_gen == modes.gen
 end
 
 function View:sync()
+  require("hooks").run("view_before_sync", self)
   local buf = self.buf
   local dirty = buf:is_dirty()
   if same_as_last(self, dirty) then
@@ -303,7 +368,10 @@ function View:sync()
 
   local s = self._synced or {}
   s.gen, s.point, s.mark, s.mark_active = buf.gen, pos, self._mark.pos, self.mark_active
-  s.scroll_line, s.scroll_x, s.follow = self.scroll_line, self.scroll_x, self.follow
+  s.scroll_line, s.scroll_row_byte, s.scroll_y_px = self.scroll_line, self.scroll_row_byte, self.scroll_y_px
+  s.scroll_x, s.wrap, s.fill_column, s.show_whitespace = self.scroll_x, self.wrap, self.fill_column, self.show_whitespace
+  s.tab_width = effective_tab_width(buf)
+  s.follow = self.follow
   s.name, s.dirty, s.read_only, s.mode_gen = buf.name, dirty, buf.read_only, mode_gen
   self._synced = s
 end

@@ -73,15 +73,36 @@ local function line_text(buf, line)
   return buf:read(ls, le - ls), ls, le
 end
 
+local function narrow_bounds(buf)
+  local n = package.loaded.narrow
+  if n and n.bounds then return n.bounds(buf) end
+  return 0, buf:len()
+end
+
+local function narrow_line_bounds(buf)
+  local n = package.loaded.narrow
+  if n and n.line_bounds then return n.line_bounds(buf) end
+  return 0, buf:line_count() - 1
+end
+
 -- Uncomments lines first..last when every non-blank one is a comment, else comments them.
 local function toggle(buf, first, last, start, finish)
+  local lo, hi = narrow_bounds(buf)
+  local first_line, last_line = narrow_line_bounds(buf)
+  first = math.max(first, first_line)
+  last = math.min(last, last_line)
+  if first > last then return end
   local commented, indent = true, nil
+  local eligible = {}
   for line = first, last do
-    local text = line_text(buf, line)
-    local ws = #text:match("^[ \t]*")
-    if ws < #text then
-      indent = math.min(indent or ws, ws)
-      commented = commented and text:sub(ws + 1, ws + #start) == start
+    local text, ls, le = line_text(buf, line)
+    if ls >= lo and le <= hi then
+      local ws = #text:match("^[ \t]*")
+      if ws < #text then
+        eligible[line] = true
+        indent = math.min(indent or ws, ws)
+        commented = commented and text:sub(ws + 1, ws + #start) == start
+      end
     end
   end
   if not indent then return end
@@ -89,8 +110,8 @@ local function toggle(buf, first, last, start, finish)
   local opener = "^[ \t]*()" .. escape(start) .. escape(start:sub(-1)) .. "* ?()"
   local closer = finish ~= "" and "() ?" .. escape(finish) .. "[ \t]*$"
   for line = last, first, -1 do
-    local text, ls, le = line_text(buf, line)
-    if text:find("%S") then
+    if eligible[line] then
+      local text, ls, le = line_text(buf, line)
       if commented then
         local from, to = text:match(opener)
         local tail = closer and text:match(closer, to)
@@ -124,7 +145,14 @@ commands.define("comment_dwim", function()
     return
   end
   v:deactivate_mark()
-  local text, ls, le = line_text(buf, buf:byte_to_line(v:point()))
+  local lo, hi = narrow_bounds(buf)
+  local line_s, line_e = buf:line_bounds(buf:byte_to_line(v:point()))
+  local ls, le = math.max(line_s, lo), math.min(line_e, hi)
+  if ls > le then
+    echo.show("Text is outside the narrowed part")
+    return
+  end
+  local text = buf:read(ls, le - ls)
   local tail = finish ~= "" and " " .. finish or ""
   if not text:find("%S") then
     edit.insert(buf, le, start .. " " .. tail)
@@ -158,17 +186,22 @@ commands.define("comment_line", function()
   end
   local n = commands.numeric_prefix()
   if n == 0 then return end
-  local line, max = buf:byte_to_line(v:point()), buf:line_count() - 1
-  local first, last = line, math.min(line + n - 1, max)
-  if n < 0 then first, last = math.max(0, line + n + 1), line end
+  local first_line, last_line = narrow_line_bounds(buf)
+  local lo, hi = narrow_bounds(buf)
+  local line = buf:byte_to_line(v:point())
+  local first, last = line, math.min(line + n - 1, last_line)
+  if n < 0 then first, last = math.max(first_line, line + n + 1), line end
   toggle(buf, first, last, start, finish)
   v:deactivate_mark()
+  -- Re-read bounds after toggle mutated the buffer.
+  first_line, last_line = narrow_line_bounds(buf)
+  lo, hi = narrow_bounds(buf)
   local target = n > 0 and last + 1 or first - 1
-  if target > max then
-    v:set_point(buf:len())
+  if target > last_line then
+    v:set_point(hi)
   else
-    local text, ls = line_text(buf, math.max(0, target))
-    v:set_point(ls + #text:match("^[ \t]*"))
+    local text, ls = line_text(buf, math.max(first_line, target))
+    v:set_point(math.max(lo, math.min(ls + #text:match("^[ \t]*"), hi)))
   end
 end, "Comment or uncomment lines and move to the next one")
 

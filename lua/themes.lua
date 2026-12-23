@@ -172,6 +172,8 @@ local function derive_faces(c, p)
     mode_line = { fg = c.mode_line_fg, bg = c.mode_line_bg },
     mode_line_inactive = { fg = c.gutter_fg, bg = c.current_line_bg },
     escape = { fg = cyan },
+    fold = { fg = readable(c.gutter_fg, c.current_line_bg, c.fg), bg = c.current_line_bg },
+    whitespace = { fg = readable(c.gutter_fg, c.bg, c.fg) },
     default = { fg = c.fg, bg = c.bg },
     minibuffer_prompt = { fg = c.cursor },
     match = { bg = c.match_bg },

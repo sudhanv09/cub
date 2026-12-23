@@ -13,6 +13,7 @@
 -- point (detected with pre/post_command hooks); unless the region is active it sets the mark
 -- where it left (basic.push_mark). A blank line is empty or whitespace-only.
 -- M.bind(map)
+local core = require "core"
 local keymap = require "keymap"
 local commands = require "commands"
 local prompt = require "prompt"
@@ -51,6 +52,18 @@ local function move(pos)
   view.current():set_point(pos, { extend = keymap.shift_held() })
 end
 
+local function narrow_bounds(buf)
+  local n = package.loaded.narrow
+  if n and n.bounds then return n.bounds(buf) end
+  return 0, buf:len()
+end
+
+local function narrow_line_bounds(buf)
+  local n = package.loaded.narrow
+  if n and n.line_bounds then return n.line_bounds(buf) end
+  return 0, buf:line_count() - 1
+end
+
 commands.define("goto_line", function()
   local text = prompt.read("goto line")
   if text == nil or text == "" then return end
@@ -60,8 +73,15 @@ commands.define("goto_line", function()
     return
   end
   local buf, v = buffer.current(), view.current()
-  local line = math.max(1, math.min(tonumber(n), buf:line_count()))
-  v:set_point(buf:line_to_byte(line - 1))
+  local first_line, last_line = narrow_line_bounds(buf)
+  local lo, hi = narrow_bounds(buf)
+  local line = math.max(1, math.min(tonumber(n), last_line - first_line + 1))
+  local raw = buf:line_to_byte(first_line + line - 1)
+  v:set_point(math.max(lo, math.min(raw, hi)))
+  local nmod = package.loaded.narrow
+  if nmod and nmod.active and nmod.active(buf) and (raw < lo or raw > hi) then
+    echo.show("Position is outside the narrowed part")
+  end
 end, "Go to a line number")
 
 local PAIRS = { ["("] = ")", ["["] = "]", ["{"] = "}" }
@@ -124,6 +144,13 @@ commands.define("matching_bracket", function()
   local found = scan_bracket(buf, from, open, close, dir)
   if found then
     v:set_point(found)
+    local nmod = package.loaded.narrow
+    if nmod and nmod.active and nmod.active(buf) then
+      local lo, hi = narrow_bounds(buf)
+      if found < lo or found > hi then
+        echo.show("Position is outside the narrowed part")
+      end
+    end
   else
     echo.show("No matching bracket")
   end
@@ -136,34 +163,52 @@ end
 
 commands.define("forward_paragraph", function()
   local buf, v = buffer.current(), view.current()
-  local last = buf:line_count() - 1
+  local _, last = narrow_line_bounds(buf)
+  local _, hi = narrow_bounds(buf)
   local line = buf:byte_to_line(v:point())
   while line <= last and blank(buf, line) do line = line + 1 end
   while line <= last and not blank(buf, line) do line = line + 1 end
-  move(line > last and buf:len() or buf:line_to_byte(line))
+  move(line > last and hi or math.min(buf:line_to_byte(line), hi))
 end, "Move to the next blank line")
 
 commands.define("backward_paragraph", function()
   local buf, v = buffer.current(), view.current()
+  local first = narrow_line_bounds(buf)
+  local lo = narrow_bounds(buf)
   local pos = v:point()
   local line = buf:byte_to_line(pos)
   -- Inside the text of a paragraph its own line is scanned too; at a line start or on a
   -- blank line the scan begins on the line above.
   if pos == buf:line_to_byte(line) or blank(buf, line) then line = line - 1 end
-  while line >= 0 and blank(buf, line) do line = line - 1 end
-  while line >= 0 and not blank(buf, line) do line = line - 1 end
-  move(line < 0 and 0 or buf:line_to_byte(line))
+  while line >= first and blank(buf, line) do line = line - 1 end
+  while line >= first and not blank(buf, line) do line = line - 1 end
+  move(line < first and lo or math.max(buf:line_to_byte(line), lo))
 end, "Move to the previous blank line")
 
 commands.define("jump_back", function()
   if not basic.go_back() then echo.show("Mark ring empty") end
 end, "Return to the position before the last jump")
 
+local recenter_state = 0
+local recenter_view = nil
+local recenter_point = nil
+
 commands.define("recenter", function()
-  local buf, v = buffer.current(), view.current()
-  local line = buf:byte_to_line(v:point())
-  v.scroll_line = math.max(0, line - math.floor(v:visible_lines() / 2))
+  local v = view.current()
+  local pos = v:point()
+  if commands.last == "recenter" and recenter_view == v and recenter_point == pos then
+    recenter_state = (recenter_state + 1) % 3
+  else
+    recenter_state = 0
+  end
+  recenter_view = v
+  recenter_point = pos
+  local smooth = package.loaded.smooth_scroll
+  if smooth and smooth.cancel then smooth.cancel(v) end
+  v:push()
+  local a = core.ui.recenter_anchor(v.id, pos, recenter_state)
+  v:set_anchor(a)
   v.follow = false
-end, "Scroll so point's line is in the middle of the view")
+end, "Scroll so point's row is centered, at top, or at bottom of the view")
 
 return M
