@@ -238,6 +238,12 @@ function M.clear(target, ns)
   st.gen = bump()
 end
 
+-- The generations of a view's buffer and view spans; they change with every span change.
+function M.generation(view)
+  local bst, vst = states[view.buf], states[view]
+  return bst and bst.gen or 0, vst and vst.gen or 0
+end
+
 function M.forget(target)
   states[target] = nil
   -- Invalidate rather than drop the memo: it holds no references, and its n makes the next

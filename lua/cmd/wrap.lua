@@ -53,7 +53,14 @@ local function collect_base_bindings(node, prefix, out)
   end
 end
 
+-- What the wrap map was last built from; this runs on every redisplay.
+local seen_gen, seen_preset, seen_global
+
 local function refresh_wrap_map()
+  if keymap.gen == seen_gen and keymap.preset.keys == seen_preset and keymap.global.keys == seen_global then
+    return
+  end
+  seen_gen, seen_preset, seen_global = keymap.gen, keymap.preset.keys, keymap.global.keys
   local merged = {}
   collect_base_bindings(keymap.preset, "", merged)
   collect_base_bindings(keymap.global, "", merged)

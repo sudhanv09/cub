@@ -150,6 +150,7 @@ end
 function M.normalize(keys) return table.concat(parse_seq(keys), " ") end
 
 function M.new() return { keys = {} } end
+M.gen = 0 -- bumped by every bind and unbind
 M.global = M.new()
 M.preset = M.new()
 M.stack = {}
@@ -180,6 +181,7 @@ function M.bind(map, keys, cmd)
     node = nxt
   end
   node.keys[seq[#seq]] = cmd
+  M.gen = M.gen + 1
   bump_modes_if_needed(map)
 end
 
@@ -198,6 +200,7 @@ function M.unbind(map, keys)
     if next(path[i].keys) ~= nil then break end
     path[i - 1].keys[seq[i - 1]] = nil
   end
+  M.gen = M.gen + 1
   bump_modes_if_needed(map)
 end
 
