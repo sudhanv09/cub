@@ -25,38 +25,48 @@ local WORDS = {
   M = "modified", T = "typechange", A = "new file", D = "deleted", R = "renamed", C = "copied",
 }
 
--- `status --porcelain=v2 -z --branch`
-local function parse_status(out)
+-- Takes the records of `status --porcelain=v2 -z --branch` one at a time.
+local function status_parser()
   local head = {}
   local unstaged, staged, untracked, conflicts = {}, {}, {}, {}
-  local records = out:gmatch("([^%z]*)%z")
-  for record in records do
+  local renamed -- the entries of a "2" record, whose old name is the next record
+  local function each(data, from, to)
+    if renamed then
+      for i = 1, #renamed do renamed[i].orig = data:sub(from, to) end
+      renamed = nil
+      return
+    end
+    if data:byte(from) == 63 then -- "?": only the path is kept, there can be very many
+      untracked[#untracked + 1] = data:sub(from + 2, to)
+      return
+    end
+    local record = data:sub(from, to)
     local kind = record:sub(1, 1)
     if kind == "#" then
       local key, value = record:match("^# branch%.(%S+) (.*)$")
       if key then head[key] = value end
-    elseif kind == "?" then
-      untracked[#untracked + 1] = { path = record:sub(3), word = "untracked" }
     elseif kind == "u" then
       local path = record:match("^u %S+ %S+ %S+ %S+ %S+ %S+ %S+ %S+ %S+ (.*)$")
       conflicts[#conflicts + 1] = { path = path, word = "conflict" }
     elseif kind == "1" or kind == "2" then
-      local x, y, path, orig
+      local x, y, path
       if kind == "1" then
         x, y, path = record:match("^1 (.)(.) %S+ %S+ %S+ %S+ %S+ %S+ (.*)$")
       else
         x, y, path = record:match("^2 (.)(.) %S+ %S+ %S+ %S+ %S+ %S+ %S+ (.*)$")
-        orig = records()
+        renamed = {}
       end
-      if x ~= "." then
-        staged[#staged + 1] = { path = path, orig = (x == "R" or x == "C") and orig or nil, word = WORDS[x] }
+      local function add(list, letter)
+        if letter == "." then return end
+        local entry = { path = path, word = WORDS[letter] }
+        list[#list + 1] = entry
+        if renamed and (letter == "R" or letter == "C") then renamed[#renamed + 1] = entry end
       end
-      if y ~= "." then
-        unstaged[#unstaged + 1] = { path = path, orig = (y == "R" or y == "C") and orig or nil, word = WORDS[y] }
-      end
+      add(staged, x)
+      add(unstaged, y)
     end
   end
-  return head, unstaged, staged, untracked, conflicts
+  return vcs.records(each), head, unstaged, staged, untracked, conflicts
 end
 
 local function head_line(head)
@@ -75,20 +85,20 @@ local function head_line(head)
 end
 
 local function status(job, cb)
-  job:run(read("status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--renames"), PARSE,
+  local feed, head, unstaged, staged, untracked, conflicts = status_parser()
+  job:run(read("status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--renames"),
+    { parse = true, on_stdout = feed },
     function(r)
       if r.code ~= 0 then return cb(nil, failure(r)) end
-      local head, unstaged, staged, untracked, conflicts = parse_status(r.out)
       cb({
         head = head_line(head),
         branch = head.head ~= "(detached)" and head.head or nil,
-        upstream = head.upstream,
         clean = "Nothing to commit, working tree clean",
         groups = {
           { name = "conflicts", title = "Conflicts", entries = conflicts },
           { name = "unstaged", title = "Unstaged changes", entries = unstaged },
           { name = "staged", title = "Staged changes", entries = staged },
-          { name = "untracked", title = "Untracked files", entries = untracked },
+          { name = "untracked", title = "Untracked files", entries = untracked, word = "untracked" },
         },
       })
     end)
@@ -126,10 +136,16 @@ local function on_paths(job, paths, argv, cb)
   job:run(argv, { stdin = nul_list(paths), log = true }, cb)
 end
 
-function M.stage(job, paths, cb) on_paths(job, paths, git("add", "-A"), cb) end
+function M.stage(job, paths, cb)
+  if paths then return on_paths(job, paths, git("add", "-A"), cb) end
+  job:run(git("add", "-A"), { log = true }, cb)
+end
 
 -- "reset" with paths leaves a merge in progress alone and works before the first commit.
-function M.unstage(job, paths, cb) on_paths(job, paths, git("reset", "-q"), cb) end
+function M.unstage(job, paths, cb)
+  if paths then return on_paths(job, paths, git("reset", "-q"), cb) end
+  job:run(git("reset", "-q", "--", "."), { log = true }, cb)
+end
 
 local function entries(model, name)
   for _, group in ipairs(model.groups) do
@@ -137,8 +153,11 @@ local function entries(model, name)
   end
 end
 
-local function summary(files, list)
-  for _, e in ipairs(list) do
+local function summary(info, list)
+  local files = info.files
+  info.count = #list
+  for i = 1, math.min(#list, vcs.SHOWN) do
+    local e = list[i]
     files[#files + 1] = string.format("  %-11s%s%s", e.word, e.orig and (e.orig .. " -> ") or "", e.path)
   end
 end
@@ -149,6 +168,30 @@ local function read_file(path)
   local s = f:read("*a")
   f:close()
   return s
+end
+
+-- A name for the commit "stash create" makes and drops; the user's may be missing.
+local STASHER = {
+  GIT_AUTHOR_NAME = "cub", GIT_AUTHOR_EMAIL = "cub@localhost",
+  GIT_COMMITTER_NAME = "cub", GIT_COMMITTER_EMAIL = "cub@localhost",
+}
+
+-- The tree a commit would have now, on top of which commit: cb(state).
+local function commit_state(job, all, cb)
+  job:run(read("rev-parse", "-q", "--verify", "HEAD"), PARSE, function(head)
+    local function tree(argv)
+      job:run(argv, PARSE, function(r)
+        if r.code ~= 0 then return cb(nil, failure(r)) end
+        cb(head.out .. r.out)
+      end)
+    end
+    if not all then return tree(git("write-tree")) end
+    job:run(git("stash", "create"), { parse = true, env = STASHER }, function(r)
+      if r.code ~= 0 then return cb(nil, failure(r)) end
+      if r.out == "" then return cb(head.out) end
+      tree(git("rev-parse", (r.out:gsub("\n$", "")) .. "^{tree}"))
+    end)
+  end)
 end
 
 function M.commit_info(job, cb)
@@ -165,15 +208,19 @@ function M.commit_info(job, cb)
       end
       local staged, unstaged = entries(model, "staged"), entries(model, "unstaged")
       if #staged > 0 or merging then
-        summary(info.files, staged)
+        summary(info, staged)
       elseif #unstaged > 0 then
         info.all = true
         info.question = "Nothing staged. Commit all changes to tracked files?"
-        summary(info.files, unstaged)
+        summary(info, unstaged)
       else
         return cb(nil, "Nothing to commit (untracked files have to be staged)")
       end
-      cb(info)
+      commit_state(job, info.all, function(state, problem)
+        if not state then return cb(nil, problem) end
+        info.state = state .. (info.all and "all" or "") .. (merging and "merge" or "")
+        cb(info)
+      end)
     end)
   end)
 end
@@ -194,30 +241,90 @@ function M.pull(job, cb)
   network(job, git("pull", "--no-rebase", "--ff-only", "--no-autostash"), cb)
 end
 
+-- The configuration as git sees it: values by key (the last one wins) and the remotes.
+local function config(job, cb)
+  job:run(git("config", "--list", "-z"), PARSE, function(r)
+    if r.code ~= 0 then return cb(nil, failure(r)) end
+    local values, remotes = {}, {}
+    for record in r.out:gmatch("([^%z]*)%z") do
+      local key, value = record:match("^([^\n]*)\n(.*)$")
+      if not key then key, value = record, "true" end
+      local remote = key:match("^remote%.(.+)%.url$")
+      if remote and not values[key] then remotes[#remotes + 1] = remote end
+      values[key] = value
+    end
+    cb(values, remotes)
+  end)
+end
+
+local TRUE = { ["true"] = true, yes = true, on = true, ["1"] = true }
+
+-- Where plain "git push" would take `branch`, always with the refspec spelt out. Where
+-- it would refuse under push.default=simple for want of a destination, this asks.
+local function push_branch(job, branch, values, remotes, cb)
+  local prefix = "branch." .. branch .. "."
+  local upstream, merge = values[prefix .. "remote"], values[prefix .. "merge"]
+  local fallback = #remotes == 1 and remotes[1] or "origin"
+  local fetch = upstream or fallback
+  local remote = values[prefix .. "pushremote"] or values["remote.pushdefault"] or fetch
+  local mode = values["push.default"] or "simple"
+  if mode == "tracking" then mode = "upstream" end
+  local auto = TRUE[values["push.autosetupremote"]]
+  local ref = "refs/heads/" .. branch
+
+  local function send(next_job, to, refspec, what, set_upstream, done)
+    local argv = git("push")
+    if set_upstream then argv[#argv + 1] = "--set-upstream" end
+    argv[#argv + 1] = to
+    argv[#argv + 1] = refspec
+    network(next_job, argv, function(r)
+      r.pushed = what
+      done(r)
+    end)
+  end
+  local function same_name(set_upstream)
+    send(job, remote, ref .. ":" .. ref, branch .. " to " .. remote .. "/" .. branch, set_upstream, cb)
+  end
+  local function ask()
+    local to = remote == "." and fallback or remote
+    local from = merge and "Upstream is " .. upstream .. "/" .. merge:gsub("^refs/heads/", "") or "No upstream"
+    cb(nil, nil, {
+      text = from .. "; push " .. branch .. " to " .. to .. "/" .. branch .. " and set it as upstream?",
+      run = function(next_job, done)
+        send(next_job, to, ref .. ":" .. ref, branch .. " to " .. to .. "/" .. branch, true, done)
+      end,
+    })
+  end
+
+  if mode == "nothing" then return cb(nil, "push.default is nothing: not pushed") end
+  if mode == "matching" then
+    return send(job, remote, ":", "matching branches to " .. remote, false, cb)
+  end
+  if mode == "current" then return same_name(auto and not merge) end
+  if mode == "upstream" then
+    if remote ~= fetch then
+      return cb(nil, "push.default is upstream, but " .. remote .. " is not the remote " .. branch .. " follows")
+    end
+    if not merge then
+      if auto then return same_name(true) end
+      return ask()
+    end
+    return send(job, remote, ref .. ":" .. merge,
+      branch .. " to " .. remote .. "/" .. merge:gsub("^refs/heads/", ""), false, cb)
+  end
+  -- simple: pushing elsewhere than where one pulls from goes to the same name.
+  if remote ~= fetch or merge == ref then return same_name(false) end
+  if not merge and auto then return same_name(true) end
+  return ask()
+end
+
 function M.push(job, cb)
   status(job, function(model, message)
     if not model then return cb(nil, message) end
-    local branch = model.branch
-    if not branch then return cb(nil, "Not on a branch: nothing to push") end
-    local ref = "refs/heads/" .. branch
-    if not model.upstream then
-      return cb(nil, nil, {
-        text = "No upstream; push " .. branch .. " to origin and set it as upstream?",
-        run = function(next_job, done)
-          network(next_job, git("push", "--set-upstream", "origin", ref .. ":" .. ref), done)
-        end,
-      })
-    end
-    local function config(key, got)
-      job:run(git("config", "--get", "branch." .. branch .. "." .. key), PARSE, function(r)
-        if r.code ~= 0 then return cb(nil, "branch." .. branch .. "." .. key .. " is not set") end
-        got((r.out:gsub("\n$", "")))
-      end)
-    end
-    config("remote", function(remote)
-      config("merge", function(merge)
-        network(job, git("push", remote, ref .. ":" .. merge), cb)
-      end)
+    if not model.branch then return cb(nil, "Not on a branch: nothing to push") end
+    config(job, function(values, remotes)
+      if not values then return cb(nil, remotes) end
+      push_branch(job, model.branch, values, remotes, cb)
     end)
   end)
 end

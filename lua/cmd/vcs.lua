@@ -4,7 +4,8 @@
 -- Commands (keys: C-x g in keys.emacs, the others in "vcs-mode")
 --   vcs_status           C-x g  status of the repository of the buffer's file or Dired
 --                               directory (else of the working directory) in "*vcs: NAME*"
---   vcs_toggle_diff      TAB    unfold or fold the file's diff
+--   vcs_toggle_diff      TAB    unfold or fold the file's diff; on "N more" (also
+--                               RET) list more files of the group
 --   vcs_visit            RET    visit the file, on a diff line at that line
 --   vcs_next_file, vcs_previous_file   n / p
 --   vcs_refresh          g
@@ -112,7 +113,9 @@ local function layout(s)
           key = "group:" .. group.name, kind = "group", group = group,
           text = group.title .. " (" .. #group.entries .. ")", face = "vcs_section",
         }
-        for _, e in ipairs(group.entries) do
+        local shown = math.min(#group.entries, s.shown[group.name] or vcs.SHOWN)
+        for n = 1, shown do
+          local e = vcs.entry(group, n)
           local key = file_key(group.name, e.path)
           add { key = key, kind = "file", group = group, entry = e, text = entry_text(e) }
           local diff = s.diffs[key]
@@ -125,6 +128,13 @@ local function layout(s)
               }
             end
           end
+        end
+        local more = #group.entries - shown
+        if more > 0 then
+          add {
+            key = "more:" .. group.name .. ":" .. shown, kind = "more", group = group,
+            text = "  " .. more .. " more (TAB lists them)", face = "shadow",
+          }
         end
       end
     end
@@ -215,7 +225,10 @@ local function load_diffs(job, s, done)
     end
   end
   for _, group in ipairs(s.model.groups or {}) do
-    for _, e in ipairs(group.entries) do
+    -- Only listed files can have been unfolded.
+    local shown = next(s.unfolded) and math.min(#group.entries, s.shown[group.name] or vcs.SHOWN) or 0
+    for n = 1, shown do
+      local e = vcs.entry(group, n)
       local key = file_key(group.name, e.path)
       if s.unfolded[key] then
         unfolded[key] = true
@@ -278,7 +291,7 @@ local function status_buffer(repo)
   if buf and buf.vcs.repo == repo then return buf end
   buf = buffer.new(fresh_name("vcs", repo.name), { special = true, read_only = true })
   buf.vcs_repo = repo
-  buf.vcs = { repo = repo, unfolded = {}, diffs = {}, lines = {}, head = repo.root }
+  buf.vcs = { repo = repo, unfolded = {}, diffs = {}, shown = {}, lines = {}, head = repo.root }
   views[repo.root] = buf
   modes.set_major(buf, "vcs-mode")
   render(buf)
@@ -383,7 +396,17 @@ local function file_at(buf, s)
   return line
 end
 
+local function show_more(buf, s)
+  local line = line_at(buf, s)
+  if not (line and line.kind == "more") then return false end
+  local name = line.group.name
+  s.shown[name] = (s.shown[name] or vcs.SHOWN) + vcs.SHOWN
+  render(buf)
+  return true
+end
+
 status_command("vcs_toggle_diff", function(buf, s)
+  if show_more(buf, s) then return end
   local line = file_at(buf, s)
   local key = file_key(line.group.name, line.entry.path)
   if s.unfolded[key] then
@@ -399,6 +422,7 @@ status_command("vcs_toggle_diff", function(buf, s)
 end, "Show or hide the diff of the file at point")
 
 status_command("vcs_visit", function(buf, s)
+  if show_more(buf, s) then return end
   local line = file_at(buf, s)
   local path = (s.repo.root:gsub("/$", "")) .. "/" .. line.entry.path
   if not core.file.stat(path) then error(printable(line.entry.path) .. " does not exist any more", 0) end
@@ -470,19 +494,9 @@ local function chosen(buf, s)
   else
     local line = line_at(buf, s)
     if line and line.kind == "group" then
-      for _, e in ipairs(line.group.entries) do take(line.group, e) end
+      for i = 1, #line.group.entries do take(line.group, vcs.entry(line.group, i)) end
     elseif line and line.entry then
       take(line.group, line.entry)
-    end
-  end
-  return found
-end
-
-local function all_of(s, wanted)
-  local found = {}
-  for _, group in ipairs(s.model and s.model.groups or {}) do
-    if wanted[group.name] then
-      for _, e in ipairs(group.entries) do found[#found + 1] = { group = group.name, entry = e } end
     end
   end
   return found
@@ -524,13 +538,38 @@ status_command("vcs_unstage", function(buf, s)
   view.current():deactivate_mark()
 end, "Unstage the file at point or the files of the region")
 
--- Conflicts are not part of "everything": staging one declares it resolved.
+-- Stage or unstage every file of the groups in `wanted`. Conflicts are not part of
+-- "everything" (staging one declares it resolved), so with any the files are named.
+local function everything(s, wanted, verb)
+  local backend = index_of(s.repo)
+  local paths, any, conflicts = {}, false, false
+  for _, group in ipairs(s.model and s.model.groups or {}) do
+    local entries = group.entries
+    if group.name == "conflicts" then conflicts = #entries > 0 end
+    if wanted[group.name] and #entries > 0 then any = true end
+  end
+  if not any then error("Nothing to " .. verb .. " here", 0) end
+  if not conflicts then return backend, nil end
+  for _, group in ipairs(s.model.groups) do
+    if wanted[group.name] then
+      for i = 1, #group.entries do
+        local e = vcs.entry(group, i)
+        paths[#paths + 1] = e.path
+        paths[#paths + 1] = e.orig
+      end
+    end
+  end
+  return backend, paths
+end
+
 status_command("vcs_stage_all", function(_, s)
-  stage(s, all_of(s, { unstaged = true, untracked = true }))
+  local backend, paths = everything(s, { unstaged = true, untracked = true }, "stage")
+  action(s.repo, "git add", function(job, done) backend.stage(job, paths, done) end)
 end, "Stage every changed and untracked file")
 
 status_command("vcs_unstage_all", function(_, s)
-  unstage(s, all_of(s, { staged = true }))
+  local backend, paths = everything(s, { staged = true }, "unstage")
+  action(s.repo, "git reset", function(job, done) backend.unstage(job, paths, done) end)
 end, "Unstage every staged file")
 
 status_command("vcs_pull", function(_, s)
@@ -551,9 +590,9 @@ status_command("vcs_push", function(_, s)
     if r.code ~= 0 then
       failed(repo, label, r)
     elseif note then
-      echo.error("Pushed. " .. note)
+      echo.error("Pushed " .. r.pushed .. ". " .. note)
     else
-      echo.show("Pushed")
+      echo.show("Pushed " .. r.pushed)
     end
     refresh_repo(repo)
   end
@@ -617,6 +656,13 @@ local function close_commit(c, restore)
   if c.summary.alive then buffer.kill(c.summary) end
 end
 
+local function summary_text(info)
+  local lines = { info.all and "To be committed (every change to a tracked file):" or "To be committed:" }
+  for i = 1, #info.files do lines[i + 1] = printable(info.files[i]) end
+  if info.count > #info.files then lines[#lines + 1] = "  " .. info.count - #info.files .. " more" end
+  return table.concat(lines, "\n")
+end
+
 local function open_commit(repo, info)
   if commits[repo.root] then
     window.display_buffer(commits[repo.root].msg, { select = true })
@@ -626,7 +672,7 @@ local function open_commit(repo, info)
   local msg = buffer.new(fresh_name("commit", repo.name), { special = false })
   local summary = buffer.new(fresh_name("commit summary", repo.name), { special = true, read_only = true })
   local c = {
-    repo = repo, info = info, msg = msg, summary = summary,
+    repo = repo, info = info, initial = info.initial, msg = msg, summary = summary,
     windows = window.snapshot(), quit_restore = window.current().quit_restore,
   }
   commits[repo.root] = c
@@ -635,9 +681,7 @@ local function open_commit(repo, info)
   modes.set_major(msg, "commit-message-mode")
   header_line.set(msg, "Commit message: C-c C-c commits, C-c C-k gives up")
   fill(msg, info.initial)
-  local files = {}
-  for i = 1, #info.files do files[i] = printable(info.files[i]) end
-  fill(summary, "To be committed:\n" .. table.concat(files, "\n"))
+  fill(summary, summary_text(info))
 
   local win = window.current()
   window.set_buffer(win, msg)
@@ -668,6 +712,22 @@ local function commit_of_buffer()
   return c
 end
 
+-- What would be committed is no longer what the summary shows: show what it is now.
+-- A description @ got meanwhile (or another change that @ moved to) is taken into the
+-- message, so that committing cannot lose it.
+local function recheck(c, info)
+  local before = c.info
+  c.info = info
+  if c.summary.alive then fill(c.summary, summary_text(info)) end
+  local theirs = info.description
+  if theirs and theirs ~= "" and (info.change ~= before.change or theirs ~= before.description) then
+    edit.insert(c.msg, c.msg:len(), "\n" .. theirs)
+    echo.error("Not committed: @ has another description now, added to the message. C-c C-c again commits")
+  else
+    echo.error("Not committed: what would be committed has changed. Check the summary, then C-c C-c")
+  end
+end
+
 commands.define("vcs_commit_finish", function()
   local c = commit_of_buffer()
   local msg, repo = c.msg, c.repo
@@ -683,9 +743,17 @@ commands.define("vcs_commit_finish", function()
   end
   c.committing, msg.read_only = true, true
   local job = action(repo, label, function(job, done)
-    repo.backend.commit(job, message, c.info, function(r)
+    repo.backend.commit_info(job, function(info, problem)
+      if info and info.state == c.info.state then
+        return repo.backend.commit(job, message, info, function(r)
+          writable()
+          done(r)
+        end)
+      end
       writable()
-      done(r)
+      job:done()
+      if info then recheck(c, info) else echo.error("Not committed: " .. problem) end
+      refresh_repo(repo)
     end)
   end, function(r)
     close_commit(c, buffer.current() == msg)
@@ -698,7 +766,7 @@ end, "Commit with this message")
 commands.define("vcs_commit_abort", function()
   local c = commit_of_buffer()
   if c.committing then error("Committing: k in the status view cancels", 0) end
-  if c.msg:text() ~= c.info.initial and not prompt.yes_no("Discard the commit message?") then return end
+  if c.msg:text() ~= c.initial and not prompt.yes_no("Discard the commit message?") then return end
   close_commit(c, true)
 end, "Give up writing the commit message")
 

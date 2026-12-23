@@ -55,18 +55,24 @@ local function commit_text(c)
   return text .. (c.empty and " (empty)" or "") .. " (no description)"
 end
 
-local function parse_changes(out, skip)
-  local changes = {}
-  local fields = out:gmatch("([^%z]*)%z")
-  for char in fields do
-    local source, target = fields(), fields()
-    if not skip[target] then
-      changes[#changes + 1] = {
-        path = target, orig = (char == "R" or char == "C") and source or nil, word = WORDS[char] or char,
-      }
+-- Takes the fields of CHANGES one at a time, leaving out the paths in `skip`.
+local function changes_parser(skip)
+  local changes, char, source = {}, nil, nil
+  return vcs.records(function(data, from, to)
+    local field = data:sub(from, to)
+    if not char then
+      char = field
+    elseif not source then
+      source = field
+    else
+      if not skip[field] then
+        changes[#changes + 1] = {
+          path = field, orig = (char == "R" or char == "C") and source or nil, word = WORDS[char] or char,
+        }
+      end
+      char, source = nil, nil
     end
-  end
-  return changes
+  end), changes
 end
 
 function M.status(job, snapshot, cb)
@@ -78,14 +84,15 @@ function M.status(job, snapshot, cb)
     for _, parent in ipairs(parents) do head = head .. "  |  parent " .. commit_text(parent) end
     local skip = {}
     for _, e in ipairs(conflicts) do skip[e.path] = true end
-    job:run(read("diff", "-r", "@", "-T", CHANGES), PARSE, function(d)
+    local feed, changes = changes_parser(skip)
+    job:run(read("diff", "-r", "@", "-T", CHANGES), { parse = true, on_stdout = feed }, function(d)
       if d.code ~= 0 then return cb(nil, failure(d)) end
       cb({
         head = head,
         clean = "The working copy has no changes",
         groups = {
           { name = "conflicts", title = "Conflicts", entries = conflicts },
-          { name = "changes", title = "Changes", entries = parse_changes(d.out, skip) },
+          { name = "changes", title = "Changes", entries = changes },
         },
       })
     end)
@@ -109,29 +116,41 @@ function M.diff(job, _, entry, cb)
   end)
 end
 
+-- The change and commit id of @ (the latter differs with every change of its tree,
+-- description or parents) and its description.
+local NOW = [[change_id ++ "\0" ++ commit_id ++ "\0" ++ description]]
+
 function M.commit_info(job, cb)
   M.status(job, true, function(model, message)
     if not model then return cb(nil, message) end
-    job:run(read("log", "--no-graph", "-r", "@", "-T", "description"), PARSE, function(r)
+    job:run(read("log", "--no-graph", "-r", "@", "-T", NOW), PARSE, function(r)
       if r.code ~= 0 then return cb(nil, failure(r)) end
-      local files = {}
+      local change, commit, description = r.out:match("^(%w+)%z(%w+)%z(.*)$")
+      local files, count = {}, 0
       for _, group in ipairs(model.groups) do
         for _, e in ipairs(group.entries) do
-          files[#files + 1] = string.format("  %-11s%s%s", e.word, e.orig and (e.orig .. " -> ") or "", e.path)
+          count = count + 1
+          if count <= vcs.SHOWN then
+            files[count] = string.format("  %-11s%s%s", e.word, e.orig and (e.orig .. " -> ") or "", e.path)
+          end
         end
       end
-      if #files == 0 and r.out == "" then return cb(nil, "Nothing to commit") end
-      cb({ files = files, initial = r.out })
+      if count == 0 and description == "" then return cb(nil, "Nothing to commit") end
+      cb({
+        files = files, count = count, initial = description, description = description,
+        change = change, state = change .. commit,
+      })
     end)
   end)
 end
 
 -- "jj commit" takes its message as an argument or from an editor only; these two
--- steps are the same, with the message on stdin.
-function M.commit(job, message, _, cb)
-  job:run(jj("describe", "--stdin"), { stdin = message, log = true }, function(r)
+-- steps are the same, with the message on stdin. Both name the change the summary
+-- showed, so that no other change can get the message.
+function M.commit(job, message, info, cb)
+  job:run(jj("describe", "--stdin", "-r", info.change), { stdin = message, log = true }, function(r)
     if r.code ~= 0 then return cb(r) end
-    job:run(jj("new"), { log = true }, cb)
+    job:run(jj("new", info.change), { log = true }, cb)
   end)
 end
 
@@ -194,6 +213,9 @@ function M.push(job, cb)
         end
         job:run(argv, { env = env, log = true }, function(p)
           if p.code == 0 and order[i + 1] then return step(i + 1) end
+          local went = {}
+          for _, to in ipairs(order) do went[#went + 1] = table.concat(push[to], " ") .. " to " .. to end
+          p.pushed = table.concat(went, ", ")
           cb(p, note)
         end)
       end
