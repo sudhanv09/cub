@@ -182,10 +182,24 @@ local function decorate(buf)
 end
 
 local list_timer, rest_dirty
+local told_lone = setmetatable({}, { __mode = "k" })
 
 local function render_list() end -- defined with the list, below
 
 local function refresh(buf)
+  if text.lone_cr(buf) then
+    if store[buf.path] and not told_lone[buf] then
+      told_lone[buf] = true
+      echo.show("Diagnostics hidden: the buffer has a lone \\r, which servers count as a line end")
+    end
+    if shown[buf] then
+      shown[buf] = nil
+      decorate(buf)
+      rest_dirty = true
+      modes.update_mode_line()
+    end
+    return
+  end
   local per_client = store[buf.path]
   local list = {}
   for c, slot in pairs(per_client or {}) do
@@ -580,12 +594,15 @@ local function places(buf, whole)
     for path, per_client in pairs(store) do
       if path:sub(1, #root + 1) == root .. "/" then
         local open = buffer.find_by_path(path)
-        if open and shown[open] then
-          for _, d in ipairs(shown[open]) do add(path, d, open) end
-        else
-          for _, slot in pairs(per_client) do
-            for _, kind in ipairs { "push", "pull" } do
-              for _, d in ipairs(slot[kind] or {}) do add(path, d, nil) end
+        local skip = open and text.lone_cr(open) or not open and text.lone_cr_file(path)
+        if not skip then
+          if open and shown[open] then
+            for _, d in ipairs(shown[open]) do add(path, d, open) end
+          else
+            for _, slot in pairs(per_client) do
+              for _, kind in ipairs { "push", "pull" } do
+                for _, d in ipairs(slot[kind] or {}) do add(path, d, nil) end
+              end
             end
           end
         end

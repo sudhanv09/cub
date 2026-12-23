@@ -675,6 +675,19 @@ test("server edits keep invalid UTF-8 bytes and refuse changing them", function(
   buffer.kill(lines)
 end)
 
+test("server edits are refused for a buffer with a lone \\r", function()
+  local buf = buffer.new("*cr*")
+  edit.insert(buf, 0, "x = 1  # a\rb = 2\nc  =  3\n")
+  undo.mark_saved(buf)
+  local ok, why = lsp.apply_text_edits(buf, {
+    te(0, 0, 5, 0, "x = 1  # a\rb = 2\nc = 3\n"),
+  }, "utf-8")
+  H.eq(ok, nil)
+  H.ok(why:match("lone"), why)
+  H.eq(buf:text(), "x = 1  # a\rb = 2\nc  =  3\n", "nothing applied")
+  buffer.kill(buf)
+end)
+
 test("workspace edits: unopened files, versions, file operations asked first", function()
   local dir = project()
   use(fake("fake"))

@@ -642,6 +642,26 @@ end)
 -- A real server
 ---------------------------------------------------------------------------
 
+test("lone \\r: diagnostics and navigation show no wrong places", function()
+  use(fake("cr", { "--cr-lines" }))
+  local dir = project {
+    ["a.txt"] = "x = 1\rWARN here\nERR later\n",
+    ["lib.txt"] = "x\rdef foo\ruse foo\n",
+  }
+  local buf = ready(open(dir .. "/a.txt"))
+  pump(function() return H.echo():find("lone", 1, true) end, "the reason")
+  H.eq(#diagnostics.of(buf), 0)
+  H.eq(underlines(buf), "")
+  local lib = ready(open(dir .. "/lib.txt"))
+  local use_pos = assert(lib:find("foo", 10))
+  H.view():set_point(use_pos)
+  dispatch(core.EV.TIMER)
+  H.keys("M-.")
+  pump(function() return H.echo():find("lone", 1, true) end, "the refusal")
+  H.eq(H.point(), use_pos, "no wrong jump")
+  close_all()
+end)
+
 test("ruff: formatting keeps invalid UTF-8 bytes", function()
   local probe = proc.start { cmd = { "ruff", "--version" } }
   if not probe then

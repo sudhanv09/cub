@@ -638,7 +638,7 @@ function Client:sync(doc)
   local changes = doc.watch:take()
   doc.gen = buf.gen
   if (changes and #changes == 0) or self.sync_change == 0 then return end
-  if self.sync_change == 1 or not changes then
+  if self.sync_change == 1 or not changes or text.lone_cr(buf) then
     changes = { { text = self:clean(buf:text()) } }
   elseif self.encoding == "utf-8" then
     for i = 1, #changes do changes[i].text = self:clean(changes[i].text) end

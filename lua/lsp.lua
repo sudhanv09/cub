@@ -693,6 +693,9 @@ end
 function M.apply_text_edits(buf, edits, encoding)
   if not buf.alive then return nil, "the buffer is gone" end
   if buf.read_only then return nil, buf.name .. " is read-only" end
+  if text.lone_cr(buf) then
+    return nil, "the buffer has a lone \\r; servers count it as a line end"
+  end
   encoding = encoding or "utf-16"
   local list, message = plan(buf, edits, encoding)
   if not list then return nil, message end

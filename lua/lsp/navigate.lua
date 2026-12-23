@@ -20,6 +20,7 @@ local echo = require "echo"
 local json = require "json"
 local lsp = require "lsp"
 local minibuffer = require "minibuffer"
+local text = require "lsp.text"
 local timer = require "timer"
 local view = require "view"
 local xref = require "xref"
@@ -50,6 +51,21 @@ local function place_of(c, location)
   return p
 end
 
+local function lone_cr(path, cache)
+  local buf = buffer.find_by_path(path)
+  if buf then return text.lone_cr(buf) end
+  if cache[path] == nil then cache[path] = text.lone_cr_file(path) end
+  return cache[path]
+end
+
+local function no_lone(buf)
+  if text.lone_cr(buf) then
+    echo.show("The buffer has a lone \\r, which servers count as a line end")
+    return false
+  end
+  return true
+end
+
 -- The byte of its line a place starts at: servers count in different units.
 local function column(p, cache)
   if p.encoding == "utf-8" then return p.character end
@@ -65,21 +81,25 @@ local function column(p, cache)
 end
 
 local function places_of(answers)
-  local out, seen, cache = {}, {}, {}
+  local out, seen, cache, lone, skipped = {}, {}, {}, {}, false
   for _, a in ipairs(answers) do
     local result = a.result
     if result.uri or result.targetUri then result = { result } end
     for _, location in ipairs(result) do
       local p = place_of(a.c, location)
-      -- One server does not name a place twice; two may, each in its units.
-      local key = p and ("%s:%d:%d"):format(p.path, p.line, #answers > 1 and column(p, cache) or p.character)
-      if p and not seen[key] then
-        seen[key] = true
-        out[#out + 1] = p
+      if p and lone_cr(p.path, lone) then
+        skipped = true
+      elseif p then
+        -- One server does not name a place twice; two may, each in its units.
+        local key = ("%s:%d:%d"):format(p.path, p.line, #answers > 1 and column(p, cache) or p.character)
+        if not seen[key] then
+          seen[key] = true
+          out[#out + 1] = p
+        end
       end
     end
   end
-  return out
+  return out, skipped
 end
 
 -- Rows and notes of a list of places.
@@ -103,6 +123,7 @@ end
 
 local function goto_places(method, what, extra)
   local buf, pos = buffer.current(), view.current():point()
+  if not no_lone(buf) then return end
   local handle = lsp.gather(buf, method, function(c)
     local params = lsp.position_params(c, buf, pos)
     if extra then
@@ -110,8 +131,12 @@ local function goto_places(method, what, extra)
     end
     return params
   end, function(answers, err)
-    local places = places_of(answers)
-    if #places == 0 then return failed(err, "No " .. what .. " found") end
+    local places, skipped = places_of(answers)
+    if #places == 0 then
+      if err then return failed(err) end
+      if skipped then return echo.show("No " .. what .. ": servers count a lone \\r as a line end") end
+      return failed(nil, "No " .. what .. " found")
+    end
     later(function()
       if #places == 1 then
         xref.jump(places[1])
@@ -163,6 +188,7 @@ end
 
 commands.define("lsp_symbols", function()
   local buf = buffer.current()
+  if not no_lone(buf) then return end
   local handle = lsp.gather(buf, "textDocument/documentSymbol", function(c)
     return { textDocument = { uri = c.docs[buf].uri } }
   end, function(answers, err)
@@ -186,13 +212,14 @@ commands.define("lsp_workspace_symbols", function()
   local items, asked, request, delay = {}, nil, nil, nil
   local source = {}
 
+  local lone_cache = {}
   local function answer(answers)
     items = {}
     for _, a in ipairs(answers) do
       for _, s in ipairs(a.result) do
         local location = s.location
         local path = location and lsp.path(location.uri)
-        if path then
+        if path and not lone_cr(path, lone_cache) then
           local p = location.range and position(location.range) or { line = 0, character = 0 }
           p.path, p.encoding, p.id = path, a.c.encoding, #items + 1
           p.text = trim(tostring(s.name))

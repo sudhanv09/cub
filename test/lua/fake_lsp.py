@@ -27,6 +27,7 @@ INIT_DELAY = float(option("--init-delay", "0")) / 1000
 HOVER_DELAY = float(option("--hover-delay", "0")) / 1000
 IGNORE_SHUTDOWN = "--ignore-shutdown" in sys.argv
 NO_HOVER = "--no-hover" in sys.argv
+CR_LINES = "--cr-lines" in sys.argv
 
 docs = {}  # uri -> [text, version]
 errors = []
@@ -68,7 +69,31 @@ def width(ch):
     return 2 if ord(ch) > 0xFFFF else 1
 
 
+def line_bounds(text):
+    starts, ends = [0], []
+    for m in re.finditer(r"\r\n|\r|\n", text):
+        ends.append(m.start())
+        starts.append(m.end())
+    ends.append(len(text))
+    return starts, ends
+
+
 def offset(text, position):
+    if CR_LINES:
+        starts, ends = line_bounds(text)
+        line = position["line"]
+        if line >= len(starts):
+            raise ValueError("position past the last line: %r" % position)
+        start, stop = starts[line], ends[line]
+        units, i = 0, start
+        while units < position["character"]:
+            if i >= stop:
+                raise ValueError("position past the line: %r" % position)
+            units += width(text[i])
+            i += 1
+        if units != position["character"]:
+            raise ValueError("position inside a character: %r" % position)
+        return i
     start = 0
     for _ in range(position["line"]):
         start = text.index("\n", start) + 1
@@ -115,6 +140,15 @@ def ui_capabilities(caps):
 
 
 def position(text, i):
+    if CR_LINES:
+        line, start = 0, 0
+        for m in re.finditer(r"\r\n|\r|\n", text):
+            if m.end() <= i:
+                line += 1
+                start = m.end()
+            else:
+                break
+        return {"line": line, "character": sum(width(ch) for ch in text[start:i])}
     start = text.rfind("\n", 0, i) + 1
     return {"line": text.count("\n", 0, i), "character": sum(width(ch) for ch in text[start:i])}
 
