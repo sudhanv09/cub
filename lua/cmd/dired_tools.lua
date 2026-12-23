@@ -1069,11 +1069,16 @@ local function line_reader(path, fn)
     if line:byte(-1) == 13 then line = line:sub(1, -2) end
     return fn(line, number)
   end
+  local closed = false
   local function finish()
-    file:close()
+    if not closed then
+      closed = true
+      file:close()
+    end
     return true
   end
-  return function(deadline)
+  local function reader(deadline)
+    if closed then return true end
     repeat
       local chunk = file:read(65536)
       if not chunk then
@@ -1099,6 +1104,7 @@ local function line_reader(path, fn)
     until deadline and core.sys.now() >= deadline
     return false
   end
+  return reader, finish
 end
 
 M.search_map = keymap.new()
@@ -1272,16 +1278,150 @@ commands.define("dired_search_stop", function()
   if not stop_search() then echo.show("The search has ended") end
 end, "Stop the search")
 
-local function has_match(path, query, pattern_mode)
-  local found = false
-  local step = line_reader(path, function(line)
-    local matches = search.line_matches(line, query, pattern_mode)
-    found = matches ~= nil and matches[1] ~= nil
-    return found
-  end)
-  local _, err = step()
-  return found, err
+local query_scan -- the query replace whose files are being scanned
+
+local function stop_query_timer(state)
+  if state.handle then timer.cancel(state.handle); state.handle = nil end
 end
+
+local function close_query_reader(state)
+  if state.reader_close then state.reader_close() end
+  state.reader, state.reader_close = nil, nil
+end
+
+local function finish_query_replace(state, stopped)
+  if not state.active then return end
+  state.active = false
+  stop_query_timer(state)
+  close_query_reader(state)
+  if query_scan == state then query_scan = nil end
+  tasks[state] = nil
+  local dbuf, win = state.dbuf, state.win
+  if win and not win.deleted and dbuf and dbuf.alive then window.set_buffer(win, dbuf) end
+  local summary = string.format("Replaced %d %s in %d %s", state.total,
+    state.total == 1 and "occurrence" or "occurrences", #state.changed,
+    #state.changed == 1 and "file" or "files")
+  local skipped = state.skipped
+  if skipped[1] then summary = summary .. "; skipped " .. table.concat(skipped, ", ") end
+  if not stopped and state.changed[1]
+      and prompt.yes_no(string.format("Save %d changed %s?", #state.changed,
+        #state.changed == 1 and "file" or "files")) then
+    for _, buf in ipairs(state.changed) do
+      if buf.alive then commands.run("save", buf) end
+    end
+  elseif state.changed[1] then
+    summary = summary .. " (not saved; C-x s saves)"
+  end
+  if skipped[1] then echo.error(summary) else echo.show(summary) end
+end
+
+local function cancel_query_replace()
+  local state = query_scan
+  if state and state.active then
+    state.stopped = true
+    finish_query_replace(state, true)
+    return true
+  end
+  return false
+end
+
+hooks.add("pre_command", function(name)
+  if name == "keyboard_quit" then cancel_query_replace() end
+end)
+
+-- Scans until a file matches, the files are done, or the slice is over.
+local function scan_query_files(state, deadline)
+  while true do
+    if not state.reader then
+      local path = state.files[state.i]
+      if not path then return "done" end
+      state.reader_path, state.found, state.read_err = path, false, nil
+      state.reader, state.reader_close = line_reader(path, function(line)
+        local matches = search.line_matches(line, state.from, state.pattern_mode)
+        state.found = matches ~= nil and matches[1] ~= nil
+        return state.found
+      end)
+    end
+    local finished, err = state.reader(deadline)
+    if err then state.read_err = err end
+    if finished then
+      local path, found, rerr = state.reader_path, state.found, state.read_err
+      close_query_reader(state)
+      state.i = state.i + 1
+      if rerr then state.skipped[#state.skipped + 1] = visible(basename(path)) .. ": " .. rerr end
+      if found then return "match", path end
+    elseif deadline and core.sys.now() >= deadline then
+      return "more"
+    end
+    if deadline and core.sys.now() >= deadline then return "more" end
+  end
+end
+
+local process_query_replace, schedule_query_replace
+
+schedule_query_replace = function(state)
+  if not state.active or state.stopped then return end
+  state.handle = timer.after(1, function()
+    state.handle = nil
+    if state.active and not state.stopped then
+      commands.run("dired_query_replace_continue")
+    end
+  end)
+end
+
+process_query_replace = function(state)
+  local deadline = core.sys.now() + SLICE_MS
+  while state.active do
+    if state.stopped then
+      finish_query_replace(state, true)
+      return
+    end
+    local action, path = scan_query_files(state, deadline)
+    if action == "more" then
+      schedule_query_replace(state)
+      return
+    elseif action == "done" then
+      finish_query_replace(state, false)
+      return
+    end
+    local target, open_err = dired_cmd.file_buffer_for(path)
+    if not target then
+      state.skipped[#state.skipped + 1] = visible(basename(path)) .. ": " .. tostring(open_err)
+    elseif target.read_only then
+      state.skipped[#state.skipped + 1] = visible(basename(path)) .. " is read-only"
+    else
+      local win = state.win
+      if not win or win.deleted then
+        win = window.current()
+        state.win = win
+      end
+      window.set_buffer(win, target)
+      local v = view.current()
+      v:deactivate_mark()
+      v:set_point(0)
+      local result = search.query_replace(state.pattern_mode,
+        { from = state.from, to = state.to, multi = true, all = state.all, start_pos = 0 })
+      state.to, state.all = result.to, state.all or result.all
+      state.total = state.total + result.count
+      if result.count > 0 then state.changed[#state.changed + 1] = target end
+      deadline = core.sys.now() + SLICE_MS
+      if result.stopped then
+        state.stopped = true
+        finish_query_replace(state, true)
+        return
+      end
+    end
+    if core.sys.now() >= deadline then
+      schedule_query_replace(state)
+      return
+    end
+  end
+end
+
+commands.define("dired_query_replace_continue", function()
+  local state = query_scan
+  if state then process_query_replace(state) end
+end, "Continue the query replace from Dired")
 
 command("dired_do_query_replace", function(dbuf)
   local list = targets(dbuf)
@@ -1291,48 +1431,22 @@ command("dired_do_query_replace", function(dbuf)
   if not from then return end
   local to = prompt.read("Query replace " .. visible(from) .. " with")
   if to == nil then return end
-  local win = window.current()
-  local all, stopped, total = false, false, 0
-  local changed, skipped = {}, {}
-  for _, path in ipairs(files) do
-    local found, err = has_match(path, from, pattern_mode)
-    if err then skipped[#skipped + 1] = visible(basename(path)) .. ": " .. err end
-    if found then
-      local target, open_err = dired_cmd.file_buffer_for(path)
-      if not target then
-        skipped[#skipped + 1] = visible(basename(path)) .. ": " .. tostring(open_err)
-      elseif target.read_only then
-        skipped[#skipped + 1] = visible(basename(path)) .. " is read-only"
-      else
-        window.set_buffer(win, target)
-        local v = view.current()
-        v:deactivate_mark()
-        v:set_point(0)
-        local result = search.query_replace(pattern_mode,
-          { from = from, to = to, multi = true, all = all, start_pos = 0 })
-        to, all = result.to, all or result.all
-        total = total + result.count
-        if result.count > 0 then changed[#changed + 1] = target end
-        if result.stopped then
-          stopped = true
-          break
-        end
-      end
+  cancel_query_replace()
+  local state = {
+    dbuf = dbuf, win = window.current(), files = files,
+    from = from, to = to, pattern_mode = pattern_mode,
+    all = false, total = 0, changed = {}, skipped = {},
+    i = 1, found = false, active = true, stopped = false,
+  }
+  state.cancel = function()
+    if state.active then
+      state.stopped = true
+      finish_query_replace(state, true)
     end
   end
-  if dbuf.alive then window.set_buffer(win, dbuf) end
-  local summary = string.format("Replaced %d %s in %d %s", total, total == 1 and "occurrence" or "occurrences",
-    #changed, #changed == 1 and "file" or "files")
-  if skipped[1] then summary = summary .. "; skipped " .. table.concat(skipped, ", ") end
-  if not stopped and changed[1]
-      and prompt.yes_no(string.format("Save %d changed %s?", #changed, #changed == 1 and "file" or "files")) then
-    for _, buf in ipairs(changed) do
-      if buf.alive then commands.run("save", buf) end
-    end
-  elseif changed[1] then
-    summary = summary .. " (not saved; C-x s saves)"
-  end
-  if skipped[1] then echo.error(summary) else echo.show(summary) end
+  query_scan = state
+  tasks[state] = true
+  process_query_replace(state)
 end, "Query replace through the marked files (C-u: Lua pattern; ! this file, Y all files)")
 
 ---------------------------------------------------------------------------

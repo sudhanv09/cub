@@ -471,6 +471,60 @@ local function run()
   H.type("y")
   H.type("y") -- save
   H.eq(slurp(qdir .. "/q5.txt"), "saved\n")
+
+  -- A scan over many files runs in timer slices and C-g stops it.
+  local many = {}
+  local big = string.rep("x", 24 * 1024 - 1) .. "\n"
+  for i = 1, 400 do many[string.format("m%03d.txt", i)] = big end
+  many["m400.txt"] = "foo\n"
+  local sbuf, sdir = fresh("qscan", many)
+  local marks = {}
+  for _, e in ipairs(dired.entries(sbuf)) do marks[#marks + 1] = e end
+  H.eq(#marks, 400, "all scan files listed")
+  for _, e in ipairs(marks) do dired.set_mark(sbuf, e, "*") end
+  pump_timers()
+  local before_scan = timer.pending()
+  H.type("Q")
+  answer("foo")
+  answer("bar")
+  H.eq(timer.pending(), before_scan + 1, "the scan is sliced across timer events")
+  H.ok(not prompt.active(), "no replacement prompt while scanning")
+  H.keys("C-g")
+  H.eq(timer.pending(), before_scan, "C-g cancels the scan timer")
+  H.ok(not prompt.active(), "no prompt after C-g")
+  for i = 1, 400 do
+    local name = string.format("m%03d.txt", i)
+    H.eq(slurp(sdir .. "/" .. name), many[name], "untouched " .. name)
+  end
+  H.eq(buffer.find_by_path(sdir .. "/m400.txt"), nil, "no match file opened")
+
+  -- Files changed, removed or whose buffer is killed while scanning do not break it.
+  local late = {}
+  for i = 1, 300 do late[string.format("a%03d.txt", i)] = big end
+  late["z-killed.txt"] = "foo\n"
+  late["z-changed.txt"] = "foo\n"
+  late["z-deleted.txt"] = "foo\n"
+  local lbuf, ldir = fresh("qscan2", late)
+  for _, e in ipairs(dired.entries(lbuf)) do dired.set_mark(lbuf, e, "*") end
+  local killed = cmd_dired.file_buffer_for(ldir .. "/z-killed.txt")
+  pump_timers()
+  local before_scan2 = timer.pending()
+  H.type("Q")
+  answer("foo")
+  answer("bar")
+  H.eq(timer.pending(), before_scan2 + 1, "second scan is sliced")
+  buffer.kill(killed)
+  spit(ldir .. "/z-changed.txt", "none\n")
+  os.remove(ldir .. "/z-deleted.txt")
+  pump_timers()
+  H.ok(prompt.active(), "later match still offered")
+  H.type("y")
+  H.ok(prompt.active(), "offers to save")
+  H.type("n")
+  H.eq(buffer.find_by_path(ldir .. "/z-killed.txt"):text(), "bar\n")
+  H.eq(slurp(ldir .. "/z-changed.txt"), "none\n")
+  H.ok(not exists(ldir .. "/z-deleted.txt"))
+  has(echo.last, "skipped", "missing file reported")
 end
 
 local ok, err = xpcall(run, debug.traceback)
