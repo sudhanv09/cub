@@ -77,11 +77,19 @@ local function join(dir, rel)
   return dir .. "/" .. rel
 end
 
+-- Line 1 of a UTF-8 BOM file: rg strips the BOM, cub keeps its 3 bytes.
+local function bom_offset(buf, ls)
+  if ls == 0 and buf:len() >= 3 and buf:read(0, 3) == "\239\187\191" then return 3 end
+  return 0
+end
+
 local function entry_position(buf, line, col)
   local count = buf:line_count()
   local idx = math.max(0, math.min((line or 1) - 1, count - 1))
   local ls, le = buf:line_bounds(idx)
-  return math.max(ls, math.min(ls + math.max(0, (col or 1) - 1), le))
+  local pos = math.max(ls, math.min(ls + math.max(0, (col or 1) - 1), le))
+  if idx == 0 then pos = math.min(pos + bom_offset(buf, ls), le) end
+  return pos
 end
 
 ---------------------------------------------------------------------------
@@ -108,11 +116,10 @@ local function candidate_spans(cand)
 end
 
 local function make_candidate(path, line, col, text, pattern, id)
-  local prefix = path .. ":" .. tostring(line)
   return {
     id = id,
     text = text,
-    match_text = prefix .. " " .. text,
+    match_text = string.format("%s:%d %s", path, line, text),
     data = { path = path, line = line, col = col, text = text, pattern = pattern },
   }
 end
@@ -162,8 +169,8 @@ end
 -- Parsing rg output is bounded per event; the rest is picked up by a timer event,
 -- so a burst of results never holds up typing. Both `--json` (exact submatch spans)
 -- and the older NUL-separated line format are understood.
-local EVENT_BUDGET_MS = 0.5
-local EVENT_MAX_RECORDS = 50
+local EVENT_BUDGET_MS = 0.3
+local EVENT_MAX_RECORDS = 30
 local rg_event_start = core.sys.now()
 
 hooks.add("pre_event", function()
@@ -189,14 +196,11 @@ local function json_line_candidate(line, pattern)
     end
     text = text:sub(1, cut)
   end
+  -- Spans stay in the real line's coordinates even when the displayed text is cut.
   local spans = {}
   for _, sm in ipairs(d.submatches or {}) do
     local a, b = tonumber(sm.start), tonumber(sm["end"])
-    if a and b then
-      a = math.max(0, math.min(a, #text))
-      b = math.max(0, math.min(b, #text))
-      if b > a then spans[#spans + 1] = { a, b } end
-    end
+    if a and b and a >= 0 and b > a then spans[#spans + 1] = { a, b } end
   end
   local line_no = tonumber(d.line_number) or 1
   local col = spans[1] and (spans[1][1] + 1) or 1
@@ -207,7 +211,7 @@ end
 
 local function start_rg(dir, pattern, on_batch, on_done)
   local job = {
-    canceled = false, finished = false, raw = "", stderr = {}, count = 0,
+    canceled = false, finished = false, raw = "", raw_pos = 1, stderr = {}, count = 0,
     timer = nil, proc = nil, format = nil, exit_code = nil, exit_done = false,
   }
   local parse_step, finish_exit, schedule_drain
@@ -222,6 +226,7 @@ local function start_rg(dir, pattern, on_batch, on_done)
     job.canceled = true
     job.finished = true
     job.raw = ""
+    job.raw_pos = 1
     if job.timer then timer.cancel(job.timer); job.timer = nil end
     if job.proc then
       job.proc:kill()
@@ -256,11 +261,20 @@ local function start_rg(dir, pattern, on_batch, on_done)
   end
 
   local function has_more()
+    local raw, pos = job.raw, job.raw_pos
     if job.format == "json" then
-      return job.raw:find("\n", 1, true) ~= nil
+      return raw:find("\n", pos, true) ~= nil
     end
-    local z = job.raw:find("\0", 1, true)
-    return z ~= nil and job.raw:find("\n", z + 1, true) ~= nil
+    local z = raw:find("\0", pos, true)
+    return z ~= nil and raw:find("\n", z + 1, true) ~= nil
+  end
+
+  local function compact()
+    if job.raw_pos <= 1 then return end
+    if job.raw_pos > 65536 or (job.raw_pos - 1) > (#job.raw - job.raw_pos + 1) then
+      job.raw = job.raw:sub(job.raw_pos)
+      job.raw_pos = 1
+    end
   end
 
   parse_step = function(force_all)
@@ -272,7 +286,7 @@ local function start_rg(dir, pattern, on_batch, on_done)
     local truncated = false
     if job.format == "json" then
       local raw = job.raw
-      local pos = 1
+      local pos = job.raw_pos
       while true do
         local nl = raw:find("\n", pos, true)
         if not nl then break end
@@ -293,10 +307,11 @@ local function start_rg(dir, pattern, on_batch, on_done)
           break
         end
       end
-      job.raw = raw:sub(pos)
+      job.raw_pos = pos
+      compact()
     else
       local raw = job.raw
-      local pos = 1
+      local pos = job.raw_pos
       while true do
         local z = raw:find("\0", pos, true)
         if not z then break end
@@ -317,11 +332,13 @@ local function start_rg(dir, pattern, on_batch, on_done)
           break
         end
       end
-      job.raw = raw:sub(pos)
+      job.raw_pos = pos
+      compact()
     end
     if #batch > 0 then on_batch(batch) end
     if truncated then
       job.raw = ""
+      job.raw_pos = 1
       finish("Search stopped at 10,000 results")
       if job.proc then job.proc:kill(); job.proc = nil end
       return
@@ -441,8 +458,9 @@ local function grep_line_spans(buf, pos, cand)
   local spans = {
     { start = ls, finish = le, face = "completions_highlight", priority = 1 },
   }
+  local bom = bom_offset(buf, ls)
   for _, sp in ipairs(candidate_spans(cand)) do
-    local a, b = ls + sp[1], math.min(le, ls + sp[2])
+    local a, b = ls + bom + sp[1], math.min(le, ls + bom + sp[2])
     if b > a then
       spans[#spans + 1] = { start = a, finish = b, face = "isearch", priority = 2 }
     end
@@ -462,18 +480,30 @@ local function get_grep_buffer()
   return gbuf
 end
 
+-- A name fit for one *Grep* line (as visible() in Dired search does).
+local function visible_path(s)
+  return (s:gsub("%c", function(c)
+    if c == "\n" then return "\\n"
+    elseif c == "\t" then return "\\t"
+    else return "?" end
+  end))
+end
+
 local function fill_grep(gbuf, dir, input, items)
   local parts, spans, entries = {}, {}, {}
   local pos = 0
   for i, cand in ipairs(items) do
     local e = cand.data
-    local prefix = e.path .. ":" .. tostring(e.line) .. ":" .. tostring(e.col) .. ":"
+    local shown_path = visible_path(e.path)
+    local prefix = shown_path .. ":" .. tostring(e.line) .. ":" .. tostring(e.col) .. ":"
     local out = prefix .. e.text
-    entries[i - 1] = {
+    entries[#parts] = {
       abs = join(dir, e.path), path = e.path, line = e.line, col = e.col, text = e.text,
     }
     for _, sp in ipairs(candidate_spans(cand)) do
-      local a, b = #prefix + sp[1], #prefix + sp[2]
+      local maxb = #e.text
+      local a = math.min(#prefix + sp[1], #prefix + maxb)
+      local b = math.min(#prefix + sp[2], #prefix + maxb)
       if b > a then
         spans[#spans + 1] = { start = pos + a, finish = pos + b, face = "match" }
       end

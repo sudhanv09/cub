@@ -161,10 +161,19 @@ local function word_matches(w, s)
   return match_subsequence(w.text, s)
 end
 
+local function has_upper(s)
+  for i = 1, #s do
+    local b = s:byte(i)
+    if b >= 65 and b <= 90 then return true end
+  end
+  return false
+end
+
 function Matcher:match(text)
   local words = self.words
   if #words == 0 then return true end
-  local s = self.sensitive and text or text:lower()
+  local s = text
+  if not self.sensitive and has_upper(text) then s = text:lower() end
   for i = 1, #words do
     local w = words[i]
     local ok = word_matches(w, s)

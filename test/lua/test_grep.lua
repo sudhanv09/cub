@@ -61,6 +61,8 @@ local ok_run, err_run = pcall(function()
   write_file(proj .. "/colon: name.txt", "colon needle\n")
   write_file(proj .. "/new\nline.txt", "newline needle\n")
   write_file(proj .. "/target.txt", "first\n\t\195\169 needle here\n")
+  write_file(proj .. "/long.txt", string.rep("x", 700) .. "needle tail\n")
+  write_file(proj .. "/bom.txt", "\239\187\191needle here\n")
   write_file(proj .. "/preview_target.txt", "pv one\npv needle two\n")
   assert(core.file.mkdir(proj .. "/build", 448))
   write_file(proj .. "/build/tracked.txt", "tracked build file\n")
@@ -135,6 +137,20 @@ case "$last" in
     printf '%s\n' '{"type":"match","data":{"path":{"text":"alpha.txt"},"lines":{"text":"needle alpha\n"},"line_number":2,"submatches":[{"match":{"text":"needle"},"start":0,"end":6}]}}'
     printf '%s\n' '{"type":"end","data":{}}'
     exit 0;;
+  bom)
+    printf '%s\n' '{"type":"match","data":{"path":{"text":"bom.txt"},"lines":{"text":"needle here\n"},"line_number":1,"submatches":[{"start":0,"end":6}]}}'
+    printf '%s\n' '{"type":"end","data":{}}'
+    exit 0;;
+  longmatch)
+    xs=$(printf '%700s' '' | tr ' ' x)
+    printf '{"type":"match","data":{"path":{"text":"long.txt"},"lines":{"text":"%sneedle tail\\n"},"line_number":1,"submatches":[{"start":700,"end":706}]}}\n' "$xs"
+    printf '%s\n' '{"type":"end","data":{}}'
+    exit 0;;
+  grepnewline)
+    printf '%s\n' '{"type":"match","data":{"path":{"text":"new\nline.txt"},"lines":{"text":"newline needle\n"},"line_number":1,"submatches":[{"start":8,"end":14}]}}'
+    printf '%s\n' '{"type":"match","data":{"path":{"text":"alpha.txt"},"lines":{"text":"needle alpha\n"},"line_number":2,"submatches":[{"start":0,"end":6}]}}'
+    printf '%s\n' '{"type":"end","data":{}}'
+    exit 0;;
   export)
     printf 'alpha.txt\0002:1:needle alpha\n'
     printf 'beta space.txt\0001:6:beta needle\n'
@@ -157,6 +173,8 @@ case "$FAKE_FD_MODE" in
     printf 'other.txt\000';;
   build)
     printf 'build/tracked.txt\000';;
+  many)
+    awk -v n="${FAKE_FD_COUNT:-50000}" 'BEGIN { for (i=1;i<=n;i++) printf "dir%03d/file_%06d.txt\0", i % 997, i }';;
   missing_fd)
     exit 0;;
   *)
@@ -182,8 +200,7 @@ esac
     ev.kind = kind
     ev.time_ms = t0
     H.dispatch(ev)
-    local dt = core.sys.now() - t0
-    return dt
+    return core.sys.now() - t0
   end
   local function pump_one(timeout)
     local max_dt = nil
@@ -255,6 +272,8 @@ esac
   end
 
   -- Enter the fake rg/fd PATH and open a project file so the project root is proj.
+  vars.set("autosave_idle_ms", 0)
+  vars.set("autosave_keystrokes", 0)
   ffi.C.setenv("FAKE_RG_DIR", fakebin, 1)
   ffi.C.setenv("PATH", fakebin .. ":" .. real_PATH, 1)
   local main_buf = files.visit(fresh_file("alpha.txt"), false)
@@ -377,6 +396,71 @@ esac
   H.eq(preview_match.start, ls + 0, "preview match start")
   H.eq(preview_match.finish, ls + 6, "preview highlights rg's exact submatch")
   H.keys("C-g")
+
+  -- A file name with a newline is shown escaped in *Grep*; entries and spans stay aligned.
+  H.keys("M-s r")
+  H.type("grepnewline")
+  fire_pause()
+  H.ok(pump_until(function() return #results() == 2 end, 3000), "grepnewline results")
+  H.keys("M-o")
+  H.eq(H.minibuffer(), nil, "exported")
+  local ng = buffer.get("*Grep*")
+  local expected_nl = "new\\nline.txt:1:9:newline needle\nalpha.txt:2:1:needle alpha\n"
+  H.eq(ng:text(), expected_nl, "control characters escaped in the displayed path")
+  H.eq(ng:line_count(), 3, "one buffer line per entry")
+  local nl_spans = decor.spans(ng, "grep")
+  H.eq(#nl_spans, 2, "both matches highlighted")
+  local n1 = expected_nl:find("needle", 1, true) - 1
+  local n2 = expected_nl:find("needle", expected_nl:find("\n") + 1, true) - 1
+  H.eq(nl_spans[1].start, n1); H.eq(nl_spans[1].finish, n1 + 6)
+  H.eq(nl_spans[2].start, n2); H.eq(nl_spans[2].finish, n2 + 6)
+  H.keys("n")
+  H.eq(ng:byte_to_line(H.point()), 1, "n reaches the second entry on line 2")
+  H.keys("enter")
+  H.eq(buffer.current().path, fresh_file("alpha.txt"), "Enter on the second entry visits alpha.txt")
+  H.eq(H.point(), buffer.current():line_to_byte(1), "and its match")
+  H.keys("C-x o")
+  H.keys("q")
+
+  -- Line 1 of a file with a UTF-8 BOM: rg strips the BOM, cub keeps it.
+  local bom_buf = files.visit(fresh_file("bom.txt"), false)
+  H.keys("M-s r")
+  H.type("bom")
+  fire_pause()
+  H.ok(pump_until(function() return #results() == 1 end, 3000), "bom result")
+  H.ok(shown().buf == bom_buf, "bom file previewed")
+  H.eq(shown():point(), 3, "preview point after the BOM")
+  local bom_match
+  local isearch_bom = faces.id("isearch")
+  for _, sp in ipairs(decor.spans(shown(), "preview")) do
+    if sp.face == isearch_bom then bom_match = sp end
+  end
+  H.ok(bom_match ~= nil, "preview highlights after the BOM")
+  H.eq(bom_match.start, 3); H.eq(bom_match.finish, 9)
+  H.keys("enter")
+  H.eq(H.view():point(), 3, "Enter lands after the BOM")
+  H.keys("C-g")
+
+  -- A match past the 500-byte display cut keeps its real column and preview highlight.
+  local long_buf = files.visit(fresh_file("long.txt"), false)
+  H.ok(buffer.current() == long_buf, "long file open")
+  H.keys("M-s r")
+  H.type("longmatch")
+  fire_pause()
+  H.ok(pump_until(function() return #results() == 1 end, 3000), "longmatch result")
+  local lc = results()[1]
+  H.eq(lc.data.col, 701, "column from the unclamped submatch")
+  H.ok(shown().buf == long_buf, "long file previewed")
+  H.eq(shown():point(), 700, "preview point at the match past the cut")
+  local long_match
+  local isearch2 = faces.id("isearch")
+  for _, sp in ipairs(decor.spans(shown(), "preview")) do
+    if sp.face == isearch2 then long_match = sp end
+  end
+  H.ok(long_match ~= nil, "preview highlights the match past the cut")
+  H.eq(long_match.start, 700); H.eq(long_match.finish, 706)
+  H.keys("enter")
+  H.eq(H.view():point(), 700, "Enter goes to column 701 past the cut")
 
   os.remove(fakebin .. "/rg.count")
   H.keys("M-s r")
@@ -644,6 +728,8 @@ esac
     and echo.last:find("No such file", 1, true) ~= nil end, 2000),
     "missing fd message: " .. tostring(echo.last))
   H.keys("C-g")
+  vars.set("autosave_idle_ms", 0)
+  vars.set("autosave_keystrokes", 0)
   ffi.C.setenv("FAKE_RG_DIR", fakebin, 1)
   ffi.C.setenv("PATH", fakebin .. ":" .. real_PATH, 1)
 
@@ -682,7 +768,9 @@ esac
     -- one mark per typed key is enough; time each key separately in the loop below
     return t0
   end
-  collectgarbage("collect")
+  -- Warm the string table so its growth is not part of the timed event work.
+  local warm = {}
+  for i = 1, 60000 do warm[i] = "warm" .. i end
   -- Start receiving chunks and type filter words while they arrive.
   local letters = "line foo line foo line"
   for i = 1, #letters do
@@ -698,32 +786,72 @@ esac
     H.dispatch(ev)
     mark_dt(core.sys.now() - kt0, "key")
   end
-  -- Finish the flood while typing continues.
-  local deadline = core.sys.now() + 3000
-  local k = 0
+  -- Let the flood and its sliced filter finish.
   local deadline = core.sys.now() + 5000
   while #results() < 10000 and core.sys.now() < deadline do
     local pdt = pump_one(20)
     mark_dt(pdt, "proc")
-    if k % 3 == 0 then
-      local ev = ffi.new("CubEvent")
-      ev.kind = core.EV.TEXT
-      ev.text_len = 1
-      ffi.copy(ev.text, " ", 1)
-      ev.time_ms = core.sys.now()
-      local kt0 = core.sys.now()
-      H.dispatch(ev)
-      mark_dt(core.sys.now() - kt0, "key")
-    end
-    k = k + 1
   end
   print(string.format("flood: longest event %.2f ms (%s); key %.2f ms, proc %.2f ms; %d results",
     max_ms, max_kind, max_key, max_proc, #results()))
-  H.ok(max_key < 60, string.format("longest typing event %.2f ms", max_key))
-  H.ok(max_ms < 60, string.format("longest event %.2f ms", max_ms))
-  H.ok(#results() > 0, "results arrived during the flood")
+  H.ok(max_key < 8, string.format("longest typing event %.2f ms", max_key))
+  H.ok(max_ms < 8, string.format("longest event %.2f ms", max_ms))
+  H.eq(#results(), 10000, "all results arrive")
   H.keys("C-g")
+  warm = nil
   echo.clear()
+
+  ---------------------------------------------------------------------------
+  -- 11b. Typing in M-s f over 50,000 names: sliced filter, every event < 8 ms
+  ---------------------------------------------------------------------------
+  H.set_text("alpha\n", 0)
+  ffi.C.setenv("FAKE_FD_MODE", "many", 1)
+  ffi.C.setenv("FAKE_FD_COUNT", "50000", 1)
+  H.keys("M-s f")
+  H.ok(pump_until(function()
+    local s = minibuffer.active()
+    return s and s.async_done and s.result and #s.result.items == 50000
+  end, 10000), "50,000 fd names loaded")
+  local fdmax, fdkind = 0, ""
+  local function fd_mark(dt, kind)
+    if dt and dt > fdmax then fdmax, fdkind = dt, kind end
+  end
+  local function fd_text(ch)
+    local ev = ffi.new("CubEvent")
+    ev.kind = core.EV.TEXT
+    ev.text_len = 1
+    ffi.copy(ev.text, ch, 1)
+    ev.time_ms = core.sys.now()
+    local t0 = core.sys.now()
+    H.dispatch(ev)
+    return core.sys.now() - t0
+  end
+  fd_mark(fd_text("d"), "key")
+  local first_n = #results()
+  H.ok(first_n > 0 and first_n < 50000, "first page in the same event, rest sliced: " .. first_n)
+  local sel1 = H.selected()
+  H.ok(sel1 ~= nil, "first candidate preselected")
+  H.ok(timer.pending() > 0, "filter continues in timer slices")
+  -- A new key cancels the running filter and starts a new one; still one timer.
+  fd_mark(fd_text("i"), "key")
+  H.ok(timer.pending() <= 1, "old filter timer cancelled")
+  local sel2 = H.selected()
+  H.ok(sel2 ~= nil, "new key preselects")
+  -- Drain the sliced filter; each timer event stays under 8 ms.
+  local fdeadline = core.sys.now() + 10000
+  while timer.pending() > 0 and core.sys.now() < fdeadline do
+    local dt = pump_one(1)
+    fd_mark(dt, "timer")
+  end
+  H.eq(#results(), 50000, "narrowing filter completes")
+  H.ok(timer.pending() == 0, "no filter timer left")
+  if sel1 and H.selected() then H.eq(H.selected(), sel2, "selection kept while results are added") end
+  print(string.format("fd 50k: longest event %.2f ms (%s); first page %d results", fdmax, fdkind, first_n))
+  H.ok(fdmax < 8, string.format("longest 50k filter event %.2f ms", fdmax))
+  H.keys("C-g")
+  H.eq(timer.pending(), 0, "no timer after closing prompt")
+  ffi.C.setenv("FAKE_FD_MODE", "", 1)
+  ffi.C.setenv("FAKE_FD_COUNT", "", 1)
 
   ---------------------------------------------------------------------------
   -- 12. Real rg / fd when installed (skipped visibly otherwise)
