@@ -175,6 +175,12 @@ int cub_os_spawn(const char* args, int64_t args_len, const char* env, int64_t en
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attr);
   }
+  // The child has its ends. Closed before pidfd_open, so that at the descriptor
+  // limit there is one for it and a started program is not killed again.
+  cub_os_close(in[0]);
+  cub_os_close(out[1]);
+  cub_os_close(errp[1]);
+  in[0] = out[1] = errp[1] = -1;
   if (!rc)
   {
     pidfd = (int)syscall(SYS_pidfd_open, pid, 0);
@@ -188,6 +194,7 @@ int cub_os_spawn(const char* args, int64_t args_len, const char* env, int64_t en
   if (rc) snprintf(err, (size_t)errcap, "cannot run %s: %s", argv ? argv[0] : "program", strerror(rc));
 
 done:
+  // Still open only when the directory check failed or a pipe could not be made.
   cub_os_close(in[0]);
   cub_os_close(out[1]);
   cub_os_close(errp[1]);

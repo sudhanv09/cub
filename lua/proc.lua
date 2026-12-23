@@ -24,7 +24,11 @@
 --   proc.run{ cmd, cwd, env, stdin } -> { code, signal, out, err } | nil, message
 --     Only inside a command: yields until the program has ended. Meanwhile keys and
 --     clicks are held and handled afterwards; C-g (or Escape) kills the program and
---     cancels the command (commands.QUIT).
+--     cancels the command (commands.QUIT). It yields, so it cannot be called from a
+--     C callback (gsub, table.sort): that raises and the program is killed.
+--   proc.busy() -> a proc.run is waiting
+--   proc.when_idle(fn)                       runs fn once, right after the command of the
+--                                            last waiting run has gone on (keyboard macros)
 --   proc.wait(p, timeout_ms) -> ended        batch mode, --screen and tests only:
 --     handles PROC events until p (nil: every program) has ended
 --   proc.pump()                              main.lua: delivers on a PROC event
@@ -47,6 +51,7 @@ local jobs = {}       -- handle -> process that has not ended
 local runs = {}       -- proc.run calls waiting, innermost last
 local held = {}       -- input events that arrived while they waited
 local CANCELLED = {}
+local waiter = nil    -- proc.when_idle's function
 
 local Process = {}
 Process.__index = Process
@@ -193,6 +198,16 @@ local function cancel_run()
   commands.resume(run.co, CANCELLED)
 end
 
+function M.busy() return #runs > 0 end
+
+function M.when_idle(fn) waiter = fn end
+
+local function forget_run(run)
+  for i = #runs, 1, -1 do
+    if runs[i] == run then table.remove(runs, i) end
+  end
+end
+
 function M.run(opts)
   local co = commands.running()
   if not co then error("proc.run: can only be used inside a command", 2) end
@@ -205,16 +220,26 @@ function M.run(opts)
     on_stderr = function(data) err[#err + 1] = data end,
     on_exit = function(code, signal)
       if run.cancelled then return end
-      for i = #runs, 1, -1 do
-        if runs[i] == run then table.remove(runs, i) end
-      end
+      forget_run(run)
       commands.resume(co, { code = code, signal = signal, out = table.concat(out), err = table.concat(err) })
+      if #runs == 0 and waiter then
+        local fn = waiter
+        waiter = nil
+        fn()
+      end
     end,
   }
   if not p then return nil, message end
   run.process = p
   runs[#runs + 1] = run
-  local result = coroutine.yield()
+  local yielded, result = pcall(coroutine.yield)
+  if not yielded then
+    -- Inside a C callback: the command cannot wait, so nothing may resume it later.
+    forget_run(run)
+    run.cancelled = true
+    p:kill()
+    error(result, 0)
+  end
   if result == CANCELLED then error(commands.QUIT, 0) end
   return result
 end
