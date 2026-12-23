@@ -141,6 +141,11 @@ case "$last" in
     printf '{"type":"match","data":{"path":{"text":"long.txt"},"lines":{"text":"%sneedle tail\\n"},"line_number":1,"submatches":[{"start":700,"end":706}]}}\n' "$xs"
     printf '%s\n' '{"type":"end","data":{}}'
     exit 0;;
+  grepnewline)
+    printf '%s\n' '{"type":"match","data":{"path":{"text":"new\nline.txt"},"lines":{"text":"newline needle\n"},"line_number":1,"submatches":[{"start":8,"end":14}]}}'
+    printf '%s\n' '{"type":"match","data":{"path":{"text":"alpha.txt"},"lines":{"text":"needle alpha\n"},"line_number":2,"submatches":[{"start":0,"end":6}]}}'
+    printf '%s\n' '{"type":"end","data":{}}'
+    exit 0;;
   export)
     printf 'alpha.txt\0002:1:needle alpha\n'
     printf 'beta space.txt\0001:6:beta needle\n'
@@ -383,6 +388,31 @@ esac
   H.eq(preview_match.start, ls + 0, "preview match start")
   H.eq(preview_match.finish, ls + 6, "preview highlights rg's exact submatch")
   H.keys("C-g")
+
+  -- A file name with a newline is shown escaped in *Grep*; entries and spans stay aligned.
+  H.keys("M-s r")
+  H.type("grepnewline")
+  fire_pause()
+  H.ok(pump_until(function() return #results() == 2 end, 3000), "grepnewline results")
+  H.keys("M-o")
+  H.eq(H.minibuffer(), nil, "exported")
+  local ng = buffer.get("*Grep*")
+  local expected_nl = "new\\nline.txt:1:9:newline needle\nalpha.txt:2:1:needle alpha\n"
+  H.eq(ng:text(), expected_nl, "control characters escaped in the displayed path")
+  H.eq(ng:line_count(), 3, "one buffer line per entry")
+  local nl_spans = decor.spans(ng, "grep")
+  H.eq(#nl_spans, 2, "both matches highlighted")
+  local n1 = expected_nl:find("needle", 1, true) - 1
+  local n2 = expected_nl:find("needle", expected_nl:find("\n") + 1, true) - 1
+  H.eq(nl_spans[1].start, n1); H.eq(nl_spans[1].finish, n1 + 6)
+  H.eq(nl_spans[2].start, n2); H.eq(nl_spans[2].finish, n2 + 6)
+  H.keys("n")
+  H.eq(ng:byte_to_line(H.point()), 1, "n reaches the second entry on line 2")
+  H.keys("enter")
+  H.eq(buffer.current().path, fresh_file("alpha.txt"), "Enter on the second entry visits alpha.txt")
+  H.eq(H.point(), buffer.current():line_to_byte(1), "and its match")
+  H.keys("C-x o")
+  H.keys("q")
 
   -- A match past the 500-byte display cut keeps its real column and preview highlight.
   local long_buf = files.visit(fresh_file("long.txt"), false)

@@ -459,14 +459,24 @@ local function get_grep_buffer()
   return gbuf
 end
 
+-- A name fit for one *Grep* line (as visible() in Dired search does).
+local function visible_path(s)
+  return (s:gsub("%c", function(c)
+    if c == "\n" then return "\\n"
+    elseif c == "\t" then return "\\t"
+    else return "?" end
+  end))
+end
+
 local function fill_grep(gbuf, dir, input, items)
   local parts, spans, entries = {}, {}, {}
   local pos = 0
   for i, cand in ipairs(items) do
     local e = cand.data
-    local prefix = e.path .. ":" .. tostring(e.line) .. ":" .. tostring(e.col) .. ":"
+    local shown_path = visible_path(e.path)
+    local prefix = shown_path .. ":" .. tostring(e.line) .. ":" .. tostring(e.col) .. ":"
     local out = prefix .. e.text
-    entries[i - 1] = {
+    entries[#parts] = {
       abs = join(dir, e.path), path = e.path, line = e.line, col = e.col, text = e.text,
     }
     for _, sp in ipairs(candidate_spans(cand)) do
