@@ -44,6 +44,7 @@ struct UiView
   CubViewRect rect;
   SpanSet spans;
   SpanSet syntax_spans; // tree-sitter syntax highlights for the visible range
+  SpanSet syntax_layout_spans; // markdown heading/code/emphasis layout geometry
   SyntaxCacheKey syntax_key;
   SpanSet layout_spans; // scaled faces over the buffer; geometry only
   ulong layout_gen;     // bumped on every layout_spans set; point-x cache key
@@ -70,6 +71,7 @@ fn void UiView.release(&self)
 {
   self.spans.free();
   self.syntax_spans.free();
+  self.syntax_layout_spans.free();
   self.layout_spans.free();
   self.folds.free();
   self.point_x_cache.free_store();
@@ -199,7 +201,7 @@ fn UiConfig view_cfg(UiState* u, UiView* v) @inline
   UiConfig cfg = u.cfg;
   cfg.tab_width = view_tab_width(u, v);
   cfg.family = v.state.family;
-  cfg.layout_spans = &v.layout_spans;
+  cfg.layout_spans = !v.layout_spans.is_empty() ? &v.layout_spans : (!v.syntax_layout_spans.is_empty() ? &v.syntax_layout_spans : &v.layout_spans);
   return cfg;
 }
 
@@ -445,7 +447,7 @@ fn void ensure_rows(UiState* u, UiView* v, TextBuf* text, CubViewRect* rect, UiL
       UiConfig vcfg = view_cfg(u, v);
       int base_ascent, base_height;
       u.r.base_metrics(vcfg.family, &base_ascent, &base_height);
-      bool has_layout = v.layout_spans.spans.len > 0;
+      bool has_layout = vcfg.layout_spans != null && !vcfg.layout_spans.is_empty();
       while (y_top < layout.text_y1 && line <= nb.end_line)
       {
         bool has_nl = vis_line_has_nl(nb, line);
@@ -526,11 +528,19 @@ fn void ui_draw_view(UiState* u, UiView* v, CubViewRect* rect, String mode_left,
     {
       sz vis_s = v.rows[0].byte_start;
       sz vis_e = v.rows[v.rows_len - 1].byte_end;
+      bool had_lay = !v.syntax_layout_spans.is_empty();
       ts_update_view_syntax(v, text, vis_s, vis_e);
+      if (had_lay != !v.syntax_layout_spans.is_empty() || !v.syntax_layout_spans.is_empty())
+      {
+        v.row_key.valid = false;
+        vcfg = view_cfg(u, v);
+        ensure_rows(u, v, text, rect, &layout, &nb);
+      }
     }
-    else if (!v.syntax_spans.is_empty())
+    else if (!v.syntax_spans.is_empty() || !v.syntax_layout_spans.is_empty())
     {
       v.syntax_spans.free();
+      v.syntax_layout_spans.free();
       v.syntax_key = {};
     }
     u.r.draw_view(v.rows[:v.rows_len], &v.state, text, &v.spans, &nb, &v.folds, &vcfg, &layout, u.layout_gen, v.layout_gen, &v.scroll_x_cache, &v.syntax_spans);

@@ -59,7 +59,28 @@ H.eq(ok_m, nil, "missing grammar returns nil")
 H.ok(echo.last:find("not found", 1, true), "expected missing grammar message")
 H.eq(buf.treesit_lang, nil, "detached after missing grammar")
 
--- 4. Switching to fundamental-mode detaches
+-- 4. Markdown with inline and fenced Lua code injections
+local md_src = "# Heading\n\nSome **bold** and *italic* and `code`.\n\n```lua\nlocal x = 42\n```\n"
+set_text(buf, md_src)
+modes.set_major(buf, "markdown-mode")
+if buf.treesit_lang then
+  H.ok(core.ts.parse_now(buf.id), "markdown parse_now")
+  v:sync()
+  local md_dump = S.dump({ faces = true })
+  local h_id = faces.id("heading")
+  local code_id = faces.id("code")
+  H.ok(md_dump:find(":" .. tostring(h_id), 1, true), "expected heading face in markdown dump:\n" .. md_dump)
+  H.ok(md_dump:find(":" .. tostring(code_id), 1, true), "expected code face in markdown dump:\n" .. md_dump)
+  -- Fenced Lua block gets Lua syntax_keyword face
+  H.ok(md_dump:find(":" .. tostring(kw_id), 1, true), "expected injected Lua syntax_keyword in markdown dump:\n" .. md_dump)
+  -- Heading row is scaled taller than normal 14px row
+  local h_row = md_dump:match("row 0 line=1[^\n]*h=(%d+)")
+  H.ok(h_row and tonumber(h_row) > 14, "expected scaled heading row height > 14, got " .. tostring(h_row))
+else
+  print("SKIP test_treesit: markdown grammar not found")
+end
+
+-- 5. Switching to fundamental-mode detaches
 modes.set_major(buf, "lua-mode")
 H.eq(buf.treesit_lang, "lua", "re-attached lua")
 modes.set_major(buf, "fundamental-mode")

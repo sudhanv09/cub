@@ -68,6 +68,7 @@ struct TsGrammar
   TSQuery* inj_query;
   int[] capture_faces;     // capture_id -> face_id (0 = unmapped)
   bool[] capture_is_layout;// capture_id -> true for @heading / @code / @emphasis / @strong
+  bool has_layout_captures;
   TsBadPattern[] bad_patterns;
   String[] unknown_predicates;
   uint hl_pattern_count;
@@ -118,6 +119,7 @@ struct TsState
   int[23] face_ids;        // indexed by TsCaptureKind
   bool faces_ready;
   uint face_gen;
+  TSParser* inj_parser;    // reused for one-level visible-range injections
   // One-shot global message queue (from grammar load, budget, etc.)
   String last_msg;
   bool has_last_msg;
@@ -495,6 +497,7 @@ fn void ts_grammar_update_faces(TsGrammar* g)
     g.capture_faces = n > 0 ? mem::new_array(int, n) : {};
     g.capture_is_layout = n > 0 ? mem::new_array(bool, n) : {};
   }
+  bool any_layout = false;
   for (uint i = 0; i < n; i++)
   {
     uint len = 0;
@@ -504,8 +507,10 @@ fn void ts_grammar_update_faces(TsGrammar* g)
     if (idx >= 0)
     {
       g.capture_faces[i] = st.face_ids[idx];
-      g.capture_is_layout[i] = (idx == (int)TS_CAP_HEADING || idx == (int)TS_CAP_CODE
+      bool is_lay = (idx == (int)TS_CAP_HEADING || idx == (int)TS_CAP_CODE
         || idx == (int)TS_CAP_EMPHASIS || idx == (int)TS_CAP_STRONG);
+      g.capture_is_layout[i] = is_lay;
+      if (is_lay) any_layout = true;
     }
     else
     {
@@ -513,6 +518,7 @@ fn void ts_grammar_update_faces(TsGrammar* g)
       g.capture_is_layout[i] = false;
     }
   }
+  g.has_layout_captures = any_layout;
 }
 
 fn void ts_update_all_grammar_faces()
@@ -806,6 +812,11 @@ fn void ts_reset_all()
   if (st.last_msg.len > 0) free(st.last_msg);
   st.last_msg = "";
   st.has_last_msg = false;
+  if (st.inj_parser != null)
+  {
+    ts_parser_delete(st.inj_parser);
+    st.inj_parser = null;
+  }
   st.max_bytes = TS_MAX_BYTES_DEFAULT;
   st.slice_us = TS_SLICE_US_DEFAULT;
   st.total_budget_us = TS_TOTAL_BUDGET_US_DEFAULT;
@@ -1603,7 +1614,7 @@ fn void ts_cap_overlap(List{CubSpan}* spans)
 
 fn void ts_collect_spans_for_query(TextBuf* text, TsGrammar* g, TSTree* tree,
                                     sz start_byte, sz end_byte, int pri_base,
-                                    List{CubSpan}* out)
+                                    List{CubSpan}* out, List{CubSpan}* layout_out = null)
 {
   if (g == null || g.hl_query == null || tree == null || end_byte <= start_byte) return;
   TSQueryCursor* cursor = ts_query_cursor_new();
@@ -1629,12 +1640,156 @@ fn void ts_collect_spans_for_query(TextBuf* text, TsGrammar* g, TSTree* tree,
       sz cs = (sz)ns < start_byte ? start_byte : (sz)ns;
       sz ce = (sz)ne > end_byte ? end_byte : (sz)ne;
       if (ce <= cs) continue;
-      out.push({
+      CubSpan sp = {
         .start = (long)cs,
         .end = (long)ce,
         .face = face,
         .priority = pri_base + (int)match.pattern_index,
-      });
+      };
+      out.push(sp);
+      if (layout_out != null && g.capture_is_layout[cap.index])
+      {
+        layout_out.push(sp);
+      }
+    }
+  }
+}
+
+fn String ts_normalize_inj_lang(String raw)
+{
+  while (raw.len > 0 && (raw[0] == ' ' || raw[0] == '\t' || raw[0] == '\r' || raw[0] == '\n')) raw = raw[1..];
+  while (raw.len > 0 && (raw[raw.len - 1] == ' ' || raw[raw.len - 1] == '\t' || raw[raw.len - 1] == '\r' || raw[raw.len - 1] == '\n')) raw = raw[:raw.len - 1];
+  if (raw == "py") return "python";
+  if (raw == "rs") return "rust";
+  if (raw == "golang") return "go";
+  if (raw == "yml") return "yaml";
+  if (raw == "md") return "markdown";
+  return raw;
+}
+
+fn String ts_query_set_directive(TSQuery* q, uint pattern, String key)
+{
+  uint steps = 0;
+  TSQueryPredicateStep* step = ts_query_predicates_for_pattern(q, pattern, &steps);
+  uint i = 0;
+  while (i < steps)
+  {
+    if (step[i].type == TS_QUERY_PREDICATE_STEP_TYPE_DONE) { i += 1; continue; }
+    uint end = i;
+    while (end < steps && step[end].type != TS_QUERY_PREDICATE_STEP_TYPE_DONE) end += 1;
+    uint count = end - i;
+    if (count == 3
+      && step[i].type == TS_QUERY_PREDICATE_STEP_TYPE_STRING
+      && step[i + 1].type == TS_QUERY_PREDICATE_STEP_TYPE_STRING
+      && step[i + 2].type == TS_QUERY_PREDICATE_STEP_TYPE_STRING)
+    {
+      uint l0;
+      uint l1;
+      uint l2;
+      String p0 = (String)ts_query_string_value_for_id(q, step[i].value_id, &l0)[:l0];
+      String p1 = (String)ts_query_string_value_for_id(q, step[i + 1].value_id, &l1)[:l1];
+      String p2 = (String)ts_query_string_value_for_id(q, step[i + 2].value_id, &l2)[:l2];
+      if (p0 == "set!" && p1 == key) return p2;
+    }
+    i = end + 1;
+  }
+  return "";
+}
+
+const sz TS_MAX_INJECTION_BYTES = 64 * 1024;
+
+// One-level visible-range injections (e.g. markdown_inline and fenced code blocks).
+fn void ts_collect_injections(TextBuf* text, TsGrammar* parent_g, TSTree* parent_tree,
+                              sz start_byte, sz end_byte,
+                              List{CubSpan}* out, List{CubSpan}* layout_out)
+{
+  if (parent_g.inj_query == null || parent_tree == null || end_byte <= start_byte) return;
+  TsState* st = ts_state();
+  TSQuery* iq = parent_g.inj_query;
+
+  TSQueryCursor* cursor = ts_query_cursor_new();
+  if (cursor == null) return;
+  defer ts_query_cursor_delete(cursor);
+
+  ts_query_cursor_set_match_limit(cursor, TS_QUERY_MATCH_LIMIT);
+  (void)ts_query_cursor_set_byte_range(cursor, (uint)start_byte, (uint)end_byte);
+  ts_query_cursor_exec(cursor, iq, ts_tree_root_node(parent_tree));
+
+  char[64] lang_buf;
+  TSQueryMatch match;
+  while (ts_query_cursor_next_match(cursor, &match))
+  {
+    if (!ts_predicates_pass(iq, (uint)match.pattern_index, &match, text)) continue;
+    bool has_content = false;
+    TSNode content_node;
+    bool has_lang = false;
+    TSNode lang_node;
+
+    for (ushort i = 0; i < match.capture_count; i++)
+    {
+      TSQueryCapture cap = match.captures[i];
+      uint clen = 0;
+      String cname = (String)ts_query_capture_name_for_id(iq, cap.index, &clen)[:clen];
+      if (cname == "injection.content")
+      {
+        content_node = cap.node;
+        has_content = true;
+      }
+      else if (cname == "injection.language")
+      {
+        lang_node = cap.node;
+        has_lang = true;
+      }
+    }
+    if (!has_content) continue;
+
+    String lang_name = "";
+    if (has_lang)
+    {
+      if (!ts_read_node_text(text, lang_node, lang_buf[..], &lang_name)) continue;
+    }
+    else
+    {
+      lang_name = ts_query_set_directive(iq, (uint)match.pattern_index, "injection.language");
+    }
+    lang_name = ts_normalize_inj_lang(lang_name);
+    if (lang_name.len == 0 || lang_name == parent_g.name) continue;
+
+    TsGrammar* inj_g = ts_load_grammar(lang_name);
+    if (inj_g == null || inj_g.failed || inj_g.hl_query == null) continue;
+
+    uint rs = ts_node_start_byte(content_node);
+    uint re = ts_node_end_byte(content_node);
+    if (re <= rs) continue;
+    if ((sz)(re - rs) > TS_MAX_INJECTION_BYTES) continue;
+
+    TSRange range = {
+      .start_point = ts_node_start_point(content_node),
+      .end_point = ts_node_end_point(content_node),
+      .start_byte = rs,
+      .end_byte = re,
+    };
+
+    if (st.inj_parser == null)
+    {
+      st.inj_parser = ts_parser_new();
+      if (st.inj_parser == null) return;
+    }
+    if (!ts_parser_set_language(st.inj_parser, inj_g.lang)) continue;
+    if (!ts_parser_set_included_ranges(st.inj_parser, &range, 1)) continue;
+
+    TsRopeInput ri = { .text = text };
+    TSInput input = ts_make_rope_input(&ri);
+    TSTree* inj_tree = ts_parser_parse(st.inj_parser, null, input);
+    if (inj_tree == null) continue;
+    defer ts_tree_delete(inj_tree);
+
+    sz cs = (sz)rs < start_byte ? start_byte : (sz)rs;
+    sz ce = (sz)re > end_byte ? end_byte : (sz)re;
+    if (ce > cs)
+    {
+      ts_collect_spans_for_query(text, inj_g, inj_tree, cs, ce, 10000, out,
+        inj_g.has_layout_captures ? layout_out : null);
     }
   }
 }
@@ -1645,6 +1800,7 @@ fn void ts_update_view_syntax(UiView* v, TextBuf* text, sz start_byte, sz end_by
   if (tb == null || tb.tree == null || tb.grammar == null || tb.grammar.failed)
   {
     if (!v.syntax_spans.is_empty()) v.syntax_spans.free();
+    if (!v.syntax_layout_spans.is_empty()) v.syntax_layout_spans.free();
     v.syntax_key = {};
     return;
   }
@@ -1673,9 +1829,18 @@ fn void ts_update_view_syntax(UiView* v, TextBuf* text, sz start_byte, sz end_by
   List{CubSpan} spans;
   spans.init(mem);
   defer spans.free();
+  List{CubSpan} lay_spans;
+  lay_spans.init(mem);
+  defer lay_spans.free();
 
-  ts_collect_spans_for_query(text, tb.grammar, tb.tree, start_byte, end_byte, 0, &spans);
+  ts_collect_spans_for_query(text, tb.grammar, tb.tree, start_byte, end_byte, 0, &spans,
+    tb.grammar.has_layout_captures ? &lay_spans : null);
+  if (tb.grammar.inj_query != null)
+  {
+    ts_collect_injections(text, tb.grammar, tb.tree, start_byte, end_byte, &spans, &lay_spans);
+  }
   ts_cap_overlap(&spans);
+  ts_cap_overlap(&lay_spans);
 
   if (spans.len() > 0)
   {
@@ -1685,6 +1850,15 @@ fn void ts_update_view_syntax(UiView* v, TextBuf* text, sz start_byte, sz end_by
   else
   {
     v.syntax_spans.free();
+  }
+  if (lay_spans.len() > 0)
+  {
+    CubSpan[] larr = lay_spans.array_view();
+    (void)v.syntax_layout_spans.set(larr.ptr, (int)larr.len);
+  }
+  else
+  {
+    v.syntax_layout_spans.free();
   }
   v.syntax_key = key;
 }
