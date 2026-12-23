@@ -157,6 +157,7 @@ function M.set_major(buf, name)
   if spec.init then
     safe_call("mode init " .. name, spec.init, buf)
   end
+  hooks.run("major_mode_changed", buf, name)
   hooks.run(name .. "_hook", buf)
   return spec
 end
@@ -444,7 +445,7 @@ end)
 M.define_major("fundamental-mode", { label = "Fundamental", doc = "Default major mode with no special behavior." })
 M.define_major("text-mode", {
   label = "Text",
-  auto_mode = { "%.txt$", "%.md$", "%.org$" },
+  auto_mode = { "%.txt$", "%.org$" },
   pairs = { ["("] = ")", ["["] = "]", ["{"] = "}", ['"'] = '"', ["`"] = "`" },
   indent_open = {},
   indent_close = {},
@@ -455,6 +456,7 @@ local function keyword(word) return "%f[%w_]" .. word .. "%f[^%w_]" end
 
 M.define_major("lua-mode", {
   label = "Lua",
+  treesit = "lua",
   auto_mode = { "%.lua$" },
   pairs = { ["("] = ")", ["["] = "]", ["{"] = "}", ['"'] = '"', ["'"] = "'" },
   indent_open = {
@@ -469,10 +471,77 @@ M.define_major("lua-mode", {
 })
 M.define_major("c3-mode", {
   label = "C3",
+  treesit = "c3",
   auto_mode = { "%.c3$", "%.c3i$" },
   pairs = { ["("] = ")", ["["] = "]", ["{"] = "}", ['"'] = '"', ["'"] = "'", ["`"] = "`" },
   comment_start = "//",
   doc = "Major mode for editing C3 source files.",
+})
+M.define_major("c-mode", {
+  label = "C",
+  treesit = "c",
+  auto_mode = { "%.c$", "%.h$" },
+  pairs = { ["("] = ")", ["["] = "]", ["{"] = "}", ['"'] = '"', ["'"] = "'" },
+  comment_start = "//",
+  doc = "Major mode for editing C source and header files.",
+})
+M.define_major("json-mode", {
+  label = "JSON",
+  treesit = "json",
+  auto_mode = { "%.json$", "%.jsonc$" },
+  pairs = { ["["] = "]", ["{"] = "}", ['"'] = '"' },
+  doc = "Major mode for editing JSON files.",
+})
+M.define_major("toml-mode", {
+  label = "TOML",
+  treesit = "toml",
+  auto_mode = { "%.toml$" },
+  pairs = { ["["] = "]", ["{"] = "}", ['"'] = '"', ["'"] = "'" },
+  comment_start = "#",
+  doc = "Major mode for editing TOML files.",
+})
+M.define_major("yaml-mode", {
+  label = "YAML",
+  treesit = "yaml",
+  auto_mode = { "%.yaml$", "%.yml$" },
+  pairs = { ["["] = "]", ["{"] = "}", ['"'] = '"', ["'"] = "'" },
+  comment_start = "#",
+  doc = "Major mode for editing YAML files.",
+})
+M.define_major("markdown-mode", {
+  label = "Markdown",
+  treesit = "markdown",
+  auto_mode = { "%.md$", "%.markdown$", "%.mdown$" },
+  pairs = { ["("] = ")", ["["] = "]", ["{"] = "}", ['"'] = '"', ["`"] = "`" },
+  indent_open = {},
+  indent_close = {},
+  comment_start = "<!--",
+  comment_end = "-->",
+  doc = "Major mode for editing Markdown documents.",
+})
+M.define_major("python-mode", {
+  label = "Python",
+  treesit = "python",
+  auto_mode = { "%.py$", "%.pyi$" },
+  pairs = { ["("] = ")", ["["] = "]", ["{"] = "}", ['"'] = '"', ["'"] = "'" },
+  comment_start = "#",
+  doc = "Major mode for editing Python source files.",
+})
+M.define_major("rust-mode", {
+  label = "Rust",
+  treesit = "rust",
+  auto_mode = { "%.rs$" },
+  pairs = { ["("] = ")", ["["] = "]", ["{"] = "}", ['"'] = '"' },
+  comment_start = "//",
+  doc = "Major mode for editing Rust source files.",
+})
+M.define_major("go-mode", {
+  label = "Go",
+  treesit = "go",
+  auto_mode = { "%.go$" },
+  pairs = { ["("] = ")", ["["] = "]", ["{"] = "}", ['"'] = '"', ["'"] = "'", ["`"] = "`" },
+  comment_start = "//",
+  doc = "Major mode for editing Go source files.",
 })
 
 hooks.add("buffer_opened", function(buf)

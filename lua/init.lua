@@ -37,6 +37,7 @@ local hooks = require "hooks"
 local echo = require "echo"
 local core = require "core"
 local modes = require "modes"
+require "treesit"
 
 local M = {}
 

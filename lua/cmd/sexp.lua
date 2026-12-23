@@ -503,11 +503,35 @@ local function move_point(pos)
   view.current():set_point(pos, { extend = keymap.shift_held() })
 end
 
+local function ts_motion_once(buf, pos, kind)
+  if not buf.treesit_lang then return nil, 0 end
+  local treesit = package.loaded["treesit"]
+  if not treesit then return nil, 0 end
+  return treesit.node_motion(buf, pos, kind)
+end
+
+local function move_sexps_tree(buf, pos, delta)
+  local kind = delta > 0 and 0 or 1
+  local cur = pos
+  for _ = 1, math.abs(delta) do
+    local np, rc = ts_motion_once(buf, cur, kind)
+    if not np then
+      if rc == 2 then return nil, "Unbalanced parentheses" end
+      local err
+      if kind == 0 then np, err = forward_one(buf, cur) else np, err = backward_one(buf, cur) end
+      if not np then return nil, err end
+    end
+    if np == cur then break end
+    cur = np
+  end
+  return cur
+end
+
 commands.define("forward_sexp", function()
   local buf, v = buffer.current(), view.current()
   local n = commands.numeric_prefix(1)
   if n == 0 then return end
-  local target, err = move_sexps(buf, v:point(), n)
+  local target, err = move_sexps_tree(buf, v:point(), n)
   if not target then echo.error(err or "Unbalanced parentheses"); return end
   move_point(target)
 end, "Move forward over one balanced expression")
@@ -516,7 +540,7 @@ commands.define("backward_sexp", function()
   local buf, v = buffer.current(), view.current()
   local n = commands.numeric_prefix(1)
   if n == 0 then return end
-  local target, err = move_sexps(buf, v:point(), -n)
+  local target, err = move_sexps_tree(buf, v:point(), -n)
   if not target then echo.error(err or "Unbalanced parentheses"); return end
   move_point(target)
 end, "Move backward over one balanced expression")
@@ -528,9 +552,17 @@ commands.define("backward_up_list", function()
   local cur = v:point()
   if n > 0 then
     for _ = 1, n do
-      local at, err = find_enclosing_opener(buf, cur)
-      if not at then echo.error(err or "Unbalanced parentheses"); return end
-      cur = at
+      local np, rc = ts_motion_once(buf, cur, 2)
+      if np then
+        cur = np
+      elseif rc == 2 then
+        echo.error("Unbalanced parentheses")
+        return
+      else
+        local at, err = find_enclosing_opener(buf, cur)
+        if not at then echo.error(err or "Unbalanced parentheses"); return end
+        cur = at
+      end
     end
   else
     for _ = 1, -n do
@@ -551,9 +583,17 @@ commands.define("down_list", function()
   local cur = v:point()
   if n > 0 then
     for _ = 1, n do
-      local at = find_next_opener(buf, cur)
-      if not at then echo.error("At bottom level"); return end
-      cur = at + 1
+      local np, rc = ts_motion_once(buf, cur, 3)
+      if np then
+        cur = np
+      elseif rc == 2 then
+        echo.error("At bottom level")
+        return
+      else
+        local at = find_next_opener(buf, cur)
+        if not at then echo.error("At bottom level"); return end
+        cur = at + 1
+      end
     end
   else
     for _ = 1, -n do

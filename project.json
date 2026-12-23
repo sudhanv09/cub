@@ -10,7 +10,7 @@
   "authors": [
     "Sudhanv Apte <mystogun125@gmail.com>"
   ],
-  "version": "0.4.8",
+  "version": "0.5.1",
   "sources": [
     "src/**"
   ],
@@ -18,7 +18,8 @@
     "test/**"
   ],
   "c-sources": [
-    "csource/**"
+    "csource/**",
+    "vendor/tree-sitter/lib/src/lib.c"
   ],
   "build-dir": "build",
   "output": "build",
@@ -42,5 +43,9 @@
   ],
   "link-args": [
     "-Wl,--export-dynamic"
-  ]
+  ],
+  "c-include-dirs": [
+    "vendor/tree-sitter/lib/include"
+  ],
+  "cflags": "-D_DEFAULT_SOURCE"
 }

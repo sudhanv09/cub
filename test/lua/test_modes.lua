@@ -6,7 +6,11 @@ local hooks = require "hooks"
 local buffer = require "buffer"
 
 -- Built-in starter major modes are registered
-for _, name in ipairs { "fundamental-mode", "text-mode", "messages-mode", "lua-mode", "c3-mode" } do
+for _, name in ipairs {
+  "fundamental-mode", "text-mode", "messages-mode", "lua-mode", "c3-mode",
+  "c-mode", "json-mode", "toml-mode", "yaml-mode", "markdown-mode",
+  "python-mode", "rust-mode", "go-mode",
+} do
   local spec = modes.get_major(name)
   H.ok(spec ~= nil, "missing built-in major mode: " .. name)
   H.ok(type(spec.keymap) == "table", "major mode has keymap: " .. name)
@@ -76,9 +80,19 @@ local b_c3 = buffer.new("rope.c3i")
 H.eq(modes.auto_mode(b_c3), "c3-mode")
 H.eq(b_c3.major_mode, "c3-mode")
 
-local b_txt = buffer.new("notes.md")
+local b_txt = buffer.new("notes.txt")
 H.eq(modes.auto_mode(b_txt), "text-mode")
 H.eq(b_txt.major_mode, "text-mode")
+local b_md = buffer.new("notes.md")
+H.eq(modes.auto_mode(b_md), "markdown-mode")
+H.eq(modes.auto_mode(buffer.new("main.c")), "c-mode")
+H.eq(modes.auto_mode(buffer.new("data.json")), "json-mode")
+H.eq(modes.auto_mode(buffer.new("Cargo.toml")), "toml-mode")
+H.eq(modes.auto_mode(buffer.new("cfg.yaml")), "yaml-mode")
+H.eq(modes.auto_mode(buffer.new("cfg.yml")), "yaml-mode")
+H.eq(modes.auto_mode(buffer.new("app.py")), "python-mode")
+H.eq(modes.auto_mode(buffer.new("lib.rs")), "rust-mode")
+H.eq(modes.auto_mode(buffer.new("main.go")), "go-mode")
 
 local b_path = buffer.new("weird-name")
 b_path.path = "/tmp/script.lua"

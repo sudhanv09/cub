@@ -529,6 +529,7 @@ fn int api_buf_release(long id)
   long slot = handle_slot(&g_buffer_gens, id);
   if (slot < 0 || g_buffers[(sz)slot] == null) return CUB_E_BAD_HANDLE;
   TextBuf* t = g_buffers[(sz)slot];
+  if (t.ts != null) ts_buf_detach(t);
   t.free();
   free(t);
   g_buffers[(sz)slot] = null;

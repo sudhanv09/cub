@@ -71,6 +71,16 @@ local function dispatch(ev)
   cub_dispatch(ev)
 end
 
+-- Runs every pending parse. Drawing finds code inside the visible text (fences) that needs a
+-- parse of its own, hence the second round.
+local function finish_parses()
+  repeat
+    while core.ts.has_pending() do core.ts.step(0) end
+    window.sync_all()
+    C.cub_screen_draw()
+  until not core.ts.has_pending()
+end
+
 local function parse_mods(m)
   if type(m) == "number" then return m end
   if type(m) ~= "string" then return 0 end
@@ -336,8 +346,7 @@ function M.open(opts)
       end
     end
     C.cub_screen_clock_set(target)
-    window.sync_all()
-    C.cub_screen_draw()
+    finish_parses()
     return target
   end
 
@@ -346,7 +355,7 @@ function M.open(opts)
       error("screen.shot: expected output PNG path", 2)
     end
     shot_opts = shot_opts or {}
-    window.sync_all()
+    finish_parses()
     check_rc(C.cub_screen_shot(
       path, #path,
       shot_opts.x or 0, shot_opts.y or 0,
@@ -359,7 +368,7 @@ function M.open(opts)
   function S.dump(dump_opts)
     dump_opts = dump_opts or {}
     local inc_faces = dump_opts.faces and 1 or 0
-    window.sync_all()
+    finish_parses()
     local len = tonumber(C.cub_screen_dump(inc_faces, nil, 0))
     check_rc(len, "screen.dump")
     if len == 0 then return "" end

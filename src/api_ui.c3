@@ -43,6 +43,9 @@ struct UiView
   CubViewState state;
   CubViewRect rect;
   SpanSet spans;
+  SpanSet syntax_spans; // tree-sitter syntax highlights for the visible range
+  SpanSet syntax_layout_spans; // markdown heading/code/emphasis layout geometry
+  SyntaxCacheKey syntax_key;
   SpanSet layout_spans; // scaled faces over the buffer; geometry only
   ulong layout_gen;     // bumped on every layout_spans set; point-x cache key
   FoldSet folds;
@@ -67,6 +70,8 @@ struct UiView
 fn void UiView.release(&self)
 {
   self.spans.free();
+  self.syntax_spans.free();
+  self.syntax_layout_spans.free();
   self.layout_spans.free();
   self.folds.free();
   self.point_x_cache.free_store();
@@ -196,7 +201,7 @@ fn UiConfig view_cfg(UiState* u, UiView* v) @inline
   UiConfig cfg = u.cfg;
   cfg.tab_width = view_tab_width(u, v);
   cfg.family = v.state.family;
-  cfg.layout_spans = &v.layout_spans;
+  cfg.layout_spans = !v.layout_spans.is_empty() ? &v.layout_spans : (!v.syntax_layout_spans.is_empty() ? &v.syntax_layout_spans : &v.layout_spans);
   return cfg;
 }
 
@@ -442,7 +447,7 @@ fn void ensure_rows(UiState* u, UiView* v, TextBuf* text, CubViewRect* rect, UiL
       UiConfig vcfg = view_cfg(u, v);
       int base_ascent, base_height;
       u.r.base_metrics(vcfg.family, &base_ascent, &base_height);
-      bool has_layout = v.layout_spans.spans.len > 0;
+      bool has_layout = vcfg.layout_spans != null && !vcfg.layout_spans.is_empty();
       while (y_top < layout.text_y1 && line <= nb.end_line)
       {
         bool has_nl = vis_line_has_nl(nb, line);
@@ -509,6 +514,65 @@ fn void ensure_rows(UiState* u, UiView* v, TextBuf* text, CubViewRect* rect, UiL
   v.row_key = key;
 }
 
+// Query ranges for the visible rows: one range per contiguous run, skipping closed
+// folds, and for unwrapped rows only the bytes between the view's left and right
+// edge (padded by one cluster so partly visible boundary glyphs stay coloured).
+fn void build_view_query_ranges(UiState* u, UiView* v, TextBuf* text, UiLayout* layout,
+                           UiConfig* vcfg, List{TsByteRange}* out)
+{
+  if (v.rows_len == 0) return;
+  int scroll_x = v.state.scroll_x > 0 ? v.state.scroll_x : 0;
+  long left_x = scroll_x;
+  long right_x = scroll_x + (long)(layout.text_max_x - layout.text_x);
+  bool have_prev = false;
+  sz prev_line = 0;
+  bool prev_right_full = false;
+  foreach (&row : v.rows[:v.rows_len])
+  {
+    sz rs = row.byte_start;
+    sz re = row.byte_end;
+    bool left_full = true;
+    bool right_full = true;
+    if (v.state.wrap == 0 && re > rs)
+    {
+      rs = u.r.pos_in_row(text, row.byte_start, row.byte_end, row.is_last, left_x, vcfg,
+        u.layout_gen, v.layout_gen, &v.scroll_x_cache, scroll_x > 0);
+      if (rs < row.byte_start) rs = row.byte_start;
+      if (scroll_x > 0 && rs > row.byte_start)
+      {
+        sz p = text.prev_char_boundary(rs);
+        if (p >= row.byte_start) rs = p;
+      }
+      re = u.r.pos_in_row(text, row.byte_start, row.byte_end, row.is_last, right_x, vcfg,
+        u.layout_gen, v.layout_gen, &v.scroll_x_cache, scroll_x > 0);
+      if (re < rs) re = rs;
+      if (re < row.byte_end)
+      {
+        sz n = text.next_char_boundary(re);
+        if (n > row.byte_end) n = row.byte_end;
+        re = n;
+      }
+      left_full = rs <= row.byte_start;
+      right_full = re >= row.byte_end;
+    }
+
+    bool merge = out.len() > 0 && have_prev && prev_right_full && left_full
+      && (row.line == prev_line || row.line == prev_line + 1);
+    if (merge)
+    {
+      TsByteRange* last = out.get_ref(out.len() - 1);
+      if (re > last.end) last.end = re;
+    }
+    else if (re > rs)
+    {
+      out.push({ .start = rs, .end = re });
+    }
+    have_prev = true;
+    prev_line = row.line;
+    prev_right_full = right_full;
+  }
+}
+
 // Draws one view (text, prompt, mode line, dividers) inside `rect`.
 fn void ui_draw_view(UiState* u, UiView* v, CubViewRect* rect, String mode_left, String mode_right)
 {
@@ -524,7 +588,40 @@ fn void ui_draw_view(UiState* u, UiView* v, CubViewRect* rect, String mode_left,
     NarrowBounds nb = compute_narrow_bounds(text, v.narrowed, v.narrow_start, v.narrow_end);
     UiLayout layout = u.r.view_layout(&vcfg, rect, nb.line_count, v.prompt);
     ensure_rows(u, v, text, rect, &layout, &nb);
-    u.r.draw_view(v.rows[:v.rows_len], &v.state, text, &v.spans, &nb, &v.folds, &vcfg, &layout, u.layout_gen, v.layout_gen, &v.scroll_x_cache);
+    if (text.ts != null && v.rows_len > 0)
+    {
+      List{TsByteRange} ranges;
+      ranges.init(mem);
+      defer ranges.free();
+      build_view_query_ranges(u, v, text, &layout, &vcfg, &ranges);
+      bool had_lay = !v.syntax_layout_spans.is_empty();
+      ts_update_view_syntax(v, text, &ranges);
+      if (had_lay != !v.syntax_layout_spans.is_empty() || !v.syntax_layout_spans.is_empty())
+      {
+        v.row_key.valid = false;
+        vcfg = view_cfg(u, v);
+        ensure_rows(u, v, text, rect, &layout, &nb);
+        CubScrollAnchor anchor;
+        if (view_ensure_visible_anchor(u, v, text, v.state.point, 0, 10000, &anchor) == CUB_OK
+          && (anchor.line != v.state.scroll_line
+            || anchor.row_byte != v.state.scroll_row_byte
+            || anchor.y_px != v.state.scroll_y_px))
+        {
+          v.state.scroll_line = anchor.line;
+          v.state.scroll_row_byte = anchor.row_byte;
+          v.state.scroll_y_px = anchor.y_px;
+          v.row_key.valid = false;
+          ensure_rows(u, v, text, rect, &layout, &nb);
+        }
+      }
+    }
+    else if (!v.syntax_spans.is_empty() || !v.syntax_layout_spans.is_empty())
+    {
+      v.syntax_spans.free();
+      v.syntax_layout_spans.free();
+      v.syntax_key = {};
+    }
+    u.r.draw_view(v.rows[:v.rows_len], &v.state, text, &v.spans, &nb, &v.folds, &vcfg, &layout, u.layout_gen, v.layout_gen, &v.scroll_x_cache, &v.syntax_spans);
     u.r.draw_prompt(v.prompt, v.prompt_face, &vcfg, &layout);
     u.r.draw_mode_line(mode_left, mode_right, text, v.state.point, v.state.scroll_line, &vcfg, &layout, &nb, &v.folds,
                        v.rows[:v.rows_len], v.state.wrap != 0, v.state.scroll_row_byte, v.state.scroll_y_px);
@@ -1299,9 +1396,14 @@ fn int cub_view_ensure_visible(long view, long pos, int margin_rows, int conserv
   TextBuf* text;
   UiView* v = ui_view_text(view, &text);
   if (v == null) return CUB_E_BAD_HANDLE;
+  return view_ensure_visible_anchor(ui_state(), v, text, pos, margin_rows, conservative, out);
+}
+
+fn int view_ensure_visible_anchor(UiState* u, UiView* v, TextBuf* text, long pos,
+                                  int margin_rows, int conservative, CubScrollAnchor* out)
+{
   if (out == null) return CUB_E_INVALID;
 
-  UiState* u       = ui_state();
   CubViewRect rect = ui_view_rect(u, v);
   NarrowBounds nb  = compute_narrow_bounds(text, v.narrowed, v.narrow_start, v.narrow_end);
   UiLayout layout  = u.r.view_layout(&u.cfg, &rect, nb.line_count, v.prompt);

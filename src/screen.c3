@@ -602,9 +602,20 @@ fn void dump_one_view(DString* ds, UiState* u, int slot, CubViewRect* rc,
       {
         ds.append("\"\"");
       }
-      if (include_faces && v.spans.spans.len > 0)
+      if (include_faces && (v.spans.spans.len > 0 || v.syntax_spans.spans.len > 0))
       {
         bool has_faces = false;
+        for (sz si = 0; si < v.syntax_spans.spans.len; si++)
+        {
+          Span sp = v.syntax_spans.spans[si];
+          if (sp.end <= (long)r.byte_start) continue;
+          if (sp.start >= (long)r.byte_end) break;
+          if (!has_faces) { ds.append(" faces=["); has_faces = true; }
+          else { ds.append_char(','); }
+          long fs = sp.start < (long)r.byte_start ? (long)r.byte_start : sp.start;
+          long fe = sp.end > (long)r.byte_end ? (long)r.byte_end : sp.end;
+          ds.appendf("%d..%d:%d", fs, fe, sp.face);
+        }
         for (sz si = 0; si < v.spans.spans.len; si++)
         {
           Span sp = v.spans.spans[si];
