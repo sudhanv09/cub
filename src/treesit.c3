@@ -99,6 +99,23 @@ struct TsGrammar
   uint hl_capture_count;
 }
 
+// Text in another language inside a buffer: fenced code, inline Markdown. The draw finds the
+// visible ones, treesit_step parses them, and edits move them like the buffer's own tree.
+struct TsInjection
+{
+  TsGrammar* grammar;
+  TSTree* tree;            // null until the first parse; kept for its colours while `dirty`
+  TsByteRange[] ranges;    // what to parse, never empty
+  bool dirty;              // text or ranges changed since `tree` was parsed
+  bool given_up;           // stopped at the budget; tried again after an edit and a pause
+  ulong work_us;           // parse time so far while paused
+  ulong seen_gen;          // TsBuf.gen when last drawn; only those of the current one are parsed
+  ulong seen_pass;         // draw that last used it
+}
+
+const ulong TS_INJECTION_BUDGET_US = 500_000;
+const sz TS_MAX_INJECTIONS = 512; // per buffer
+
 // Per-buffer tree-sitter state, attached via TextBuf.ts.
 // Invariant: while `parsing == true`, `tree` (the old_tree passed to the paused
 // parser) MUST NOT be edited or freed. Any edit calls ts_parser_reset() and sets
@@ -126,6 +143,13 @@ struct TsBuf
   uint budget_drops;       // times parse stopped at budget
   String pending_msg;      // one-shot message to surface to Lua echo line
   bool has_msg;
+  List{TsInjection*} injections;
+  TSParser* inj_parser;
+  TsInjection* inj_parsing;// the one inj_parser holds paused; same rule as for `parsing`
+  ulong inj_pass;          // counts draws that looked for injections
+  ulong inj_gen;           // bumped whenever an injection gets a new tree
+  uint inj_parse_count;    // completed injection parses
+  bool inj_retry;          // a given-up injection was edited: retry after a typing pause
   TsBuf* prev;
   TsBuf* next;
 }
@@ -148,7 +172,6 @@ struct TsState
   ulong span_gen;          // bumped on attach/detach so cached view spans never outlive a mode change
   ulong query_bytes;       // total bytes covered by highlight queries (tests/diagnostics)
   uint query_ranges;       // number of highlight query ranges run
-  TSParser* inj_parser;    // reused for one-level visible-range injections
   // One-shot global message queue (from grammar load, config, etc.)
   String last_msg;
   bool has_last_msg;
@@ -931,11 +954,6 @@ fn void ts_reset_all()
   if (st.last_msg.len > 0) free(st.last_msg);
   st.last_msg = "";
   st.has_last_msg = false;
-  if (st.inj_parser != null)
-  {
-    ts_parser_delete(st.inj_parser);
-    st.inj_parser = null;
-  }
   st.max_bytes = TS_MAX_BYTES_DEFAULT;
   st.slice_us = TS_SLICE_US_DEFAULT;
   st.total_budget_us = TS_TOTAL_BUDGET_US_DEFAULT;
@@ -1020,6 +1038,194 @@ fn bool ts_progress_cb(TSParseState* state)
   return false;
 }
 
+// One slice of a parse; null when it paused or (`over_budget`) used up `budget_us`.
+fn TSTree* ts_run_slice(TSParser* parser, TSTree* old_tree, TextBuf* text, ulong slice_us,
+                        ulong prior_us, ulong budget_us, ulong* elapsed_us, bool* over_budget)
+{
+  TsRopeInput ri = { .text = text };
+  TsProgressCtx ctx = {
+    .start_us = ts_now_us(),
+    .slice_us = slice_us,
+    .prior_work_us = prior_us,
+    .total_budget_us = budget_us,
+  };
+  TSParseOptions opts = { .payload = &ctx, .progress_callback = &ts_progress_cb };
+  TSTree* tree = ts_parser_parse_with_options(parser, old_tree, ts_make_rope_input(&ri), opts);
+  *elapsed_us = ts_now_us() - ctx.start_us;
+  *over_budget = ctx.hit_total_budget;
+  return tree;
+}
+
+// ---------------------------------------------------------------------------
+// Injections: cached trees, moved by edits
+// ---------------------------------------------------------------------------
+
+fn void ts_injection_cancel(TsBuf* tb)
+{
+  if (tb.inj_parsing == null) return;
+  ts_parser_reset(tb.inj_parser);
+  tb.inj_parsing.work_us = 0;
+  tb.inj_parsing = null;
+}
+
+fn void ts_injection_free(TsInjection* inj)
+{
+  if (inj.tree != null) ts_tree_delete(inj.tree);
+  free(inj.ranges);
+  free(inj);
+}
+
+fn void ts_injections_clear(TsBuf* tb)
+{
+  ts_injection_cancel(tb);
+  foreach (inj : tb.injections.array_view()) ts_injection_free(inj);
+  tb.injections.clear();
+  tb.inj_retry = false;
+}
+
+// Where byte `pos` is after the edit.
+fn sz ts_moved_byte(sz pos, TSInputEdit* edit)
+{
+  if (pos <= (sz)edit.start_byte) return pos;
+  if (pos >= (sz)edit.old_end_byte) return pos - (sz)edit.old_end_byte + (sz)edit.new_end_byte;
+  return (sz)edit.start_byte;
+}
+
+fn void ts_injections_edit(TsBuf* tb, TSInputEdit* edit)
+{
+  ts_injection_cancel(tb);
+  foreach (inj : tb.injections.array_view())
+  {
+    sz start = inj.ranges[0].start;
+    if ((sz)edit.start_byte > inj.ranges[^1].end) continue;
+    if (inj.tree != null) ts_tree_edit(inj.tree, edit);
+    foreach (&r : inj.ranges)
+    {
+      r.start = ts_moved_byte(r.start, edit);
+      r.end = ts_moved_byte(r.end, edit);
+    }
+    if ((sz)edit.old_end_byte < start) continue;
+    inj.dirty = true;
+    if (inj.given_up) tb.inj_retry = true;
+  }
+}
+
+fn bool ts_same_ranges(TsByteRange[] a, TsByteRange[] b)
+{
+  if (a.len != b.len) return false;
+  foreach (i, r : a) if (r.start != b[i].start || r.end != b[i].end) return false;
+  return true;
+}
+
+// The injection of `grammar` on `ranges`: the one with these ranges, else an overlapping one
+// this draw has not used (its text was edited), else a new one. Null when all places are taken
+// by injections that are still on screen.
+fn TsInjection* ts_injection_for(TsBuf* tb, TsGrammar* grammar, TsByteRange[] ranges)
+{
+  TsInjection* found = null;
+  foreach (inj : tb.injections.array_view())
+  {
+    if (inj.grammar != grammar) continue;
+    if (ts_same_ranges(inj.ranges, ranges))
+    {
+      found = inj;
+      break;
+    }
+    if (found == null && inj.seen_pass != tb.inj_pass
+      && inj.ranges[0].start < ranges[^1].end && ranges[0].start < inj.ranges[^1].end)
+    {
+      found = inj;
+    }
+  }
+  if (found == null)
+  {
+    if (tb.injections.len() >= TS_MAX_INJECTIONS)
+    {
+      sz oldest = 0;
+      foreach (i, inj : tb.injections.array_view())
+      {
+        if (inj.seen_pass < tb.injections[oldest].seen_pass) oldest = i;
+      }
+      TsInjection* old = tb.injections[oldest];
+      if (old.seen_gen == tb.gen) return null;
+      if (tb.inj_parsing == old) ts_injection_cancel(tb);
+      ts_injection_free(old);
+      tb.injections.remove_at(oldest);
+    }
+    found = mem::new(TsInjection);
+    found.grammar = grammar;
+    tb.injections.push(found);
+  }
+  if (!ts_same_ranges(found.ranges, ranges))
+  {
+    if (tb.inj_parsing == found) ts_injection_cancel(tb);
+    free(found.ranges);
+    found.ranges = mem::new_array(TsByteRange, ranges.len);
+    found.ranges[..] = ranges[..];
+    found.dirty = true;
+  }
+  found.seen_gen = tb.gen;
+  found.seen_pass = tb.inj_pass;
+  return found;
+}
+
+fn TsInjection* ts_next_injection(TsBuf* tb)
+{
+  if (tb.inj_parsing != null) return tb.inj_parsing;
+  foreach (inj : tb.injections.array_view())
+  {
+    if (inj.dirty && !inj.given_up && inj.seen_gen == tb.gen) return inj;
+  }
+  return null;
+}
+
+fn void ts_parse_slice_injection(TsBuf* tb, TsInjection* inj, ulong slice_us)
+{
+  TsState* st = ts_state();
+  if (tb.inj_parsing == null)
+  {
+    if (tb.inj_parser == null) tb.inj_parser = ts_parser_new();
+    TSRange[] ranges = mem::new_array(TSRange, inj.ranges.len);
+    defer free(ranges);
+    foreach (i, r : inj.ranges) ranges[i] = ts_make_range(tb.text, r);
+    if (!ts_parser_set_language(tb.inj_parser, inj.grammar.lang)
+      || !ts_parser_set_included_ranges(tb.inj_parser, ranges.ptr, (uint)ranges.len))
+    {
+      inj.dirty = false;
+      return;
+    }
+  }
+
+  ulong budget = st.total_budget_us < TS_INJECTION_BUDGET_US ? st.total_budget_us : TS_INJECTION_BUDGET_US;
+  ulong elapsed;
+  bool over;
+  TSTree* tree = ts_run_slice(tb.inj_parser, inj.tree, tb.text, slice_us, inj.work_us, budget, &elapsed, &over);
+  tb.last_slice_us = elapsed;
+  if (elapsed > tb.max_slice_us) tb.max_slice_us = elapsed;
+  tb.slice_count += 1;
+  if (tree == null && !over)
+  {
+    tb.inj_parsing = inj;
+    inj.work_us += elapsed;
+    return;
+  }
+
+  tb.inj_parsing = null;
+  inj.work_us = 0;
+  inj.dirty = false;
+  if (tree == null)
+  {
+    ts_parser_reset(tb.inj_parser);
+    inj.given_up = true;
+    return;
+  }
+  if (inj.tree != null) ts_tree_delete(inj.tree);
+  inj.tree = tree;
+  tb.inj_gen += 1;
+  tb.inj_parse_count += 1;
+  ui_state().redraw = true;
+}
+
 // ---------------------------------------------------------------------------
 // Active list management
 // ---------------------------------------------------------------------------
@@ -1092,6 +1298,7 @@ fn bool ts_len_over_limit(TsState* st, sz len) @inline
 
 fn void ts_drop_tree(TsBuf* tb)
 {
+  ts_injections_clear(tb);
   if (tb.tree != null)
   {
     ts_tree_delete(tb.tree);
@@ -1165,6 +1372,7 @@ fn void ts_on_insert(TextBuf* text, sz byte_pos, char[] inserted)
       .new_end_point = new_end_pt,
     };
     ts_tree_edit(tb.tree, &edit);
+    ts_injections_edit(tb, &edit);
   }
 
   tb.work_us = 0;
@@ -1216,6 +1424,7 @@ fn void ts_on_delete(TextBuf* text, sz start, sz end)
       .new_end_point = start_pt,
     };
     ts_tree_edit(tb.tree, &edit);
+    ts_injections_edit(tb, &edit);
   }
 
   tb.work_us = 0;
@@ -1235,6 +1444,7 @@ fn void ts_on_reload(TextBuf* text)
   TsBuf* tb = (TsBuf*)text.ts;
   if (tb == null) return;
   ts_cancel_pending(tb);
+  ts_injections_clear(tb);
   if (tb.tree != null)
   {
     ts_tree_delete(tb.tree);
@@ -1254,6 +1464,9 @@ fn void ts_buf_detach(TextBuf* text)
   if (tb == null) return;
   ts_list_remove(tb);
   ts_cancel_pending(tb);
+  ts_injections_clear(tb);
+  tb.injections.free();
+  if (tb.inj_parser != null) ts_parser_delete(tb.inj_parser);
   if (tb.tree != null)
   {
     ts_tree_delete(tb.tree);
@@ -1278,13 +1491,15 @@ fn bool ts_buf_needs_parse(TsBuf* tb) @inline
   return tb != null && tb.grammar != null && !tb.grammar.failed && !tb.too_large && (tb.dirty || tb.parsing);
 }
 
+fn bool ts_buf_pending(TsBuf* tb) => ts_buf_needs_parse(tb) || ts_next_injection(tb) != null;
+
 fn bool treesit_has_pending()
 {
   TsState* st = ts_state();
   TsBuf* tb = st.active_head;
   while (tb != null)
   {
-    if (ts_buf_needs_parse(tb)) return true;
+    if (ts_buf_pending(tb)) return true;
     tb = tb.next;
   }
   return false;
@@ -1325,23 +1540,9 @@ fn bool ts_parse_slice_buf(TsBuf* tb, ulong slice_us)
     }
   }
 
-  TsRopeInput ri = { .text = text };
-  TSInput input = ts_make_rope_input(&ri);
-
-  ulong t0 = ts_now_us();
-  TsProgressCtx ctx = {
-    .start_us = t0,
-    .slice_us = slice_us,
-    .prior_work_us = tb.work_us,
-    .total_budget_us = st.total_budget_us,
-  };
-  TSParseOptions opts = {
-    .payload = &ctx,
-    .progress_callback = &ts_progress_cb,
-  };
-
-  TSTree* new_tree = ts_parser_parse_with_options(tb.parser, tb.tree, input, opts);
-  ulong elapsed = ts_now_us() - t0;
+  ulong elapsed;
+  bool over;
+  TSTree* new_tree = ts_run_slice(tb.parser, tb.tree, text, slice_us, tb.work_us, st.total_budget_us, &elapsed, &over);
   tb.last_slice_us = elapsed;
   if (elapsed > tb.max_slice_us) tb.max_slice_us = elapsed;
   tb.slice_count += 1;
@@ -1363,7 +1564,7 @@ fn bool ts_parse_slice_buf(TsBuf* tb, ulong slice_us)
     return true;
   }
 
-  if (ctx.hit_total_budget)
+  if (over)
   {
     ts_parser_reset(tb.parser);
     tb.parsing = false;
@@ -1413,12 +1614,24 @@ fn bool ts_step_pass(TsState* st, ulong slice, ulong start, bool shown)
   for (int i = 0; i < count; i++)
   {
     TsBuf* next = scan.next != null ? scan.next : st.active_head;
-    if (ts_buf_shown(scan) == shown && ts_buf_needs_parse(scan))
+    if (ts_buf_shown(scan) == shown && ts_buf_pending(scan))
     {
       ulong elapsed = ts_now_us() - start;
       if (elapsed >= slice) return true;
       st.step_cursor = next;
-      (void)ts_parse_slice_buf(scan, slice - elapsed);
+      if (ts_buf_needs_parse(scan))
+      {
+        (void)ts_parse_slice_buf(scan, slice - elapsed);
+      }
+      else
+      {
+        while (TsInjection* inj = ts_next_injection(scan))
+        {
+          ts_parse_slice_injection(scan, inj, slice - elapsed);
+          elapsed = ts_now_us() - start;
+          if (elapsed >= slice) return true;
+        }
+      }
       if (ts_now_us() - start >= slice) return true;
     }
     scan = next;
@@ -1716,6 +1929,7 @@ struct SyntaxCacheKey
   ulong narrow_gen;
   int wrap;
   int scroll_x;
+  ulong inj_gen;
   uint range_count;
   ulong range_hash;
 }
@@ -1909,21 +2123,24 @@ fn void ts_content_ranges(TSNode content, List{TsByteRange}* out)
   sz rs = ts_node_start_byte(content);
   sz re = ts_node_end_byte(content);
   if (re <= rs) return;
-  uint count = ts_node_child_count(content);
-  sz cursor = rs;
-  for (uint i = 0; i < count; i++)
+  sz from = rs;
+  TSTreeCursor cursor = ts_tree_cursor_new(content);
+  defer ts_tree_cursor_delete(&cursor);
+  bool more = ts_tree_cursor_goto_first_child(&cursor);
+  while (more)
   {
-    TSNode child = ts_node_child(content, i);
-    if (ts_node_is_null(child)) continue;
-    char* tptr = ts_node_type(child);
-    String tname = tptr != null ? ((ZString)tptr).str_view() : "";
-    if (tname != "block_continuation") continue;
+    TSNode child = ts_tree_cursor_current_node(&cursor);
     sz cs = ts_node_start_byte(child);
     sz ce = ts_node_end_byte(child);
-    if (cs > cursor) out.push({ .start = cursor, .end = cs });
-    if (ce > cursor) cursor = ce;
+    // In a plain fence they are there for every line, but empty.
+    if (ce > cs && ts_node_type_string(child) == "block_continuation")
+    {
+      if (cs > from) out.push({ .start = from, .end = cs });
+      from = ce;
+    }
+    more = ts_tree_cursor_goto_next_sibling(&cursor);
   }
-  if (re > cursor) out.push({ .start = cursor, .end = re });
+  if (re > from) out.push({ .start = from, .end = re });
 }
 
 fn TSRange ts_make_range(TextBuf* text, TsByteRange r)
@@ -1938,16 +2155,14 @@ fn TSRange ts_make_range(TextBuf* text, TsByteRange r)
   };
 }
 
-const sz TS_MAX_INJECTION_BYTES = 64 * 1024;
-
-// One-level visible-range injections (e.g. markdown_inline and fenced code blocks).
-fn void ts_collect_injections(TextBuf* text, TsGrammar* parent_g, TSTree* parent_tree,
-                              sz start_byte, sz end_byte,
+// Colours of the injections in a visible range (one level: markdown_inline, fenced code). Those
+// without a tree yet are left to treesit_step.
+fn void ts_collect_injections(TsBuf* tb, sz start_byte, sz end_byte,
                               List{CubSpan}* out, List{CubSpan}* layout_out)
 {
-  if (parent_g.inj_query == null || parent_tree == null || end_byte <= start_byte) return;
-  TsState* st = ts_state();
-  TSQuery* iq = parent_g.inj_query;
+  if (end_byte <= start_byte) return;
+  TextBuf* text = tb.text;
+  TSQuery* iq = tb.grammar.inj_query;
 
   TSQueryCursor* cursor = ts_query_cursor_new();
   if (cursor == null) return;
@@ -1955,7 +2170,7 @@ fn void ts_collect_injections(TextBuf* text, TsGrammar* parent_g, TSTree* parent
 
   ts_query_cursor_set_match_limit(cursor, TS_QUERY_MATCH_LIMIT);
   (void)ts_query_cursor_set_byte_range(cursor, (uint)start_byte, (uint)end_byte);
-  ts_query_cursor_exec(cursor, iq, ts_tree_root_node(parent_tree));
+  ts_query_cursor_exec(cursor, iq, ts_tree_root_node(tb.tree));
 
   char[64] lang_buf;
   TSQueryMatch match;
@@ -1995,7 +2210,7 @@ fn void ts_collect_injections(TextBuf* text, TsGrammar* parent_g, TSTree* parent
       lang_name = ts_query_set_directive(iq, (uint)match.pattern_index, "injection.language");
     }
     lang_name = ts_normalize_inj_lang(lang_name);
-    if (lang_name.len == 0 || lang_name == parent_g.name) continue;
+    if (lang_name.len == 0 || lang_name == tb.grammar.name) continue;
 
     TsGrammar* inj_g = ts_load_grammar_for_fence(lang_name);
     if (inj_g == null || inj_g.failed || inj_g.hl_query == null) continue;
@@ -2003,37 +2218,20 @@ fn void ts_collect_injections(TextBuf* text, TsGrammar* parent_g, TSTree* parent
     uint rs = ts_node_start_byte(content_node);
     uint re = ts_node_end_byte(content_node);
     if (re <= rs) continue;
-    if ((sz)(re - rs) > TS_MAX_INJECTION_BYTES) continue;
 
     List{TsByteRange} content_ranges;
     content_ranges.init(mem);
     defer content_ranges.free();
     ts_content_ranges(content_node, &content_ranges);
     if (content_ranges.len() == 0) continue;
-    List{TSRange} ranges;
-    ranges.init(mem);
-    defer ranges.free();
-    foreach (r : content_ranges.array_view()) ranges.push(ts_make_range(text, r));
-
-    if (st.inj_parser == null)
-    {
-      st.inj_parser = ts_parser_new();
-      if (st.inj_parser == null) return;
-    }
-    if (!ts_parser_set_language(st.inj_parser, inj_g.lang)) continue;
-    if (!ts_parser_set_included_ranges(st.inj_parser, ranges.array_view().ptr, (uint)ranges.len())) continue;
-
-    TsRopeInput ri = { .text = text };
-    TSInput input = ts_make_rope_input(&ri);
-    TSTree* inj_tree = ts_parser_parse(st.inj_parser, null, input);
-    if (inj_tree == null) continue;
-    defer ts_tree_delete(inj_tree);
+    TsInjection* inj = ts_injection_for(tb, inj_g, content_ranges.array_view());
+    if (inj == null || inj.tree == null) continue;
 
     sz cs = (sz)rs < start_byte ? start_byte : (sz)rs;
     sz ce = (sz)re > end_byte ? end_byte : (sz)re;
     if (ce > cs)
     {
-      ts_collect_spans_for_query(text, inj_g, inj_tree, cs, ce, 10000, out,
+      ts_collect_spans_for_query(text, inj_g, inj.tree, cs, ce, 10000, out,
         inj_g.has_layout_captures ? layout_out : null);
     }
   }
@@ -2062,6 +2260,7 @@ fn void ts_update_view_syntax(UiView* v, TextBuf* text, List{TsByteRange}* range
     .narrow_gen = v.narrow_gen,
     .wrap = v.state.wrap,
     .scroll_x = v.state.scroll_x,
+    .inj_gen = tb.inj_gen,
     .range_count = (uint)ranges.len(),
     .range_hash = ts_ranges_hash(ranges.array_view()),
   };
@@ -2075,6 +2274,7 @@ fn void ts_update_view_syntax(UiView* v, TextBuf* text, List{TsByteRange}* range
     && v.syntax_key.narrow_gen == key.narrow_gen
     && v.syntax_key.wrap == key.wrap
     && v.syntax_key.scroll_x == key.scroll_x
+    && v.syntax_key.inj_gen == key.inj_gen
     && v.syntax_key.range_count == key.range_count
     && v.syntax_key.range_hash == key.range_hash)
   {
@@ -2095,10 +2295,8 @@ fn void ts_update_view_syntax(UiView* v, TextBuf* text, List{TsByteRange}* range
   }
   if (tb.grammar.inj_query != null)
   {
-    foreach (r : ranges.array_view())
-    {
-      ts_collect_injections(text, tb.grammar, tb.tree, r.start, r.end, &spans, &lay_spans);
-    }
+    tb.inj_pass += 1;
+    foreach (r : ranges.array_view()) ts_collect_injections(tb, r.start, r.end, &spans, &lay_spans);
   }
   ts_cap_overlap(&spans);
   ts_cap_overlap(&lay_spans);
@@ -2156,6 +2354,7 @@ fn int cub_ts_attach(long buf, char* lang_ptr, long lang_len) @export("cub_ts_at
   tb.buf_id = buf;
   tb.grammar = g;
   tb.dirty = true;
+  tb.injections.init(mem);
   text.ts = tb;
   ts_list_add(tb);
 
@@ -2252,9 +2451,10 @@ fn int cub_ts_parse_now(long buf) @export("cub_ts_parse_now")
   }
   while (ts_buf_needs_parse(tb))
   {
-    if (ts_parse_slice_buf(tb, ts_state().total_budget_us)) return CUB_OK;
+    if (ts_parse_slice_buf(tb, ts_state().total_budget_us)) break;
     if (tb.budget_exceeded || tb.too_large) return CUB_E_INVALID;
   }
+  while (TsInjection* inj = ts_next_injection(tb)) ts_parse_slice_injection(tb, inj, 0);
   return CUB_OK;
 }
 
@@ -2271,6 +2471,11 @@ fn int cub_ts_retry(long buf) @export("cub_ts_retry")
     tb.work_us = 0;
     tb.dirty = true;
   }
+  if (tb.inj_retry)
+  {
+    tb.inj_retry = false;
+    foreach (inj : tb.injections.array_view()) if (inj.dirty) inj.given_up = false;
+  }
   return CUB_OK;
 }
 
@@ -2279,7 +2484,7 @@ fn int cub_ts_needs_retry(long buf) @export("cub_ts_needs_retry")
   TextBuf* text = api_buf(buf);
   if (text == null) return CUB_E_BAD_HANDLE;
   TsBuf* tb = (TsBuf*)text.ts;
-  return (tb != null && tb.retry_armed) ? 1 : 0;
+  return (tb != null && (tb.retry_armed || tb.inj_retry)) ? 1 : 0;
 }
 
 // Copies and clears the pending one-shot message (for `buf`, or global if buf == 0).

@@ -503,7 +503,7 @@ fn void test_treesit_step_visible_buffer_first() @test
   defer ts_reset_all();
   ts_set_test_extra_dir();
   String lua = "lua";
-  if (ts_load_grammar("lua") == null)
+  if (ts_load_grammar("lua", false) == null)
   {
     ts_test_skip("lua", "grammar not found for fairness test");
     return;
@@ -541,7 +541,7 @@ fn void test_treesit_step_round_robin() @test
   defer ts_reset_all();
   ts_set_test_extra_dir();
   String lua = "lua";
-  if (ts_load_grammar("lua") == null)
+  if (ts_load_grammar("lua", false) == null)
   {
     ts_test_skip("lua", "grammar not found for round-robin test");
     return;
@@ -590,6 +590,186 @@ fn bool ts_test_injected_covers(UiView* ui, long pos)
   return false;
 }
 
+// Draws and parses until nothing is pending, as the window loop does.
+fn void ts_test_settle()
+{
+  while (true)
+  {
+    ui_draw(null);
+    if (!treesit_has_pending()) return;
+    while (treesit_step(0)) {}
+  }
+}
+
+const String TS_TEST_MARKDOWN =
+  "# One *two*\n"
+  "\n"
+  "Some *emph* and **strong** text.\n"
+  "\n"
+  "```lua\n"
+  "local x = 1\n"
+  "```\n"
+  "\n"
+  "> quoted *emph*\n"
+  "> more\n"
+  "\n"
+  "```json\n"
+  "{\"a\": 1}\n"
+  "```\n";
+
+// Opens TS_TEST_MARKDOWN in a view that shows all of it; false when the grammar is missing.
+fn bool ts_test_open_markdown(long* view, long* buf)
+{
+  ts_set_test_extra_dir();
+  *view = ts_test_open_view(buf);
+  assert(cub_ts_set_face_id("keyword", 7, 1) == CUB_OK);
+  assert(cub_ts_set_face_id("emphasis", 8, 2) == CUB_OK);
+  assert(cub_ts_set_face_id("strong", 6, 3) == CUB_OK);
+  assert(cub_ts_set_face_id("number", 6, 4) == CUB_OK);
+  String lang = "markdown";
+  if (cub_ts_attach(*buf, lang.ptr, (long)lang.len) != CUB_OK)
+  {
+    ts_test_skip("markdown", "grammar not found for injection test");
+    return false;
+  }
+  api_buf(*buf).insert(0, TS_TEST_MARKDOWN);
+  ts_test_view_set(*view, *buf, 0);
+  return true;
+}
+
+fn void test_treesit_injections_parse_outside_draw() @test
+{
+  defer ts_reset_all();
+  long buf;
+  long view;
+  bool ok = ts_test_open_markdown(&view, &buf);
+  defer ts_test_close_view(buf);
+  if (!ok) return;
+  TsBuf* tb = (TsBuf*)api_buf(buf).ts;
+  UiView* ui = ui_view(view);
+  long local_at = (long)TS_TEST_MARKDOWN.index_of("local")!!;
+
+  assert(cub_ts_parse_now(buf) == CUB_OK);
+  ui_draw(null);
+  assert(tb.inj_parse_count == 0, "drawing must not parse");
+  assert(!ts_test_injected_covers(ui, local_at));
+  assert(treesit_has_pending(), "the fences found by the draw are pending");
+  ts_test_settle();
+  assert(ts_test_span_face_at(ui, 1, local_at), "the fence is coloured once parsed");
+
+  // An edit outside of every injection moves them and parses none again.
+  uint parses = tb.inj_parse_count;
+  api_buf(buf).insert(12, "\n");
+  ts_test_settle();
+  assert(tb.inj_parse_count == parses, "nothing changed inside an injection");
+  assert(ts_test_span_face_at(ui, 1, local_at + 1), "colours moved with the text");
+  assert(!ts_test_span_face_at(ui, 1, local_at));
+
+  // An edit inside one parses that one again; until then its old colours stay.
+  api_buf(buf).insert((sz)local_at + 7, "y");
+  assert(cub_ts_parse_now(buf) == CUB_OK);
+  ui_draw(null);
+  assert(tb.inj_parse_count == parses);
+  assert(ts_test_span_face_at(ui, 1, local_at + 1), "no flicker while the parse is pending");
+  ts_test_settle();
+  assert(tb.inj_parse_count == parses + 1, "only the edited fence is parsed again");
+}
+
+fn void test_treesit_injection_budget_and_retry() @test
+{
+  defer ts_reset_all();
+  long buf;
+  long view;
+  bool ok = ts_test_open_markdown(&view, &buf);
+  defer ts_test_close_view(buf);
+  if (!ok) return;
+  TsBuf* tb = (TsBuf*)api_buf(buf).ts;
+  // Large enough that the parser asks for the time before it is done.
+  long local_at = (long)TS_TEST_MARKDOWN.index_of("local")!!;
+  for (int i = 0; i < 500; i++) api_buf(buf).insert((sz)local_at, "local x = { 1, 2 }\n");
+  assert(cub_ts_parse_now(buf) == CUB_OK);
+  ui_draw(null);
+  cub_ts_set_budget_us(1, 1);
+  while (treesit_step(1)) {}
+  sz given_up = 0;
+  foreach (inj : tb.injections.array_view()) if (inj.given_up) given_up++;
+  assert(given_up > 0 && tb.injections.len() > 0);
+  assert(!treesit_has_pending(), "given up: nothing pending, no wakeups");
+  ui_draw(null);
+  assert(!treesit_has_pending(), "drawing again must not start it again");
+  assert(cub_ts_needs_retry(buf) == 0, "no retry without an edit");
+
+  cub_ts_set_budget_us(4_000, 2_000_000);
+  api_buf(buf).insert((sz)local_at + 7, "z");
+  ts_test_settle();
+  assert(cub_ts_needs_retry(buf) == 1, "an edit inside arms the retry");
+  assert(cub_ts_retry(buf) == CUB_OK);
+  ts_test_settle();
+  assert(cub_ts_needs_retry(buf) == 0);
+  assert(ts_test_span_face_at(ui_view(view), 1, local_at), "coloured after the retry");
+}
+
+// After any edits the cached injections give the colours of a buffer parsed from nothing.
+fn void test_treesit_injections_random_edits_oracle() @test
+{
+  defer ts_reset_all();
+  long buf;
+  long view;
+  bool ok = ts_test_open_markdown(&view, &buf);
+  defer ts_test_close_view(buf);
+  if (!ok) return;
+  UiView* ui = ui_view(view);
+  String lang = "markdown";
+  String[] snippets = {
+    "\n", "\n\n", "```\n", "```lua\n", "> ", "*", "**", "`", "local y = 2\n", "# ", "é世", "\r\n", "- item\n", "text ",
+  };
+  for (ulong seed = 1; seed <= 25; seed++)
+  {
+    ulong rng = seed * 0x9E3779B97F4A7C15UL + 7;
+    TextBuf* text = api_buf(buf);
+    (void)cub_buf_delete(buf, 0, (long)text.len());
+    text.insert(0, TS_TEST_MARKDOWN);
+    ts_test_settle();
+    for (int step = 0; step < 30; step++)
+    {
+      ulong r = ts_rng_next(&rng);
+      sz len = text.len();
+      sz at = (sz)((r >> 8) % (ulong)(len + 1));
+      if ((r >> 40) % 3 != 0 || at == len)
+      {
+        String sn = snippets[(sz)((r >> 24) % (ulong)snippets.len)];
+        (void)cub_buf_insert(buf, (long)at, sn.ptr, (long)sn.len);
+      }
+      else
+      {
+        sz end = at + (sz)((r >> 24) % 20) + 1;
+        (void)cub_buf_delete(buf, (long)at, (long)(end > len ? len : end));
+      }
+      // Sometimes draw and parse only a little between two edits.
+      if ((r >> 45) % 2 == 0) ui_draw(null);
+      if ((r >> 46) % 4 == 0) (void)treesit_step(20);
+      if (step % 5 != 4) continue;
+
+      ts_test_settle();
+      Span[] kept = mem::new_array(Span, ui.syntax_spans.spans.len + 1);
+      defer free(kept);
+      sz kept_len = ui.syntax_spans.spans.len;
+      foreach (i, sp : ui.syntax_spans.spans) kept[i] = sp;
+
+      assert(cub_ts_detach(buf) == CUB_OK);
+      assert(cub_ts_attach(buf, lang.ptr, (long)lang.len) == CUB_OK);
+      ts_test_settle();
+      assert(ui.syntax_spans.spans.len == kept_len, "seed %d step %d: %d spans, fresh %d",
+        seed, step, kept_len, ui.syntax_spans.spans.len);
+      foreach (i, sp : ui.syntax_spans.spans)
+      {
+        assert(sp.start == kept[i].start && sp.end == kept[i].end && sp.face == kept[i].face,
+          "seed %d step %d: span %d differs from a fresh parse", seed, step, i);
+      }
+    }
+  }
+}
+
 fn void test_treesit_injections_skip_block_continuation() @test
 {
   defer ts_reset_all();
@@ -617,9 +797,8 @@ fn void test_treesit_injections_skip_block_continuation() @test
     "> one *emph* two\n"
     "> more **strong** three\n";
   api_buf(buf).insert(0, src);
-  assert(cub_ts_parse_now(buf) == CUB_OK);
   ts_test_view_set(view, buf, 0);
-  ui_draw(null);
+  ts_test_settle();
   UiView* ui = ui_view(view);
   assert(ui != null);
 
@@ -741,7 +920,7 @@ fn void test_treesit_unknown_fence_names_keep_slots() @test
     return;
   }
   assert(!py.failed);
-  assert(ts_load_grammar("python") == py, "alias must resolve to the cached python grammar");
+  assert(ts_load_grammar("python", false) == py, "alias must resolve to the cached python grammar");
   long buf = cub_buf_new();
   defer (void)cub_buf_free(buf);
   String python = "python";

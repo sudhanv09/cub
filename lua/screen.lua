@@ -70,12 +70,14 @@ local function dispatch(ev)
   cub_dispatch(ev)
 end
 
+-- Runs every pending parse. Drawing finds code inside the visible text (fences) that needs a
+-- parse of its own, hence the second round.
 local function finish_parses()
-  local guard = 0
-  while core.ts.has_pending() and guard < 100000 do
-    core.ts.step(0)
-    guard = guard + 1
-  end
+  repeat
+    while core.ts.has_pending() do core.ts.step(0) end
+    window.sync_all()
+    C.cub_screen_draw()
+  until not core.ts.has_pending()
 end
 
 local function parse_mods(m)
@@ -344,8 +346,6 @@ function M.open(opts)
     end
     C.cub_screen_clock_set(target)
     finish_parses()
-    window.sync_all()
-    C.cub_screen_draw()
     return target
   end
 
@@ -355,7 +355,6 @@ function M.open(opts)
     end
     shot_opts = shot_opts or {}
     finish_parses()
-    window.sync_all()
     check_rc(C.cub_screen_shot(
       path, #path,
       shot_opts.x or 0, shot_opts.y or 0,
@@ -369,7 +368,6 @@ function M.open(opts)
     dump_opts = dump_opts or {}
     local inc_faces = dump_opts.faces and 1 or 0
     finish_parses()
-    window.sync_all()
     local len = tonumber(C.cub_screen_dump(inc_faces, nil, 0))
     check_rc(len, "screen.dump")
     if len == 0 then return "" end
