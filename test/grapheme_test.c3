@@ -362,7 +362,8 @@ fn void leaf_border_sweep_case_fn(TextBuf* text, char[] case_bytes)
         sz s0 = i;
         uint cp;
         int cells;
-        next_cluster_slice(all[:total], &i, &cp, &cells);
+        bool single_cp;
+        next_cluster_slice(all[:total], &i, &cp, &cells, &single_cp);
         assert(nr < 1400);
         rstart[nr] = s0;
         rend[nr] = i;

@@ -957,6 +957,50 @@ fn bool unicode_glyphs_available()
   return font_draws(cjk, 0x6C49) && font_draws(cjk, 0x5B57) && font_draws(mark, 0x0301);
 }
 
+// Chrome strings (draw_string/measure_string) must draw the combining mark of a
+// malformed lead byte + mark cluster instead of taking the single-codepoint path.
+fn void test_visual_malformed_mark_in_chrome() @test
+{
+  String font_name = open_unicode_visual(VISUAL_W, VISUAL_H, VISUAL_FONT_PX);
+  if (font_name.len == 0) return;
+  defer free(font_name);
+  if (!unicode_glyphs_available())
+  {
+    io::printfn("[visual] malformed chrome mark test skipped: glyphs not available");
+    ui_close();
+    return;
+  }
+  UiState* u = ui_state();
+  Renderer* r = &u.r;
+  sz npix = (sz)r.fb_w * r.fb_h;
+  char[3] white = { 255, 255, 255 };
+  for (sz i = 0; i < npix * 4; i++) r.pixels[i] = 0;
+  String no_mark = "A\xE2B";
+  String with_mark = "A\xE2\xCC\x81B";
+  r.draw_string(no_mark, 20, 80, VISUAL_FONT_PX, white);
+  char[] before = mem::new_array(char, npix * 4);
+  defer free(before);
+  mem::copy(before.ptr, r.pixels.ptr, npix * 4);
+  for (sz i = 0; i < npix * 4; i++) r.pixels[i] = 0;
+  r.draw_string(with_mark, 20, 80, VISUAL_FONT_PX, white);
+  sz diff = 0;
+  for (sz i = 0; i < npix * 4; i++)
+  {
+    if (before[i] != r.pixels[i]) diff += 1;
+  }
+  assert(diff > 0, "mark after a malformed lead byte was not drawn by draw_string");
+
+  // single_out must be false for the malformed lead + mark cluster.
+  char[] text = (char[])with_mark;
+  sz i = 1;
+  uint cp;
+  int cells;
+  bool single;
+  assert(next_cluster_slice(text, &i, &cp, &cells, &single));
+  assert(!single, "malformed lead + mark reported as a single codepoint");
+  ui_close();
+}
+
 fn void test_visual_unicode_cjk() @test
 {
   String font_name = open_unicode_visual(VISUAL_W, VISUAL_H, VISUAL_FONT_PX);

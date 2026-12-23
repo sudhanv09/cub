@@ -771,7 +771,8 @@ fn sz TextBuf.display_column(&self, sz line_start, sz pos, sz tab_width)
       sz j = i;
       uint cp;
       int n;
-      next_cluster_slice(c, &j, &cp, &n);
+      bool single;
+      next_cluster_slice(c, &j, &cp, &n, &single);
       // The cluster is trusted only when every codepoint it scanned was complete
       // in this chunk and the codepoint after it is complete too: a truncated
       // lead near the chunk end could continue in the next chunk and join.

@@ -291,13 +291,14 @@ fn bool ClusterIter.next(&self, Cluster* out)
 }
 
 // Cluster iterator over a plain byte slice (strings for measure/draw/width).
-fn bool next_cluster_slice(char[] s, sz* i, uint* cp_out, int* cells_out)
+fn bool next_cluster_slice(char[] s, sz* i, uint* cp_out, int* cells_out, bool* single_out)
 {
   sz at = *i;
   if (at >= s.len) return false;
   sz used;
   uint cp = utf8_unit(s[at..], &used);
-  sz end = at + used;
+  sz first_end = at + used;
+  sz end = first_end;
 
   if (cp < 0x80)
   {
@@ -306,6 +307,7 @@ fn bool next_cluster_slice(char[] s, sz* i, uint* cp_out, int* cells_out)
       *i = end + 1;
       *cp_out = cp;
       *cells_out = 0;
+      *single_out = false;
       return true;
     }
     ushort p = gb_ascii_props(cp);
@@ -328,10 +330,12 @@ fn bool next_cluster_slice(char[] s, sz* i, uint* cp_out, int* cells_out)
       }
       *i = end;
       *cells_out = cells;
+      *single_out = end == first_end;
       return true;
     }
     *i = end;
     if (cp == '\r') *cells_out = 0;
+    *single_out = true;
     return true;
   }
 
@@ -352,6 +356,7 @@ fn bool next_cluster_slice(char[] s, sz* i, uint* cp_out, int* cells_out)
   *i = end;
   *cp_out = cp;
   *cells_out = cells;
+  *single_out = end == first_end;
   return true;
 }
 
@@ -376,7 +381,8 @@ fn sz text_width_slice(char[] s, sz tab_width)
   {
     uint cp;
     int cells;
-    next_cluster_slice(s, &i, &cp, &cells);
+    bool single;
+    next_cluster_slice(s, &i, &cp, &cells, &single);
     if (cp == '\t')
     {
       col += tw - col % tw;
@@ -401,7 +407,8 @@ fn sz text_fit_slice(char[] s, sz cols, sz tab_width)
     sz start = i;
     uint cp;
     int cells;
-    next_cluster_slice(s, &i, &cp, &cells);
+    bool single;
+    next_cluster_slice(s, &i, &cp, &cells, &single);
     sz w = cp == '\t' ? tw - col % tw : (sz)cells;
     if (col + w > cols)
     {
@@ -423,7 +430,8 @@ fn sz text_clusters_slice(char[] s)
   {
     uint cp;
     int cells;
-    next_cluster_slice(s, &i, &cp, &cells);
+    bool single;
+    next_cluster_slice(s, &i, &cp, &cells, &single);
     n += 1;
   }
   return n;
