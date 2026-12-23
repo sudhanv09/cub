@@ -49,6 +49,7 @@
 local core = require "core"
 local edit = require "edit"
 local decor = require "decor"
+local inline = require "inline"
 local modes = require "modes"
 local vars = require "vars"
 local faces = require "faces"
@@ -147,6 +148,7 @@ function View:destroy()
   edit.release(self._point)
   edit.release(self._mark)
   decor.forget(self)
+  inline.forget(self)
   core.ui.view_free(self.id)
 end
 
@@ -210,6 +212,52 @@ function View:pos_at_column(line, col)
   return self.buf:at_column(line, math.max(col, 0), effective_tab_width(self.buf))
 end
 
+-- Display columns for text starting at column col (tabs stop from the line start).
+local function advance(col, text, tw)
+  local pad = col % tw
+  return col - pad + core.text.width(string.rep(" ", pad) .. text, tw)
+end
+
+local function fit(col, text, goal, tw)
+  local pad = col % tw
+  return math.max(0, core.text.fit(string.rep(" ", pad) .. text, goal - col + pad, tw) - pad)
+end
+
+-- The column vertical motion keeps: what is seen, so inline text before pos counts. A
+-- rectangle is made of the buffer's columns.
+function View:visual_column(pos)
+  local buf = self.buf
+  local ls, le = buf:line_bounds(buf:byte_to_line(pos))
+  local items = not buf.rectangle_mark and inline.line_items(self, ls, le)
+  if not items then return self:column(pos) end
+  local tw = effective_tab_width(buf)
+  local col, at = 0, ls
+  for _, s in ipairs(items) do
+    if s.pos > pos then break end
+    col = advance(col, buf:read(at, s.pos - at), tw) + s.width
+    at = s.pos
+  end
+  return advance(col, buf:read(at, pos - at), tw)
+end
+
+-- The inverse; a column inside an inline text gives its pos.
+function View:pos_at_visual_column(line, goal)
+  local buf = self.buf
+  local ls, le = buf:line_bounds(line)
+  local items = not buf.rectangle_mark and inline.line_items(self, ls, le)
+  if not items then return self:pos_at_column(line, goal) end
+  local tw = effective_tab_width(buf)
+  local col, at = 0, ls
+  for _, s in ipairs(items) do
+    local text = buf:read(at, s.pos - at)
+    local before = advance(col, text, tw)
+    if goal < before then return at + fit(col, text, goal, tw) end
+    if goal < before + s.width then return s.pos end
+    col, at = before + s.width, s.pos
+  end
+  return at + fit(col, buf:read(at, le - at), goal, tw)
+end
+
 function View:set_anchor(a)
   self.scroll_line = a.line or 0
   self.scroll_row_byte = a.row_byte or 0
@@ -253,7 +301,7 @@ function View:scroll_columns(cols)
     for line = self.scroll_line, last do
       local s, e = buf:line_bounds(line)
       -- A very long line is measured in bytes rather than scanned.
-      widest = math.max(widest, e - s <= CHUNK and self:column(e) or e - s)
+      widest = math.max(widest, e - s <= CHUNK and self:visual_column(e) or e - s)
     end
     x = math.min(x, math.max(self.scroll_x, (widest - 1) * char_w))
   end
@@ -350,7 +398,9 @@ local function same_as_last(self, dirty)
     and s.face_gen == faces.gen()
   if not same then return false end
   local bgen, vgen = decor.generation(self)
-  return s.decor_gen == bgen and s.view_decor_gen == vgen
+  if s.decor_gen ~= bgen or s.view_decor_gen ~= vgen then return false end
+  bgen, vgen = inline.generation(self)
+  return s.inline_gen == bgen and s.view_inline_gen == vgen
 end
 
 function View:sync()
@@ -377,6 +427,12 @@ function View:sync()
   if self.follow and not self:ensure_visible() then self:push() end
   if buf.rectangle_mark or self.rectangle_painted then M.paint_rectangle(self) end
   decor.slice_and_push(self)
+  -- Inline text is pushed for the lines on screen; it moves text, so point may need
+  -- scrolling to again, to other lines.
+  if inline.push(self) and self.follow and not self:ensure_visible() then
+    self:push()
+    inline.push(self)
+  end
   if self._pushed_left ~= left or self._pushed_right ~= right then
     self._pushed_left, self._pushed_right = left, right
     core.ui.view_mode_line(self.id, left, right)
@@ -391,6 +447,7 @@ function View:sync()
   s.name, s.dirty, s.read_only, s.mode_gen = buf.name, dirty, buf.read_only, mode_gen
   s.face_gen = faces.gen()
   s.decor_gen, s.view_decor_gen = decor.generation(self)
+  s.inline_gen, s.view_inline_gen = inline.generation(self)
   self._synced = s
 end
 

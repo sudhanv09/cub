@@ -99,6 +99,7 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | `api_proc.c3`, `csource/cub_proc.c` | Background programs (§11): reader thread, bounded output, stdin queue, kills; spawn, pipes, reaping and signals |
 | `rope.c3`, `utf8.c3`, `grapheme.c3`, `unicode_tables.c3` | `TextBuf` SumTree, UTF-8 helpers, grapheme clusters and display width, generated Unicode tables |
 | `spans.c3` | `SpanSet`, overlap validation (`<= 32`), `SpanCursor` boundary-only face composition |
+| `inline.c3` | `InlineSet`: a view's text that is not in the buffer (§12); measured and drawn by `render.c3` |
 | `fileio.c3` | Atomic write (`mkstemp` + `fsync` + `rename` + dir `fsync`, symlinks resolved, mode kept or set) |
 | `render.c3`, `fonts.c3`, `ui.c3` | Software renderer (BGRA8, glyph cache, rect-clipped multi-view drawing, spans, underlines, dividers, prompts, per-view mode lines), SFNT-validated fonts, `UiConfig` & `UiLayout` |
 
@@ -255,6 +256,18 @@ family draws text with per-run fonts.
 - **JSON** (`lua/json.lua`): strict, pure LuaJIT, scanning bytes through FFI. Errors name byte, line and column; nesting stops at 512 levels; lone surrogates and malformed UTF-8 (on encoding) become U+FFFD; `json.null` and `json.array` keep `null`, `[]` and `{}` apart.
 - **Positions** (`TextBuf.lsp_position` / `lsp_offset`): line and UTF-16 units (or UTF-8 bytes), counted in C3 on the rope from the line start, so long lines are not copied to Lua. A byte of malformed UTF-8 is one unit, as everywhere in cub. The `"\r\n"` of a mixed-ending file is one terminator, as in LSP (a lone `"\r"` does not end a line here).
 - **Record of edits** (`TextBuf.watches`, `lsp.text.watch`): `insert_bytes` and `delete` are the only ways text changes besides `load_bytes`, so undo, redo and C-side edits are all seen. Each watcher keeps its own list, with positions taken before the edit; nothing is done while the list is empty. Typed letters between two takes join into one change. The record is dropped (`take()` returns nil: send the whole text) past 1024 changes or 1 MiB of inserted text, on a load, and when an edit cannot be told in characters: it splits a character or `"\r\n"`, or joins malformed bytes into a character.
+
+## 12. Inline Text (0.6.2)
+
+Text a view shows but the buffer does not have: type hints and messages. Point, mark, selection, copying, search, mode line columns and byte positions know nothing of it.
+
+- **Core** (`src/inline.c3`, `cub_view_set_inline`): a view holds a copy of `{ pos, text, face, kind }` items sorted by pos; line breaks and control characters become a space. `AT` text is drawn before the character at pos; `END` text after the last character of pos's line.
+- **One walk**: `LineIter` adds the `AT` items before a cluster to the line's width, so drawing, the cursor, clicks, horizontal scrolling, wrapping and tab stops (measured from what is seen) agree. The cursor at pos is at the character, after the inline text, as in VS Code; moving by character skips the text, a click on it gives pos, the selection does not paint it.
+- **Wrapping**: the text goes with the character after it. At a line's end it goes with the last character and moves down with that word when it does not fit (a line of one word too long for that is split before its last character, as a long word is). Before one character it takes at most the row's width less two cells and is cut with an ellipsis.
+- **`END` text** takes no part in any measurement and never wraps: it starts one cell after the line's end (after the fold marker on a fold header) and is cut with an ellipsis at the window edge. A click on it gives the item's pos.
+- **Fonts**: the view's base family with the face's family, bold and italic; the face's scale is ignored, so inline text never changes a row's height.
+- **Caches**: the set has a revision, 0 when empty and never reused, in `MeasureKey` with the width cap; every measuring cache validates against it.
+- **Lua** (`lua/inline.lua`): named groups per buffer or view, like decoration namespaces. Items of buffer groups stay with their character (an insert at pos moves them, deleting the character removes them; undo does not bring them back). Only the visible lines and a page on either side are pushed. Vertical motion keeps the column seen (`View:visual_column`), except in a rectangle, which is made of buffer columns.
 
 ---
 

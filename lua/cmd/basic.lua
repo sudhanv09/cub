@@ -115,7 +115,7 @@ local function vertical(delta)
     v.goal_x = goal or out_x
     return
   end
-  local goal = v.goal_col or v:column(pos)
+  local goal = v.goal_col or v:visual_column(pos)
   local line = buf:byte_to_line(pos)
   local fold = package.loaded.fold
   if fold and fold.next_visible_line and delta ~= 0 then
@@ -136,7 +136,7 @@ local function vertical(delta)
   else
     line = math.max(first_line, math.min(line + delta, last_line))
   end
-  move(math.max(lo, math.min(v:pos_at_column(line, goal), hi)), { keep_goal = true })
+  move(math.max(lo, math.min(v:pos_at_visual_column(line, goal), hi)), { keep_goal = true })
   v.goal_col = goal
 end
 

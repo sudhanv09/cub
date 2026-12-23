@@ -1404,9 +1404,9 @@ commands.define("move_to_window_line", function()
     end
   end
   target = math.max(first_line, math.min(target, last_line))
-  local goal = v.goal_col or v:column(v:point())
+  local goal = v.goal_col or v:visual_column(v:point())
   local sl, sx = v.scroll_line, v.scroll_x
-  v:set_point(math.max(lo, math.min(v:pos_at_column(target, goal), hi)), { keep_goal = true })
+  v:set_point(math.max(lo, math.min(v:pos_at_visual_column(target, goal), hi)), { keep_goal = true })
   v.goal_col = goal
   v.scroll_line, v.scroll_x = sl, sx
 end, "Move point to the center, top or bottom visible line, without scrolling")

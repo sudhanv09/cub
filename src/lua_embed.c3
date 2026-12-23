@@ -41,6 +41,7 @@ const LuaModule[*] LUA_MODULES = {
   { "themes.catppuccin", $embed("../lua/themes/catppuccin.lua") },
   { "themes.gruvbox", $embed("../lua/themes/gruvbox.lua") },
   { "decor", $embed("../lua/decor.lua") },
+  { "inline", $embed("../lua/inline.lua") },
   { "treesit", $embed("../lua/treesit.lua") },
   { "fold", $embed("../lua/fold.lua") },
   { "narrow", $embed("../lua/narrow.lua") },

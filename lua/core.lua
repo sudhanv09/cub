@@ -152,6 +152,14 @@ typedef struct {
 } CubSpan;
 
 typedef struct {
+  int64_t pos;
+  const char* text;
+  int64_t len;
+  int32_t face;
+  int32_t kind;
+} CubInline;
+
+typedef struct {
   int width;
   int height;
   int normal_w;
@@ -310,6 +318,7 @@ int64_t cub_view_visual_move(int64_t view, int64_t pos, int delta_rows, int goal
 int     cub_view_visual_line_bounds(int64_t view, int64_t pos, int64_t* start_out, int64_t* end_out);
 int     cub_view_visible_range(int64_t view, CubVisibleRange* out);
 int     cub_view_set_layout_spans(int64_t view, const CubSpan* spans, int count);
+int     cub_view_set_inline(int64_t view, const CubInline* items, int count);
 int     cub_view_page_rows(int64_t view, int dir);
 
 int     cub_ts_attach(int64_t buf, const char* lang, int64_t lang_len);
@@ -1013,6 +1022,14 @@ end
 -- buffer; n: count. C3 invalidates the row cache on every push.
 function ui.set_layout_spans(view, spans, n)
   check(C.cub_view_set_layout_spans(view, spans, n), "ui.set_layout_spans")
+end
+
+-- Kinds of CubInline: before the character at pos, or after the last one of pos's line.
+ui.INLINE_AT, ui.INLINE_END = 0, 1
+
+-- items: CubInline[?] cdata sorted by pos, n: count. Core copies the texts.
+function ui.set_inline(view, items, n)
+  check(C.cub_view_set_inline(view, items, n), "ui.set_inline")
 end
 
 -- Rows a page move takes from the view's current point, in `dir` (-1 or 1),
