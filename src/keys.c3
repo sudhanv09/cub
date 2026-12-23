@@ -85,9 +85,6 @@ fn void key_result_set_text(CubKeyResult* out, uint cp)
   out.text_len = (int)n;
 }
 
-// True for a keysym that is a dead key (XK_dead_*), which inputs no character alone.
-fn bool is_dead_key(uint sym) @inline => sym >= 0xfe50 && sym <= 0xfe93;
-
 // Fills `out` and returns 1 when the key produces a KEY or TEXT event (0 otherwise).
 fn int key_translate(uint sym, uint base, uint latin, uint mods, uint composed, CubKeyResult* out)
 {
@@ -113,59 +110,44 @@ fn int key_translate(uint sym, uint base, uint latin, uint mods, uint composed, 
     return 1;
   }
 
-  if (is_dead_key(sym))
-  {
-    // Only a completed Compose/dead-key sequence yields text (from `composed`).
-  }
-  else if (!chord && composed != 0)
+  if (!chord && composed != 0)
   {
     // Completed Compose/dead-key sequence emits text only (no KEY for the final key).
     uint ccp = cub_keysym_to_utf32(composed);
     if (ccp >= 32 && ccp != 127) key_result_set_text(out, ccp);
     return out.text_len > 0 ? 1 : 0;
   }
-  else
+  uint cp = cub_keysym_to_utf32(sym);
+  if (cp < 32 || cp == 127) cp = 0;
+  if (cp == ' ')
   {
-    uint cp = cub_keysym_to_utf32(sym);
-    if (cp < 32 || cp == 127) cp = 0;
-    if (cp == ' ')
-    {
-      key_result_set_name(out, "space");
-    }
-    else if (cp >= 33 && cp < 127)
-    {
-      if (cp >= 'A' && cp <= 'Z')
-      {
-        out.key[0] = (char)(cp + ('a' - 'A'));
-        // Shift stays in mods: the layout maps the same key to the uppercase level.
-      }
-      else if (cp >= 'a' && cp <= 'z')
-      {
-        out.key[0] = (char)cp;
-      }
-      else
-      {
-        // The symbol is the shifted level itself; the name carries it.
-        out.key[0] = (char)cp;
-        out.mods &= ~CUB_MOD_SHIFT;
-      }
-      out.key_len = 1;
-      out.emit_key = 1;
-    }
-    // cp >= 128: a non-ASCII character is text only, no key name.
-
-    if (!chord && out.text_len == 0)
-    {
-      if (cp >= 32 && cp != 127) key_result_set_text(out, cp);
-    }
-    return out.key_len > 0 || out.text_len > 0 ? 1 : 0;
+    key_result_set_name(out, "space");
   }
-
-  // Dead key: text only when Compose completed it; no key event.
-  if (!chord && composed != 0)
+  else if (cp >= 33 && cp < 127)
   {
-    uint ccp = cub_keysym_to_utf32(composed);
-    if (ccp >= 32 && ccp != 127) key_result_set_text(out, ccp);
+    if (cp >= 'A' && cp <= 'Z')
+    {
+      out.key[0] = (char)(cp + ('a' - 'A'));
+      // Shift stays in mods: the layout maps the same key to the uppercase level.
+    }
+    else if (cp >= 'a' && cp <= 'z')
+    {
+      out.key[0] = (char)cp;
+    }
+    else
+    {
+      // The symbol is the shifted level itself; the name carries it.
+      out.key[0] = (char)cp;
+      out.mods &= ~CUB_MOD_SHIFT;
+    }
+    out.key_len = 1;
+    out.emit_key = 1;
   }
-  return out.text_len > 0 ? 1 : 0;
+  // cp >= 128: a non-ASCII character is text only, no key name.
+
+  if (!chord && out.text_len == 0)
+  {
+    if (cp >= 32 && cp != 127) key_result_set_text(out, cp);
+  }
+  return out.key_len > 0 || out.text_len > 0 ? 1 : 0;
 }
