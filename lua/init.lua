@@ -261,10 +261,10 @@ end
 view.current():sync()
 
 -- Opens paths dropped on the window: the same path as files opened from the command line
--- (directories go to Dired, large files ask first). While a prompt is active the open is
--- queued as the next command so the prompt is not disturbed.
+-- (directories go to Dired, large files ask first). While a prompt or command is active the
+-- paths stay queued and open as soon as it finishes, however it ends (including M-x).
 local dropped_pending = {}
-local dropped_scheduled = false
+local draining_dropped = false
 
 local function open_dropped_now(paths)
   local files_cmd = require "cmd.files"
@@ -273,25 +273,24 @@ local function open_dropped_now(paths)
   end
 end
 
+local function drain_dropped()
+  if draining_dropped or #dropped_pending == 0 then return end
+  if commands.busy() or require("minibuffer").active() ~= nil then return end
+  draining_dropped = true
+  local list = dropped_pending
+  dropped_pending = {}
+  local ok, err = pcall(commands.run, function() open_dropped_now(list) end)
+  draining_dropped = false
+  if not ok then echo.error(tostring(err)) end
+end
+
+hooks.add("post_command", drain_dropped)
+hooks.add("post_event", drain_dropped)
+
 function M.open_dropped(paths)
   if not paths or #paths == 0 then return end
   for i = 1, #paths do dropped_pending[#dropped_pending + 1] = paths[i] end
-  local prompting = commands.busy() or require("minibuffer").active() ~= nil
-  if prompting then
-    if not dropped_scheduled then
-      dropped_scheduled = true
-      commands.run_after(function()
-        dropped_scheduled = false
-        local list = dropped_pending
-        dropped_pending = {}
-        open_dropped_now(list)
-      end)
-    end
-    return
-  end
-  local list = dropped_pending
-  dropped_pending = {}
-  commands.run(function() open_dropped_now(list) end)
+  drain_dropped()
 end
 
 return M

@@ -90,7 +90,8 @@ H.ok(find(large), "accepting the large-file prompt opens it")
 H.eq(find(large):text(), "1234567890")
 config.large_file_warning_bytes = old_limit
 
--- 5. A drop while M-x is open leaves the prompt untouched and opens afterwards.
+-- 5. A drop while M-x is open leaves the prompt untouched and opens afterwards,
+-- both when cancelled and when a command is chosen and run.
 local mxfile = base .. "/after_mx.txt"
 spit(mxfile, "mx\n")
 commands.run("execute_extended_command")
@@ -100,7 +101,28 @@ H.eq(H.minibuffer(), "M-x: ", "drop did not disturb the M-x prompt")
 H.ok(not find(mxfile), "drop waits while M-x is open")
 H.keys("escape")
 H.ok(not prompt.active(), "M-x cancelled")
-H.ok(find(mxfile), "queued drop opens after M-x finishes")
+H.ok(find(mxfile), "queued drop opens after M-x is cancelled")
+
+local mxran = false
+commands.define("test_drop_mx_noop", function() mxran = true end, "noop for drop test")
+local mxfile2 = base .. "/after_mx_accept.txt"
+spit(mxfile2, "mx2\n")
+commands.run("execute_extended_command")
+drop({ uri(mxfile2) })
+H.ok(not find(mxfile2), "drop waits while M-x is open before accept")
+H.type("test_drop_mx_noop")
+H.keys("enter")
+H.ok(mxran, "chosen M-x command ran")
+H.ok(not prompt.active(), "M-x completed")
+H.ok(find(mxfile2), "queued drop opens after M-x runs a command")
+
+-- A subsequent queued drop still works after an accepted M-x drop.
+local mxfile3 = base .. "/after_mx_second.txt"
+spit(mxfile3, "mx3\n")
+commands.run("execute_extended_command")
+drop({ uri(mxfile3) })
+H.keys("C-g")
+H.ok(find(mxfile3), "subsequent queued drop opens after C-g")
 
 -- 6. A drop while the save question is open leaves it untouched and opens afterwards.
 local dirty = base .. "/dirty.txt"
