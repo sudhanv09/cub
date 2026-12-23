@@ -1336,24 +1336,28 @@ fn int cub_view_ensure_visible(long view, long pos, int margin_rows, int conserv
     bot_safe = vis_rows - 1;
   }
 
-  // Capacity in pixels: vis_rows rows of the base height. With equal row
-  // heights every check below reduces to the 0.4.6 row-count version.
+  // Capacity in pixels: vis_rows rows of the base height, so a uniform
+  // view behaves exactly as the row-count version did. Tall rows consume
+  // more of it; short rows fit more of them.
   int avail = vis_rows * u.r.line_h;
   if (avail < 1) avail = 1;
 
-  // Check if target is already inside the viewport (bounded walk of <= vis_rows steps).
+  // Check if target is already inside the viewport. rel_top_px is the
+  // target's top offset from the text area top (subtracting the sub-row
+  // scroll offset); it grows by each row's height before advancing.
   RowCursor probe = cur;
   int rel = -1;
-  int rel_top_px = 0; // height of the rows before the target, from the top row
-  for (int i = 0; i < vis_rows; i++)
+  int rel_top_px = -cur_y_px;
+  for (int i = 0; i < 10000; i++)
   {
     if (same_row_cursor(&probe, &target))
     {
       rel = i;
       break;
     }
-    if (!next_row_cursor(u, v, text, &nb, wrap_w, &probe)) break;
     rel_top_px += probe.height;
+    if (rel_top_px >= avail) break;
+    if (!next_row_cursor(u, v, text, &nb, wrap_w, &probe)) break;
   }
   if (rel >= 0 && !shrink)
   {

@@ -315,6 +315,18 @@ struct RunFont
   int height;    // line height at this size, before line_spacing
 }
 
+// The ascent, descent and line gap of a font in font units (descent is
+// negative), scaled by `scale_px`. The one place run metrics come from:
+// every branch of run_font goes through it, so a sign cannot differ
+// between copies.
+fn void scaled_vmetrics(StbttFontInfo* info, float scale_px, int* ascent, int* height)
+{
+  CInt a, d, gap;
+  stbtt_get_font_vmetrics(info, &a, &d, &gap);
+  *ascent = (int)((float)a * scale_px);
+  *height = (int)((float)(a - d + gap) * scale_px);
+}
+
 // Metrics of a run's font at its scaled size, or the base font's when the
 // family is not loaded (headless). Ascent and height are the font's own;
 // the ascent is the baseline, the height the line height before line_spacing.
@@ -334,10 +346,11 @@ fn RunFont Renderer.run_font(&self, int family, uint style, float scale)
       };
     }
     int h = self.cached_px > 0.0f ? (int)((float)self.line_h * scale) : self.line_h;
+    if (h < 1) h = 1;
     return {
       .family = family, .style = style, .scale = scale, .slot = -1,
       .size = size, .scale_px = 0.0f, .natural = false, .headless = true,
-      .ascent = (int)((float)self.ascent_px * scale),
+      .ascent = (int)((float)self.ascent_px * scale) + ((int)((float)self.ascent_px * scale) < 1 ? 1 : 0),
       .height = h,
     };
   }
@@ -351,23 +364,29 @@ fn RunFont Renderer.run_font(&self, int family, uint style, float scale)
         .ascent = self.ascent_px, .height = self.line_h,
       };
     }
+    int ascent, height;
+    scaled_vmetrics(&g_fonts[self.main - 1].font.info, self.scale * scale, &ascent, &height);
+    if (ascent < 1) ascent = 1;
+    if (height < 1) height = 1;
     return {
       .family = family, .style = style, .scale = scale, .slot = self.main - 1,
       .size = size, .scale_px = self.scale * scale, .natural = false, .headless = false,
-      .ascent = (int)((float)self.base_ascent * self.scale * scale),
-      .height = (int)((float)(self.base_ascent + self.base_descent + self.base_line_gap) * self.scale * scale) + self.line_spacing,
+      .ascent = ascent,
+      .height = height + self.line_spacing,
     };
   }
   int slot = font_source(family, style, 32);
   StbttFontInfo* info = &g_fonts[slot].font.info;
   float scale_px = stbtt_scale_for_mapping_em_to_pixels(info, self.em_px * scale);
-  CInt ascent, descent, line_gap;
-  stbtt_get_font_vmetrics(info, &ascent, &descent, &line_gap);
+  int ascent, height;
+  scaled_vmetrics(info, scale_px, &ascent, &height);
+  if (ascent < 1) ascent = 1;
+  if (height < 1) height = 1;
   return {
     .family = family, .style = style, .scale = scale, .slot = slot,
     .size = size, .scale_px = scale_px, .natural = true, .headless = false,
-    .ascent = (int)((float)ascent * scale_px),
-    .height = (int)((float)(ascent - descent + line_gap) * scale_px) + self.line_spacing,
+    .ascent = ascent,
+    .height = height + self.line_spacing,
   };
 }
 
