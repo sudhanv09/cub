@@ -496,7 +496,7 @@ fn void platform_focus_lost()
   platform_compose_reset();
 }
 
-fn GfxPoint platform_map_point(GfxWindow* win, GfxPoint p)
+fn GfxPoint platform_map_point(GfxPoint p)
 {
   if (!on_wayland()) return p;
   float s = g_ui.r.display_scale > 0.0f ? g_ui.r.display_scale : g_display_scale;
@@ -668,7 +668,6 @@ WlSurfaceEnterFn g_surface_enter_original;
 WlSurfaceLeaveFn g_surface_leave_original;
 WlOutputScaleFn g_output_scale_original;
 bool g_surface_hooked;
-bool g_output_hooked;
 
 fn void wl_surface_enter_hook(void* data, wl::WlProxy* surface, wl::WlProxy* output)
 {
@@ -745,7 +744,6 @@ fn void wl_window_scale_hooks(GfxWindow* win)
         if (g_output_scale_original == null) g_output_scale_original = (WlOutputScaleFn)l.scale;
         l.scale = (void*)scale;
       }
-      g_output_hooked = true;
     }
     node = node.next;
   }
@@ -1143,12 +1141,8 @@ fn void platform_wl_set_state(GfxWindow* win, int state)
 // X11: scale (Xft.dpi), keys, fullscreen, drops
 // ---------------------------------------------------------------------------
 
-x11::Atom g_x11_xdnd_aware;
-x11::Atom g_x11_xdnd_selection;
-x11::Atom g_x11_text_uri_list;
 x11::Atom g_x11_incr;
 x11::Atom g_x11_resource_manager;
-x11::Atom g_x11_xa_atom = 4;
 
 bool g_x11_xft_dirty;
 bool g_x11_state_dirty;
@@ -1248,8 +1242,8 @@ fn int x11_current_state(GfxWindow* win)
   CULong nitems, bytes_after;
   x11::Atom* atoms = null;
   int status = x11::xGetWindowProperty(d, win.src.window, x11::ctx.net_wm_state, 0, 1024, 0,
-    g_x11_xa_atom, &actual_type, &actual_format, &nitems, &bytes_after, (char**)&atoms);
-  if (status != 0 || atoms == null || actual_format != 32 || actual_type != g_x11_xa_atom)
+    XA_ATOM, &actual_type, &actual_format, &nitems, &bytes_after, (char**)&atoms);
+  if (status != 0 || atoms == null || actual_format != 32 || actual_type != XA_ATOM)
   {
     if (atoms != null) x11::xFree(atoms);
     return CUB_WIN_NORMAL;
@@ -1490,7 +1484,7 @@ fn int x11_selectnotify_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
 {
   int ok = g_x11_prev_selectnotify != null ? g_x11_prev_selectnotify(d, ev, wire) : 1;
   if (ok == 0) return ok;
-  if (ev.type == 31 /* SelectionNotify */ && ev.xselection.selection == g_x11_xdnd_selection
+  if (ev.type == 31 /* SelectionNotify */ && ev.xselection.selection == x11::ctx.xdnd_selection
     && ev.xselection.property != 0 && g_win != null && ev.xselection.requestor == g_win.src.window)
   {
     if (g_x11_drops_len < X11_DROP_MAX)
@@ -1512,7 +1506,6 @@ fn void x11_wire_install(int type, X11WireFn hook, X11WireFn* previous)
 
 fn void x11_open(GfxWindow* win)
 {
-  platform_modifiers_clear();
   platform_repeat_clear();
   g_x11_xft_dirty = false;
   g_x11_state_dirty = false;
@@ -1521,9 +1514,6 @@ fn void x11_open(GfxWindow* win)
   g_x11_drops_len = 0;
   win.set_repaint_callback(&x11_on_repaint_cb);
   x11::XDisplay* d = x11::ctx.display;
-  g_x11_xdnd_aware = x11::xInternAtom(d, "XdndAware", 0);
-  g_x11_xdnd_selection = x11::xInternAtom(d, "XdndSelection", 0);
-  g_x11_text_uri_list = x11::xInternAtom(d, "text/uri-list", 0);
   g_x11_incr = x11::xInternAtom(d, "INCR", 0);
   g_x11_resource_manager = x11::xInternAtom(d, "RESOURCE_MANAGER", 0);
   g_win_state = x11_current_state(win);
@@ -1541,7 +1531,7 @@ fn void x11_open(GfxWindow* win)
   if (win.src.window != 0)
   {
     CLong version = 5;
-    x11::xChangeProperty(d, win.src.window, g_x11_xdnd_aware, g_x11_xa_atom, 32, 0, (char*)&version, 1);
+    x11::xChangeProperty(d, win.src.window, x11::ctx.xdnd_aware, XA_ATOM, 32, 0, (char*)&version, 1);
     x11::xFlush(d);
   }
 
@@ -1568,7 +1558,6 @@ fn void platform_open(GfxWindow* win)
   g_win_state = CUB_WIN_NORMAL;
   g_repeat_active = false;
   g_drop_mem = {};
-  platform_queue_clear();
   platform_modifiers_clear();
   g_compose_state = null;
   platform_compose_init();
@@ -1589,7 +1578,6 @@ fn void platform_open(GfxWindow* win)
     g_wl_drop_hooked = false;
     g_wl_toplevel_hooked = false;
     g_surface_hooked = false;
-    g_output_hooked = false;
     wl_scale_open(win);
     wl_window_hooks(win);
     wl_drop_hook();
@@ -1695,7 +1683,7 @@ fn void platform_sync(GfxWindow* win)
       {
         if (actual_type != g_x11_incr && actual_format == 8 && result > 0 && bytes_after == 0)
         {
-          bool is_uri_list = rec.target == g_x11_text_uri_list || actual_type == g_x11_text_uri_list;
+          bool is_uri_list = rec.target == x11::ctx.xtext_uri_list || actual_type == x11::ctx.xtext_uri_list;
           if (is_uri_list || uri_list_all_file_uris(data, (long)result))
           {
             cub_sys_drop_put(data, (long)result);

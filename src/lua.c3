@@ -15,7 +15,6 @@ alias LuaState = void; // opaque lua_State
 const int LUA_GLOBALSINDEX = -10002;
 const int LUA_REGISTRYINDEX = -10000;
 const int LUA_OK = 0;
-const int LUA_MULTRET = -1;
 const int LUA_NOREF = -2;
 const int LUA_TFUNCTION = 6;
 
@@ -29,7 +28,6 @@ extern fn ZString lua_tolstring(LuaState* l, int idx, usz* len);
 extern fn int lua_type(LuaState* l, int idx);
 extern fn void lua_settop(LuaState* l, int idx);
 extern fn int lua_gettop(LuaState* l);
-extern fn void lua_pushvalue(LuaState* l, int idx);
 extern fn void lua_insert(LuaState* l, int idx);
 extern fn void lua_remove(LuaState* l, int idx);
 extern fn void lua_getfield(LuaState* l, int idx, ZString key);
@@ -37,7 +35,6 @@ extern fn void lua_setfield(LuaState* l, int idx, ZString key);
 extern fn void lua_pushlightuserdata(LuaState* l, void* p);
 extern fn void lua_pushlstring(LuaState* l, char* s, usz len);
 extern fn void lua_pushstring(LuaState* l, ZString s);
-extern fn void lua_pushnil(LuaState* l);
 extern fn void lua_createtable(LuaState* l, int narr, int nrec);
 extern fn void lua_rawseti(LuaState* l, int idx, int n);
 extern fn void lua_rawgeti(LuaState* l, int idx, int n);
@@ -49,7 +46,6 @@ const int LUAJIT_MODE_ENGINE_OFF = 0; // LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF
 
 // Macros from lua.h.
 macro void lua_pop(LuaState* l, int n) => lua_settop(l, -n - 1);
-macro ZString lua_tostring(LuaState* l, int idx) => lua_tolstring(l, idx, null);
 macro void lua_getglobal(LuaState* l, ZString name) => lua_getfield(l, LUA_GLOBALSINDEX, name);
 macro void lua_setglobal(LuaState* l, ZString name) => lua_setfield(l, LUA_GLOBALSINDEX, name);
 macro bool lua_isfunction(LuaState* l, int idx) => lua_type(l, idx) == LUA_TFUNCTION;

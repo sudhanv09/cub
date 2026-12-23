@@ -61,7 +61,7 @@ fn bool EventNorm.convert(&self, GfxEvent* e, GfxPoint mouse, double time_ms, Cu
       if (self.buttons_held == 0) return false;
       out.kind = CUB_EV_MOUSE_MOVE;
       out.mods = platform_mods();
-      GfxPoint mp = platform_map_point(e.common.win, e.mouse.pos);
+      GfxPoint mp = platform_map_point(e.mouse.pos);
       out.x = mp.x;
       out.y = mp.y;
       // Report the held button with the lowest number.
@@ -125,15 +125,23 @@ fn bool EventNorm.hover(&self, GfxWindow* win, CubEvent* out)
   GfxPoint raw = win.get_mouse();
   if (!released && ((raw.x == self.hover_raw.x && raw.y == self.hover_raw.y) || !win.is_mouse_inside())) return false;
   self.hover_raw = raw;
-  GfxPoint at = platform_map_point(win, raw);
+  GfxPoint at = platform_map_point(raw);
   *out = { .kind = CUB_EV_MOUSE_MOVE, .mods = platform_mods(), .x = at.x, .y = at.y, .time_ms = cub_sys_now_ms() };
   return true;
+}
+
+fn void event_resize_sync(GfxWindow* win, CubEvent* ev)
+{
+  g_ui.r.sync_size(win);
+  ev.x = g_ui.r.fb_w;
+  ev.y = g_ui.r.fb_h;
+  ui_mark_resized();
 }
 
 // Converts one gfx event for `win` and performs the window-side effects.
 fn bool EventNorm.normalize(&self, GfxWindow* win, GfxEvent* e, CubEvent* out)
 {
-  GfxPoint map = platform_map_point(win, win.get_mouse());
+  GfxPoint map = platform_map_point(win.get_mouse());
   bool ok = self.convert(e, map, cub_sys_now_ms(), out);
   if (!ok) return false;
   if (out.kind == CUB_EV_FOCUS)
@@ -146,10 +154,7 @@ fn bool EventNorm.normalize(&self, GfxWindow* win, GfxEvent* e, CubEvent* out)
     case CUB_EV_RESIZE:
       // Sync framebuffer size BEFORE dispatching CUB_EV_RESIZE to Lua so
       // cub_ui_metrics() returns the new window dimensions during window.layout().
-      g_ui.r.sync_size(win);
-      out.x = g_ui.r.fb_w;
-      out.y = g_ui.r.fb_h;
-      ui_mark_resized();
+      event_resize_sync(win, out);
     case CUB_EV_CLOSE:
       win.set_should_close(false); // Lua decides; it calls cub_sys_quit to leave
     case CUB_EV_MOUSE_DOWN:

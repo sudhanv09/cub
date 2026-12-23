@@ -124,13 +124,7 @@ fn int run_window(String[] args)
         case CUB:
           CubEvent cev = item.cub;
           cev.time_ms = cub_sys_now_ms();
-          if (cev.kind == CUB_EV_RESIZE)
-          {
-            g_ui.r.sync_size(win);
-            cev.x = g_ui.r.fb_w;
-            cev.y = g_ui.r.fb_h;
-            ui_mark_resized();
-          }
+          if (cev.kind == CUB_EV_RESIZE) event_resize_sync(win, &cev);
           rt.dispatch(&cev);
         case X11_KEY:
           CubEvent key_ev, text_ev;
@@ -148,7 +142,6 @@ fn int run_window(String[] args)
             rt.dispatch(&text_ev);
           }
       }
-      if (win.should_close()) win.set_should_close(false);
       if (sys_quit_requested()) break;
       (void)gfx::poll();
       platform_discard_gfx_events();
