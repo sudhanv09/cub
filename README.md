@@ -120,6 +120,7 @@ as one character.
 | Find file / other window / save / save as | `C-x C-f` / `C-x 4 f` / `C-x C-s` / `C-x C-w` |
 | Switch buffer / other window / kill / buffer list / read-only | `C-x b` / `C-x 4 b` / `C-x k` / `C-x C-b` / `C-x C-q` |
 | Dired / jump to current dir / Dired other window | `C-x d` / `C-x C-j` / `C-x 4 d` |
+| Git / jj status | `C-x g` |
 | Split below / split right / other window | `C-x 2` / `C-x 3` / `C-x o` |
 | Delete window / delete other windows / scroll other window | `C-x 0` / `C-x 1` / `C-M-v` |
 | Font zoom in / out / reset | `C-x C-+` or `C-x C-=` / `C-x C--` / `C-x C-0` |
@@ -237,6 +238,15 @@ Opening a directory via `C-x d`, `C-x C-j`, `C-x 4 d`, `C-x C-f`, or `./build/cu
 - **wdired (`C-x C-q`):** edit filenames (and symlink targets) directly in the buffer while metadata stays read-only via protected ranges; `C-c C-c` / `C-x C-s` / `C-x C-q` validates conflicts, previews the plan in `*Dired Plan*`, applies cycle-safe renames, and updates open buffer paths; `C-c C-k` aborts.
 
 Prompts run in a real editable minibuffer (motion, kill/yank, undo, `M-p`/`M-n` per-prompt history, also `Up`/`Down` where there is no list) and can nest. In `*Help*`, `Tab`/`S-Tab` cycle links, `Enter` follows them (including jumping to Lua source files), and `q` closes the help window. Mode-line strings accept C3-expanded format tokens: `%l` (1-based line), `%c` (column, tabs expanded), `%L` (line count), `%p` (`Top`, `Bot`, `All` or `NN%`), `%%` (literal `%`). Modules add their own parts with `cub.modes.define_segment(name, side, order, fn)`.
+
+### Git and jj (`vcs-mode`)
+`C-x g` shows the status of the repository around the current file or Dired directory (else around the working directory) in `*vcs: NAME*`; a directory with `.jj` is a jj repository, even with `.git` beside it. The head line names the branch with its upstream and how far ahead and behind it is, or jj's working copy and parent. Below it are the changed files by group.
+- **Look:** `TAB` shows or hides a file's diff, `RET` visits the file (on a diff line, at that line), `n`/`p` next and previous file, `g` reads again, `q` quits. The view is also read again after its own actions, after saving a file of the repository and when the window gets the focus; on focus jj's working copy is not snapshotted, `g` does that.
+- **Stage (Git):** `s` / `u` stage and unstage the file at point, the files of the region, or on a group title the whole group; `S` / `U` everything. Conflicts are left out of `S`: `s` on a conflicted file marks it resolved.
+- **Commit:** `c` opens the message with the list of what will be committed below it (Git: what is staged; with nothing staged it asks whether to commit all changes to tracked files; jj: `jj commit`, starting from the current description). `C-c C-c` commits, `C-c C-k` gives up. If the commit fails the message stays.
+- **Pull and push:** `F` is `git pull --ff-only` or `jj git fetch`; `P` pushes to the upstream (asking before it sets `origin` as one) or pushes tracked jj bookmarks that only moved forward. Nothing is forced, rewritten or deleted. They run in the background, one after another; `k` cancels, `$` shows what they printed.
+
+A program cannot stop to ask for a password on a terminal: without `SSH_ASKPASS` ssh runs in batch mode, and the failure is shown. In the CUA preset use `M-x vcs_status`.
 
 ### Macros, registers and rectangles
 

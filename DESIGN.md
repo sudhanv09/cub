@@ -119,6 +119,7 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | `json`, `lsp/text` | Pure-LuaJIT JSON; LSP positions and records of edits (§11) |
 | `actions` | Actions on a completion candidate and on the thing at point (§12) |
 | `project`, `cmd/project` | Project roots, remembered projects, background file source; `C-x p` commands (§13) |
+| `vcs`, `vcs/{git,jj}` | Git and jj (§13) |
 | `cmd/*` | Commands: `basic`, `indent`, `kill`, `word`, `line`, `search`, `nav`, `files`, `buffers`, `windows`, `help`, `dired`, `wdired`, `wrap`, `scroll_modes` |
 
 ---
@@ -315,6 +316,18 @@ family draws text with per-run fonts.
   exist), `f` project_find_file; outside a project they prompt for the root (`Project root`).
 - `minibuffer.refresh(source?)` recomputes the innermost prompt's candidate list keeping its
   input and selection index (used by actions and growing sources).
+
+## 15. Git and jj (0.6.1)
+
+`lua/vcs.lua` finds the repository (the nearest parent with `.jj`, else `.git`) and runs programs; `lua/vcs/git.lua` and `lua/vcs/jj.lua` are the two backends behind one interface (in the header of `vcs.lua`); `lua/cmd/vcs.lua` owns the views. Everything goes through `proc.start`; nothing waits.
+
+- **One queue per repository** for whatever writes: stage, unstage, commit, pull, push, and jj's snapshot reads. Git's reads take no locks (`--no-optional-locks`) and run beside it; while the queue is busy jj is read with `--ignore-working-copy`. `k` kills the running action and drops the waiting ones.
+- **Parsing** never depends on the user's configuration: `status --porcelain=v2 -z` and jj templates with NUL separators, `LC_ALL=C`, `--no-pager`, `--no-ext-diff`, `--no-color`, `--literal-pathspecs`; path lists go through stdin, commit messages too. jj has no `commit` that reads stdin, so it is `describe --stdin` and `new`.
+- **The view** is one line per thing, each with a key (group, group and path, diff line), so the cursor and the unfolded files survive a new read; a file that moved away leaves the cursor on the next one of its group. Diffs are read when unfolded and cut after 5,000 lines.
+- **Safety:** pull is `--no-rebase --ff-only --no-autostash`; push names its refspec without `+`; a jj bookmark is pushed only when the tracked remote one has no commit it lacks, and a deleted bookmark is not pushed at all.
+- **Passwords:** stdin is `/dev/null`, `GIT_TERMINAL_PROMPT=0`; with an `SSH_ASKPASS` file ssh is told to use it (`SSH_ASKPASS_REQUIRE=force`), otherwise the user's ssh command gets `-o BatchMode=yes`.
+
+---
 
 ## Headless Screen Driver (for Agents and Scripts)
 

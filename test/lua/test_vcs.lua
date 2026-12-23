@@ -1,0 +1,718 @@
+-- Git and jj: lua/vcs.lua, its backends and lua/cmd/vcs.lua on real repositories.
+local H = dofile("test/lua/helpers.lua")
+local core = require "core"
+local ffi = core.ffi
+local proc = require "proc"
+local buffer = require "buffer"
+local window = require "window"
+local vcs = require "vcs"
+local hooks = require "hooks"
+local faces = require "faces"
+local header_line = require "header_line"
+
+ffi.cdef "int setenv(const char *name, const char *value, int overwrite); int unsetenv(const char *name); int usleep(unsigned int usec);"
+
+local function run(cmd, cwd)
+  local out, code = {}, nil
+  local p = assert(proc.start {
+    cmd = cmd, cwd = cwd,
+    on_stdout = function(d) out[#out + 1] = d end,
+    on_stderr = function(d) out[#out + 1] = d end,
+    on_exit = function(c) code = c end,
+  })
+  H.ok(proc.wait(p, 30000), "did not end: " .. cmd[1])
+  return table.concat(out), code
+end
+
+local function installed(name)
+  local ok = proc.start { cmd = { name, "--version" } }
+  if ok then proc.wait(ok, 10000) end
+  return ok ~= nil
+end
+
+if not installed("git") then
+  print("SKIP test_vcs: git is not installed")
+  return
+end
+local have_jj = installed("jj")
+
+local tmp = os.tmpname()
+os.remove(tmp)
+assert(core.file.mkdir(tmp, 448))
+tmp = core.file.realpath(tmp)
+
+local function write(path, text)
+  local f = assert(io.open(path, "wb"))
+  f:write(text)
+  f:close()
+end
+local function read(path)
+  local f = io.open(path, "rb")
+  if not f then return nil end
+  local s = f:read("*a")
+  f:close()
+  return s
+end
+local function mkdir(path) assert(core.file.mkdir(path, 448)) end
+
+-- Nothing of the user's configuration reaches the programs.
+mkdir(tmp .. "/home")
+write(tmp .. "/gitconfig", [[
+[user]
+  name = Test
+  email = test@example.com
+[init]
+  defaultBranch = main
+[pull]
+  rebase = true
+[color]
+  ui = always
+[diff]
+  external = false
+  noprefix = true
+[core]
+  pager = false
+[status]
+  relativePaths = true
+  showUntrackedFiles = no
+]])
+write(tmp .. "/jjconfig.toml", '[user]\nname = "Test"\nemail = "test@example.com"\n')
+for name, value in pairs {
+  HOME = tmp .. "/home", GIT_CONFIG_GLOBAL = tmp .. "/gitconfig", GIT_CONFIG_NOSYSTEM = "1",
+  JJ_CONFIG = tmp .. "/jjconfig.toml", XDG_CONFIG_HOME = tmp .. "/home",
+} do
+  ffi.C.setenv(name, value, 1)
+end
+for _, name in ipairs { "GIT_DIR", "GIT_WORK_TREE", "GIT_SSH", "GIT_SSH_COMMAND", "SSH_ASKPASS", "GIT_ASKPASS" } do
+  ffi.C.unsetenv(name)
+end
+
+local function git(dir, ...)
+  local out, code = run({ "git", ... }, dir)
+  H.ok(code == 0, "git " .. table.concat({ ... }, " ") .. ": " .. out)
+  return out
+end
+local function jj(dir, ...)
+  local out, code = run({ "jj", ... }, dir)
+  H.ok(code == 0, "jj " .. table.concat({ ... }, " ") .. ": " .. out)
+  return out
+end
+
+local function new_repo(name)
+  local dir = tmp .. "/" .. name
+  git(tmp, "init", "-q", dir)
+  return dir
+end
+local function commit_all(dir, message)
+  git(dir, "add", "-A")
+  git(dir, "commit", "-q", "-m", message)
+end
+
+---------------------------------------------------------------------------
+-- Driving the editor
+---------------------------------------------------------------------------
+
+local function idle()
+  H.ok(proc.wait(nil, 60000), "programs still running")
+end
+
+local function has(text, part)
+  H.ok(text:find(part, 1, true), "missing \"" .. part .. "\" in:\n" .. text)
+end
+local function lacks(text, part)
+  H.ok(not text:find(part, 1, true), "unexpected \"" .. part .. "\" in:\n" .. text)
+end
+
+local function head() return header_line.text(H.buf()) end
+
+-- C-x g from a buffer of `dir`.
+local function open_status(dir)
+  window.delete_others()
+  local b = buffer.get("*scratch*") or buffer.new("*scratch*")
+  window.set_buffer(window.current(), b)
+  local marker = buffer.new("probe", { path = dir .. "/probe" })
+  window.set_buffer(window.current(), marker)
+  H.keys("C-x g")
+  idle()
+  buffer.kill(marker)
+  H.ok(H.buf().vcs, "no status buffer: " .. tostring(H.echo()))
+  window.delete_others()
+  H.keys("g")
+  idle()
+  return H.text()
+end
+
+-- Puts the cursor on the first line containing `part`, after `after` when given.
+local function goto_line(part, after)
+  local text = H.text()
+  local from = after and assert(text:find(after, 1, true), "no " .. after) or 1
+  local at = text:find(part, from, true)
+  H.ok(at, "no line with " .. part .. " in:\n" .. text)
+  local buf = H.buf()
+  H.view():set_point(buf:line_to_byte(buf:byte_to_line(at - 1)))
+end
+local function current_line()
+  local buf = H.buf()
+  return buf:line_text(buf:byte_to_line(H.point()))
+end
+
+local function press(keys)
+  H.keys(keys)
+  idle()
+end
+
+local function group(title)
+  local text = "\n" .. H.text() .. "\n\n"
+  local from = text:find("\n" .. title .. " (", 1, true)
+  if not from then return "" end
+  return text:sub(from + 1, text:find("\n\n", from + 1, true))
+end
+
+---------------------------------------------------------------------------
+-- Git
+---------------------------------------------------------------------------
+
+-- outside a repository
+do
+  H.eq(vcs.detect(tmp), nil, "no repository")
+  local probe = buffer.new("probe", { path = tmp .. "/probe" })
+  window.set_buffer(window.current(), probe)
+  H.keys("C-x g")
+  has(H.echo(), "No Git or jj repository")
+  buffer.kill(probe)
+end
+
+-- new repository without commits
+local fresh = new_repo("fresh")
+do
+  write(fresh .. "/one", "1\n")
+  local text = open_status(fresh)
+  H.eq(H.buf().name, "*vcs: fresh*")
+  has(head(), "no commits yet")
+  has(group("Untracked files"), "one")
+  goto_line("  untracked  one")
+  press("s")
+  has(group("Staged changes"), "new file   one")
+  goto_line("one")
+  press("u")
+  has(group("Untracked files"), "one")
+  lacks(H.text(), "Staged changes")
+end
+
+-- every group, renames, strange names, stage and unstage, diffs
+local main = new_repo("main")
+local odd = { "with space", 'quo"te\'s', "new\nline", "ünï-ç", "-dash", "*star" }
+do
+  mkdir(main .. "/sub")
+  write(main .. "/changed", "a\nb\nc\nd\ne\nf\ng\n")
+  write(main .. "/gone", "bye\n")
+  write(main .. "/old name", "same content\nmore of it\nand more\n")
+  write(main .. "/sub/kept", "k\n")
+  commit_all(main, "first")
+  write(main .. "/changed", "a\nb\nc\nD\ne\nf\ng\n")
+  os.remove(main .. "/gone")
+  git(main, "mv", "old name", "new name \n two")
+  write(main .. "/added", "x\ny\n")
+  git(main, "add", "added")
+  for _, name in ipairs(odd) do write(main .. "/" .. name, "odd\n") end
+  write(main .. "/sub/untracked", "u\n")
+
+  open_status(main .. "/sub")
+  H.eq(head(), "main  (no upstream)")
+  local unstaged, staged, untracked = group("Unstaged changes"), group("Staged changes"), group("Untracked files")
+  has(unstaged, "modified   changed")
+  has(unstaged, "deleted    gone")
+  has(staged, "renamed    old name -> new name \\n two")
+  has(staged, "new file   added")
+  for _, name in ipairs(odd) do has(untracked, (name:gsub("\n", "\\n"))) end
+  has(untracked, "sub/untracked")
+  has(current_line(), "  ", "the cursor starts on a file")
+
+  -- n and p move over files only
+  goto_line("modified   changed")
+  H.keys("n")
+  has(current_line(), "deleted    gone")
+  H.keys("p")
+  has(current_line(), "modified   changed")
+
+  -- unfold: diff faces, no headers, despite diff.external, noprefix and colour
+  press("tab")
+  local text = H.text()
+  has(text, "\n@@ -1,7 +1,7 @@")
+  has(text, "\n-d\n+D\n")
+  lacks(text, "diff --git")
+  lacks(text, "\27")
+  local spans = require("decor").spans(H.buf(), "vcs")
+  local seen = {}
+  for _, sp in ipairs(spans) do seen[sp.face] = H.buf():read(sp.start, sp.finish - sp.start) end
+  H.eq(seen[faces.id("diff_added")], "+D", "added face")
+  H.eq(seen[faces.id("diff_removed")], "-d", "removed face")
+  H.ok(seen[faces.id("diff_hunk")], "hunk face")
+
+  -- the cursor and the unfolded file stay over a refresh
+  goto_line("+D")
+  H.keys("C-f")
+  local col = H.point() - H.buf():line_to_byte(H.buf():byte_to_line(H.point()))
+  write(main .. "/aaa", "new\n")
+  press("g")
+  H.eq(current_line(), "+D", "cursor after refresh")
+  H.eq(H.point() - H.buf():line_to_byte(H.buf():byte_to_line(H.point())), col, "column after refresh")
+  has(H.text(), "\n-d\n+D\n")
+
+  -- RET on a diff line visits that line; on a removed line, where it was
+  press("enter")
+  H.eq(H.buf().path, main .. "/changed")
+  H.eq(H.buf():byte_to_line(H.point()), 3, "line of +D")
+
+  -- saving refreshes a visible view
+  window.delete_others()
+  press("C-x g")
+  H.keys("C-x 3")
+  local file = buffer.find_by_path(main .. "/changed")
+  local status = H.buf()
+  window.set_buffer(window.current(), file)
+  H.view():set_point(0)
+  H.type("z")
+  press("C-x C-s")
+  has(status:text(), "\n+za\n")
+  window.delete_others()
+  window.set_buffer(window.current(), status)
+  write(main .. "/changed", "a\nb\nc\nD\ne\nf\ng\n")
+  press("g")
+  goto_line("modified   changed")
+  press("tab")
+  lacks(H.text(), "@@")
+
+  -- diffs of a staged rename, an untracked file and odd names
+  goto_line("added")
+  press("tab")
+  has(H.text(), "\n+x\n+y\n")
+  goto_line("with space")
+  press("tab")
+  has(H.text(), "with space\n@@ -0,0 +1 @@\n+odd\n")
+  press("tab")
+  lacks(H.text(), "+odd")
+
+  -- a focus event reads again
+  write(main .. "/focused", "f\n")
+  local ev = ffi.new("CubEvent")
+  ev.kind, ev.button = core.EV.FOCUS, 1
+  H.dispatch(ev)
+  idle()
+  has(H.text(), "focused")
+
+  -- stage one, the cursor moves on to the next file of the group
+  goto_line("modified   changed")
+  press("s")
+  has(group("Staged changes"), "modified   changed")
+  has(current_line(), "deleted    gone")
+  press("s")
+  has(group("Staged changes"), "deleted    gone")
+
+  -- every strange name can be staged
+  press("S-s")
+  lacks(H.text(), "Untracked files")
+  lacks(H.text(), "Unstaged changes")
+  local cached = git(main, "diff", "--cached", "--name-only", "-z")
+  for _, name in ipairs(odd) do has(cached, name .. "\0") end
+
+  -- unstaging a rename undoes both of its names
+  goto_line("renamed")
+  press("u")
+  has(group("Untracked files"), "new name \\n two")
+  has(group("Unstaged changes"), "deleted    old name")
+
+  press("S-u")
+  lacks(H.text(), "Staged changes")
+  H.eq(git(main, "diff", "--cached", "--name-only"), "")
+
+  -- the region
+  goto_line("modified   changed")
+  H.keys("C-space C-n C-n")
+  press("s")
+  H.eq(git(main, "diff", "--cached", "--name-only"), "changed\ngone\n")
+
+  -- a group title stands for its group
+  goto_line("Staged changes")
+  press("u")
+  H.eq(git(main, "diff", "--cached", "--name-only"), "")
+
+  H.keys("q")
+  H.ok(not H.buf().vcs, "q leaves the view")
+end
+
+-- commit: several lines, the summary, a failing hook, giving up, commit all
+do
+  git(main, "add", "changed")
+  open_status(main)
+  local status = H.buf()
+  write(main .. "/.git/hooks/pre-commit", "#!/bin/sh\necho 'hook says no' >&2\nexit 1\n")
+  core.file.chmod(main .. "/.git/hooks/pre-commit", 493)
+  press("c")
+  H.eq(H.buf().name, "*commit: main*")
+  H.eq(H.buf().major_mode, "commit-message-mode")
+  H.eq(#window.list(), 2, "summary beside the message")
+  local summary = buffer.get("*commit summary: main*")
+  H.ok(summary.read_only, "summary is read-only")
+  has(summary:text(), "modified   changed")
+  lacks(summary:text(), "gone")
+  press("C-c C-c")
+  has(H.echo(), "Empty commit message")
+  H.type("Subject line")
+  H.keys("enter enter")
+  H.type("# not a comment; 'quotes' $(echo no) `x` ünï")
+  local message = H.text()
+  press("C-c C-c")
+  has(H.echo(), "git commit failed")
+  H.eq(H.buf().name, "*commit: main*", "the message stays")
+  H.eq(H.text(), message)
+  H.ok(not H.buf().read_only)
+  has(buffer.get("*vcs-log: main*"):text(), "hook says no")
+
+  os.remove(main .. "/.git/hooks/pre-commit")
+  press("C-c C-c")
+  H.eq(git(main, "log", "-1", "--format=%B"), message .. "\n\n")
+  H.eq(buffer.get("*commit: main*"), nil)
+  H.eq(buffer.get("*commit summary: main*"), nil)
+  H.eq(H.buf(), status, "back in the status view")
+  lacks(H.text(), "Staged changes")
+
+  -- nothing staged: asked first
+  H.keys("c")
+  idle()
+  has(H.minibuffer(), "Commit all changes to tracked files?")
+  press("n")
+  H.eq(H.buf(), status)
+  H.keys("c")
+  idle()
+  press("y")
+  H.eq(H.buf().name, "*commit: main*")
+  has(buffer.get("*commit summary: main*"):text(), "deleted    gone")
+  -- giving up asks only when something was written
+  press("C-c C-k")
+  H.eq(H.buf(), status)
+  H.eq(H.minibuffer(), nil)
+  H.keys("c")
+  idle()
+  press("y")
+  H.type("draft")
+  H.keys("C-c C-k")
+  has(H.minibuffer(), "Discard")
+  press("n")
+  H.eq(H.text(), "draft")
+  H.keys("C-c C-k")
+  press("y")
+  H.eq(H.buf(), status)
+  has(git(main, "status", "--porcelain"), " D gone")
+  H.keys("c")
+  idle()
+  press("y")
+  H.type("all of it")
+  press("C-c C-c")
+  H.eq(git(main, "status", "--porcelain", "--untracked-files=no"), "")
+end
+
+-- conflicts, a merge with its prepared message, detached HEAD, worktree
+do
+  local dir = new_repo("merge")
+  write(dir .. "/f", "base\n")
+  commit_all(dir, "base")
+  git(dir, "checkout", "-q", "-b", "other")
+  write(dir .. "/f", "theirs\n")
+  commit_all(dir, "theirs")
+  git(dir, "checkout", "-q", "main")
+  write(dir .. "/f", "ours\n")
+  commit_all(dir, "ours")
+  local _, code = run({ "git", "merge", "other" }, dir)
+  H.ok(code ~= 0)
+  open_status(dir)
+  has(group("Conflicts"), "conflict   f")
+  press("c")
+  has(H.echo(), "Resolve")
+  -- U leaves the conflict alone, s on the file resolves it
+  write(dir .. "/g", "g\n")
+  git(dir, "add", "g")
+  press("g")
+  press("S-u")
+  has(group("Conflicts"), "conflict   f")
+  write(dir .. "/f", "both\n")
+  goto_line("conflict   f")
+  press("s")
+  lacks(H.text(), "Conflicts")
+  press("c")
+  has(H.text(), "Merge branch 'other'")
+  press("C-c C-c")
+  H.eq(#git(dir, "log", "-1", "--format=%P"), 82, "a merge commit")
+
+  git(dir, "checkout", "-q", "--detach")
+  press("g")
+  has(head(), "HEAD detached at " .. git(dir, "rev-parse", "HEAD"):sub(1, 8))
+  press("S-p")
+  has(H.echo(), "Not on a branch")
+
+  local tree = tmp .. "/tree"
+  git(dir, "worktree", "add", "-q", tree, "other")
+  H.eq(select(2, vcs.detect(tree)), tree)
+  write(tree .. "/f", "in the tree\n")
+  open_status(tree)
+  has(head(), "other")
+  has(group("Unstaged changes"), "modified   f")
+  goto_line("modified   f")
+  press("s")
+  press("c")
+  H.type("from the worktree")
+  press("C-c C-c")
+  H.eq(git(tree, "log", "-1", "--format=%s"), "from the worktree\n")
+end
+
+-- push with and without upstream, pull fast-forward and refused, a password, cancel
+do
+  local bare = tmp .. "/remote.git"
+  git(tmp, "init", "-q", "--bare", bare)
+  local a = new_repo("a")
+  write(a .. "/f", "1\n")
+  commit_all(a, "one")
+  git(a, "remote", "add", "origin", bare)
+
+  open_status(a)
+  H.keys("S-p")
+  idle()
+  has(H.minibuffer(), "No upstream; push main to origin")
+  press("y")
+  H.eq(git(bare, "rev-parse", "main"), git(a, "rev-parse", "main"))
+  H.eq(head(), "main -> origin/main  (up to date)")
+
+  write(a .. "/f", "2\n")
+  commit_all(a, "two")
+  press("g")
+  has(head(), "ahead 1, behind 0")
+  press("S-p")
+  H.eq(H.minibuffer(), nil, "an upstream asks nothing")
+  H.eq(git(bare, "rev-parse", "main"), git(a, "rev-parse", "main"))
+
+  local b = tmp .. "/b"
+  git(tmp, "clone", "-q", bare, b)
+  write(b .. "/f", "3\n")
+  commit_all(b, "three")
+  git(b, "push", "-q")
+  window.delete_others()
+  require("cmd.files").visit(a .. "/f")
+  local file = H.buf()
+  H.eq(file:text(), "2\n")
+  press("C-x g")
+  press("S-f")
+  H.eq(git(a, "rev-parse", "main"), git(b, "rev-parse", "main"), "fast-forward")
+  H.eq(file:text(), "3\n", "the open file was read again")
+
+  -- diverged: refused, nothing rewritten, git's words shown
+  write(a .. "/f", "mine\n")
+  commit_all(a, "mine")
+  write(b .. "/f", "theirs\n")
+  commit_all(b, "theirs")
+  git(b, "push", "-q")
+  local before = git(a, "rev-parse", "main")
+  open_status(a)
+  press("S-f")
+  has(H.echo(), "git pull failed")
+  H.eq(git(a, "rev-parse", "main"), before)
+  H.eq(read(a .. "/f"), "mine\n")
+  has(buffer.get("*vcs-log: a*"):text(), "fast-forward")
+  H.ok(H.buf().vcs, "the log does not take the focus")
+  H.eq(#window.list(), 2, "the log is shown")
+  press("S-p")
+  has(H.echo(), "git push failed")
+  H.eq(git(bare, "rev-parse", "main"), git(b, "rev-parse", "main"), "not forced")
+  H.keys("$")
+  H.eq(H.buf().name, "*vcs-log: a*")
+  H.keys("q")
+
+  -- no askpass: ssh may not ask; the failure is shown
+  local ssh = tmp .. "/ssh"
+  write(ssh, '#!/bin/sh\necho "ssh $* prompt=$GIT_TERMINAL_PROMPT" >&2\nexit 255\n')
+  core.file.chmod(ssh, 493)
+  git(a, "remote", "set-url", "origin", "ssh://nowhere.invalid/x")
+  git(a, "config", "core.sshCommand", ssh)
+  open_status(a)
+  press("S-f")
+  local log = buffer.get("*vcs-log: a*"):text()
+  has(log, "-o BatchMode=yes")
+  has(log, "prompt=0")
+  -- with an askpass, ssh is told to use it
+  write(ssh, '#!/bin/sh\necho "require=$SSH_ASKPASS_REQUIRE" >&2\nexit 255\n')
+  ffi.C.setenv("SSH_ASKPASS", ssh, 1)
+  press("S-f")
+  has(buffer.get("*vcs-log: a*"):text(), "require=force")
+  ffi.C.unsetenv("SSH_ASKPASS")
+
+  -- actions wait for each other and can be cancelled
+  write(ssh, "#!/bin/sh\nexec sleep 30\n")
+  H.keys("S-f")
+  H.ok(vcs.word(H.buf().vcs.repo) == "git pull", "running")
+  has(select(2, require("modes").mode_line_templates(H.view())), "git pull...")
+  write(a .. "/later", "l\n")
+  H.keys("g")
+  local repo = H.buf().vcs.repo
+  ffi.C.usleep(100000)
+  H.keys("k")
+  has(H.echo(), "git pull cancelled")
+  idle()
+  H.ok(not vcs.busy(repo), "nothing left running")
+  has(H.text(), "later")
+
+  -- a second action runs after the first
+  write(ssh, "#!/bin/sh\nsleep 0.3\nexit 255\n")
+  H.keys("S-f")
+  goto_line("later")
+  H.keys("s")
+  H.eq(git(a, "diff", "--cached", "--name-only"), "", "still waiting")
+  idle()
+  has(group("Staged changes"), "later")
+end
+
+---------------------------------------------------------------------------
+-- jj
+---------------------------------------------------------------------------
+
+if not have_jj then
+  print("SKIP test_vcs (jj part): jj is not installed")
+else
+  local bare = tmp .. "/jj-remote.git"
+  git(tmp, "init", "-q", "--bare", bare)
+  local dir = tmp .. "/jjrepo"
+  jj(tmp, "git", "init", "--colocate", dir)
+  H.eq(vcs.detect(dir), "jj", "jj before .git")
+  jj(dir, "git", "remote", "add", "origin", bare)
+  write(dir .. "/f", "1\n")
+  write(dir .. "/old name", "long enough\nto be seen\nas a rename\n")
+  write(dir .. '/q"uo te ünï', "q\n")
+  jj(dir, "commit", "-m", "first commit")
+  jj(dir, "bookmark", "create", "main", "-r", "@-")
+  jj(dir, "git", "push", "--bookmark", "main")
+
+  write(dir .. "/f", "2\n")
+  os.rename(dir .. "/old name", dir .. "/new\nname")
+  write(dir .. '/q"uo te ünï', "r\n")
+  write(dir .. "/added", "a\n")
+  open_status(dir)
+  has(head(), "@ ")
+  has(head(), "(no description)")
+  has(head(), "main first commit")
+  local changes = group("Changes")
+  has(changes, "modified   f")
+  has(changes, "renamed    old name -> new\\nname")
+  has(changes, "new file   added")
+  has(changes, 'q"uo te ünï')
+  goto_line("modified   f")
+  press("tab")
+  has(H.text(), "\n-1\n+2\n")
+  goto_line('q"uo')
+  press("tab")
+  has(H.text(), "\n-q\n+r")
+  press("s")
+  has(H.echo(), "no staging area")
+
+  -- focus does not snapshot, g does
+  write(dir .. "/unseen", "u\n")
+  local ev = ffi.new("CubEvent")
+  ev.kind, ev.button = core.EV.FOCUS, 1
+  H.dispatch(ev)
+  idle()
+  lacks(H.text(), "unseen")
+  press("g")
+  has(H.text(), "unseen")
+
+  -- commit, with the description the working copy already has
+  jj(dir, "describe", "-m", "a start")
+  press("g")
+  has(head(), "a start")
+  press("c")
+  H.eq(H.text(), "a start\n")
+  has(buffer.get("*commit summary: jjrepo*"):text(), "new file   added")
+  H.view():set_point(H.buf():len())
+  H.keys("enter")
+  H.type("second line")
+  press("C-c C-c")
+  H.ok(H.buf().vcs, "back in the status view: " .. tostring(H.echo()))
+  H.eq(jj(dir, "log", "--no-graph", "-r", "@-", "-T", "description"), "a start\n\nsecond line\n")
+  has(H.text(), "The working copy has no changes")
+  has(head(), "a start")
+
+  -- push of a tracked bookmark
+  press("S-p")
+  has(H.echo(), "Nothing to push")
+  jj(dir, "bookmark", "set", "main", "-r", "@-")
+  jj(dir, "bookmark", "create", "private", "-r", "@-")
+  press("S-p")
+  H.eq(H.echo(), "Pushed")
+  has(git(bare, "log", "-1", "--format=%s", "main"), "a start")
+  local branches = git(bare, "for-each-ref", "--format=%(refname:short)")
+  H.eq(branches, "main\n", "an untracked bookmark stays")
+
+  -- moved backwards: not pushed; deleted: not deleted on the remote
+  local tip = git(bare, "rev-parse", "main")
+  jj(dir, "bookmark", "set", "main", "-r", "@--", "--allow-backwards")
+  press("S-p")
+  has(H.echo(), "Not pushed")
+  H.eq(git(bare, "rev-parse", "main"), tip)
+  jj(dir, "bookmark", "delete", "main")
+  press("S-p")
+  H.eq(git(bare, "rev-parse", "main"), tip)
+
+  -- fetch
+  local other = tmp .. "/other"
+  git(tmp, "clone", "-q", bare, other)
+  write(other .. "/theirs", "t\n")
+  commit_all(other, "theirs")
+  git(other, "push", "-q")
+  press("S-f")
+  H.eq(H.echo(), "Fetched")
+  has(jj(dir, "log", "--no-graph", "-r", "main@origin", "-T", "description"), "theirs")
+
+  -- a conflict
+  local c = tmp .. "/conflict"
+  jj(tmp, "git", "init", c)
+  write(c .. "/f", "base\n")
+  jj(c, "commit", "-m", "base")
+  write(c .. "/f", "one\n")
+  jj(c, "commit", "-m", "one")
+  jj(c, "new", "@--")
+  write(c .. "/f", "two\n")
+  jj(c, "commit", "-m", "two")
+  jj(c, "new", "@-", 'description(substring:"one")')
+  open_status(c)
+  has(group("Conflicts"), "conflict   f")
+  has(head(), "two")
+  has(head(), "one")
+  press("enter")
+  H.eq(H.buf().path, c .. "/f")
+end
+
+-- 5,000 changed files open without blocking
+do
+  local dir = new_repo("big")
+  for i = 1, 5000 do write(dir .. "/file-" .. i, "x\n") end
+  commit_all(dir, "many")
+  for i = 1, 5000 do write(dir .. "/file-" .. i, "y\n") end
+  window.delete_others()
+  local probe = buffer.new("probe", { path = dir .. "/probe" })
+  window.set_buffer(window.current(), probe)
+  local worst, dispatch = 0, cub_dispatch
+  local now = core.sys.now
+  cub_dispatch = function(ev)
+    local t = now()
+    dispatch(ev)
+    worst = math.max(worst, now() - t)
+  end
+  local start = now()
+  H.keys("C-x g")
+  idle()
+  cub_dispatch = dispatch
+  has(H.text(), "Unstaged changes (5000)")
+  print(string.format("5000 changed files: %d ms in all, longest event %d ms", now() - start, worst))
+  H.ok(worst < 200, "an event took " .. worst .. " ms")
+  buffer.kill(probe)
+end
+
+local out, code = run({ "rm", "-rf", tmp })
+H.ok(code == 0, out)
+print("test_vcs OK")
