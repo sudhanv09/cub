@@ -162,7 +162,11 @@ Soft wrap (`M-x visual_line_mode`) breaks long lines at word boundaries, and `C-
 More modes, off by default: `M-x follow_mode` (windows on one buffer show consecutive parts), `scroll_all_mode` (all windows scroll together), `display_fill_column_indicator_mode` (line at `fill_column`), `whitespace_mode` (show tabs and trailing spaces), `subword_mode` (stop inside `camelCase`), `auto_fill_mode` (break long lines while typing), `view_mode` (read with `SPC` / `DEL`, leave with `q`). `M-x load_theme` switches [color themes](#themes).
 
 ### Completion while typing
-The third letter of a word opens a list under the cursor, and every further letter narrows it: the words of all open buffers, those of the current one first, and, when the text before point contains `/`, the files of that directory (relative to the buffer's file). Words that start with what you typed come first.
+The third letter of a word opens a list under the cursor, and every further letter narrows it: the words of all open buffers, those of the current one first, and, when the text before point contains `/`, the files of that directory (relative to the buffer's file).
+
+Where a [language server](#language-servers) serves the buffer, what it offers joins the list as soon as it answers (the words are there at once, and a slow server never delays typing), with its kind and type beside each; deprecated names are dimmed. `.`, `->` and `::`, as the server asks for them, open the list with nothing typed. Taking such a candidate applies the server's edit and adds what it needs, such as an `#include` or `import`, all in one undo step. A moment after you select one, its documentation shows beside the list when there is room.
+
+The best match comes first: what starts with what you typed (in the same case, then in any), then the parts of a name (`gC`, `gc` or `get_c` for `getCount` and `get_count`), then what contains it, then its letters in order from the first one. Among equals the server's choice wins, then words used recently, then the nearest in the buffer, then the shortest.
 
 | Key, while the list is open | Action |
 | :--- | :--- |
