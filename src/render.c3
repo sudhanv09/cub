@@ -627,6 +627,9 @@ fn void LineIter.init_at(&self, Renderer* r, TextBuf* text, sz pos, int rx, CInt
   {
     self.sc.init(cfg.layout_spans, (long)pos);
     self.run_start = pos;
+    // Resolve the run at the resume position, so a checkpoint inside a
+    // scaled/bold run keeps its kerning predecessor instead of dropping it.
+    self.run = r.run_for(self.sc.at((long)pos), cfg.family);
   }
 }
 
