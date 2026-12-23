@@ -191,6 +191,17 @@ H.set_text("a" .. FAMILY, 1)
 H.keys("C-x =")
 H.ok(H.echo():find("U%+1F468") ~= nil and H.echo():find("25 UTF%-8 bytes") ~= nil, "family cluster at cursor")
 
+-- What cursor position survives malformed UTF-8 bytes.
+H.set_text("\x80\xE2\xF0", 0)
+for pos = 0, 2 do
+  H.view():set_point(pos)
+  H.keys("C-x =")
+  H.ok(H.echo():find("U%+FFFD") ~= nil, "malformed byte reports replacement: " .. tostring(H.echo()))
+end
+H.set_text("\xE2\x82x", 0)
+H.keys("C-x =")
+H.ok(H.echo():find("U%+FFFD") ~= nil and H.echo():find("1 UTF%-8 byte") ~= nil, "truncated lead reports one byte: " .. tostring(H.echo()))
+
 -- Random typing/motion/deletion against a reference list of clusters.
 math.randomseed(20260101)
 local alphabet = { "a", "b", " ", "é", ACCENT, "😀", FAMILY, FLAG1, HANGUL, CONJ, "汉", "\n", "\t", "x" }

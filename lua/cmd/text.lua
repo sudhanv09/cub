@@ -1268,22 +1268,45 @@ commands.define("what_cursor_position", function()
   local ch = buf:read(pos, nxt - pos)
   local nbytes = nxt - pos
   local b1 = ch:byte(1)
-  local first_len = b1 < 128 and 1 or b1 < 224 and 2 or b1 < 240 and 3 or 4
-  local cp
-  if first_len == 1 then
-    cp = b1
-  elseif first_len == 2 then
-    cp = (b1 % 32) * 64 + (ch:byte(2) % 64)
-  elseif first_len == 3 then
-    cp = (b1 % 16) * 4096 + (ch:byte(2) % 64) * 64 + (ch:byte(3) % 64)
-  else
-    cp = (b1 % 8) * 262144 + (ch:byte(2) % 64) * 4096
-       + (ch:byte(3) % 64) * 64 + (ch:byte(4) % 64)
+  local first_len = 0
+  if b1 < 0x80 then first_len = 1
+  elseif b1 >= 0xC2 and b1 <= 0xDF then first_len = 2
+  elseif b1 >= 0xE0 and b1 <= 0xEF then first_len = 3
+  elseif b1 >= 0xF0 and b1 <= 0xF4 then first_len = 4
+  end
+  local valid = first_len > 0 and first_len <= nbytes
+  if valid and first_len > 1 then
+    for i = 2, first_len do
+      local bi = ch:byte(i)
+      if not bi or bi < 0x80 or bi > 0xBF then
+        valid = false
+        break
+      end
+    end
+  end
+  local cp = 0xFFFD
+  if valid then
+    if first_len == 1 then
+      cp = b1
+    elseif first_len == 2 then
+      cp = (b1 % 32) * 64 + (ch:byte(2) % 64)
+    elseif first_len == 3 then
+      cp = (b1 % 16) * 4096 + (ch:byte(2) % 64) * 64 + (ch:byte(3) % 64)
+    else
+      cp = (b1 % 8) * 262144 + (ch:byte(2) % 64) * 4096
+         + (ch:byte(3) % 64) * 64 + (ch:byte(4) % 64)
+    end
+    if (first_len == 2 and cp < 0x80) or (first_len == 3 and (cp < 0x800 or (cp >= 0xD800 and cp <= 0xDFFF)))
+      or (first_len == 4 and (cp < 0x10000 or cp > 0x10FFFF)) then
+      valid = false
+      cp = 0xFFFD
+    end
   end
   local hex = {}
   for i = 1, nbytes do hex[#hex + 1] = string.format("%02X", ch:byte(i)) end
   local display = ch
-  if ch == "\n" then display = "\\n"
+  if not valid then display = string.format("\\x%02X", b1)
+  elseif ch == "\n" then display = "\\n"
   elseif ch == "\t" then display = "\\t"
   elseif ch == "\r" then display = "\\r"
   elseif ch:byte() < 32 then display = string.format("\\x%02X", ch:byte()) end
