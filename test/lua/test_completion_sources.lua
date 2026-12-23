@@ -169,6 +169,14 @@ do
   H.eq(nsrc.category, "name")
   local nr = completion.matches(nsrc, "tw")
   H.ok(candidate(nr, "two.txt") ~= nil, "names() lists fn() names")
+  local unsorted = function() return { "b", "ccc", "a" } end
+  local function order(src)
+    local out = {}
+    for i, c in ipairs(completion.matches(src, "").items) do out[i] = c.text end
+    return table.concat(out, " ")
+  end
+  H.eq(order(sources.names(unsorted)), "a b ccc", "names() sorts alphabetically")
+  H.eq(order(sources.names(unsorted, "none")), "b ccc a", "or keeps the order of fn()")
 end
 
 ---------------------------------------------------------------------------

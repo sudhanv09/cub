@@ -384,7 +384,7 @@ commands.define("recent_files", function()
     return
   end
   local text = prompt.read("Recent files", {
-    source = sources.names(function() return names end),
+    source = sources.names(function() return names end, "none"),
   })
   if text == nil or text == "" then
     echo.show("Open cancelled")

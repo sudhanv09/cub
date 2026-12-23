@@ -2,7 +2,7 @@
 --
 -- Frozen interface (0.4.2 contract, 0.5.1 additions)
 --   sources.commands() / sources.variables() / sources.buffers() -> source
---   sources.names(fn) -> source           fn() -> array of strings (Dired "j")
+--   sources.names(fn, sort?) -> source    fn() -> array of strings (Dired "j"); sort default "alpha"
 --   sources.files(opts?) -> source        opts.dirs_only: directories only
 --                                         opts.preselect: passed through as source.preselect
 --                                         sort "alpha", default styles { "orderless", "partial" };
@@ -75,9 +75,10 @@ function M.buffers()
   }
 end
 
-function M.names(fn)
+function M.names(fn, sort)
   return {
     category = "name",
+    sort = sort or "alpha",
     candidates = function()
       return from_names(fn())
     end,
