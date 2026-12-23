@@ -314,7 +314,10 @@ end
 
 commands.define("save_as", function()
   local buf = buffer.current()
-  local path = prompt.read("save as", { initial = prefill(buf.path or ""), source = sources.files() })
+  local path = prompt.read("save as", {
+    initial = prefill(buf.path or ""),
+    source = sources.files({ preselect = "prompt" }),
+  })
   if path == nil or path == "" then
     echo.show("Save cancelled")
     return
@@ -585,7 +588,7 @@ commands.define("write_region", function()
   local text, crlf = buf:read(from, to - from), core.buf.crlf(buf.id)
   local path = prompt.read("write region", {
     initial = buf.path and prefill(split(buf.path)) or "",
-    source = sources.files(),
+    source = sources.files({ preselect = "prompt" }),
   })
   if path == nil or path == "" then
     echo.show("Write cancelled")

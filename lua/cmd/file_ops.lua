@@ -384,7 +384,7 @@ commands.define("recent_files", function()
     return
   end
   local text = prompt.read("Recent files", {
-    source = sources.names(function() return names end),
+    source = sources.names(function() return names end, "none"),
   })
   if text == nil or text == "" then
     echo.show("Open cancelled")
@@ -470,7 +470,10 @@ commands.define("rename_file_and_buffer", function()
     return
   end
   local from = buf.path
-  local text = prompt.read("Rename file", { initial = from, source = sources.files() })
+  local text = prompt.read("Rename file", {
+    initial = from,
+    source = sources.files({ preselect = "prompt" }),
+  })
   if text == nil or text == "" then
     echo.show("Rename cancelled")
     return
