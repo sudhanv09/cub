@@ -1128,6 +1128,238 @@ fn void test_visual_unicode_combining_cells() @test
   ui_close();
 }
 
+// Family 2 (prose) draws CJK, combining marks and emoji through its fallbacks.
+fn bool prose_glyphs_available()
+{
+  if (font_main_id() == 0) return false;
+  int cjk = font_source(2, 0, 0x6C49);
+  int mark = font_source(2, 0, 0x0301);
+  int emoji = font_source(2, 0, 0x1F600);
+  return font_draws(cjk, 0x6C49) && font_draws(mark, 0x0301) && font_draws(emoji, 0x1F600);
+}
+
+fn void test_visual_prose_cluster_round_trip_and_wrap() @test
+{
+  String font_name = open_real_visual(VISUAL_W, VISUAL_H, VISUAL_FONT_PX);
+  defer free(font_name);
+  load_prose_family();
+  if (!prose_glyphs_available())
+  {
+    io::printfn("[visual] prose cluster test skipped: glyphs not available");
+    ui_close();
+    return;
+  }
+
+  String text =
+    "Apr\xC3\xA8s e\xCC\x81 \xE6\xB1\x89\xE5\xAD\x97 \xF0\x9F\x98\x80 fin\n"
+    "Heading \xE6\xB1\x89 e\xCC\x81 \xF0\x9F\x98\x80\n"
+    "plain tail";
+  long buf = api_buf_alloc();
+  assert(buf > 0);
+  defer close_test_view(buf);
+  api_buf(buf).insert(0, text);
+  long view = cub_view_new(buf);
+  assert(view > 0);
+
+  set_face_scaled(20, CUB_FACE_HAS_FG | CUB_FACE_BOLD, VIS_GUTTER_ACT, 0, 0, 0, 1.25f);
+  long hstart = find_byte(text, "Heading");
+  long hend = find_byte(text, "\nplain tail");
+  CubSpan[*] paint = { { hstart, hend, 20, 10 } };
+  set_spans(view, paint[..]);
+  CubSpan[*] layout_spans = { { hstart, hend, 20, 10 } };
+  assert(cub_view_set_layout_spans(view, &layout_spans[0], (int)layout_spans.len) == CUB_OK);
+
+  TextBuf* t = api_buf(buf);
+  UiState* u = ui_state();
+  UiView* v = ui_view(view);
+  CubViewState st = { .buf = buf, .point = 0, .family = 2 };
+  assert(cub_view_set(view, &st) == CUB_OK);
+  ui_draw(null);
+  CubViewRect rect = ui_view_rect(u, v);
+  UiLayout layout = u.r.view_layout(&u.cfg, &rect, t.line_count(), "");
+  assert(v.rows_len == 3, "three visual rows: %d", v.rows_len);
+
+  // Save row geometry, then round-trip point_x -> pos_at at every cluster start
+  // (including the scaled heading row).
+  int[3] row_y;
+  sz[3] row_start;
+  sz[3] row_end;
+  for (int i = 0; i < 3; i++)
+  {
+    row_y[i] = v.rows[i].y_top + v.rows[i].height / 2;
+    row_start[i] = v.rows[i].byte_start;
+    row_end[i] = v.rows[i].byte_end;
+  }
+  for (int line = 0; line < 3; line++)
+  {
+    sz pos = row_start[line];
+    while (true)
+    {
+      st.point = (long)pos;
+      assert(cub_view_set(view, &st) == CUB_OK);
+      int px = cub_view_point_x(view);
+      int x = layout.text_x + px;
+      if (x < layout.text_max_x)
+      {
+        assert(cub_view_pos_at(view, x, row_y[line]) == (long)pos, "prose cluster round-trip line %d pos %d", line, pos);
+      }
+      if (pos >= row_end[line]) break;
+      pos = t.next_char_boundary(pos);
+    }
+  }
+
+  // Wrap never splits a cluster (combining, CJK, emoji, ZWJ family) and rows
+  // always advance and cover the line, in prose runs and in the scaled heading.
+  st.point = 0;
+  st.wrap = 1;
+  assert(cub_view_set(view, &st) == CUB_OK);
+  UiConfig vcfg = view_cfg(u, v);
+  foreach (wrap_w : (int[]){ 20, 27, 35, 48, 53, 65, 80, 110, 160 })
+  {
+    for (int line = 0; line < 3; line++)
+    {
+      sz line_start = t.line_to_byte((sz)line);
+      sz line_end = (sz)(line + 1) < t.line_count() ? t.line_to_byte((sz)(line + 1)) - 1 : t.len();
+      sz cur = line_start;
+      int rows = 0;
+      while (cur < line_end)
+      {
+        sz wend = u.r.wrap_row_end(t, cur, line_end, wrap_w, &vcfg);
+        assert(wend > cur, "wrap must advance: wrap_w %d line %d cur %d", wrap_w, line, cur);
+        assert(t.is_cluster_boundary(wend), "wrap %d splits a cluster at %d (line %d)", wrap_w, wend, line);
+        assert(wend <= line_end);
+        cur = wend;
+        rows += 1;
+        assert(rows < 200, "wrap loop");
+      }
+      assert(cur == line_end);
+      if (wrap_w <= 48) assert(rows > 1, "line %d should wrap at %d px", line, wrap_w);
+    }
+  }
+}
+
+// Mark/cluster ink in a proportional run stays within the cluster's measured
+// advance, at base size and inside a scaled heading run.
+fn void check_cluster_ink(long buf, long view, sz cluster_start, bool scaled, String label)
+{
+  TextBuf* t = api_buf(buf);
+  UiState* u = ui_state();
+  UiView* v = ui_view(view);
+  long len = (long)t.len();
+
+  CubViewState st = { .buf = buf, .point = 0, .family = 2 };
+  assert(cub_view_set(view, &st) == CUB_OK);
+  ui_draw(null);
+  CubViewRect rect = ui_view_rect(u, v);
+  UiLayout layout = u.r.view_layout(&u.cfg, &rect, t.line_count(), "");
+  st.point = (long)cluster_start;
+  assert(cub_view_set(view, &st) == CUB_OK);
+  int x_start = cub_view_point_x(view);
+  st.point = len;
+  assert(cub_view_set(view, &st) == CUB_OK);
+  int x_end = cub_view_point_x(view);
+  int advance = x_end - x_start;
+
+  st.point = 0;
+  assert(cub_view_set(view, &st) == CUB_OK);
+  ui_draw(null);
+  int row_y = v.rows_len > 0 ? v.rows[0].y_top : layout.text_y;
+  int row_h = v.rows_len > 0 ? v.rows[0].height : u.r.line_h;
+  sz npix = (sz)u.r.fb_w * u.r.fb_h;
+  char[] before = mem::new_array(char, npix * 4);
+  defer free(before);
+  mem::copy(before.ptr, u.r.pixels.ptr, npix * 4);
+
+  t.delete(cluster_start, (sz)len);
+  if (scaled)
+  {
+    // Keep the scaled run (now just the prefix) so the row height and
+    // background stay identical; only the cluster's ink can differ.
+    CubSpan[*] paint = { { 0, cluster_start, 20, 10 } };
+    set_spans(view, paint[..]);
+    CubSpan[*] layout_spans = { { 0, cluster_start, 20, 10 } };
+    assert(cub_view_set_layout_spans(view, &layout_spans[0], (int)layout_spans.len) == CUB_OK);
+  }
+  st.point = 0;
+  assert(cub_view_set(view, &st) == CUB_OK);
+  ui_draw(null);
+
+  sz count = 0;
+  int minx = u.r.fb_w;
+  int maxx = -1;
+  int miny = u.r.fb_h;
+  int maxy = -1;
+  for (int y = 0; y < u.r.fb_h; y++)
+  {
+    for (int x = 0; x < u.r.fb_w; x++)
+    {
+      sz o = ((sz)y * u.r.fb_w + x) * 4;
+      if (before[o] != u.r.pixels[o] || before[o + 1] != u.r.pixels[o + 1]
+        || before[o + 2] != u.r.pixels[o + 2] || before[o + 3] != u.r.pixels[o + 3])
+      {
+        count += 1;
+        if (x < minx) minx = x;
+        if (x > maxx) maxx = x;
+        if (y < miny) miny = y;
+        if (y > maxy) maxy = y;
+      }
+    }
+  }
+  assert(count > 0, "%s: cluster drew nothing", label);
+  assert(advance > 0, "%s: cluster advance %d", label, advance);
+  int x_lo = layout.text_x + x_start - 2;
+  int x_hi = layout.text_x + x_end + 2;
+  assert(minx >= x_lo && maxx < x_hi, "%s: ink x [%d,%d) outside cluster advance [%d,%d)", label, minx, maxx + 1, x_lo, x_hi);
+  assert(miny >= row_y - 2 && maxy < row_y + row_h + 2, "%s: ink y outside its row", label);
+}
+
+fn void test_visual_prose_cluster_ink() @test
+{
+  String font_name = open_real_visual(VISUAL_W, VISUAL_H, VISUAL_FONT_PX);
+  defer free(font_name);
+  load_prose_family();
+  if (!prose_glyphs_available())
+  {
+    io::printfn("[visual] prose cluster ink test skipped: glyphs not available");
+    ui_close();
+    return;
+  }
+  set_face_scaled(20, CUB_FACE_HAS_FG | CUB_FACE_BOLD, VIS_GUTTER_ACT, 0, 0, 0, 1.25f);
+
+  String[] clusters = {
+    "e\xCC\x81", "\xE6\xB1\x89", "\xF0\x9F\x98\x80",
+    "e\xCC\x81", "\xE6\xB1\x89",
+    "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7\xE2\x80\x8D\xF0\x9F\x91\xA6",
+  };
+  bool[6] scaled = { false, false, false, true, true, false };
+  String[] labels = { "prose accent", "prose CJK", "prose emoji", "heading accent", "heading CJK", "prose ZWJ family" };
+  foreach (i, cluster : clusters)
+  {
+    long buf = api_buf_alloc();
+    assert(buf > 0);
+    char[64] line;
+    sz n = 0;
+    String prefix = "xx ";
+    foreach (c : prefix) line[n++] = c;
+    foreach (c : cluster) line[n++] = c;
+    api_buf(buf).insert(0, (String)line[:n]);
+    long view = cub_view_new(buf);
+    assert(view > 0);
+    sz cstart = 3;
+    if (scaled[i])
+    {
+      CubSpan[*] paint = { { 0, (sz)n, 20, 10 } };
+      set_spans(view, paint[..]);
+      CubSpan[*] layout_spans = { { 0, (sz)n, 20, 10 } };
+      assert(cub_view_set_layout_spans(view, &layout_spans[0], (int)layout_spans.len) == CUB_OK);
+    }
+    check_cluster_ink(buf, view, cstart, scaled[i], labels[i]);
+    assert(cub_view_free(view) == CUB_OK);
+    api_buf_release(buf);
+  }
+  ui_close();
+}
+
 fn void test_visual_ruler_and_whitespace() @test
 {
   String font_name = open_real_visual(VISUAL_W, VISUAL_H, VISUAL_FONT_PX);
