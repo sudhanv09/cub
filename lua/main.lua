@@ -5,7 +5,8 @@
 -- (click/select/drag, wheel scrolling and focus-out drag cancellation, see mouse.lua), except
 -- a hover (MOUSE_MOVE with no button), which goes to mouse.hover and nothing else;
 -- RESIZE -> window.layout() (new rects, every view invalidated); CLOSE -> command "quit"
--- (state.save_all then core.sys.quit when undefined); TIMER -> timer.fire(). After every event every visible
+-- (state.save_all then core.sys.quit when undefined); TIMER -> timer.fire(); PROC -> proc.pump().
+-- While a command waits in proc.run, proc.intercept holds input. After every event every visible
 -- view is synced (window.sync_all) and a redraw is requested. An error while routing is
 -- shown on the echo line. The pre_event hook runs before routing, post_event
 -- between routing and syncing.
@@ -29,6 +30,7 @@ local echo = require "echo"
 local window = require "window"
 local mouse = require "mouse"
 local hooks = require "hooks"
+local proc = require "proc"
 
 -- Not view.current(): a startup prompt (recover autosave) makes that the minibuffer view.
 window.init(init.view)
@@ -74,6 +76,8 @@ local function route(ev)
     end
   elseif kind == EV.TIMER then
     timer.fire()
+  elseif kind == EV.PROC then
+    proc.pump()
   end
 end
 
@@ -87,6 +91,12 @@ function cub_dispatch(ev)
   end
   local macro = package.loaded["cmd.macro"]
   if macro and macro.intercept and macro.intercept(ev) then
+    return
+  end
+  if proc.intercept(ev) then
+    local sok, serr = pcall(window.sync_all)
+    if not sok then echo.error(tostring(serr)) end
+    core.ui.redraw()
     return
   end
   hooks.run("pre_event", ev)

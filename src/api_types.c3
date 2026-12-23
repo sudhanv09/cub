@@ -178,6 +178,21 @@ import std;
 //   int     cub_view_visible_range(int64_t view, CubVisibleRange* out);
 //   int     cub_view_set_layout_spans(int64_t view, const CubSpan* spans, int count);
 //   int     cub_view_page_rows(int64_t view, int dir);
+// Background programs (0.6) [src/api_proc.c3, csource/cub_proc.c]
+//   int64_t cub_proc_start(const char* args, int64_t args_len, const char* env, int64_t env_len,
+//                          const char* cwd, int want_stdin, char* err, int64_t errcap);
+//           args: NUL-terminated strings, args[0] looked up in PATH; env: NUL-terminated NAME=value
+//           entries added to ours; cwd may be NULL; want_stdin 0: /dev/null. A handle (> 0), or
+//           CUB_E_IO with the reason in err
+//   int     cub_proc_pid(int64_t proc);
+//   int     cub_proc_write(int64_t proc, const char* data, int64_t len);   queued, never blocks
+//   int     cub_proc_close_stdin(int64_t proc);                           after the queue is written
+//   int     cub_proc_kill(int64_t proc);        TERM to the group, KILL 2 s later; drops output
+//   int     cub_proc_next(CubProcEvent* ev, char* out, int64_t cap);
+//           the next piece of output or exit (1), 0 when nothing is waiting; the exit comes after
+//           all output and frees the handle
+//   double  cub_proc_now(void);                 real monotonic ms (not the screen driver's clock)
+//   int     cub_proc_wait(double timeout_ms);   headless runs: sleep until something is waiting
 //
 // Handles (0.3): buffer and view ids are generational, (gen << 16) | (slot + 1) with gen >= 1
 // bumped when a slot is freed, so a freed id never aliases a later allocation.
@@ -231,6 +246,22 @@ const int CUB_EV_FOCUS      = 8; // button = 1 focus in, 0 focus out
 const int CUB_EV_CLOSE      = 9; // window close requested; Lua decides (cub_sys_quit)
 const int CUB_EV_TIMER      = 10; // one-shot timer from cub_sys_set_timer fired
 const int CUB_EV_DROP       = 11; // files were dropped on the window; cub_sys_drop_get reads the paths
+const int CUB_EV_PROC       = 12; // programs have output or ended; cub_proc_next takes it
+
+// CubProcEvent.kind
+const int CUB_PROC_STDOUT = 1;
+const int CUB_PROC_STDERR = 2;
+const int CUB_PROC_EXIT   = 3;
+
+struct CubProcEvent
+{
+  long handle;
+  int kind;
+  int code;    // EXIT: exit status, or 128 + signal
+  int signal;  // EXIT: the signal that ended the program, else 0
+  int reserved;
+  long len;    // STDOUT/STDERR: bytes copied
+}
 
 // Modifier bits.
 const uint CUB_MOD_SHIFT = 1;

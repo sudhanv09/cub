@@ -70,6 +70,15 @@ local function dispatch(ev)
   cub_dispatch(ev)
 end
 
+-- Delivers what background programs have ready, as the window loop would.
+local function pump_programs()
+  if not core.proc.wait(0) then return end
+  local ev = ffi.new("CubEvent")
+  ev.kind = EV.PROC
+  dispatch(ev)
+  C.cub_screen_draw()
+end
+
 -- Runs every pending parse. Drawing finds code inside the visible text (fences) that needs a
 -- parse of its own, hence the second round.
 local function finish_parses()
@@ -345,6 +354,7 @@ function M.open(opts)
       end
     end
     C.cub_screen_clock_set(target)
+    pump_programs()
     finish_parses()
     return target
   end
@@ -437,6 +447,7 @@ local function handle_line(state, line)
     state.S = M.open {}
   end
   local S = state.S
+  pump_programs()
 
   if cmd == "scale" then
     S.set_scale(tonumber(rest))

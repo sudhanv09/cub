@@ -94,6 +94,7 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | `api_types.c3` | ABI types, generational handle tables, status codes, rules and the full function list |
 | `api_text.c3`, `api_sys.c3`, `api_ui.c3` | The `cub_*` exports: text and filesystem operations, platform, pixels/views/faces/spans |
 | `csource/cub_fs.c` | Portable POSIX filesystem helpers (`lstat`, `readlink`, `renameat2`/no-overwrite rename, streamed copy, `mkdir`/`rmdir`, `chmod`, `symlink`, `touch`, `getpwuid`/`getgrgid`) |
+| `api_proc.c3`, `csource/cub_proc.c` | Background programs (§11): reader thread, bounded output, stdin queue, kills; spawn, pipes, reaping and signals |
 | `rope.c3`, `utf8.c3`, `grapheme.c3`, `unicode_tables.c3` | `TextBuf` SumTree, UTF-8 helpers, grapheme clusters and display width, generated Unicode tables |
 | `spans.c3` | `SpanSet`, overlap validation (`<= 32`), `SpanCursor` boundary-only face composition |
 | `fileio.c3` | Atomic write (`mkstemp` + `fsync` + `rename` + dir `fsync`, symlinks resolved, mode kept or set) |
@@ -243,6 +244,20 @@ family draws text with per-run fonts.
 - **JSON** (`lua/json.lua`): strict, pure LuaJIT, scanning bytes through FFI. Errors name byte, line and column; nesting stops at 512 levels; lone surrogates and malformed UTF-8 (on encoding) become U+FFFD; `json.null` and `json.array` keep `null`, `[]` and `{}` apart.
 - **Positions** (`TextBuf.lsp_position` / `lsp_offset`): line and UTF-16 units (or UTF-8 bytes), counted in C3 on the rope from the line start, so long lines are not copied to Lua. A byte of malformed UTF-8 is one unit, as everywhere in cub. The `"\r\n"` of a mixed-ending file is one terminator, as in LSP (a lone `"\r"` does not end a line here).
 - **Record of edits** (`TextBuf.watches`, `lsp.text.watch`): `insert_bytes` and `delete` are the only ways text changes besides `load_bytes`, so undo, redo and C-side edits are all seen. Each watcher keeps its own list, with positions taken before the edit; nothing is done while the list is empty. Typed letters between two takes join into one change. The record is dropped (`take()` returns nil: send the whole text) past 1024 changes or 1 MiB of inserted text, on a load, and when an edit cannot be told in characters: it splits a character or `"\r\n"`, or joins malformed bytes into a character.
+
+---
+
+## 12. Background Programs (0.6.0)
+
+`lua/proc.lua` (API in its header) over `src/api_proc.c3`; grep, Git and LSP build on it.
+
+- **Start** is `posix_spawnp` (never `fork` by hand in a process with threads): argv without a shell, own process group, chosen cwd and environment, default signal handlers and empty mask, `closefrom(3)`, stdin a pipe or `/dev/null`. A missing program or directory is the result of the start, not an exit code. Our ends are close-on-exec and non-blocking; a `pidfd` per program reports its end, so there is no `SIGCHLD` handler.
+- **One reader thread**, started with the first program, polls every pipe and pidfd plus a control pipe. It alone closes descriptors after the start. It has no periodic wakeup: the only timeouts are a pending grace or `KILL` deadline, so silent programs cost nothing.
+- **Bounded memory:** each output stream has a 256 KB ring; a full ring is not polled, the pipe fills and the program waits. The queue for stdin is as large as what Lua wrote; `EPIPE` closes it (`SIGPIPE` is caught in cub and default in programs).
+- **Delivery:** the thread wakes the loop with `gfx::wake`, repeated until the loop has looked (on Wayland a wake from another thread can be lost). The loop dispatches `CUB_EV_PROC` at most every 8 ms; `proc.pump` takes pieces of at most 64 KB, at most 256 KB per event, going round the programs, so keys are handled between pieces. When output is already due the loop polls the display instead of waiting. `--batch`, `--screen` and `proc.wait` use `cub_proc_wait` and the same event.
+- **End:** the exit is delivered once, after all output. After the program ended its pipes stay open for 100 ms for others that hold them (grandchildren); what was in them at the end is always delivered, however late Lua takes it.
+- **Kill** sends `TERM` to the group and `KILL` 2 s later if the group still has members; output is discarded from then on. Leaving cub (`cub_sys_quit`, window closed, script finished or failed) sends `TERM`, waits up to 200 ms, sends `KILL`, reaps and joins the thread; `os.exit` still kills the groups. A signal that ends cub itself does not.
+- **`proc.run`** suspends the command like a prompt. Keys and clicks that arrive meanwhile are held and handled afterwards, so the command acts on the state it started with and typing is not lost; `C-g` kills the program and ends the command with `commands.QUIT`.
 
 ---
 

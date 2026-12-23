@@ -803,6 +803,7 @@ fn int lua_run_screen_session(String[] args)
 
   LuaRt rt;
   defer rt.close();
+  defer proc_shutdown();
   if (!rt.init(file_args.array_view(), true)) return 1;
 
   String code;

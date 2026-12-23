@@ -101,12 +101,12 @@ end
 
 -- Called by cub_dispatch before routing: while a sliced macro job is active,
 -- only C-g (cancels & drops held input), CLOSE (cancels & lets quit ask),
--- RESIZE, FOCUS and TIMER go through. All other input (keys, text, mouse,
+-- RESIZE, FOCUS, TIMER and PROC go through. All other input (keys, text, mouse,
 -- scroll, drop) is held in order and replayed when the macro finishes.
 function M.intercept(ev)
   if not running_job or replaying > 0 then return false end
   local kind = ev.kind
-  if kind == EV.TIMER or kind == EV.RESIZE or kind == EV.FOCUS then
+  if kind == EV.TIMER or kind == EV.PROC or kind == EV.RESIZE or kind == EV.FOCUS then
     return false
   end
   if kind == EV.CLOSE then

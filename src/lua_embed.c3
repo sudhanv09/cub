@@ -16,6 +16,7 @@ const LuaModule[*] LUA_MODULES = {
   { "json", $embed("../lua/json.lua") },
   { "lsp.text", $embed("../lua/lsp/text.lua") },
   { "hooks", $embed("../lua/hooks.lua") },
+  { "proc", $embed("../lua/proc.lua") },
   { "echo", $embed("../lua/echo.lua") },
   { "buffer", $embed("../lua/buffer.lua") },
   { "edit", $embed("../lua/edit.lua") },

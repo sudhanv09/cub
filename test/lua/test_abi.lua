@@ -27,6 +27,7 @@ eq(ffi.sizeof("CubWindowInfo"), 28, "CubWindowInfo size")
 eq(ffi.sizeof("CubKeyResult"), 48, "CubKeyResult size")
 
 local tmp = "build/abi_test_tmp"
+local proc_h
 os.execute("rm -rf " .. tmp .. " && mkdir -p " .. tmp)
 
 local b, view, watch
@@ -592,6 +593,47 @@ local checks = {
     eq(C.cub_buf_free(b), -1, "double free")
   end,
   cub_sys_quit = function() C.cub_sys_quit() end,
+  cub_proc_start = function()
+    local err = ffi.new("char[256]")
+    local args = "cat\0"
+    proc_h = C.cub_proc_start(args, #args, "A=1\0", 4, nil, 1, err, 256)
+    assert(n(proc_h) > 0, ffi.string(err))
+    eq(n(C.cub_proc_start("x", 1, "", 0, nil, 0, err, 256)), -7, "args must be NUL-terminated")
+    args = "cub-no-such-program\0"
+    eq(n(C.cub_proc_start(args, #args, "", 0, nil, 0, err, 256)), -3)
+    assert(ffi.string(err):find("cub-no-such-program", 1, true), ffi.string(err))
+  end,
+  cub_proc_pid = function()
+    assert(C.cub_proc_pid(proc_h) > 0)
+    eq(C.cub_proc_pid(0), -1)
+  end,
+  cub_proc_write = function()
+    eq(C.cub_proc_write(proc_h, "hi", 2), 0)
+    eq(C.cub_proc_write(0, "hi", 2), -1)
+    eq(C.cub_proc_write(proc_h, nil, 2), -7)
+  end,
+  cub_proc_close_stdin = function()
+    eq(C.cub_proc_close_stdin(proc_h), 0)
+    eq(C.cub_proc_close_stdin(0), -1)
+  end,
+  cub_proc_now = function() assert(C.cub_proc_now() > 0) end,
+  cub_proc_wait = function() eq(C.cub_proc_wait(5000), 1) end,
+  cub_proc_next = function()
+    local ev, out = ffi.new("CubProcEvent"), ffi.new("char[16]")
+    eq(C.cub_proc_next(ev, out, 16), 1)
+    eq(ev.kind, 1)
+    eq(ffi.string(out, n(ev.len)), "hi")
+    eq(C.cub_proc_wait(5000), 1)
+    eq(C.cub_proc_next(ev, out, 16), 1)
+    eq(ev.kind, 3)
+    eq(ev.code, 0)
+    eq(ev.signal, 0)
+    eq(C.cub_proc_next(ev, out, 16), 0)
+    eq(C.cub_proc_next(nil, out, 16), -7)
+  end,
+  cub_proc_kill = function()
+    eq(C.cub_proc_kill(proc_h), -1, "the handle ended with its exit")
+  end,
   cub_sys_display_scale = function()
     assert(math.abs(C.cub_sys_display_scale() - 1.0) < 1e-6, "headless scale is 1")
   end,
@@ -784,6 +826,8 @@ local run_order = {
   "cub_ts_sexp", "cub_ts_verify_fresh", "cub_ts_grammar_status", "cub_ts_status_info",
   "cub_ts_node_info", "cub_ts_node_motion", "cub_ts_node_expand", "cub_ts_fold_ranges",
   "cub_buf_free", "cub_sys_quit",
+  "cub_proc_start", "cub_proc_pid", "cub_proc_write", "cub_proc_close_stdin", "cub_proc_now",
+  "cub_proc_wait", "cub_proc_next", "cub_proc_kill",
 }
 eq(#run_order, #order, "run order covers every declared function")
 for _, name in ipairs(run_order) do checks[name]() end

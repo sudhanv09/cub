@@ -17,16 +17,17 @@ fn int lua_run_batch(String script, String[] args, bool jit = true)
 
   LuaRt rt;
   defer rt.close();
+  defer proc_shutdown();
   if (!rt.init(args, jit)) return 1;
   return rt.run_file(script) ? 0 : 1;
 }
 
-// Shortest wait until the next pending parse slice, Lua timer, key repeat or drop
-// pump. A pending parse only shortens the wait.
-fn Duration state_wait_time(bool pending, double timer_ms, double repeat_ms, double drop_ms)
+// Shortest wait until the next pending parse slice, Lua timer, key repeat, drop
+// pump or delivery of program output. A pending parse only shortens the wait.
+fn Duration state_wait_time(bool pending, double timer_ms, double repeat_ms, double drop_ms, double proc_ms = -1.0)
 {
   Duration wait_for = pending ? time::us(100) : gfx::WAIT_FOREVER;
-  double[3] deadlines = { timer_ms, repeat_ms, drop_ms };
+  double[4] deadlines = { timer_ms, repeat_ms, drop_ms, proc_ms };
   foreach (ms : deadlines)
   {
     if (ms < 0.0) continue;
@@ -71,6 +72,8 @@ fn int run_window(String[] args)
   // showing them; without a Lua dispatch function only CLOSE is handled (it quits).
   LuaRt rt;
   defer rt.close();
+  defer proc_shutdown();
+  proc_set_gui();
   (void)rt.init(args);
 
   EventNorm norm;
@@ -104,13 +107,23 @@ fn int run_window(String[] args)
     double drop_ms = platform_drop_wait_ms();
 
     double remaining = sys_timer_remaining_ms();
-    Duration wait_for = state_wait_time(treesit_has_pending(), remaining, repeat_ms, drop_ms);
+    double proc_ms = proc_delivery_wait_ms();
+    Duration wait_for = state_wait_time(treesit_has_pending(), remaining, repeat_ms, drop_ms, proc_ms);
 
     // Drain every queued event in arrival order before redrawing so fast typing never
     // drops keys or reorders them relative to mouse and focus events.
     if (!platform_queue_has_events())
     {
-      (void)gfx::wait(wait_for);
+      // Output that is due must not skip reading the keys, and a wait too short
+      // to reach the display's descriptor would.
+      if (proc_ms == 0.0)
+      {
+        (void)gfx::poll();
+      }
+      else
+      {
+        (void)gfx::wait(wait_for);
+      }
       platform_discard_gfx_events();
     }
     PlatformQueueItem item;
@@ -148,6 +161,12 @@ fn int run_window(String[] args)
     }
     CubEvent hover;
     if (!sys_quit_requested() && norm.hover(win, &hover)) rt.dispatch(&hover);
+
+    if (!sys_quit_requested() && proc_take_due())
+    {
+      CubEvent cev = { .kind = CUB_EV_PROC, .time_ms = cub_sys_now_ms() };
+      rt.dispatch(&cev);
+    }
 
     if (!sys_quit_requested() && sys_timer_take_due())
     {

@@ -240,6 +240,25 @@ int     cub_sys_window_set_state(int state);
 int     cub_sys_drop_put(const char* data, int64_t len);
 int64_t cub_sys_drop_get(char* out, int64_t cap);
 int64_t cub_uri_list_parse(const char* data, int64_t len, char* out, int64_t cap);
+
+typedef struct {
+  int64_t handle;
+  int kind;
+  int code;
+  int signal;
+  int reserved;
+  int64_t len;
+} CubProcEvent;
+
+int64_t cub_proc_start(const char* args, int64_t args_len, const char* env, int64_t env_len,
+                       const char* cwd, int want_stdin, char* err, int64_t errcap);
+int     cub_proc_pid(int64_t proc);
+int     cub_proc_write(int64_t proc, const char* data, int64_t len);
+int     cub_proc_close_stdin(int64_t proc);
+int     cub_proc_kill(int64_t proc);
+int     cub_proc_next(CubProcEvent* ev, char* out, int64_t cap);
+double  cub_proc_now(void);
+int     cub_proc_wait(double timeout_ms);
 int     cub_key_translate(unsigned int keysym, unsigned int base, unsigned int latin,
                           unsigned int mods, unsigned int composed, CubKeyResult* out);
 float   cub_display_scale_from_wayland(int scale_120);
@@ -322,7 +341,7 @@ end
 
 M.EV = {
   KEY = 1, TEXT = 2, MOUSE_DOWN = 3, MOUSE_UP = 4, MOUSE_MOVE = 5,
-  SCROLL = 6, RESIZE = 7, FOCUS = 8, CLOSE = 9, TIMER = 10, DROP = 11,
+  SCROLL = 6, RESIZE = 7, FOCUS = 8, CLOSE = 9, TIMER = 10, DROP = 11, PROC = 12,
 }
 M.MOD = { SHIFT = 1, CTRL = 2, ALT = 4, SUPER = 8 }
 M.POINTER = { ARROW = 0, TEXT = 1, HAND = 2, RESIZE_H = 3, RESIZE_V = 4 }
@@ -643,6 +662,42 @@ function sys.drop_put(data) return check(C.cub_sys_drop_put(data, #data), "drop_
 function sys.drop_get()
   return copy_out(function(out, cap) return C.cub_sys_drop_get(out, cap) end) or ""
 end
+
+---------------------------------------------------------------------------
+-- Background programs (use through lua/proc.lua)
+---------------------------------------------------------------------------
+
+local proc = { STDOUT = 1, STDERR = 2, EXIT = 3, CHUNK = 64 * 1024 }
+M.proc = proc
+
+local proc_err = ffi.new("char[512]")
+local proc_event = ffi.new("CubProcEvent")
+local proc_out = ffi.new("char[?]", proc.CHUNK)
+
+-- args, env: NUL-terminated strings; cwd may be nil. -> handle | nil, message
+function proc.start(args, env, cwd, want_stdin)
+  local h = C.cub_proc_start(args, #args, env, #env, cwd, want_stdin and 1 or 0, proc_err, 512)
+  if h > 0 then return tonumber(h) end
+  if h == -3 then return nil, ffi.string(proc_err) end
+  return nil, err_name(tonumber(h))
+end
+
+function proc.pid(h) return C.cub_proc_pid(h) end
+-- false when stdin is not open.
+function proc.write(h, data) return C.cub_proc_write(h, data, #data) == 0 end
+function proc.close_stdin(h) C.cub_proc_close_stdin(h) end
+function proc.kill(h) C.cub_proc_kill(h) end
+
+-- -> handle, kind, data  |  handle, EXIT, code, signal  |  nil when nothing waits
+function proc.next()
+  if C.cub_proc_next(proc_event, proc_out, proc.CHUNK) ~= 1 then return nil end
+  local h, kind = tonumber(proc_event.handle), proc_event.kind
+  if kind == proc.EXIT then return h, kind, proc_event.code, proc_event.signal end
+  return h, kind, ffi.string(proc_out, tonumber(proc_event.len))
+end
+
+function proc.now() return C.cub_proc_now() end
+function proc.wait(timeout_ms) return C.cub_proc_wait(timeout_ms) == 1 end
 
 ---------------------------------------------------------------------------
 -- Pixels

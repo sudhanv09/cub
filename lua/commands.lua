@@ -39,12 +39,15 @@
 --                                       passing the values back as the result of its yield
 -- Errors inside a command are shown with echo.error and never propagate; the completion steps
 -- still run.
+--   commands.QUIT                      error value that cancels the running command: shown as
+--                                       "Quit", not as an error (proc.run raises it on C-g)
 -- Commands run on pooled worker coroutines (creating one per keystroke is a measurable part
 -- of the keystroke cost), so a command receives at most 4 arguments.
 local hooks = require "hooks"
 local echo = require "echo"
 
 local M = { this = nil, last = nil, prefix_arg = nil }
+M.QUIT = setmetatable({}, { __tostring = function() return "Quit" end })
 local registry = {}
 local live = {}       -- coroutine -> info, for commands that have not finished
 local waiting = 0     -- commands suspended in a prompt
@@ -194,7 +197,11 @@ local function step(info, ...)
       M.run(next_cmd.cmd)
     end
   elseif tag == DONE then
-    if not ok then echo.error(tostring(err)) end
+    if err == M.QUIT then
+      echo.show("Quit")
+    elseif not ok then
+      echo.error(tostring(err))
+    end
     local next_cmd = finish(info)
     idle[#idle + 1] = info.co
     if next_cmd then
