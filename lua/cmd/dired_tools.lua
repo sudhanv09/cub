@@ -396,6 +396,7 @@ local function run_shell(dir, cmd, script, quiet)
     return
   end
   shells[buf] = p
+  buf.shell_dir = dir
   buf.shell_header = visible(cmd) .. "  [running, C-c C-k stops]"
   if not quiet then show() end
 end

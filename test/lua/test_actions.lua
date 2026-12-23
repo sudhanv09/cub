@@ -273,6 +273,106 @@ do
   if f then f:close() end
 end
 
+-- A file action works on the file that is shown, whatever cub's working directory is.
+do
+  local root = buffer.normalize_path(ROOT)
+  os.execute("mkdir -p '" .. ROOT .. "/proj/sub' '" .. ROOT .. "/~'")
+  write(ROOT .. "/proj/sub/notes.txt", "project\n")
+  write(ROOT .. "/~/tilde.txt", "tilde\n")
+  write(ROOT .. "/cash$HOME.txt", "dollar\n")
+  local notes = root .. "/proj/sub/notes.txt"
+  local function copied(message, want)
+    core.sys.clip_set("nothing copied")
+    H.keys("C-.")
+    H.keys("a")
+    H.eq(core.sys.clip_get(), want, message)
+  end
+  local function generated(name, text, fields)
+    local b = buffer.new(name, { special = true })
+    make_current(b)
+    H.set_text(text, 0)
+    b.read_only = true
+    for k, v in pairs(fields) do b[k] = v end
+    return b
+  end
+
+  -- Project file list: names are relative to the project.
+  make_current(scratch)
+  commands.define("zz_actions_project", function()
+    prompt.read("project file", {
+      source = require("project").file_source(root .. "/proj", function(_, add, done)
+        add({ notes })
+        done()
+      end),
+    })
+  end, "project file action test prompt")
+  commands.run("zz_actions_project")
+  copied("project file", notes)
+  commands.run("zz_actions_project")
+  H.keys("C-.")
+  H.keys("d")
+  H.eq(H.minibuffer(), "Delete " .. notes .. " and kill its buffer? (y/n): ", "delete names the project's file")
+  H.keys("n")
+
+  -- Names on disk are no shell text: "$HOME" and a directory "~" stay as they are.
+  make_current(buffer.get("main.txt"))
+  H.keys("C-x C-f")
+  H.type("cash")
+  copied("name with a dollar sign", root .. "/cash$HOME.txt")
+  local db = dired.open(root .. "/~")
+  make_current(db)
+  view.current():set_point((dired.name_range(db, dired.line_of(db, "tilde.txt"))))
+  copied("Dired in a directory named ~", root .. "/~/tilde.txt")
+
+  -- Status buffer: the file of the line, also with spaces; other names are below the root.
+  generated("*vcs: proj*", "  modified  my notes.txt\nsub/notes.txt\n", {
+    vcs_repo = { root = root .. "/proj" },
+    vcs = { lines = { { kind = "file", entry = { path = "my notes.txt" } }, { kind = "diff" } } },
+  })
+  view.current():set_point(15)
+  copied("file line of the status buffer", root .. "/proj/my notes.txt")
+  view.current():set_point(#"  modified  my notes.txt\n" + 1)
+  copied("name in the status buffer", notes)
+
+  -- Search results: the path part is the entry's file, the rest is text of that file.
+  generated("*Grep actions*", "my notes.txt:3:1:see sub/notes.txt\n", {
+    _grep_entries = { [0] = { abs = root .. "/proj/my notes.txt" } },
+    _grep_state = { dir = root .. "/proj" },
+  })
+  copied("path of a search result", root .. "/proj/my notes.txt")
+  view.current():set_point(#"my notes.txt:3:1:see s")
+  copied("name inside a search result", notes)
+  generated("*Dired Search actions*", "my notes.txt:3: text\n", {
+    search_entries = { [0] = { path = root .. "/proj/my notes.txt" } },
+    search_args = { "text", false, {}, root .. "/proj" },
+  })
+  copied("path of a Dired search result", root .. "/proj/my notes.txt")
+
+  -- Shell output: names are relative to where the command ran.
+  generated("*Shell actions*", "sub/notes.txt\n", { shell_dir = root .. "/proj" })
+  copied("name in shell output", notes)
+
+  -- A relative name whose directory is not known is text, not a file.
+  generated("*Unknown actions*", "sub/notes.txt\n", {})
+  H.keys("C-.")
+  H.ok(not which_text():find("delete_file_and_buffer", 1, true), "no file actions without a directory")
+  H.keys("escape")
+
+  -- A candidate that does not say which file it is gets no file action.
+  commands.define("zz_actions_vague", function()
+    prompt.read("vague", {
+      source = {
+        category = "file",
+        candidates = function() return { { text = "main.txt", data = { path = "main.txt" } } } end,
+      },
+    })
+  end, "vague file action test prompt")
+  commands.run("zz_actions_vague")
+  copied("vague candidate", "nothing copied")
+  H.ok(H.echo():find("main.txt", 1, true), "refusal names the candidate")
+  make_current(scratch)
+end
+
 -- Line prompt: copy the chosen line.
 do
   local lbuf = buffer.new("lines.txt")

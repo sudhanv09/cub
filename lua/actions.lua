@@ -263,22 +263,47 @@ local function is_url(token)
   return token:match("^mailto:%S+$") ~= nil
 end
 
+-- The directory that relative names in `buf` belong to, or nil when it is not known.
 local function buffer_dir(buf)
   if buf.path then return parent_dir(buf.path) end
-  if buf.dired and buf.dired.dir then return buf.dired.dir end
+  if buf.vcs_repo then return buf.vcs_repo.root end
+  if buf._grep_state then return buf._grep_state.dir end
+  if buf.search_args then return buf.search_args[4] end
+  if buf.shell_dir then return buf.shell_dir end
+  if buf.special and buf.name ~= "*scratch*" then return nil end
   return buffer.normalize_path(".")
 end
 
-local function looks_like_file(token, dir)
-  if token == "" then return false end
-  if token:sub(1, 1) == "/" or token:sub(1, 2) == "~/" or token:sub(1, 3) == "./"
-      or token:sub(1, 3) == "../" or token:find("/", 1, true) then
-    return true
+-- The absolute path that `token` names in `buf`, or nil when it does not look like a file
+-- or its directory is not known.
+local function token_path(buf, token)
+  local path = token
+  if path:sub(1, 2) == "~/" or path:sub(1, 1) == "$" then path = sources.expand(path) end
+  if path:sub(1, 1) == "/" then return buffer.normalize_path(path) end
+  local dir = buffer_dir(buf)
+  if not dir then return nil end
+  path = buffer.normalize_path(join_path(dir, path))
+  if token:find("/", 1, true) or token:match("%.[%a][%w_%-]*$") or core.file.stat(path) then
+    return path
   end
-  if token:match("%.[%a][%w_%-]*$") then return true end
-  local path = sources.expand(token)
-  if path:sub(1, 1) ~= "/" then path = join_path(dir, path) end
-  return core.file.stat(buffer.normalize_path(path)) ~= nil
+  return nil
+end
+
+-- The absolute path of the file that a line of a status or search buffer stands for.
+local function line_path(buf, pos)
+  local line = buf:byte_to_line(pos)
+  if buf.vcs_repo and buf.vcs then
+    local shown = buf.vcs.lines[line + 1]
+    if shown and shown.kind == "file" then return join_path(buf.vcs_repo.root, shown.entry.path) end
+    return nil
+  end
+  local entries = buf._grep_entries or buf.search_entries
+  local entry = entries and entries[line]
+  if not entry then return nil end
+  -- "path:line:text": behind the path, the name at point counts.
+  local text_at = buf:line_text(line):find(":%d+:")
+  if text_at and pos - buf:line_to_byte(line) >= text_at then return nil end
+  return entry.abs or entry.path
 end
 
 local function relative_to_cwd(abs)
@@ -313,18 +338,15 @@ function M.at_point()
       return "region", text, { text = text }
     end
   end
+  local shown = line_path(buf, pos)
+  if shown then return "file", shown, { text = shown, data = shown } end
   local token = token_at(buf, pos)
   if not token then return nil end
   if is_url(token) then
     return "url", token, { text = token }
   end
-  local dir = buffer_dir(buf)
-  if looks_like_file(token, dir) then
-    local path = sources.expand(token)
-    if path:sub(1, 1) ~= "/" then path = join_path(dir, path) end
-    path = buffer.normalize_path(path)
-    return "file", token, { text = token, data = path }
-  end
+  local path = token_path(buf, token)
+  if path then return "file", token, { text = token, data = path } end
   return "symbol", token, { text = token }
 end
 
@@ -369,11 +391,22 @@ local function run_buffer_command(name)
   end
 end
 
+-- The absolute path of a file target. A candidate's data is a real path, taken as it is;
+-- without data the value is prompt input: a typed directory, then a name from the disk.
 local function file_path(value, cand)
-  local raw = value
-  if cand and type(cand.data) == "string" then raw = cand.data end
-  if type(raw) ~= "string" then raw = tostring(raw) end
-  return buffer.normalize_path(sources.expand(raw))
+  local data = cand and cand.data
+  if data ~= nil then
+    local abs = type(data) == "table" and data.abs or data
+    if type(abs) ~= "string" or abs:sub(1, 1) ~= "/" then
+      error("Cannot tell which file " .. tostring(value) .. " is", 0)
+    end
+    return buffer.normalize_path(abs)
+  end
+  local name = cand and cand.text or ""
+  if name ~= "" and value:sub(-#name) == name then
+    return buffer.normalize_path(sources.expand(value:sub(1, -#name - 1)) .. name)
+  end
+  return buffer.normalize_path(sources.expand(value))
 end
 
 local function set_key(value)
