@@ -1504,6 +1504,10 @@ commands.define("delete_pair", function()
   local lo, hi = narrow_bounds(buf)
   local pos = v:point()
   local map = pair_map(buf)
+  local function delete_both(open_pos, close_pos)
+    edit.delete(buf, close_pos, close_pos + 1)
+    edit.delete(buf, open_pos, open_pos + 1)
+  end
   if pos > lo and pos < hi then
     local open = buf:read(pos - 1, 1)
     local close = map[open]
@@ -1516,8 +1520,7 @@ commands.define("delete_pair", function()
   local st, en, closed = sexp.string_bounds(buf, pos)
   if st and en and closed and en > st and pos >= st and pos < en and st >= lo and en <= hi then
     local newp = pos > st and pos - 1 or st
-    edit.delete(buf, en - 1, en)
-    edit.delete(buf, st, st + 1)
+    delete_both(st, en - 1)
     v:set_point(math.max(lo, math.min(newp, buf:len())))
     return
   end
@@ -1531,8 +1534,7 @@ commands.define("delete_pair", function()
         return
       end
       if after and after > pos + 1 and after <= hi and buf:read(after - 1, 1) == close then
-        edit.delete(buf, after - 1, after)
-        edit.delete(buf, pos, pos + 1)
+        delete_both(pos, after - 1)
         v:set_point(pos)
         return
       end
@@ -1543,8 +1545,7 @@ commands.define("delete_pair", function()
     local open = buf:read(at, 1)
     local close = map[open]
     if close and close_pos >= pos and buf:read(close_pos, 1) == close then
-      edit.delete(buf, close_pos, close_pos + 1)
-      edit.delete(buf, at, at + 1)
+      delete_both(at, close_pos)
       v:set_point(pos - 1)
       return
     end
@@ -1554,57 +1555,48 @@ end, "Delete the pair around or right after point")
 
 commands.define("insert_parentheses", function()
   local buf, v = buffer.current(), view.current()
+  local function empty(at)
+    edit.insert(buf, at, "()")
+    v:set_point(at + 1)
+  end
+  local function wrap(a, b)
+    edit.insert(buf, b, ")")
+    edit.insert(buf, a, "(")
+    v:set_point(a + 1)
+  end
   local s, e = v:selection()
   if s then
     local mode = v.mark_active
-    edit.insert(buf, e, ")")
-    edit.insert(buf, s, "(")
-    v:set_point(s + 1)
+    wrap(s, e)
     if mode then v.mark_active = mode end
     return
   end
   local n = commands.prefix_arg == nil and 1 or commands.numeric_prefix(1)
   local pos = v:point()
   if n == 0 then
-    edit.insert(buf, pos, "()")
-    v:set_point(pos + 1)
+    empty(pos)
     return
   end
+  local start = pos
   if n > 0 then
-    local start = pos
     while start < buf:len() do
       local ch = buf:read(start, 1)
       if ch ~= " " and ch ~= "\t" then break end
       start = start + 1
     end
-    local target, err = sexp.move(buf, start, n)
-    if err then
-      echo.error(err)
-      return
-    end
-    if target and target > start and buf:read(start, target - start):find("%S") then
-      edit.insert(buf, target, ")")
-      edit.insert(buf, start, "(")
-      v:set_point(start + 1)
-      return
-    end
-    edit.insert(buf, pos, "()")
-    v:set_point(pos + 1)
-    return
   end
-  local target, err = sexp.move(buf, pos, n)
+  local target, err = sexp.move(buf, start, n)
   if err then
     echo.error(err)
     return
   end
-  if target and target < pos and buf:read(target, pos - target):find("%S") then
-    edit.insert(buf, pos, ")")
-    edit.insert(buf, target, "(")
-    v:set_point(target + 1)
+  local a, b
+  if n > 0 then a, b = start, target else a, b = target, pos end
+  if target and b > a and buf:read(a, b - a):find("%S") then
+    wrap(a, b)
     return
   end
-  edit.insert(buf, pos, "()")
-  v:set_point(pos + 1)
+  empty(pos)
 end, "Wrap the region or the next N sexps in parentheses")
 
 return M
