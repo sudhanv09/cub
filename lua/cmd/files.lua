@@ -11,7 +11,9 @@
 --                    cancelled" and writes nothing.
 --   save_as  C-S-s   prompt "save as: " (initial: current path, with file completion); the
 --                    accepted path is expanded. Empty answer or Escape echoes "Save cancelled".
---                    Saving to the current path runs the same disk-change check.
+--                    Saving to the current path (however spelled) runs the same disk-change
+--                    check; another existing file asks "File <path> exists; overwrite?"; another
+--                    name of the buffer's own file (symlink, hard link) is refused.
 --   save_some_buffers C-x s
 --                    asks "Save file <path>? (y, n, !, d, q)" for every modified file
 --                    buffer: y (space) save, n skip, ! save this and all the rest, d show
@@ -297,8 +299,11 @@ local function save_to(buf, path)
   end
   local subject = buf == buffer.current() and "File" or "File " .. path
   local st = core.file.stat(path)
-  if (path == buf.path and buf:disk_state() == "changed"
+  local own = path == buf.path
+  if (own and buf:disk_state() == "changed"
         and not prompt.yes_no(subject .. " changed on disk; overwrite?"))
+      or (not own and st and not st.is_dir
+        and not prompt.yes_no("File " .. path .. " exists; overwrite?"))
       or (st and not st.is_dir and not core.file.writable(path)
         and not prompt.yes_no("File " .. path .. " is write-protected; try to save anyway?")) then
     echo.show("Save cancelled")

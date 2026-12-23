@@ -139,6 +139,31 @@ local function run()
   H.eq(kind("tree/sub/tree"), nil)
   H.eq(slurp("tree/f"), "x\n")
   reset()
+
+  -- save_as onto another file asks first.
+  spit("mine", "mine\n")
+  spit("other", "IMPORTANT\n")
+  buf = open("mine")
+  to_path("save_as", "other")
+  H.ok(prompt.active(), "asks before replacing another file")
+  H.type("n")
+  H.eq(slurp("other"), "IMPORTANT\n")
+  H.eq(buf.path, dir .. "/mine")
+  to_path("save_as", "other")
+  H.type("y")
+  H.eq(slurp("other"), "mine\n")
+  H.eq(buf.path, dir .. "/other")
+  -- Changes made elsewhere are asked about however the buffer's file is spelled.
+  sh("mkdir d")
+  spit("other", "changed elsewhere\n")
+  H.type("!")
+  for _, name in ipairs { "./other", "d/../other" } do
+    to_path("save_as", name)
+    H.ok(prompt.active(), "changed on disk, saving as " .. name)
+    H.type("n")
+    H.eq(slurp("other"), "changed elsewhere\n")
+  end
+  reset()
 end
 
 local ok, err = xpcall(run, debug.traceback)
