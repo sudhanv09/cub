@@ -60,6 +60,10 @@ fn int run_window(String[] args)
   EventNorm norm;
   while (!sys_quit_requested())
   {
+    if (treesit_has_pending())
+    {
+      (void)treesit_step(TS_SLICE_US_DEFAULT);
+    }
     if (ui_wants_redraw())
     {
       if (g_ui.r.sync_size(win))
@@ -84,6 +88,7 @@ fn int run_window(String[] args)
     double drop_ms = platform_drop_wait_ms();
 
     Duration wait_for = gfx::WAIT_FOREVER;
+    if (treesit_has_pending()) wait_for = time::us(100);
     double remaining = sys_timer_remaining_ms();
     if (remaining >= 0) wait_for = time::us((long)(remaining * 1000.0) + 1);
     if (repeat_ms >= 0.0)

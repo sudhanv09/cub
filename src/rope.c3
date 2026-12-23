@@ -48,6 +48,7 @@ struct TextBuf
   ulong edits;      // incremented by every mutation
   sz last_edit_pos; // start byte of the most recent mutation (0 for load)
   bool crlf;        // the text's '\n' are "\r\n" in its file
+  void* ts;         // optional TsBuf* (src/treesit.c3); null when no tree is attached
 }
 
 fn LeafNode* as_leaf(Node* n) @inline => (LeafNode*)n;
@@ -249,6 +250,7 @@ fn void TextBuf.load_bytes(&self, char[] bytes)
 {
   self.edits += 1;
   self.last_edit_pos = 0;
+  if (self.ts != null) ts_on_reload(self);
   self.free();
   if (bytes.len == 0) return;
 
@@ -847,6 +849,7 @@ fn void TextBuf.insert_bytes(&self, sz byte_pos, char[] text)
   if (text.len == 0) return;
   if (self.root == null) self.root = new_leaf();
   if (byte_pos > self.root.summary.bytes) byte_pos = self.root.summary.bytes;
+  if (self.ts != null) ts_on_insert(self, byte_pos, text);
   self.edits += 1;
   self.last_edit_pos = byte_pos;
 
@@ -1001,6 +1004,7 @@ fn void TextBuf.delete(&self, sz start, sz end)
   if (self.root == null) return;
   if (end > self.root.summary.bytes) end = self.root.summary.bytes;
   if (start >= end) return;
+  if (self.ts != null) ts_on_delete(self, start, end);
   self.edits += 1;
   self.last_edit_pos = start;
 
