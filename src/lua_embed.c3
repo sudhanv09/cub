@@ -85,6 +85,7 @@ const LuaModule[*] LUA_MODULES = {
   { "cmd.file_ops", $embed("../lua/cmd/file_ops.lua") },
   { "cmd.wdired", $embed("../lua/cmd/wdired.lua") },
   { "cmd.wrap", $embed("../lua/cmd/wrap.lua") },
+  { "cmd.variable_pitch", $embed("../lua/cmd/variable_pitch.lua") },
   { "cmd.eval", $embed("../lua/cmd/eval.lua") },
   { "cmd.tutorial", $embed("../lua/cmd/tutorial.lua") },
   { "cmd.tabs", $embed("../lua/cmd/tabs.lua") },

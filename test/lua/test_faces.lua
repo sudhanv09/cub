@@ -10,7 +10,7 @@ H.eq(faces.id("escape"), core.ui.FACE_ESCAPE, "escape id")
 H.eq(faces.id("fold"), core.ui.FACE_FOLD, "fold id")
 H.eq(faces.id("whitespace"), core.ui.FACE_WHITESPACE, "whitespace id")
 local builtin = { "default", "minibuffer_prompt", "match", "isearch", "link", "heading",
-  "error", "warning", "code", "shadow" }
+  "error", "warning", "code", "emphasis", "shadow" }
 for i, name in ipairs(builtin) do H.eq(faces.id(name), i + 5, "builtin id " .. name) end
 H.eq(faces.id("nope"), nil, "unknown id")
 H.eq(faces.get("nope"), nil, "unknown get")

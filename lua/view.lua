@@ -72,6 +72,7 @@ function M.new(buf)
     wrap = false,
     fill_column = 0,
     show_whitespace = 0,
+    family = 0, -- 0 = default (mono); a proportional family id for prose views
     follow = true,
     _scroll = setmetatable({}, { __mode = "k" }), -- buf -> { line, row_byte, y_px, x, follow }
   }, View)
@@ -258,6 +259,12 @@ function View:visible_lines()
   return self._visible
 end
 
+-- Rows a page move takes in `dir` (-1 or 1) whose cumulative height fits
+-- the viewport, so a tall row never scrolls past the line under it.
+function View:page_rows(dir)
+  return core.ui.page_rows(self.id, dir or 1)
+end
+
 function View:scroll_columns(cols)
   local char_w = core.ui.metrics().char_w
   local x = self.scroll_x + cols * char_w
@@ -290,7 +297,28 @@ function View:push()
     fill_column = self.fill_column,
     show_whitespace = self.show_whitespace,
     tab_width = (vars.info("tab_width") and vars.get("tab_width", self.buf)) or 0,
+    family = self:resolve_family(),
   })
+end
+
+-- The view's base family: the prose family when variable_pitch is on for the
+-- buffer (minor mode or buffer-local), else the default family. Loads the
+-- prose family lazily on first use; a load failure falls back to mono.
+function View:resolve_family()
+  local buf = self.buf
+  if not buf or (type(buf.name) == "string" and buf.name:sub(1, 1) == " ") then
+    self.family = 0
+    return 0
+  end
+  local on = vars.info("variable_pitch") and vars.get("variable_pitch", buf)
+  if not on then
+    self.family = 0
+    return 0
+  end
+  local fonts = require "fonts"
+  local rec = fonts.prose()
+  self.family = rec and rec.id or 0
+  return self.family
 end
 
 -- Scrolls so point is visible. Pushes the state to core (point_x reads it) and returns
@@ -349,6 +377,7 @@ function View:sync()
   local dirty = buf:is_dirty()
   if same_as_last(self, dirty) then
     if buf.rectangle_mark or self.rectangle_painted then M.paint_rectangle(self) end
+    decor.push_layout_spans(self)
     decor.slice_and_push(self)
     return
   end
@@ -360,6 +389,7 @@ function View:sync()
   local pushed = self.follow and self:ensure_visible()
   if not pushed then self:push() end
   if buf.rectangle_mark or self.rectangle_painted then M.paint_rectangle(self) end
+  decor.push_layout_spans(self)
   decor.slice_and_push(self)
   if self._pushed_left ~= left or self._pushed_right ~= right then
     self._pushed_left, self._pushed_right = left, right

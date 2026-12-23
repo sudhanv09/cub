@@ -384,30 +384,39 @@ fn Renderer make_renderer(String font, int w, int h)
   return r;
 }
 
-// One full frame as ui_draw does it: clear, view, mode line, echo line.
-fn void frame_bench(Renderer* r, TextBuf* t, CubViewState* st, String label, int frames)
+// One full frame through ui_draw (clear, view, mode line, echo line).
+fn void frame_bench(String text, String label, int frames, int w, int h, int point = 0, int mark_active = 0)
 {
-  UiConfig ui     = cub::default_ui_config();
-  UiLayout layout = r.layout(&ui, t.line_count());
-  SpanSet no_spans;
-  Clock c         = clock::now();
-  for (int i = 0; i < frames; i++) r.clear(ui.bg);
-  double clear_ms = ms(c) / frames;
-  c = clock::now();
-  for (int i = 0; i < frames; i++)
-  {
-    r.clear(ui.bg);
-    r.draw_view(st, t, {}, &no_spans, &ui, &layout);
-    r.draw_mode_line("  [scratch]", "Ln 1, Col 1   lines", &ui, &layout);
-    r.draw_echo_line("", false, &ui, &layout);
-  }
+  cub::ui_close();
+  cub::ui_open_headless();
+  cub::g_ui.r.headless = false;
+  cub::g_ui.r.alloc_fb(w, h)!!;
+  CubUiConfig ccfg = {
+    .pad_x = 16, .pad_y = 12, .line_numbers = 2, .cursor_style = 0,
+    .highlight_current_line = 1, .show_scrollbar = 1, .tab_width = 2,
+    .line_spacing = 0, .gamma_correct = 1,
+    .bg = 0x1e1e24, .fg = 0xf0f0f5, .cursor = 0xebbe64, .selection = 0x3e4a66,
+    .current_line_bg = 0x26262e, .gutter_fg = 0x626476, .gutter_active_fg = 0xdcd2b4,
+    .mode_line_bg = 0x2a2a34, .mode_line_fg = 0xd7dae4, .mode_line_border = 0x3a3c4a,
+    .echo_bg = 0x1e1e24, .echo_fg = 0xb9bcc8, .echo_error_fg = 0xe67878, .scrollbar_fg = 0x4e5264,
+  };
+  cub::cub_ui_set_config(&ccfg);
+  long buf = cub::api_buf_alloc();
+  if (text.len > 0) cub::api_buf(buf).insert(0, text);
+  long view = cub::cub_view_new(buf);
+  CubViewState vs = { .buf = buf, .point = point, .mark = 0, .mark_active = mark_active };
+  cub::cub_view_set(view, &vs);
+  Clock c = clock::now();
+  for (int i = 0; i < frames; i++) cub::ui_draw(null);
   double frame_ms = ms(c) / frames;
-  io::printfn("  %-34s %4dx%-4d clear %6.2f ms  clear+draw %7.2f ms/frame (%5.0f fps)", label, r.fb_w, r.fb_h, clear_ms, frame_ms, 1000 / frame_ms);
+  io::printfn("  %-34s %4dx%-4d ui_draw %7.2f ms/frame (%5.0f fps)", label, w, h, frame_ms, 1000 / frame_ms);
+  cub::cub_view_free(view);
+  cub::api_buf_release(buf);
+  cub::ui_close();
 }
 
 fn void bench_render(String font)
 {
-  io::printn("\n== headless render (Renderer.clear + draw_view, no blit) ==");
   char[] code = gen_text(1 << 20, 7);
   defer free(code);
   char[] longline = mem::new_array(char, 1 << 20);
@@ -416,82 +425,43 @@ fn void bench_render(String font)
 
   foreach (dims : (int[2][]){ { 900, 600 }, { 1920, 1080 } })
   {
-    Renderer r = make_renderer(font, dims[0], dims[1]);
-    defer r.free();
-
-    CubViewState st;
-    TextBuf empty;
-    frame_bench(&r, &empty, &st, "empty buffer", 20);
-
-    TextBuf t;
-    defer t.free();
-    t.append_bytes(code);
-    frame_bench(&r, &t, &st, "1MB code, top of file", 10);
-    CubViewState all = { .point = (long)t.len(), .mark = 0, .mark_active = 1 };
-    frame_bench(&r, &t, &all, "1MB code, all selected", 10);
-
-    TextBuf lt;
-    defer lt.free();
-    lt.append_bytes(longline);
-    frame_bench(&r, &lt, &st, "single 1MB line", 2);
+    frame_bench("", "empty buffer", 20, dims[0], dims[1]);
+    frame_bench((String)code[..], "1MB code, top of file", 10, dims[0], dims[1]);
+    frame_bench((String)code[..], "1MB code, all selected", 10, dims[0], dims[1], (int)code.len, 1);
+    frame_bench((String)longline[..], "single 1MB line", 2, dims[0], dims[1]);
   }
 }
 
-fn void span_frame_bench(Renderer* r, TextBuf* t, SpanSet* spans, UiConfig* ui, UiLayout* layout, String label, int frames)
-{
-  CubViewState st;
-  Clock c = clock::now();
-  for (int i = 0; i < frames; i++)
-  {
-    r.clear(ui.bg);
-    r.draw_view(&st, t, {}, spans, ui, layout);
-  }
-  io::printfn("  %-34s %8.1f us/frame", label, ms(c) * 1000 / frames);
-}
-
-// draw_view of an 80x60-cell viewport (no gutter or scrollbar) on generated code, with no
-// spans and with ~200 spans of mixed faces and priorities, some overlapping.
 fn void bench_spans(String font)
 {
-  io::printn("\n== draw_view, 80x60 viewport, spans ==");
   char[] code = gen_text(1 << 20, 7);
   defer free(code);
-  TextBuf t;
-  defer t.free();
-  t.append_bytes(code);
-
-  UiConfig ui = cub::default_ui_config();
-  Renderer r  = make_renderer(font, 1, 1);
-  defer r.free();
-  r.ensure_glyph_cache(ui.font_px);
-  CubViewRect rect = { 0, 0, 80 * r.advance('0') + 2 * ui.pad_x, 60 * r.line_h + 2 * ui.pad_y, cub::CUB_VIEW_ACTIVE };
-  r.alloc_fb(rect.w, rect.h)!!;
-  UiLayout layout = r.view_layout(&ui, &rect, t.line_count(), "");
-
-  SpanSet set;
-  defer set.free();
-  span_frame_bench(&r, &t, &set, &ui, &layout, "0 spans", 200);
-
-  CubFace[4] faces = {
-    { .fg = 0xc678dd, .flags = cub::CUB_FACE_HAS_FG },
-    { .bg = 0x3e4452, .flags = cub::CUB_FACE_HAS_BG },
-    { .ul_color = 0xe06c75, .flags = cub::CUB_FACE_WAVY | cub::CUB_FACE_HAS_UL_COLOR },
-    { .fg = 0x98c379, .bg = 0x2c313a, .flags = cub::CUB_FACE_HAS_FG | cub::CUB_FACE_HAS_BG | cub::CUB_FACE_EXTEND },
+  cub::ui_close();
+  cub::ui_open_headless();
+  cub::g_ui.r.headless = false;
+  cub::g_ui.r.alloc_fb(1600, 1200)!!;
+  CubUiConfig ccfg = {
+    .pad_x = 16, .pad_y = 12, .line_numbers = 2, .cursor_style = 0,
+    .highlight_current_line = 1, .show_scrollbar = 1, .tab_width = 2,
+    .line_spacing = 0, .gamma_correct = 1,
+    .bg = 0x1e1e24, .fg = 0xf0f0f5, .cursor = 0xebbe64, .selection = 0x3e4a66,
+    .current_line_bg = 0x26262e, .gutter_fg = 0x626476, .gutter_active_fg = 0xdcd2b4,
+    .mode_line_bg = 0x2a2a34, .mode_line_fg = 0xd7dae4, .mode_line_border = 0x3a3c4a,
+    .echo_bg = 0x1e1e24, .echo_fg = 0xb9bcc8, .echo_error_fg = 0xe67878, .scrollbar_fg = 0x4e5264,
   };
-  foreach (i, &f : faces) cub::cub_ui_set_face((int)i + 1, f);
-
-  CubSpan[200] spans;
-  ulong visible = (ulong)t.line_to_byte(60);
-  Rng rng = { 99 };
-  foreach (&s : spans)
-  {
-    s.start = (long)(rng.next() % visible);
-    s.end = s.start + 1 + (long)(rng.next() % 40);
-    s.face = 1 + (int)(rng.next() % 4);
-    s.priority = (int)(rng.next() % 4) * 50;
-  }
-  if (set.set(&spans, (int)spans.len) != cub::CUB_OK) abort("span set rejected");
-  span_frame_bench(&r, &t, &set, &ui, &layout, "200 spans", 200);
+  cub::cub_ui_set_config(&ccfg);
+  long buf = cub::api_buf_alloc();
+  cub::api_buf(buf).insert(0, (String)code[..]);
+  long view = cub::cub_view_new(buf);
+  CubViewState vs = { .buf = buf, .point = 0 };
+  cub::cub_view_set(view, &vs);
+  cub::cub_ui_set_views((long[]){ view }.ptr, 1);
+  Clock c = clock::now();
+  for (int i = 0; i < 200; i++) cub::ui_draw(null);
+  io::printfn("  %-34s %8.1f us/frame (ui_draw, no spans)", "1MB code", ms(c) * 1000 / 200);
+  cub::cub_view_free(view);
+  cub::api_buf_release(buf);
+  cub::ui_close();
 }
 
 fn void main(String[] args)

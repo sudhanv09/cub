@@ -47,6 +47,7 @@ struct Face
   uint ul_color;
   uint flags;
   int family;
+  float scale; // 0 = unset
 }
 
 Face[MAX_FACES] g_faces;
@@ -69,6 +70,7 @@ struct Composed
   uint style; // FONT_BOLD | FONT_ITALIC
   int family;
   int bg_priority;
+  float scale; // 0 = unset: the highest-priority face that sets one wins
   char[3] fg;
   char[3] bg;
   char[3] ul_color;
@@ -113,7 +115,8 @@ fn Face* face_get(int id)
 fn int cub_ui_set_face(int id, CubFace* face) @export("cub_ui_set_face")
 {
   if (id <= 0 || id >= MAX_FACES || face == null || face.family_id < 0 || face.family_id >= MAX_FAMILIES) return CUB_E_INVALID;
-  g_faces[id] = { .set = true, .fg = face.fg, .bg = face.bg, .ul_color = face.ul_color, .flags = face.flags, .family = face.family_id };
+  if (!(face.scale >= 0.0f && face.scale <= 16.0f)) return CUB_E_INVALID;
+  g_faces[id] = { .set = true, .fg = face.fg, .bg = face.bg, .ul_color = face.ul_color, .flags = face.flags, .family = face.family_id, .scale = face.scale };
   ui_state().redraw = true;
   return CUB_OK;
 }
@@ -205,9 +208,10 @@ fn void Composed.overlay(&self, Face* f)
     rgb3(&self.ul_color, f.ul_color);
   }
   if ((f.flags & CUB_FACE_INVERSE) != 0) self.inverse = true;
-  if (self.family == 0) self.family = f.family;
-  self.style |= face_style(f.flags);
-}
+    if (self.family == 0) self.family = f.family;
+    if (self.scale == 0.0f) self.scale = f.scale;
+    self.style |= face_style(f.flags);
+  }
 
 // Activates every span with start <= pos and end > pos from `next` on, keeping `active`
 // sorted by (priority, order), then recomposes `cur` and next_boundary.
@@ -250,6 +254,7 @@ fn void SpanCursor.advance(&self, long pos)
     // and the others add nothing.
     c.style |= face_style(f.flags);
     if (c.family == 0) c.family = f.family;
+    if (c.scale == 0.0f) c.scale = f.scale;
     if (!c.has_fg && (f.flags & CUB_FACE_HAS_FG))
     {
       c.has_fg = true;

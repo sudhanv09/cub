@@ -44,6 +44,17 @@ local ffi = core.ffi
 local hooks = require "hooks"
 local faces = require "faces"
 
+-- Layout spans move geometry: a face with a scale, or one that sets a family
+-- in a proportional view. Faces are looked up by id; a face with a scale is
+-- layout-affecting in every view, a family only in a proportional one.
+local function is_layout_face(id, proportional)
+  local rec = faces.get_by_id(id)
+  if not rec then return false end
+  local spec = rec.spec
+  if spec.scale ~= nil then return true end
+  return proportional and spec.family ~= nil
+end
+
 local M = {}
 
 -- target -> { gen, names = { ns... }, by_name = { ns -> namespace } }
@@ -424,6 +435,52 @@ local function cap(max)
       nact = nact - 1
     end
   end
+end
+
+-- Pushes the layout spans (scaled faces) over the whole buffer, so row
+-- heights and point_x see the same geometry as drawing. Memoized on the
+-- decor generations: a view with no layout span pushes nothing.
+function M.push_layout_spans(view)
+  local buf = view.buf
+  local bst, vst = states[buf], states[view]
+  local bgen, vgen = bst and bst.gen or 0, vst and vst.gen or 0
+  local prop = view.family ~= 0
+  local key = { buf_id = buf.id, bgen = bgen, vgen = vgen, prop = prop }
+  local last = view._layout_push
+  if last and last.buf_id == key.buf_id and last.bgen == key.bgen
+    and last.vgen == key.vgen and last.prop == key.prop then
+    return
+  end
+  local ncol2 = 0
+  local out = {}
+  local function take(n)
+    for _, b in pairs(n.lines) do
+      for _, s in ipairs(b) do
+        if is_layout_face(s.face, prop) then out[#out + 1] = s end
+      end
+    end
+    for _, s in ipairs(n.multi) do
+      if is_layout_face(s.face, prop) then out[#out + 1] = s end
+    end
+  end
+  if bst then for _, name in ipairs(bst.names) do take(bst.by_name[name]) end end
+  if vst then for _, name in ipairs(vst.names) do take(vst.by_name[name]) end end
+  table.sort(out, function(a, b)
+    if a.start ~= b.start then return a.start < b.start end
+    return a.seq < b.seq
+  end)
+  if #out > arr_cap then
+    while arr_cap < #out do arr_cap = arr_cap * 2 end
+    arr = ffi.new("CubSpan[?]", arr_cap)
+  end
+  local n = 0
+  for _, s in ipairs(out) do
+    local a = arr[n]
+    a.start, a["end"], a.face, a.priority = s.start, s.finish, s.face, s.priority or 0
+    n = n + 1
+  end
+  view._layout_push = key
+  core.ui.set_layout_spans(view.id, arr, n)
 end
 
 function M.slice_and_push(view)

@@ -24,6 +24,9 @@ struct UiConfig
   bool highlight_current_line;
   bool show_scrollbar;
   int tab_width; // columns per tab stop, measured from the line origin
+  int family;    // base font family of the view (0 = CUB_FAMILY_DEFAULT)
+  SpanSet* layout_spans; // scaled faces over the buffer; null = none, so the
+                         // monospace fast path never walks a span set
 
   char[4] bg;
   char[3] fg;

@@ -10,7 +10,7 @@ end
 local function n(x) return tonumber(x) end
 
 eq(ffi.sizeof("CubEvent"), 80, "CubEvent size")
-eq(ffi.sizeof("CubViewState"), 72, "CubViewState size")
+eq(ffi.sizeof("CubViewState"), 80, "CubViewState size")
 eq(ffi.sizeof("CubFoldRange"), 16, "CubFoldRange size")
 eq(ffi.sizeof("CubScrollAnchor"), 24, "CubScrollAnchor size")
 eq(ffi.sizeof("CubVisibleRange"), 40, "CubVisibleRange size")
@@ -19,7 +19,7 @@ eq(ffi.sizeof("CubLstat"), 40, "CubLstat size")
 eq(ffi.sizeof("CubUiConfig"), 23 * 4, "CubUiConfig size")
 eq(ffi.sizeof("CubUiMetrics"), 24, "CubUiMetrics size")
 eq(ffi.sizeof("CubViewRect"), 20, "CubViewRect size")
-eq(ffi.sizeof("CubFace"), 20, "CubFace size")
+eq(ffi.sizeof("CubFace"), 24, "CubFace size")
 eq(ffi.sizeof("CubFamily"), 32, "CubFamily size")
 eq(ffi.sizeof("CubSpan"), 24, "CubSpan size")
 
@@ -481,6 +481,19 @@ local checks = {
     assert(n(s[0]) <= n(e[0]))
     eq(C.cub_view_visual_line_bounds(99999, 0, s, e), -1)
   end,
+  cub_view_set_layout_spans = function()
+    local s = ffi.new("CubSpan[1]", { { 0, 3, 3, 10 } })
+    eq(C.cub_view_set_layout_spans(view, s, 1), 0)
+    eq(C.cub_view_set_layout_spans(view, nil, 0), 0)
+    eq(C.cub_view_set_layout_spans(view, s, -1), -7)
+    eq(C.cub_view_set_layout_spans(99999, s, 1), -1)
+  end,
+  cub_view_page_rows = function()
+    assert(C.cub_view_page_rows(view, 1) >= 1)
+    assert(C.cub_view_page_rows(view, -1) >= 1)
+    eq(C.cub_view_page_rows(view, 0), -7)
+    eq(C.cub_view_page_rows(99999, 1), -1)
+  end,
   cub_view_visible_range = function()
     local vr = ffi.new("CubVisibleRange")
     eq(C.cub_view_visible_range(view, vr), 0)
@@ -531,6 +544,7 @@ local run_order = {
   "cub_view_set_folds", "cub_view_set_narrow", "cub_view_scroll_by_px",
   "cub_view_scroll_by_rows", "cub_view_ensure_visible", "cub_view_recenter_anchor",
   "cub_view_visual_move", "cub_view_visual_line_bounds", "cub_view_visible_range",
+  "cub_view_set_layout_spans", "cub_view_page_rows",
   "cub_view_free",
   "cub_buf_delete", "cub_buf_crlf", "cub_buf_set_crlf", "cub_file_write", "cub_file_load", "cub_file_stat", "cub_dir_list",
   "cub_file_writable", "cub_file_realpath",

@@ -51,7 +51,7 @@ local face_out = { fg = 0, bg = 0, ul_color = 0, flags = 0, family_id = 0 }
 local SPEC_KEYS = {
   fg = "color", bg = "color", ul_color = "color", underline = "underline",
   inverse = "boolean", extend = "boolean", bold = "boolean", italic = "boolean",
-  family = "string", inherit = "string",
+  family = "string", inherit = "string", scale = "number",
 }
 
 -- The spec in effect.
@@ -74,6 +74,10 @@ local function check_spec(name, spec)
       end
     elseif kind == "underline" then
       if type(v) ~= "boolean" and v ~= "wavy" then bad = 'must be a boolean or "wavy"' end
+    elseif kind == "scale" then
+      if type(v) ~= "number" or v <= 0 or v > 16 or v ~= v then
+        bad = "must be a number in (0, 16]"
+      end
     elseif type(v) ~= kind then
       bad = "must be a " .. kind
     elseif k == "family" and not fonts.id(v) then
@@ -130,6 +134,7 @@ local function push(rec)
   local family = attr(spec, "family")
   face_out.fg, face_out.bg, face_out.ul_color, face_out.flags = fg or 0, bg or 0, ul or 0, flags
   face_out.family_id = family and fonts.id(family) or 0
+  face_out.scale = attr(spec, "scale") or 0
   core.ui.set_face(rec.id, face_out)
 end
 
@@ -232,6 +237,11 @@ function M.get(name)
   return rec and copy(rec)
 end
 
+function M.get_by_id(id)
+  local rec = by_id[id]
+  return rec and copy(rec)
+end
+
 function M.list()
   local out = {}
   for i = 1, #by_id do out[i] = copy(by_id[i]) end
@@ -253,11 +263,12 @@ M.define("minibuffer_prompt", { fg = d.cursor }, "Prompt text in front of minibu
 M.define("match", { bg = d.match_bg }, "Search matches other than the current one.")
 M.define("isearch", { fg = d.bg, bg = d.cursor }, "Current incremental search match.")
 M.define("link", { fg = 0x78aae6, underline = true }, "Followable references, e.g. in *Help*.")
-M.define("heading", { fg = d.gutter_active_fg, underline = true, bold = true },
+M.define("heading", { fg = d.gutter_active_fg, underline = true, bold = true, scale = 1.25 },
   "Section headings, e.g. in *Help*.")
 M.define("error", { fg = d.echo_error_fg }, "Error messages.")
 M.define("warning", { fg = 0xe6b450 }, "Warnings.")
-M.define("code", { bg = d.current_line_bg }, "Inline code and key names in documentation.")
+M.define("code", { bg = d.current_line_bg, family = "mono" }, "Inline code and key names in documentation.")
+M.define("emphasis", { italic = true }, "Emphasised text, e.g. a term in *Help*.")
 M.define("shadow", { fg = d.gutter_fg }, "Dimmed, less important text.")
 M.define("completions_highlight", { bg = d.match_bg }, "Highlighted candidate in *Completions*.")
 M.define("hi_lock_1", { bg = 0x3a4a1f }, "First rotating hi-lock highlight colour.")
