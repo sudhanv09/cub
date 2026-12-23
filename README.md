@@ -236,7 +236,6 @@ moving the selection. Outside a project these commands ask for the project root.
 `lua/project.lua` and `lua/cmd/project.lua`.
 
 ### Dired & wdired (`dired-mode`)
-### Dired & wdired (`dired-mode`)
 Opening a directory via `C-x d`, `C-x C-j`, `C-x 4 d`, `C-x C-f`, or `./build/cub DIR` opens a customizable Dired buffer (built directly via C3 `lstat`, no `ls` subprocess):
 - **Navigate & open:** `n`/`p`/`SPC`/`S-SPC`, `<`/`>` (prev/next dir), `j` (goto file), `^`/`-` (up), `RET`/`e`/`f` (open), `a` (open & kill Dired buffer), `o`/`C-o` (other window), `v` (read-only view, restored on `q`), `F` (open all marked), `g` (refresh), `q` (quit window).
 - **Mark & flag:** `m`/`u`/`DEL`, `U` (unmark all), `t` (toggle), `* /` (dirs), `* *` (executables), `* @` (symlinks), `* .` (extension), `% m` (Lua pattern), `* c` (change marks), `d`/`~`/`#` (flag delete/backup/autosave).
