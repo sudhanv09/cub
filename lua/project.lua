@@ -14,19 +14,21 @@
 --                                   (missing directory or marker); vanished ones are forgotten
 --   project.buffers(root) -> bufs   live non-special buffers visiting a file under root
 --   project.file_source(root, list_files?) -> source, stop
---     Completion source (category "file", styles orderless + partial, sort "source") over the
---     files of root, shown relative to the root with candidate.data = absolute path. Files
---     arrive in growing batches without slowing the prompt; minibuffer.refresh keeps the
---     selection on the same candidate. list_files(root, on_files, done) -> cancel: a function
---     that lists files, calling on_files(paths) with batches and done() at the end. The default
---     walks the tree with core.file.list in short timer slices, skipping .git, .jj,
---     node_modules, target and build, and not following symlinked directories. stop() cancels
---     the listing.
+--     Streamed completion source (source.start, lua/completion.lua) over the files of root,
+--     category "file", styles orderless + partial, preselect "first", shown relative to the
+--     root with candidate.data = { path = relative, abs = absolute }. The default lists with
+--     `fd --type f --strip-cwd-prefix --print0 --color never` (or fdfind) when it can be
+--     started, falling back to a timer-sliced core.file.list walk that skips .git, .jj,
+--     node_modules, target and build and does not follow symlinked directories. A custom
+--     list_files(root, on_files, done) -> cancel replaces the default. stop() cancels the
+--     running job (closing the prompt also cancels it).
 -- Variable
 --   project_markers   extra marker file/directory names for project.root.
 local buffer = require "buffer"
 local core = require "core"
+local echo = require "echo"
 local hooks = require "hooks"
+local proc = require "proc"
 local state = require "state"
 local timer = require "timer"
 local vars = require "vars"
@@ -319,46 +321,132 @@ local function list_files_slices(root, on_files, done)
   end
 end
 
+local function is_vcs_dir(rel)
+  for part in rel:gmatch("[^/]+") do
+    if part == ".git" or part == ".jj" then return true end
+  end
+  return false
+end
+
 function M.file_source(root, list_files)
   root = buffer.normalize_path(root)
-  local items = {}
-  local seen = {}
-  local stopped = false
-  local cancel_listing
+  local prefix = root == "/" and "/" or (root .. "/")
+  local function rel_of(path)
+    if path == root then return "." end
+    if path:sub(1, #prefix) == prefix then return path:sub(#prefix + 1) end
+    return path
+  end
+  local current_job
   local source = {
     category = "file",
     sort = "source",
     styles = { "orderless", "partial" },
-    candidates = function() return items end,
+    -- fd lists the whole project; typing only filters the names received.
+    query = function() return "" end,
+    annotate = function() return nil end,
   }
-  local function add_batch(paths)
-    if stopped then return end
-    local added = false
-    for i = 1, #paths do
-      local path = paths[i]
-      if not seen[path] then
-        seen[path] = true
-        local rel = path
-        local prefix = root == "/" and "/" or (root .. "/")
-        if path == root then
-          rel = "."
-        elseif path:sub(1, #prefix) == prefix then
-          rel = path:sub(#prefix + 1)
-        end
-        items[#items + 1] = { text = rel, data = path }
-        added = true
-      end
+  source.start = function(_input, sink)
+    local job = {
+      canceled = false, proc = nil, timer = nil, stop = nil, raw = "", seen = {},
+    }
+    function job.cancel()
+      if job.canceled then return end
+      job.canceled = true
+      if job.timer then timer.cancel(job.timer); job.timer = nil end
+      if job.proc then job.proc:kill(); job.proc = nil end
+      if job.stop then job.stop(); job.stop = nil end
     end
-    if added then require("minibuffer").refresh(source) end
+    local function add_paths(paths)
+      if job.canceled then return end
+      local batch = {}
+      for i = 1, #paths do
+        local path = paths[i]
+        if not job.seen[path] then
+          job.seen[path] = true
+          local rel = rel_of(path)
+          batch[#batch + 1] = {
+            text = rel,
+            data = { path = rel, abs = path },
+          }
+        end
+      end
+      if #batch > 0 then sink.add(batch) end
+    end
+    if list_files then
+      local cancel = list_files(root, add_paths, function()
+        if not job.canceled then sink.done() end
+      end)
+      if type(cancel) == "function" then job.stop = cancel end
+      return job
+    end
+    local function start_timer()
+      local cancel = list_files_slices(root, add_paths, function()
+        if not job.canceled then sink.done() end
+      end)
+      if type(cancel) == "function" then job.stop = cancel end
+    end
+    local function start_fd(name, fallback)
+      if job.canceled then return end
+      local p, message = proc.start {
+        cmd = { name, "--type", "f", "--strip-cwd-prefix", "--print0", "--color", "never" },
+        cwd = root,
+        on_stdout = function(data)
+          if job.canceled then return end
+          job.raw = job.raw .. data
+          local raw = job.raw
+          local from, paths = 1, {}
+          while true do
+            local z = raw:find("\0", from, true)
+            if not z then break end
+            local rel = raw:sub(from, z - 1)
+            if rel ~= "" and not is_vcs_dir(rel) then
+              paths[#paths + 1] = join_path(root, rel)
+            end
+            from = z + 1
+          end
+          job.raw = raw:sub(from)
+          if #paths > 0 then add_paths(paths) end
+        end,
+        on_exit = function(code)
+          if job.canceled then return end
+          if job.raw ~= "" then
+            local rest = job.raw
+            job.raw = ""
+            if rest ~= "" and not is_vcs_dir(rest) then
+              add_paths({ join_path(root, rest) })
+            end
+          end
+          job.proc = nil
+          if code == 0 or code == 1 then
+            sink.done()
+          else
+            start_timer()
+          end
+        end,
+      }
+      if not p then
+        if fallback then return start_fd(fallback, nil) end
+        if message and message ~= "" then
+          echo.show(message .. " (using built-in file listing)")
+        end
+        start_timer()
+        return
+      end
+      job.proc = p
+    end
+    start_fd("fd", "fdfind")
+    return job
   end
-  local lister = list_files or list_files_slices
-  local cancel = lister(root, add_batch, function() cancel_listing = nil end)
-  cancel_listing = cancel
   local function stop()
-    if stopped then return end
-    stopped = true
-    if type(cancel_listing) == "function" then cancel_listing() end
-    cancel_listing = nil
+    local job = current_job
+    current_job = nil
+    if job and job.cancel then job.cancel() end
+  end
+  local start = source.start
+  source.start = function(input, sink)
+    local job = start(input, sink)
+    current_job = job
+    return job
   end
   return source, stop
 end

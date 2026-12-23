@@ -72,6 +72,14 @@
 --   M-< / M->         first, last candidate
 --   M-p / M-n         history
 --   M-backspace / C-backspace   category "file" only: delete back to the previous "/"
+-- Streamed sources (source.start, lua/completion.lua): candidates arrive through sink.add
+-- while the prompt stays responsive. The list is updated at most once per event; new
+-- candidates are appended (selection and rows above do not move). While the source runs
+-- the count in the prompt gets "…" ("-/5…"); sink.done(message) clears it and shows message
+-- on the prompt line without the error face. A new query cancels the running job (job.cancel)
+-- and starts the new one; the old list stays visible until the first new candidates arrive or
+-- the search ends. A change only of the field (after source.boundary) re-filters the items
+-- already received and keeps the job running. Closing the session cancels the job.
 -- Nothing matching shows no list and no message. A session has at most one list, closed
 -- when it ends or another opens. Nested prompts: the inner prompt hides the outer list,
 -- and closing it brings the outer list back with its selection. Exclusive prompts have no
@@ -87,6 +95,7 @@ local undo = require "undo"
 local echo = require "echo"
 local faces = require "faces"
 local completion = require "completion"
+local orderless = require "orderless"
 local completion_list = require "completion_list"
 local vars = require "vars"
 local state = require "state"
@@ -94,6 +103,7 @@ local state = require "state"
 local M = {}
 
 local sessions = {} -- innermost last
+local dispatching = false -- inside cub_dispatch (proc/timer callbacks defer to post_event)
 local by_buf = {}   -- minibuffer buffer -> session
 local history = {}
 local history_linked = {} -- label -> true when history[label] is the state table's array
@@ -190,7 +200,11 @@ local function draw(s)
     else
       left = tostring(s.index)
     end
-    label = left .. "/" .. count .. " " .. label
+    if s.async_mode and s.running then
+      label = left .. "/" .. count .. "… " .. label
+    else
+      label = left .. "/" .. count .. " " .. label
+    end
   end
   core.ui.set_prompt(s.view.id, label .. ": ", face)
   s.drawn_error = s.error
@@ -202,6 +216,7 @@ local function drop_message()
 end
 
 hooks.add("pre_event", function(ev)
+  dispatching = true
   local kind = ev.kind
   if kind == core.EV.KEY or kind == core.EV.MOUSE_DOWN then drop_message() end
 end)
@@ -215,15 +230,248 @@ local function preselect(s, result)
   return 0
 end
 
-local function refresh_source(s, text)
-  local result = completion.matches(s.source, text, s.rank)
+local flush_async, async_changed, notify_select -- forward
+
+local function show_result(s, result)
   s.result = result
-  s.index = preselect(s, result)
   if #result.items > 0 then
     completion_list.show(s, result)
   else
     completion_list.hide()
   end
+end
+
+local function refresh_source(s, text)
+  if s.source.start then return async_changed(s, text) end
+  local result = completion.matches(s.source, text, s.rank)
+  s.result = result
+  s.index = preselect(s, result)
+  show_result(s, result)
+end
+
+local function cancel_async(s)
+  if s.async_sink then
+    s.async_sink.canceled = true
+    s.async_sink = nil
+  end
+  local job = s.async_job
+  s.async_job = nil
+  s.running = false
+  s.async_pending = false
+  if job and job.cancel then pcall(job.cancel) end
+end
+
+local function make_sink(s)
+  local sink = { canceled = false }
+  function sink.add(items)
+    if sink.canceled or s.done or not items then return end
+    local raw = s.async_raw
+    for i = 1, #items do raw[#raw + 1] = items[i] end
+    if #items > 0 then s.async_got_new = true end
+    s.async_pending = true
+    if not dispatching then flush_async(s) end
+  end
+  function sink.reset()
+    if sink.canceled or s.done then return end
+    s.async_raw = {}
+    s.async_reset_pending = true
+    s.async_pending = true
+  end
+  function sink.done(message)
+    if sink.canceled or s.done then return end
+    s.async_done = true
+    s.running = false
+    if message and message ~= "" then s.async_message = message end
+    s.async_pending = true
+    -- May run outside an event (a timer starting a missing program): do not wait
+    -- for post_event to show the final state and message.
+    flush_async(s)
+  end
+  return sink
+end
+
+flush_async = function(s)
+  if s.done or not s.async_pending then return end
+  s.async_pending = false
+  local text = s.buf:text()
+  if s.async_stale then
+    if not s.async_got_new and not s.async_done then
+      draw(s)
+      return
+    end
+    local result = completion.stream_matches(s.source, text, s.async_raw, s.rank)
+    s.result = result
+    s.index = preselect(s, result)
+    s.async_matched = #s.async_raw
+    s.async_input = text
+    s.async_stale = false
+    s.async_reset_pending = false
+    s.async_need_preselect = false
+    if #result.items > 0 then completion_list.show(s, result) else completion_list.hide() end
+  elseif s.async_reset_pending or s.async_done or s.async_input ~= text then
+    local result = completion.stream_matches(s.source, text, s.async_raw, s.rank)
+    s.async_matched = #s.async_raw
+    s.async_input = text
+    s.async_reset_pending = false
+    s.result = result
+    if s.async_need_preselect and (#result.items > 0 or s.async_done) then
+      s.index = preselect(s, result)
+      s.async_need_preselect = false
+    elseif s.index == nil then
+      s.index = preselect(s, result)
+    elseif s.index > #result.items then
+      s.index = #result.items
+    end
+    if #result.items > 0 then completion_list.show(s, result) else completion_list.hide() end
+  else
+    local start = s.async_matched + 1
+    local n = #s.async_raw
+    if n >= start then
+      local slice = {}
+      for i = start, n do slice[#slice + 1] = s.async_raw[i] end
+      local part = completion.stream_matches(s.source, text, slice, s.rank)
+      if #part.items > 0 then
+        if not s.result or s.result.style == nil or s.result.style ~= part.style then
+          local result = completion.stream_matches(s.source, text, s.async_raw, s.rank)
+          s.result = result
+          if s.async_need_preselect and (#result.items > 0 or s.async_done) then
+            s.index = preselect(s, result)
+            s.async_need_preselect = false
+          elseif s.index == nil then
+            s.index = preselect(s, result)
+          elseif s.index > #result.items then
+            s.index = #result.items
+          end
+          s.async_matched = n
+          if #result.items > 0 then completion_list.show(s, result) else completion_list.hide() end
+        else
+          local items = s.result.items
+          for _, c in ipairs(part.items) do items[#items + 1] = c end
+          s.async_matched = n
+          completion_list.show(s, s.result)
+        end
+      else
+        s.async_matched = n
+      end
+    end
+  end
+  if s.async_message then
+    local msg = s.async_message
+    s.async_message = nil
+    echo.show(msg)
+  end
+  if not s.done then
+    draw(s)
+    notify_select(s)
+  end
+end
+
+local function start_async(s, text)
+  if s.async_job then cancel_async(s) end
+  s.query_key = s.source.query and s.source.query(text) or text
+  s.async_raw = {}
+  s.async_matched = 0
+  s.async_input = text
+  s.async_got_new = false
+  s.async_done = false
+  s.async_reset_pending = false
+  s.async_pending = false
+  s.async_message = nil
+  s.async_started = true
+  s.async_need_preselect = true
+  s.async_stale = s.result ~= nil and #s.result.items > 0
+  s.running = true
+  local sink = make_sink(s)
+  s.async_sink = sink
+  local ok, job = pcall(s.source.start, text, sink)
+  if not ok then
+    sink.done(tostring(job))
+    job = nil
+  end
+  if s.async_sink == sink and not s.async_done then
+    s.async_job = job
+    if not job then s.running = false end
+  elseif job and job.cancel then
+    pcall(job.cancel)
+  end
+  flush_async(s)
+end
+
+-- When the field only grows, the new matches are a subset of the old ones: filter
+-- the existing result in place (no new table, little GC) and keep the old style.
+local function filter_in_place(s, text)
+  local result = s.result
+  if not result or not result.style or type(result.field) ~= "string" then return false end
+  local style_name = result.style
+  local n = s.source.boundary and s.source.boundary(text) or 0
+  local field = text:sub(n + 1)
+  local items = result.items
+  local j = 0
+  if style_name == "orderless" then
+    local matcher = orderless.compile(field)
+    for i = 1, #items do
+      local c = items[i]
+      if matcher:match(c.match_text or c.text) then j = j + 1; items[j] = c end
+    end
+  elseif style_name == "basic" then
+    local nf = #field
+    for i = 1, #items do
+      local c = items[i]
+      local hay = c.match_text or c.text
+      if hay:sub(1, nf) == field then j = j + 1; items[j] = c end
+    end
+  elseif style_name == "substring" then
+    for i = 1, #items do
+      local c = items[i]
+      local hay = c.match_text or c.text
+      if hay:find(field, 1, true) ~= nil then j = j + 1; items[j] = c end
+    end
+  elseif style_name == "partial" then
+    for i = 1, #items do
+      local c = items[i]
+      if completion.styles.partial(field, c.match_text or c.text) then j = j + 1; items[j] = c end
+    end
+  end
+  for i = j + 1, #items do items[i] = nil end
+  result.input = text
+  result.field = field
+  result.matcher = style_name == "orderless" and orderless.compile(field) or nil
+  s.result = result
+  return true, result
+end
+
+async_changed = function(s, text)
+  local qkey = s.source.query and s.source.query(text) or text
+  if s.async_started and qkey == s.query_key then
+    s.async_input = text
+    if s.async_stale then
+      if s.async_got_new then
+        s.async_pending = true
+        flush_async(s)
+      else
+        draw(s)
+      end
+      return
+    end
+    local result
+    if s.result and s.result.style and s.async_input and #text > #s.async_input
+        and text:sub(1, #s.async_input) == s.async_input then
+      local ok, filtered = filter_in_place(s, text)
+      if ok then result = filtered end
+    end
+    if not result then
+      result = completion.stream_matches(s.source, text, s.async_raw, s.rank)
+      s.result = result
+    end
+    s.index = preselect(s, result)
+    s.async_matched = #s.async_raw
+    s.async_pending = false
+    s.async_reset_pending = false
+    s.async_need_preselect = #result.items == 0 and not s.async_done
+    if #result.items > 0 then completion_list.show(s, result) else completion_list.hide() end
+    return
+  end
+  start_async(s, text)
 end
 
 local function selected(s)
@@ -236,7 +484,7 @@ local function answer_of(s)
   return cand and completion.full(s.result, cand) or s.buf:text()
 end
 
-local function notify_select(s)
+notify_select = function(s)
   if not s.on_select or s.done or s.in_select then return end
   local text = answer_of(s)
   local cand = selected(s)
@@ -277,6 +525,18 @@ hooks.add("after_change", function(buf)
   if s then changed(s) end
 end)
 
+-- Streamed sources update their list at most once per event.
+hooks.add("post_event", function()
+  for i = 1, #sessions do
+    local s = sessions[i]
+    if s.async_mode and s.async_pending and not s.done then flush_async(s) end
+  end
+end)
+
+hooks.add("post_event", function()
+  dispatching = false
+end)
+
 -- Replaces the input with `text` (point at the end) as one undo step of its own.
 local function set_text(s, text)
   local buf = s.buf
@@ -311,6 +571,7 @@ function finish(s, value)
   if s.done then return end
   while sessions[#sessions] ~= s do finish(sessions[#sessions], nil) end
   s.done = true
+  cancel_async(s)
   if s.on_done then s.on_done(s.state) end
   completion_list.hide()
   sessions[#sessions] = nil
@@ -488,6 +749,10 @@ function M.read(label, opts)
     prev_buf = prev_buf,
     origin_buf = outer and outer.origin_buf or prev_buf,
     persist_history = opts.keep_history ~= false and not opts.exclusive,
+    async_mode = (not opts.exclusive and opts.source and opts.source.start) and true or false,
+    async_raw = {},
+    async_matched = 0,
+    async_pending = false,
   }
   local hist = opts.exclusive and {} or history_for(s.history_label, s.persist_history)
   local hist_i, draft
@@ -564,8 +829,8 @@ function M.read(label, opts)
   view.set_current(s.view)
   buffer.set_current(buf)
   require("window").set_minibuffer(s.view)
-  if s.source then refresh_source(s, initial) end
   echo.clear()
+  if s.source then refresh_source(s, initial) end
   draw(s)
   notify_select(s)
   return coroutine.yield()

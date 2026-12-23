@@ -129,6 +129,23 @@ local function fill(buf, text)
   edit.replace(buf, 0, buf:len(), text, { undo = false, force = true })
 end
 
+-- Cuts s in the middle with "…" when it is wider than cols display columns.
+local function cut_middle(s, cols)
+  if cols <= 0 then return "" end
+  if core.text.width(s) <= cols then return s end
+  if cols == 1 then return "…" end
+  local left = math.floor((cols - 1) / 2)
+  local right = cols - 1 - left
+  local prefix = s:sub(1, core.text.fit(s, left))
+  local suffix = s
+  while #suffix > 0 and core.text.width(suffix) > right do
+    local b = suffix:byte(1)
+    local len = b < 0x80 and 1 or (b < 0xE0 and 2 or (b < 0xF0 and 3 or 4))
+    suffix = suffix:sub(len + 1)
+  end
+  return prefix .. "…" .. suffix
+end
+
 -- Sizes the window display_buffer split off (below its sibling) to the lines it shows.
 local function fit(s)
   local win, qr = s.win, s.win.quit_restore
@@ -151,7 +168,8 @@ local function show_cells(title, cells, sticky)
   local from = window.current()
   if #window.list() > 1 then from = window.next(from) end
   if not from.rect then window.layout() end
-  local rows = layout_rows(cells, math.floor(from.rect.w / core.ui.metrics().char_w) - GUTTER)
+  local cols = math.floor(from.rect.w / core.ui.metrics().char_w) - GUTTER
+  local rows = layout_rows(cells, cols)
   local view = from.view
   local kept = {
     win = from, buf = view.buf, point = view:point(),
@@ -160,7 +178,8 @@ local function show_cells(title, cells, sticky)
   local buf = buffer.get_or_create(NAME, { special = true, read_only = true })
   buf.special = true
   buf.read_only = true
-  fill(buf, title .. ":\n\n" .. table.concat(rows, "\n"))
+  local head = cut_middle(title, math.max(0, cols - 1))
+  fill(buf, head .. ":\n\n" .. table.concat(rows, "\n"))
   local win = window.display_buffer(buf)
   shown = { buf = buf, win = win, prefix = title, kept = kept, rows = #rows, sticky = sticky }
   fit(shown)

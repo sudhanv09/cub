@@ -20,7 +20,22 @@
 --     preselect     what Enter takes before Up / Down were used (the list part):
 --                   nil: the first candidate once the completed field is not empty, else the
 --                   typed text; "first": always the first candidate; "prompt": always the text
---   candidate: { text = string, prefix = string?, low = bool?, data = any? }
+--     start(input, sink) -> job  sources that answer later (0.6.0), instead of candidates:
+--         sink.add(items)      append candidate tables (filtered by the current field)
+--         sink.reset()         forget the candidates collected so far
+--         sink.done(message?)  finished; message is shown in the prompt line (not an error)
+--         job.cancel()         stop the work (called on a new query and closing the prompt)
+--       `query(input)` may return the part of the input the work depends on (default: the
+--       whole input). A change of query cancels the job and starts it again; a change only
+--       of the field (after boundary) re-filters the items already received and keeps the
+--       job running. Streamed items stay in arrival order (never re-sorted), so rows above
+--       the selection do not move as they arrive. They are filtered with styles (default
+--       orderless, partial) and result.field. The result's prefix is empty: Enter takes the
+--       candidate (the prompt's typed text is what is kept in history with remember_input).
+--   candidate: { text = string, prefix = string?, low = bool?, data = any?,
+--                match_text = string?, spans = { { start, finish }, ... }? }
+--     match_text    text the styles match (default text; grep matches "file:line: text")
+--     spans         0-based byte spans highlighted in the list (default: what the style matched)
 --     text          replaces the field
 --     prefix        replaces the input's prefix; default: unchanged
 --     low           dropped when some matching candidate is not low (ignored extensions)
@@ -184,7 +199,7 @@ end
 
 function M.matches(src, input, rank)
   local n = src.boundary and src.boundary(input) or 0
-  local result = { input = input, prefix = input:sub(1, n), field = input:sub(n + 1), items = {} }
+  local result = { input = input, prefix = input:sub(1, n), field = input:sub(n + 1), items = {}, source = src }
   local field = result.field
   local sort = src.sort or "length"
   for _, name in ipairs(src.styles or DEFAULT_STYLES) do
@@ -201,7 +216,8 @@ function M.matches(src, input, rank)
       end
       local items, has_normal, has_low = {}, false, false
       for _, c in ipairs(src.candidates(result.prefix, field, cand_match)) do
-        local ok = matcher and matcher:match(c.text) or style(field, c.text)
+        local hay = c.match_text or c.text
+        local ok = matcher and matcher:match(hay) or style(field, hay)
         if ok then
           items[#items + 1] = c
           if c.low then has_low = true else has_normal = true end
@@ -227,7 +243,56 @@ function M.matches(src, input, rank)
   return result
 end
 
+-- Streamed source result: items are the candidates received so far, in arrival order
+-- (no sorting); boundary splits input into prefix (the query) and field as for matches.
+function M.stream_matches(src, input, items, rank)
+  local n = src.boundary and src.boundary(input) or 0
+  local result = { input = input, prefix = "", field = input:sub(n + 1), items = {}, source = src }
+  local field = result.field
+  for _, name in ipairs(src.styles or DEFAULT_STYLES) do
+    local style = M.styles[name]
+    if style then
+      local matcher
+      local cand_match = style
+      if name == "orderless" then
+        matcher = orderless.compile(field)
+        cand_match = function(f, text)
+          if f == field then return matcher:match(text) end
+          return orderless.compile(f):match(text)
+        end
+      end
+      local out, has_normal, has_low = {}, false, false
+      for i = 1, #items do
+        local c = items[i]
+        local hay = c.match_text or c.text
+        local ok = matcher and matcher:match(hay) or style(field, hay)
+        if ok then
+          out[#out + 1] = c
+          if c.low then has_low = true else has_normal = true end
+        end
+      end
+      if has_normal and has_low then
+        local j = 0
+        for i = 1, #out do
+          local c = out[i]
+          if not c.low then j = j + 1; out[j] = c end
+        end
+        for i = j + 1, #out do out[i] = nil end
+      end
+      if #out > 0 then
+        result.items = out
+        result.style = name
+        result.matcher = matcher
+        break
+      end
+    end
+  end
+  return result
+end
+
 function M.spans(result, cand)
+  if cand.spans then return cand.spans end
+  if result.source and result.source.spans then return result.source.spans(cand) end
   if not result.style or result.field == "" then return {} end
   local style = result.style
   if style == "orderless" then

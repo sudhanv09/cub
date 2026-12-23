@@ -139,9 +139,21 @@ H.eq(table.concat(project.list(), "|"), PB, "vanished project forgotten")
 -- Commands: buffers, kill, Dired, find file, asking outside a project.
 local function pump_timers()
   local guard = 0
-  while timer.pending() > 0 and guard < 200 do
-    timer.fire(core.sys.now() + 10)
+  while guard < 500 do
     guard = guard + 1
+    if core.proc.wait(10) then
+      local ev = ffi.new("CubEvent")
+      ev.kind = core.EV.PROC
+      ev.time_ms = core.sys.now()
+      H.dispatch(ev)
+    elseif timer.pending() > 0 then
+      local ev = ffi.new("CubEvent")
+      ev.kind = core.EV.TIMER
+      ev.time_ms = core.sys.now() + 10
+      H.dispatch(ev)
+    else
+      break
+    end
   end
 end
 
@@ -159,6 +171,7 @@ do
   write(F1 .. "/build/skip.o", "x")
   write(F1 .. "/target/skip", "x")
   write(F1 .. "/.git/hidden/skip", "x")
+  write(F1 .. "/.gitignore", "node_modules/\nbuild/\ntarget/\n")
   local OUT = BASE .. "/outside.txt"
   write(OUT, "out\n")
 
