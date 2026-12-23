@@ -105,6 +105,47 @@ def pieces(data, size):
         yield data[i : i + size]
 
 
+# Completion (test_lsp_completion.lua, --completion): what is answered is set with
+# "fake/completion-answer"; every request is kept for "fake/completion-log".
+COMPLETION = "--completion" in sys.argv
+RESOLVES = "--resolve" in sys.argv
+answer = {"items": [], "isIncomplete": False, "delay": 0, "resolved": {}, "resolveDelay": 0}
+asked = []
+
+
+def completion_capability(caps):
+    if COMPLETION:
+        caps["completionProvider"] = {"triggerCharacters": [".", ">", ":"], "resolveProvider": RESOLVES}
+
+
+def later(rid, result, milliseconds):
+    if not milliseconds:
+        reply(rid, result)
+        return
+    timer = threading.Timer(milliseconds / 1000, reply, (rid, result))
+    timer.daemon = True
+    delayed[rid] = timer
+    timer.start()
+
+
+def completion(rid, method, params):
+    if method == "fake/completion-answer":
+        answer.update({"items": [], "isIncomplete": False, "delay": 0, "resolved": {}, "resolveDelay": 0})
+        answer.update(params)
+        asked.clear()
+        reply(rid, None)
+    elif method == "fake/completion-log":
+        reply(rid, asked)
+    elif method == "textDocument/completion":
+        asked.append({"method": method, "position": params["position"], "context": params["context"]})
+        later(rid, {"isIncomplete": answer["isIncomplete"], "items": answer["items"]}, answer["delay"])
+    else:
+        asked.append({"method": method, "label": params["label"]})
+        item = dict(params)
+        item.update(answer["resolved"].get(params["label"], {}))
+        later(rid, item, answer["resolveDelay"])
+
+
 def request(rid, method, params):
     if method == "initialize":
         time.sleep(INIT_DELAY)
@@ -117,7 +158,10 @@ def request(rid, method, params):
         }
         if not NO_HOVER:
             caps["hoverProvider"] = True
+        completion_capability(caps)
         reply(rid, {"capabilities": caps, "serverInfo": {"name": NAME, "version": "1.0"}})
+    elif method in ("textDocument/completion", "completionItem/resolve") or method.startswith("fake/completion-"):
+        completion(rid, method, params)
     elif method == "shutdown":
         if not IGNORE_SHUTDOWN:
             reply(rid, None)

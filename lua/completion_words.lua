@@ -13,6 +13,9 @@
 --   words.word_start(buf, pos) / words.word_end(buf, pos)
 --                                 bounds of the word around pos, by the buffer's word_char,
 --                                 looked for no further than REACH bytes from pos
+--   words.near(buf, pos) -> { [word] = bytes }
+--                                 distance from pos to the nearest use of each word within
+--                                 NEAR bytes of it
 --   words.count(text) -> n        uses of the word in the indexed text
 --   words.building() -> bool      a timer is still at work on the index
 --
@@ -32,6 +35,7 @@ require "config" -- defines word_char
 local M = {}
 
 local CHUNK = 2048
+local NEAR = 8192
 local BULK = 16384 -- an edit larger than this is not read in the keystroke
 local STEP = 64
 local SLICE = 0.0015 -- seconds; the last chunk of a slice may run past it
@@ -330,6 +334,18 @@ function M.collect(first, skip)
   end
   for i = #collected, n + 1, -1 do collected[i] = nil end
   return collected
+end
+
+function M.near(buf, pos)
+  local from = math.max(0, pos - NEAR)
+  local text = buf:read(from, math.min(buf:len(), pos + NEAR) - from)
+  local at, near = pos - from + 1, {}
+  for i, word in text:gmatch("()([%w_\128-\255]+)") do
+    local d = i < at and at - i - #word or i - at
+    local best = near[word]
+    if not best or d < best then near[word] = d end
+  end
+  return near
 end
 
 function M.count(word) return total[word] or 0 end

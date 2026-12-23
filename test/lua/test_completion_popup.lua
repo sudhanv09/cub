@@ -47,6 +47,7 @@ local function fresh(text, point)
   H.keys("escape")
   H.set_text(text or "", point or #(text or ""))
   H.keys("f13") -- an event with point off any word Escape was pressed on
+  popup.forget()
   index()
 end
 
@@ -248,6 +249,46 @@ for _, case in ipairs {
   H.keys(case[2])
   H.eq(rows(), nil, case[1])
   H.keys(case[3])
+end
+
+-- Ranking: exact start, start ignoring case, humps and word parts, the middle, letters in
+-- order; then recently used before near.
+do
+  local ranked = new_buffer("rank.lua", "gct Gcx getCount get_count bigct gxcxt\n")
+  index()
+  fresh()
+  H.type("gc")
+  H.keys("C-M-i")
+  H.eq(rows(), "gct Gcx getCount get_count bigct gxcxt")
+  for _, case in ipairs { { "gC", "Gcx gct getCount get_count" }, { "get_c", "get_count getCount" } } do
+    fresh()
+    H.type(case[1])
+    H.keys("C-M-i")
+    H.eq(rows(), case[2], case[1])
+  end
+  local rank = require "completion_rank"
+  local function spans(field, text)
+    local out = {}
+    for _, sp in ipairs(rank.compile(field):spans(text, text:lower())) do
+      out[#out + 1] = text:sub(sp[1] + 1, sp[2])
+    end
+    return table.concat(out, ",")
+  end
+  H.eq(spans("gC", "getCount"), "g,C")
+  H.eq(spans("get_c", "getCount"), "getC")
+  H.eq(spans("hs", "HTTPServer"), "H,S")
+  H.eq(spans("cou", "getCount"), "Cou")
+  H.eq(rank.compile("Ct"):tier("bigct", "bigct"), nil, "a capital must be a capital")
+  -- Used words come first among equals, typed out or taken.
+  fresh()
+  H.type("getCount gc")
+  H.keys("C-M-i")
+  H.eq(rows():match("^%S+ %S+ %S+"), "gct Gcx getCount")
+  H.keys("escape")
+  fresh("getCount\n" .. string.rep("\n", 3) .. "get_count ")
+  H.type("get")
+  H.eq(rows(), "get_count getCount", "nearest first")
+  buffer.kill(ranked)
 end
 
 -- Edits elsewhere add and remove words; the last use deletes a word.
