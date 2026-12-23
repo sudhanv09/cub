@@ -502,6 +502,87 @@ fn void test_treesit_step_round_robin() @test
   assert(btb.slice_count >= 1, "buffer B must get a turn");
 }
 
+fn void test_treesit_query_only_visible_bytes() @test
+{
+  defer ts_reset_all();
+  ts_set_test_extra_dir();
+  long buf;
+  long view = ts_test_open_view(&buf);
+  defer ts_test_close_view(buf);
+
+  DString ds;
+  ds.init(mem);
+  defer ds.free();
+  ds.append("[");
+  for (int i = 0; i < 3000; i++)
+  {
+    if (i > 0) ds.append(",");
+    ds.appendf("{\"id\":%d,\"name\":\"item %d\"}", i, i);
+  }
+  ds.append("]");
+  String src = ds.str_view();
+  api_buf(buf).insert(0, src);
+  String json = "json";
+  if (cub_ts_attach(buf, json.ptr, (long)json.len) != CUB_OK)
+  {
+    ts_test_skip("json", "grammar not found for visible range test");
+    return;
+  }
+  assert(cub_ts_parse_now(buf) == CUB_OK);
+  ts_test_view_set(view, buf, 0, 0, 0);
+
+  TsState* st = ts_state();
+  st.query_bytes = 0;
+  st.query_ranges = 0;
+  ui_draw(null);
+  assert(st.query_ranges > 0, "expected a highlight query");
+  assert(st.query_bytes > 0 && st.query_bytes < 4096, "one-line JSON must query only the visible bytes");
+
+  st.query_bytes = 0;
+  st.query_ranges = 0;
+  ui_draw(null);
+  assert(st.query_ranges == 0, "unchanged view must use the cache");
+
+  ts_test_view_set(view, buf, 0, 500, 0);
+  ui_draw(null);
+  assert(st.query_ranges > 0 && st.query_bytes < 4096, "horizontal scroll must re-query only visible bytes");
+}
+
+fn void test_treesit_query_skips_closed_folds() @test
+{
+  defer ts_reset_all();
+  ts_set_test_extra_dir();
+  long buf;
+  long view = ts_test_open_view(&buf);
+  defer ts_test_close_view(buf);
+
+  DString ds;
+  ds.init(mem);
+  defer ds.free();
+  ds.append("function f()\n");
+  for (int i = 0; i < 2000; i++) ds.append("  local value = foo(1, 2, 3)\n");
+  ds.append("end\nlocal z = 1\n");
+  String src = ds.str_view();
+  api_buf(buf).insert(0, src);
+  String lua = "lua";
+  if (cub_ts_attach(buf, lua.ptr, (long)lua.len) != CUB_OK)
+  {
+    ts_test_skip("lua", "grammar not found for fold query test");
+    return;
+  }
+  assert(cub_ts_parse_now(buf) == CUB_OK);
+
+  CubFoldRange fold = { .start_line = 0, .end_line = 2000 };
+  assert(cub_view_set_folds(view, &fold, 1) == CUB_OK);
+  ts_test_view_set(view, buf, 0, 0, 0);
+  TsState* st = ts_state();
+  st.query_bytes = 0;
+  st.query_ranges = 0;
+  ui_draw(null);
+  assert(st.query_ranges >= 2, "closed fold should split the query into runs");
+  assert(st.query_bytes < 1000, "closed fold contents must not be queried");
+}
+
 fn void test_treesit_unknown_fence_names_keep_slots() @test
 {
   defer ts_reset_all();

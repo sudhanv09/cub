@@ -144,6 +144,8 @@ struct TsState
   bool faces_ready;
   uint face_gen;
   ulong span_gen;          // bumped on attach/detach so cached view spans never outlive a mode change
+  ulong query_bytes;       // total bytes covered by highlight queries (tests/diagnostics)
+  uint query_ranges;       // number of highlight query ranges run
   TSParser* inj_parser;    // reused for one-level visible-range injections
   // One-shot global message queue (from grammar load, budget, etc.)
   String last_msg;
@@ -1636,6 +1638,12 @@ fn bool ts_predicates_pass(TSQuery* q, uint pattern, TSQueryMatch* match, TextBu
 // Visible-range syntax highlighting (cached per view)
 // ---------------------------------------------------------------------------
 
+struct TsByteRange
+{
+  sz start;
+  sz end;
+}
+
 struct SyntaxCacheKey
 {
   bool valid;
@@ -1644,8 +1652,24 @@ struct SyntaxCacheKey
   ulong text_edits;
   uint face_gen;
   ulong span_gen;
-  sz start_byte;
-  sz end_byte;
+  ulong folds_gen;
+  ulong narrow_gen;
+  int wrap;
+  int scroll_x;
+  uint range_count;
+  ulong range_hash;
+}
+
+fn ulong ts_ranges_hash(TsByteRange[] ranges)
+{
+  ulong h = 1469598103934665603UL;
+  h = (h ^ (ulong)ranges.len) * 1099511628211UL;
+  foreach (r : ranges)
+  {
+    h = (h ^ (ulong)r.start) * 1099511628211UL;
+    h = (h ^ (ulong)r.end) * 1099511628211UL;
+  }
+  return h;
 }
 
 fn int cub_span_less(CubSpan a, CubSpan b) @inline
@@ -1741,6 +1765,9 @@ fn void ts_collect_spans_for_query(TextBuf* text, TsGrammar* g, TSTree* tree,
                                     List{CubSpan}* out, List{CubSpan}* layout_out = null)
 {
   if (g == null || g.hl_query == null || tree == null || end_byte <= start_byte) return;
+  TsState* qst = ts_state();
+  qst.query_bytes += (ulong)(end_byte - start_byte);
+  qst.query_ranges += 1;
   TSQueryCursor* cursor = ts_query_cursor_new();
   if (cursor == null) return;
   defer ts_query_cursor_delete(cursor);
@@ -1918,7 +1945,7 @@ fn void ts_collect_injections(TextBuf* text, TsGrammar* parent_g, TSTree* parent
   }
 }
 
-fn void ts_update_view_syntax(UiView* v, TextBuf* text, sz start_byte, sz end_byte)
+fn void ts_update_view_syntax(UiView* v, TextBuf* text, List{TsByteRange}* ranges)
 {
   TsBuf* tb = text != null ? (TsBuf*)text.ts : null;
   if (tb == null || tb.tree == null || tb.grammar == null || tb.grammar.failed)
@@ -1937,8 +1964,12 @@ fn void ts_update_view_syntax(UiView* v, TextBuf* text, sz start_byte, sz end_by
     .text_edits = text.edits,
     .face_gen = st.face_gen,
     .span_gen = st.span_gen,
-    .start_byte = start_byte,
-    .end_byte = end_byte,
+    .folds_gen = v.folds_gen,
+    .narrow_gen = v.narrow_gen,
+    .wrap = v.state.wrap,
+    .scroll_x = v.state.scroll_x,
+    .range_count = (uint)ranges.len(),
+    .range_hash = ts_ranges_hash(ranges.array_view()),
   };
   if (v.syntax_key.valid
     && v.syntax_key.buf == key.buf
@@ -1946,8 +1977,12 @@ fn void ts_update_view_syntax(UiView* v, TextBuf* text, sz start_byte, sz end_by
     && v.syntax_key.text_edits == key.text_edits
     && v.syntax_key.face_gen == key.face_gen
     && v.syntax_key.span_gen == key.span_gen
-    && v.syntax_key.start_byte == key.start_byte
-    && v.syntax_key.end_byte == key.end_byte)
+    && v.syntax_key.folds_gen == key.folds_gen
+    && v.syntax_key.narrow_gen == key.narrow_gen
+    && v.syntax_key.wrap == key.wrap
+    && v.syntax_key.scroll_x == key.scroll_x
+    && v.syntax_key.range_count == key.range_count
+    && v.syntax_key.range_hash == key.range_hash)
   {
     return;
   }
@@ -1959,11 +1994,17 @@ fn void ts_update_view_syntax(UiView* v, TextBuf* text, sz start_byte, sz end_by
   lay_spans.init(mem);
   defer lay_spans.free();
 
-  ts_collect_spans_for_query(text, tb.grammar, tb.tree, start_byte, end_byte, 0, &spans,
-    tb.grammar.has_layout_captures ? &lay_spans : null);
+  foreach (r : ranges.array_view())
+  {
+    ts_collect_spans_for_query(text, tb.grammar, tb.tree, r.start, r.end, 0, &spans,
+      tb.grammar.has_layout_captures ? &lay_spans : null);
+  }
   if (tb.grammar.inj_query != null)
   {
-    ts_collect_injections(text, tb.grammar, tb.tree, start_byte, end_byte, &spans, &lay_spans);
+    foreach (r : ranges.array_view())
+    {
+      ts_collect_injections(text, tb.grammar, tb.tree, r.start, r.end, &spans, &lay_spans);
+    }
   }
   ts_cap_overlap(&spans);
   ts_cap_overlap(&lay_spans);
