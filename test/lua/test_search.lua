@@ -1101,4 +1101,133 @@ do
   restore_slices()
 end
 
+---------------------------------------------------------------------------
+-- Grapheme clusters: no match splits a visible character
+---------------------------------------------------------------------------
+do
+  local search = require "cmd.search"
+  local timer = require "timer"
+  local core = require "core"
+
+  local E = "e\204\129" -- decomposed e-acute
+  local MARK = "\204\129"
+  local family = "\240\159\145\168\226\128\141\240\159\145\169\226\128\141\240\159\145\167" -- ZWJ sequence
+  local thumb = "\240\159\145\141\240\159\143\189" -- skin tone
+  local RA, RB = "\240\159\135\166", "\240\159\135\167"
+
+  local function drain()
+    local guard = 0
+    while search.is_searching() do
+      guard = guard + 1
+      H.ok(guard < 100000, "sliced search did not terminate")
+      timer.fire(core.sys.now() + 10)
+    end
+  end
+
+  local function find(text, from, key, query)
+    H.set_text(text, from)
+    H.keys(key)
+    H.type(query)
+    drain()
+    local point, failing = H.point(), st and st.error
+    H.keys("enter")
+    return point, failing
+  end
+
+  local function replace(text, key, from, to)
+    H.set_text(text, 0)
+    H.keys(key)
+    H.type(from)
+    H.keys("enter")
+    H.type(to)
+    H.keys("enter")
+    if prompt.active() then H.type("!") end
+    return H.text()
+  end
+
+  -- literal: both ends on a boundary, forward and backward
+  local text = "a " .. E .. " e " .. E
+  H.eq(find(text, 0, "C-s", "e"), 7, "forward skips the decomposed e")
+  H.eq(find(text, #text, "C-r", "e"), 6, "backward skips the decomposed e")
+  H.eq(select(2, find(E, 0, "C-s", "e")), true, "only a split match fails")
+  H.eq(find("a " .. E .. " " .. E, 0, "C-s", E), 5, "a whole cluster matches")
+  H.eq(select(2, find(E .. "\204\163", 0, "C-s", E)), true, "a longer cluster is not matched")
+  H.eq(select(2, find(RA .. RB .. RA .. RB, 0, "C-s", RB .. RA)), true, "flags are not split")
+  H.eq(find(RA .. RB .. RB .. RA, 0, "C-s", RB .. RA), 16, "a whole flag matches")
+  H.eq(select(2, find(family, 0, "C-s", "\240\159\145\169")), true, "not inside a ZWJ sequence")
+
+  -- a query starting with a combining mark matches inside clusters; point stays on a boundary
+  H.eq(find("a" .. E .. "b", 0, "C-s", MARK), 4, "mark forward")
+  H.eq(find("a" .. E .. "\204\163b", 0, "C-s", MARK), 6, "mark inside a longer cluster")
+  H.eq(find("a" .. E .. "b", 5, "C-r", MARK), 1, "mark backward")
+  H.eq(replace("a" .. E, "M-%", MARK, "o"), "aeo", "mark replaced alone")
+
+  -- patterns: starts inside are skipped, ends inside are extended, steps go by cluster
+  H.eq(find(family .. "z", 0, "C-M-s", "."), #family, "dot takes the whole cluster")
+  H.eq(find("z" .. family, #family + 1, "C-M-r", "."), 1, "dot backward")
+  H.eq(replace(family, "C-M-%", ".", "X"), "X", "one replacement per family")
+  H.eq(replace(E .. thumb, "C-M-%", ".", "X"), "XX", "one replacement per cluster")
+  H.eq(replace(E .. thumb, "C-M-%", "q*", "-"), "-" .. E .. "-" .. thumb .. "-", "empty matches step by cluster")
+  H.eq(replace(E .. "e", "C-M-%", "\204\129", "X"), E .. "e", "a match starting inside is skipped")
+  H.eq(replace(E .. " e", "M-%", "e", "X"), E .. " X", "literal query-replace")
+  H.eq(replace(family .. thumb, "M-%", "\240\159\145\168", "X"), family .. thumb, "no literal split")
+  H.eq(replace("ab\r\ncd\n", "C-M-%", ".+", "X"), "X\r\nX\n", "CR of CR LF belongs to the newline")
+  H.eq(replace("ab\r\n\r\n", "C-M-%", "$", ";"), "ab;\r\n;\r\n;", "end of line is before CR LF")
+  H.eq(select(2, find("a\r\nb", 0, "C-s", "a\r")), true, "literal does not split CR LF")
+
+  -- repeats, counter and highlighting
+  local rep = E .. " e " .. E .. " e"
+  H.set_text(rep, 0)
+  H.keys("C-s")
+  H.type("e")
+  H.eq(label(), "I-search [1/2]", "split matches are not counted")
+  H.eq(spans(), "4-5:i,10-11:m", "split matches are not highlighted")
+  H.keys("C-s")
+  H.eq(H.point(), 11)
+  H.keys("C-r")
+  H.keys("C-r")
+  H.eq(H.point(), 4)
+  H.keys("C-g")
+
+  -- line_matches (occur, hi-lock, flush-lines, count-matches)
+  local function starts(t, q, pattern_mode)
+    local out = {}
+    for _, m in ipairs(search.line_matches(t, q, pattern_mode)) do out[#out + 1] = m.start .. "-" .. m.finish end
+    return table.concat(out, ",")
+  end
+  H.eq(starts(E .. " e", "e"), "4-5")
+  H.eq(starts(family .. "a", ".", true), "0-" .. #family .. "," .. #family .. "-" .. (#family + 1))
+  H.eq(starts("a\r", "%s", true), "")
+
+  -- slice borders anywhere, with rejected candidates on both sides of the accepted one
+  local lit_bytes, pat_bytes, slice_ms = search.SLICE_LIT_BYTES, search.SLICE_PAT_BYTES, search.SLICE_MS
+  local noise = (E .. " " .. family .. "\n"):rep(4)
+  local needle = "ee" .. thumb
+  local body = noise .. "e" .. E .. thumb .. "\n" .. needle .. "\n" .. noise .. "e" .. E .. "\n"
+  local at = body:find(needle, 1, true) - 1
+  for bytes = 1, 24 do
+    search.SLICE_LIT_BYTES, search.SLICE_PAT_BYTES = bytes, bytes
+    local where = "slice of " .. bytes
+    H.eq(find(body, 0, "C-s", needle), at + #needle, where)
+    H.eq(find(body, #body, "C-r", needle), at, where)
+    H.eq(find(body, 0, "C-s", "ee"), at + 2, where)
+    H.eq(find(body, #body, "C-r", "ee"), at, where)
+    H.eq(find(body, 0, "C-M-s", "ee."), body:find("e" .. E .. thumb, 1, true) - 1 + 1 + #E, where) -- extended
+  end
+
+  -- very many rejected candidates still yield and terminate
+  search.SLICE_LIT_BYTES, search.SLICE_PAT_BYTES, search.SLICE_MS = lit_bytes, pat_bytes, 1
+  local many = E:rep(30000)
+  for _, case in ipairs({ { many .. "e", 0, "C-s", #many + 1 }, { "e" .. many, #many + 1, "C-r", 0 } }) do
+    H.set_text(case[1], case[2])
+    H.keys(case[3])
+    H.type("e")
+    H.ok(search.is_searching(), case[3] .. " yields while rejecting")
+    drain()
+    H.eq(H.point(), case[4], case[3] .. " finds the only whole match")
+    H.keys("enter")
+  end
+  search.SLICE_MS = slice_ms
+end
+
 prompt.read = real_read

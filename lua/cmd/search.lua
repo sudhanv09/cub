@@ -2,9 +2,15 @@
 --
 -- Smart case: a query without an uppercase ASCII letter matches case-insensitively, one with an
 -- uppercase letter matches exactly. M-c toggles that decision for the current search. Pattern
--- search uses Lua patterns matched within each line (never across newlines), with UTF-8 safe
--- match boundaries; an unfinished or malformed pattern is an error state in the prompt and
--- never raises.
+-- search uses Lua patterns matched within each line (never across newlines; the CR of a CR LF
+-- line end belongs to the newline); an unfinished or malformed pattern is an error state in the
+-- prompt and never raises.
+--
+-- A match never splits a visible character (grapheme cluster). A literal match counts only if
+-- it starts and ends on a cluster boundary, unless the query itself starts with a combining
+-- mark (point then stops at the boundary beyond the match). A pattern match starting inside a
+-- cluster is skipped, one ending inside is extended to the cluster's end, and stepping past an
+-- empty match moves by cluster.
 --
 -- Commands
 --   isearch_forward / isearch_backward   prompt "I-search" (backward adds " backward"); typing
@@ -74,7 +80,7 @@
 --   M.line_matches(text, query, pattern_mode, symbol?) -> matches, err
 --                     non-overlapping { start, finish } matches in one line; literal queries
 --                     use smart case, symbol requires word boundaries, pattern_mode uses Lua
---                     patterns with UTF-8 safe boundaries.
+--                     patterns. Cluster rules as above (a trailing CR is not matched).
 local commands = require "commands"
 local prompt = require "prompt"
 local view = require "view"
@@ -96,6 +102,7 @@ local run_isearch_action
 local COUNT_LIMIT = 1000
 local COUNT_BYTE_LIMIT = 262144
 local COUNT_CHUNK = 16384
+local COUNT_REJECT_LIMIT = 8000 -- candidates splitting a cluster; each costs a cluster scan
 local HIGHLIGHT_LIMIT = 1000
 
 -- Per-slice budgets for non-blocking incremental search. Small files finish inside
@@ -122,43 +129,122 @@ local function narrow_bounds(buf)
   return 0, buf:len()
 end
 
--- Literal search (bounded C buffer find, so matches may cross leaf chunks; queries from
--- the user are single-line). Returns { start, finish }.
-local function lit_find_forward(buf, query, from, case_fold, upper)
-  local stop = upper or buf:len()
-  if from >= stop then return nil end
-  local pos = buf:find_range(query, from, stop, { case_fold = case_fold })
-  if not pos then return nil end
-  return { start = pos, finish = pos + #query }
+---------------------------------------------------------------------------
+-- Grapheme cluster boundaries
+---------------------------------------------------------------------------
+
+-- Whether byte p lies inside a cluster of buf. Two adjacent ASCII bytes always break except
+-- CR LF, so plain text never reaches the C cluster scan.
+local function splits(buf, p)
+  if p <= 0 or p >= buf:len() then return false end
+  local a, b = buf:read(p - 1, 2):byte(1, 2)
+  if a < 128 and b < 128 then return a == 13 and b == 10 end
+  return buf:cluster_start(p) ~= p
 end
 
--- Last match starting before `before` (and within [lower, upper] when given).
-local function lit_find_starting_before(buf, query, before, case_fold, lower, upper)
-  local lo = lower or 0
-  local hi = upper or buf:len()
-  local qlen = #query
-  if before < 1 then return nil end
-  local search_hi = math.min(hi, before - 1 + qlen)
-  if search_hi - lo < qlen then return nil end
-  local pos = buf:find_range(query, lo, search_hi, { case_fold = case_fold, backward = true })
-  if not pos then return nil end
-  return { start = pos, finish = pos + qlen }
+local function snap_forward(buf, p)
+  if splits(buf, p) then return buf:next_char(p) end
+  return p
 end
 
--- Last match ending at or before `pos` (and starting at or after `lower` when given).
-local function lit_find_ending_by(buf, query, pos, case_fold, lower, upper)
-  local lo = lower or 0
-  local hi = upper or buf:len()
-  local qlen = #query
-  local search_hi = math.min(hi, pos)
-  if search_hi - lo < qlen then return nil end
-  local found = buf:find_range(query, lo, search_hi, { case_fold = case_fold, backward = true })
-  if not found then return nil end
-  return { start = found, finish = found + qlen }
+local function snap_backward(buf, p)
+  if splits(buf, p) then return buf:cluster_start(p) end
+  return p
+end
+
+-- Lines are matched as strings; their boundaries come from a scratch buffer holding the line,
+-- filled only when a boundary next to non-ASCII text is asked about.
+local scratch, scratch_text
+
+local function scratch_for(text)
+  if not scratch then scratch = core.buf.new() end
+  if scratch_text ~= text then
+    core.buf.delete(scratch, 0, core.buf.len(scratch))
+    core.buf.insert(scratch, 0, text)
+    scratch_text = text
+  end
+  return scratch
+end
+
+local function text_splits(text, p)
+  if p <= 0 or p >= #text then return false end
+  local a, b = text:byte(p, p + 1)
+  if a < 128 and b < 128 then return a == 13 and b == 10 end
+  return core.buf.cluster_start(scratch_for(text), p) ~= p
+end
+
+-- End of the cluster holding byte p < #text.
+local function text_cluster_end(text, p)
+  local a, b = text:byte(p + 1, p + 2)
+  if a < 128 and (not b or b < 128) then return p + ((a == 13 and b == 10) and 2 or 1) end
+  return core.buf.next_char(scratch_for(text), p)
 end
 
 ---------------------------------------------------------------------------
--- Pattern matching (Lua patterns per line, UTF-8 safe boundaries)
+-- Literal search (bounded C buffer find, so matches may cross leaf chunks; queries from
+-- the user are single-line).
+---------------------------------------------------------------------------
+
+-- A query starting with a combining mark (one that joins a preceding letter) can only match
+-- inside a cluster, so its matches are taken as they are.
+local function starts_with_mark(query)
+  local first = query:match("^[\194-\244][\128-\191]*")
+  return first ~= nil and core.text.clusters("a" .. first) == 1
+end
+
+-- For a candidate [s, f) that splits a cluster, where a forward search goes on; else nil.
+local function resume_after(buf, s, f)
+  if splits(buf, s) then return buf:next_char(s) end
+  if splits(buf, f) then return s + 1 end
+end
+
+-- The same backwards: the new (smaller) end of the searched range.
+local function resume_before(buf, s, f)
+  if splits(buf, s) then return buf:cluster_start(s) + (f - s) end
+  if splits(buf, f) then return buf:cluster_start(f) end
+end
+
+-- First match inside [from, stop); `whole` demands cluster boundaries. Returns its start, or
+-- nil, the position reached and whether `deadline` (ms) passed while rejecting candidates.
+local function lit_next(buf, query, from, stop, opts, whole, deadline)
+  local qlen = #query
+  while from + qlen <= stop do
+    local pos = buf:find_range(query, from, stop, opts)
+    if not pos then break end
+    local resume = whole and resume_after(buf, pos, pos + qlen)
+    if not resume then return pos end
+    from = resume
+    if deadline and core.sys.now() >= deadline then return nil, from, true end
+  end
+  return nil, from
+end
+
+-- Last match inside [lo, hi). Returns its start, or nil, the end still to be searched and
+-- whether `deadline` passed. opts.backward must be set.
+local function lit_prev(buf, query, lo, hi, opts, whole, deadline)
+  local qlen = #query
+  -- A backward find_range scans a large window per call, so after a rejected candidate
+  -- search back in small growing windows.
+  local from, window = lo, nil
+  while lo + qlen <= hi do
+    local pos = buf:find_range(query, from, hi, opts)
+    if pos then
+      local resume = whole and resume_before(buf, pos, pos + qlen)
+      if not resume then return pos end
+      hi, window = resume, math.max(256, 2 * qlen)
+    elseif from == lo then
+      break
+    else
+      hi, window = from + qlen - 1, window * 2
+    end
+    from = math.max(lo, hi - window)
+    if deadline and core.sys.now() >= deadline then return nil, hi, true end
+  end
+  return nil, hi
+end
+
+---------------------------------------------------------------------------
+-- Pattern matching (Lua patterns per line, cluster safe boundaries)
 ---------------------------------------------------------------------------
 
 -- Syntax check for Lua patterns: pcall only reports errors reached while matching a subject,
@@ -280,43 +366,29 @@ local function char_len_at(text, off)
   return 1
 end
 
-local function snap_boundary(text, off)
-  local n = #text
-  while off < n and is_cont(text, off) do off = off + 1 end
-  return off
-end
-
--- First acceptable match at or after init_off (a UTF-8 boundary), and the next search offset.
--- Matches that start inside a UTF-8 character are skipped; a match ending inside one is
--- widened to the character boundary so no edit or span splits a character.
+-- First acceptable match at or after init_off, and the next search offset. Matches that start
+-- inside a cluster are skipped; a match ending inside one is widened to the cluster's end so
+-- no edit or span splits a visible character.
 local function scan_line_next(text, pattern, init_off)
   local cur = init_off
   local n = #text
   while cur <= n do
-    if is_cont(text, cur) then
-      cur = snap_boundary(text, cur)
+    local m, err = raw_line_find(text, pattern, cur)
+    if err then return nil, nil, err end
+    if not m then return nil end
+    if text_splits(text, m.start) then
+      cur = text_cluster_end(text, m.start)
     else
-      local m, err = raw_line_find(text, pattern, cur)
-      if err then return nil, nil, err end
-      if not m then return nil end
-      if is_cont(text, m.start) then
-        local nextb = snap_boundary(text, m.start)
-        if nextb <= m.start then nextb = m.start + 1 end
-        cur = nextb
+      if text_splits(text, m.finish) then m.finish = text_cluster_end(text, m.finish) end
+      local next_off
+      if m.finish > m.start then
+        next_off = m.finish
+      elseif m.start >= n then
+        next_off = n + 1
       else
-        if m.finish > m.start and m.finish < n and is_cont(text, m.finish) then
-          m.finish = snap_boundary(text, m.finish)
-        end
-        local next_off
-        if m.finish > m.start then
-          next_off = m.finish
-        elseif m.start >= n then
-          next_off = n + 1
-        else
-          next_off = m.start + char_len_at(text, m.start)
-        end
-        return m, next_off
+        next_off = text_cluster_end(text, m.start)
       end
+      return m, next_off
     end
   end
   return nil
@@ -358,13 +430,15 @@ local function boundary_ok(text, start_off, finish_off)
 end
 
 -- Non-overlapping matches of query in one line, as { start, finish } byte offsets (0-based,
--- finish exclusive), with UTF-8 safe boundaries. Literal queries use smart case; symbol
+-- finish exclusive), never splitting a cluster. Literal queries use smart case; symbol
 -- matching also requires non-word characters on both sides. Pattern mode uses Lua patterns.
 -- Returns list, err.
 function M.line_matches(text, query, pattern_mode, symbol)
   local list = {}
   if query == "" then return list end
+  if text:byte(-1) == 13 then text = text:sub(1, -2) end -- the CR of a CR LF line end
   if not pattern_mode then
+    local whole = not starts_with_mark(query)
     local case_fold = not query:find("%u")
     local hay = case_fold and ascii_lower(text) or text
     local needle = case_fold and ascii_lower(query) or query
@@ -374,11 +448,17 @@ function M.line_matches(text, query, pattern_mode, symbol)
       local s, e = string.find(hay, needle, cur + 1, true)
       if not s then break end
       local start0 = s - 1
-      if not symbol or boundary_ok(text, start0, e) then
-        list[#list + 1] = { start = start0, finish = e }
+      if whole and text_splits(text, start0) then
+        cur = text_cluster_end(text, start0)
+      elseif whole and text_splits(text, e) then
+        cur = s
+      else
+        if not symbol or boundary_ok(text, start0, e) then
+          list[#list + 1] = { start = start0, finish = e }
+        end
+        if e <= cur then break end
+        cur = e
       end
-      if e <= cur then break end
-      cur = e
     end
     return list
   end
@@ -397,6 +477,14 @@ function M.line_matches(text, query, pattern_mode, symbol)
   return list
 end
 
+-- Start and matchable text of a line: the CR of a CR LF line end belongs to the newline.
+local function line_body(buf, line)
+  local ls, le = buf:line_bounds(line)
+  local text = buf:read(ls, le - ls)
+  if text:byte(-1) == 13 and le < buf:len() then text = text:sub(1, -2) end
+  return ls, text
+end
+
 -- First match per line at or after `from`, inside [lo, hi] (byte offsets). Returns
 -- { start, finish, caps } or nil, err.
 local function pat_find_forward(buf, pattern, from, lo, hi)
@@ -412,8 +500,7 @@ local function pat_find_forward(buf, pattern, from, lo, hi)
   while line < line_count do
     local ls = buf:line_to_byte(line)
     if ls > hi then break end
-    local le = select(2, buf:line_bounds(line))
-    local text = buf:read(ls, le - ls)
+    local _, text = line_body(buf, line)
     local cur = 0
     if line == pos_line then cur = math.max(0, pos - ls) end
     while cur <= #text do
@@ -428,7 +515,7 @@ local function pat_find_forward(buf, pattern, from, lo, hi)
       end
       if abs_finish > hi then
         if m.start >= #text then break end
-        local nxt = m.start + char_len_at(text, m.start)
+        local nxt = text_cluster_end(text, m.start)
         if nxt <= cur then nxt = cur + 1 end
         cur = nxt
       else
@@ -439,42 +526,6 @@ local function pat_find_forward(buf, pattern, from, lo, hi)
     line = line + 1
     if line >= line_count then break end
     if buf:line_to_byte(line) > hi then break end
-  end
-  return nil
-end
-
--- Last match from the end of the buffer backwards satisfying:
---   mode "starting_before": match.start < bound
---   mode "ending_by":       match.finish <= bound
--- Optional lo/hi bounds on match.start / match.finish and exclude_empty_at.
-local function pat_find_backward(buf, pattern, mode, bound, lo, exclude_empty_at, hi)
-  local line_count = buf:line_count()
-  if line_count == 0 or bound < 0 then return nil end
-  local len = buf:len()
-  if bound > len + 1 then bound = len + 1 end
-  local probe = math.max(0, math.min(bound - 1, len))
-  local line = math.min(buf:byte_to_line(probe), line_count - 1)
-  local min_line = lo and buf:byte_to_line(lo) or 0
-  while line >= min_line do
-    local ls = buf:line_to_byte(line)
-    if not (mode == "starting_before" and ls >= bound) then
-      local le = select(2, buf:line_bounds(line))
-      local text = buf:read(ls, le - ls)
-      local list, err = line_matches_all(text, pattern)
-      if err then return nil, err end
-      local best
-      for i = 1, #list do
-        local m = list[i]
-        local s, f = ls + m.start, ls + m.finish
-        local ok = (mode == "starting_before") and (s < bound) or (mode == "ending_by" and f <= bound)
-        if lo and s < lo then ok = false end
-        if hi and f > hi then ok = false end
-        if exclude_empty_at and s == exclude_empty_at and f == s then ok = false end
-        if ok then best = { start = s, finish = f, caps = m.caps } end
-      end
-      if best then return best end
-    end
-    line = line - 1
   end
   return nil
 end
@@ -518,6 +569,8 @@ local function count_literal(buf, query, case_fold, cur_start, lo, hi)
   local qlen = #query
   local count, cur_idx = 0, nil
   local more, bytes_limited = false, false
+  local whole = not starts_with_mark(query)
+  local rejected = 0
   local base = lo
   while base < scan_limit do
     local read_len = math.min(COUNT_CHUNK + qlen - 1, hi - base)
@@ -535,17 +588,25 @@ local function count_literal(buf, query, case_fold, cur_start, lo, hi)
         offset = #chunk
         break
       end
-      count = count + 1
-      if count > COUNT_LIMIT then
-        more = true
-        count = COUNT_LIMIT
-        break
+      local resume = whole and resume_after(buf, abs_start, base + e)
+      if resume then
+        rejected = rejected + 1
+        if rejected > COUNT_REJECT_LIMIT then break end
+        offset = resume - base
+        last_end = resume
+      else
+        count = count + 1
+        if count > COUNT_LIMIT then
+          more = true
+          count = COUNT_LIMIT
+          break
+        end
+        if cur_start ~= nil and abs_start == cur_start then cur_idx = count end
+        offset = e
+        last_end = base + e
       end
-      if cur_start ~= nil and abs_start == cur_start then cur_idx = count end
-      offset = e
-      last_end = base + e
     end
-    if more then break end
+    if more or rejected > COUNT_REJECT_LIMIT then break end
     local chunk_end = base + #chunk
     if chunk_end >= hi then break end
     local next_base = chunk_end - (qlen - 1)
@@ -558,6 +619,7 @@ local function count_literal(buf, query, case_fold, cur_start, lo, hi)
     base = next_base
   end
   if hi - lo <= COUNT_BYTE_LIMIT then bytes_limited = false end
+  if rejected > COUNT_REJECT_LIMIT then bytes_limited = true end
   return count, more, cur_idx, bytes_limited
 end
 
@@ -572,8 +634,7 @@ local function count_pattern(buf, pattern, cur_start, lo, hi)
   while line < line_count and count <= COUNT_LIMIT do
     local ls = buf:line_to_byte(line)
     if ls > hi then break end
-    local le = select(2, buf:line_bounds(line))
-    local text = buf:read(ls, le - ls)
+    local _, text = line_body(buf, line)
     scanned = scanned + #text + 1
     local cur = 0
     while cur <= #text do
@@ -627,7 +688,7 @@ local function highlight(v, query, cur_start, cur_finish, case_fold, pattern_mod
           local ls = buf:line_to_byte(line)
           local le = select(2, buf:line_bounds(line))
           if le >= lo and ls <= hi then
-            local text = buf:read(ls, le - ls)
+            local _, text = line_body(buf, line)
             local cur = 0
             while cur <= #text do
               local m, next_off, err = scan_line_next(text, query, cur)
@@ -651,11 +712,12 @@ local function highlight(v, query, cur_start, cur_finish, case_fold, pattern_mod
         local _, stop = buf:line_bounds(last)
         stop = math.min(stop, hi)
         local opts = { case_fold = case_fold }
+        local whole = not starts_with_mark(query)
+        local deadline = core.sys.now() + M.SLICE_MS
         while from < stop do
-          local pos = buf:find_range(query, from, stop, opts)
-          if not pos or pos >= stop then break end
+          local pos = lit_next(buf, query, from, stop, opts, whole, deadline)
+          if not pos then break end
           local finish = pos + #query
-          if finish > stop then break end
           if not (cur_start and pos == cur_start and finish == cur_finish) then
             spans[#spans + 1] = { start = pos, finish = finish, face = "match", priority = 10 }
             added = added + 1
@@ -740,6 +802,7 @@ local function make_lit_fwd_job(buf, query, from, case_fold, lo, hi)
   local stop = hi
   local qlen = #query
   local opts = { case_fold = case_fold }
+  local whole = not starts_with_mark(query)
   return {
     gen = buf.gen,
     step = function()
@@ -748,14 +811,19 @@ local function make_lit_fwd_job(buf, query, from, case_fold, lo, hi)
       end
       local budget = math.max(qlen, M.SLICE_LIT_BYTES)
       local slice_end = math.min(stop, cur + budget)
-      local pos = buf:find_range(query, cur, slice_end, opts)
+      local pos, reached, timed_out =
+        lit_next(buf, query, cur, slice_end, opts, whole, core.sys.now() + M.SLICE_MS)
       if pos then
         return "done", { start = pos, finish = pos + qlen }
+      end
+      if timed_out then
+        cur = reached
+        return "more"
       end
       if slice_end >= stop then
         return "done", nil
       end
-      cur = math.max(cur + 1, slice_end - (qlen - 1))
+      cur = math.max(reached, slice_end - (qlen - 1))
       return "more"
     end,
   }
@@ -765,6 +833,7 @@ local function make_lit_bwd_job(buf, query, search_lo, search_hi, case_fold)
   local qlen = #query
   local cur_hi = search_hi
   local opts = { case_fold = case_fold, backward = true }
+  local whole = not starts_with_mark(query)
   return {
     gen = buf.gen,
     step = function()
@@ -773,14 +842,19 @@ local function make_lit_bwd_job(buf, query, search_lo, search_hi, case_fold)
       end
       local budget = math.max(qlen, M.SLICE_LIT_BYTES)
       local slice_lo = math.max(search_lo, cur_hi - budget)
-      local pos = buf:find_range(query, slice_lo, cur_hi, opts)
+      local pos, reached, timed_out =
+        lit_prev(buf, query, slice_lo, cur_hi, opts, whole, core.sys.now() + M.SLICE_MS)
       if pos then
         return "done", { start = pos, finish = pos + qlen }
+      end
+      if timed_out then
+        cur_hi = reached
+        return "more"
       end
       if slice_lo <= search_lo then
         return "done", nil
       end
-      cur_hi = math.min(cur_hi - 1, slice_lo + (qlen - 1))
+      cur_hi = math.min(reached, slice_lo + (qlen - 1))
       return "more"
     end,
   }
@@ -801,8 +875,7 @@ local function make_pat_fwd_job(buf, pattern, from, lo, hi)
       while line < line_count do
         local ls = buf:line_to_byte(line)
         if ls > hi then return "done", nil end
-        local le = select(2, buf:line_bounds(line))
-        local text = buf:read(ls, le - ls)
+        local _, text = line_body(buf, line)
         scanned = scanned + #text + 1
         local cur = (line == pos_line) and math.max(0, pos - ls) or 0
         while cur <= #text do
@@ -817,7 +890,7 @@ local function make_pat_fwd_job(buf, pattern, from, lo, hi)
           end
           if abs_finish > hi then
             if mt.start >= #text then break end
-            local nxt = mt.start + char_len_at(text, mt.start)
+            local nxt = text_cluster_end(text, mt.start)
             if nxt <= cur then nxt = cur + 1 end
             cur = nxt
           else
@@ -853,8 +926,7 @@ local function make_pat_bwd_job(buf, pattern, mode, bound, lo, exclude_empty_at,
       while line >= min_line do
         local ls = buf:line_to_byte(line)
         if not (mode == "starting_before" and ls >= bound) then
-          local le = select(2, buf:line_bounds(line))
-          local text = buf:read(ls, le - ls)
+          local _, text = line_body(buf, line)
           scanned = scanned + #text + 1
           local list, err = line_matches_all(text, pattern)
           if err then return "done", nil, err end
@@ -1002,7 +1074,7 @@ local function isearch(backward_init, pattern_mode, initial_opts)
 
   local function show_match()
     local lo, hi = bounds()
-    v:set_point(backward and m.start or m.finish)
+    v:set_point(backward and snap_backward(buf, m.start) or snap_forward(buf, m.finish))
     v:ensure_visible()
     highlight(v, query, m.start, m.finish, effective_fold(), pattern_mode, lo, hi)
   end
@@ -1273,9 +1345,9 @@ local function isearch(backward_init, pattern_mode, initial_opts)
     local lo, hi = bounds()
     local base = v:point()
     local line = buf:byte_to_line(math.min(base, buf:len()))
-    local ls, le = buf:line_bounds(line)
+    local ls, body = line_body(buf, line)
+    local le = math.min(ls + #body, hi)
     ls = math.max(ls, lo)
-    le = math.min(le, hi)
     local new_query
     if backward then
       if base > ls then new_query = buf:read(ls, base - ls) .. query end
@@ -1539,13 +1611,14 @@ query_replace_impl = function(pattern_mode, opts)
   if case_fold == nil then case_fold = not from:find("%u") end
   local preserve = (not pattern_mode) and vars.get("query_replace_preserve_case") and case_fold
   local function upper_bound() return hi_marker and hi_marker.pos or buf:len() end
+  local whole = not starts_with_mark(from)
+  local function goto_pos(p) v:set_point(snap_forward(buf, p)) end
 
   local function find_fwd(pos, upper)
     if pattern_mode then
       return pat_find_forward(buf, from, pos, lo, upper)
     end
-    if pos >= upper then return nil end
-    local p = buf:find_range(from, pos, upper, { case_fold = case_fold })
+    local p = lit_next(buf, from, pos, upper, { case_fold = case_fold }, whole)
     if not p then return nil end
     return { start = p, finish = p + #from }
   end
@@ -1567,7 +1640,7 @@ query_replace_impl = function(pattern_mode, opts)
     if pattern_mode and m.finish == m.start and m.start < upper_bound() then
       cur.adv = buf:next_char(m.start) - m.start
     end
-    v:set_point(m.finish)
+    goto_pos(m.finish)
     v:ensure_visible()
     highlight_cur()
   end
@@ -1623,7 +1696,7 @@ query_replace_impl = function(pattern_mode, opts)
     cur.repl = repl
     cur.new_finish = start + #repl
     last_end = cur.new_finish
-    v:set_point(cur.new_finish)
+    goto_pos(cur.new_finish)
   end
 
   local function advance_after_current(state)
@@ -1657,7 +1730,7 @@ query_replace_impl = function(pattern_mode, opts)
       replaced = entry.replaced, new_finish = entry.new_finish, repl = entry.repl,
       adv = entry.adv, stayed = false,
     }
-    v:set_point(entry.end_pos)
+    goto_pos(entry.end_pos)
     v:ensure_visible()
     highlight_cur()
   end
@@ -1753,7 +1826,7 @@ query_replace_impl = function(pattern_mode, opts)
         local new_to = prompt.read("Edit replacement string", { initial = to })
         if new_to == nil then
           if cur then
-            v:set_point(cur.replaced and cur.new_finish or cur.finish)
+            goto_pos(cur.replaced and cur.new_finish or cur.finish)
             highlight_cur()
           end
         else
@@ -1782,7 +1855,7 @@ query_replace_impl = function(pattern_mode, opts)
   if hi_marker then edit.release(hi_marker) end
   decor.clear(v, NS)
   if not ok then error(err, 0) end
-  v:set_point(last_end or origin)
+  goto_pos(last_end or origin)
   v:deactivate_mark()
   echo.show("Replaced " .. count .. " occurrences")
 end
