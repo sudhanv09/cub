@@ -180,8 +180,52 @@ fn void test_treesit_missing_grammar_and_max_bytes() @test
   char[256] msg;
   long mlen = cub_ts_take_message(buf, &msg[0], 256);
   assert(mlen > 0, "expected one-shot too_large message");
-  // Second read must be empty (one-shot)
+  // Second read must be empty (one-shot), and it was not also queued globally.
   assert(cub_ts_take_message(buf, &msg[0], 256) == 0);
+  assert(cub_ts_take_message(0, &msg[0], 256) == 0);
+}
+
+fn void test_treesit_max_bytes_zero_and_change() @test
+{
+  defer ts_reset_all();
+  ts_set_test_extra_dir();
+  long buf = cub_buf_new();
+  defer (void)cub_buf_free(buf);
+  String lua = "lua";
+  if (cub_ts_attach(buf, lua.ptr, (long)lua.len) != CUB_OK)
+  {
+    ts_test_skip("lua", "grammar not found for max_bytes change test");
+    return;
+  }
+  defer cub_ts_set_max_bytes((long)TS_MAX_BYTES_DEFAULT);
+
+  String src = "local x = 1\n";
+  (void)cub_buf_insert(buf, 0, src.ptr, (long)src.len);
+  assert(cub_ts_parse_now(buf) == CUB_OK);
+  TsBuf* tb = (TsBuf*)api_buf(buf).ts;
+  assert(tb.tree != null);
+
+  // 0 turns tree-sitter off for all attached buffers.
+  cub_ts_set_max_bytes(0);
+  assert(tb.too_large && tb.tree == null && !tb.dirty && !tb.parsing);
+  assert(cub_ts_has_pending() == 0);
+
+  // A limit change applies in both directions without waiting for an edit.
+  cub_ts_set_max_bytes(1000);
+  assert(!tb.too_large && tb.dirty);
+  assert(cub_ts_has_pending() == 1);
+  assert(cub_ts_parse_now(buf) == CUB_OK);
+  assert(tb.tree != null);
+  ulong gen = tb.gen;
+  cub_ts_set_max_bytes(5);
+  assert(tb.tree == null && tb.too_large && tb.gen == gen + 1);
+  assert(cub_ts_has_pending() == 0);
+  char[256] msg;
+  assert(cub_ts_take_message(buf, &msg[0], 256) > 0, "expected too_large message after lowering limit");
+  cub_ts_set_max_bytes(1000);
+  assert(!tb.too_large && tb.dirty && cub_ts_has_pending() == 1);
+  assert(cub_ts_parse_now(buf) == CUB_OK);
+  assert(tb.tree != null);
 }
 
 fn void test_treesit_kill_and_reload_during_parse() @test

@@ -35,7 +35,7 @@ vars.define("treesit_max_bytes", {
   default = 2 * 1024 * 1024,
   type = "integer",
   min = 0,
-  doc = "Maximum buffer size in bytes for tree-sitter parsing (default 2 MB). Above this, text stays plain.",
+  doc = "Maximum buffer size in bytes for tree-sitter parsing (default 2 MB). Above this, text stays plain; 0 disables tree-sitter.",
 })
 
 vars.define("treesit_extra_load_path", {

@@ -963,6 +963,48 @@ fn void ts_cancel_pending(TsBuf* tb)
   }
 }
 
+fn bool ts_len_over_limit(TsState* st, sz len) @inline
+{
+  return st.max_bytes == 0 || len > st.max_bytes || len > (sz)uint::max;
+}
+
+fn void ts_drop_tree(TsBuf* tb)
+{
+  if (tb.tree != null)
+  {
+    ts_tree_delete(tb.tree);
+    tb.tree = null;
+    tb.gen += 1;
+  }
+}
+
+// Re-evaluates one attached buffer after treesit_max_bytes changed.
+fn void ts_apply_limit(TsBuf* tb)
+{
+  TsState* st = ts_state();
+  if (ts_len_over_limit(st, tb.text.len()))
+  {
+    ts_cancel_pending(tb);
+    bool had_tree = tb.tree != null;
+    ts_drop_tree(tb);
+    if (!tb.too_large)
+    {
+      tb.too_large = true;
+      if (st.max_bytes > 0) { ts_set_msg(tb, "treesit: buffer exceeds treesit_max_bytes; syntax highlighting disabled"); }
+    }
+    tb.dirty = false;
+    tb.work_us = 0;
+    if (had_tree) ui_state().redraw = true;
+  }
+  else if (tb.too_large)
+  {
+    tb.too_large = false;
+    tb.dirty = tb.grammar != null && !tb.grammar.failed;
+    tb.work_us = 0;
+    ui_state().redraw = true;
+  }
+}
+
 fn void ts_on_insert(TextBuf* text, sz byte_pos, char[] inserted)
 {
   TsBuf* tb = (TsBuf*)text.ts;
@@ -973,18 +1015,13 @@ fn void ts_on_insert(TextBuf* text, sz byte_pos, char[] inserted)
 
   sz new_len = text.len() + inserted.len;
   TsState* st = ts_state();
-  if (new_len > st.max_bytes || new_len > (sz)uint::max)
+  if (ts_len_over_limit(st, new_len))
   {
-    if (tb.tree != null)
-    {
-      ts_tree_delete(tb.tree);
-      tb.tree = null;
-      tb.gen += 1;
-    }
+    ts_drop_tree(tb);
     if (!tb.too_large)
     {
       tb.too_large = true;
-      ts_set_msg(tb, "treesit: buffer exceeds treesit_max_bytes; syntax highlighting disabled");
+      if (st.max_bytes > 0) { ts_set_msg(tb, "treesit: buffer exceeds treesit_max_bytes; syntax highlighting disabled"); }
     }
     tb.dirty = false;
     tb.work_us = 0;
@@ -1032,14 +1069,9 @@ fn void ts_on_delete(TextBuf* text, sz start, sz end)
   sz old_len = text.len();
   sz new_len = old_len > (end - start) ? old_len - (end - start) : 0;
   TsState* st = ts_state();
-  if (new_len > st.max_bytes || old_len > (sz)uint::max)
+  if (ts_len_over_limit(st, new_len) || old_len > (sz)uint::max)
   {
-    if (tb.tree != null)
-    {
-      ts_tree_delete(tb.tree);
-      tb.tree = null;
-      tb.gen += 1;
-    }
+    ts_drop_tree(tb);
     tb.too_large = true;
     tb.dirty = false;
     tb.work_us = 0;
@@ -1144,19 +1176,14 @@ fn bool ts_parse_slice_buf(TsBuf* tb, ulong slice_us)
   TsState* st = ts_state();
   TextBuf* text = tb.text;
   sz len = text.len();
-  if (len > st.max_bytes || len > (sz)uint::max)
+  if (ts_len_over_limit(st, len))
   {
     ts_cancel_pending(tb);
-    if (tb.tree != null)
-    {
-      ts_tree_delete(tb.tree);
-      tb.tree = null;
-      tb.gen += 1;
-    }
+    ts_drop_tree(tb);
     if (!tb.too_large)
     {
       tb.too_large = true;
-      ts_set_msg(tb, "treesit: buffer exceeds treesit_max_bytes; syntax highlighting disabled");
+      if (st.max_bytes > 0) { ts_set_msg(tb, "treesit: buffer exceeds treesit_max_bytes; syntax highlighting disabled"); }
     }
     tb.dirty = false;
     return false;
@@ -1901,11 +1928,11 @@ fn int cub_ts_attach(long buf, char* lang_ptr, long lang_len) @export("cub_ts_at
   ts_list_add(tb);
 
   TsState* st = ts_state();
-  if (text.len() > st.max_bytes || text.len() > (sz)uint::max)
+  if (ts_len_over_limit(st, text.len()))
   {
     tb.too_large = true;
     tb.dirty = false;
-    ts_set_msg(tb, "treesit: buffer exceeds treesit_max_bytes; syntax highlighting disabled");
+    if (st.max_bytes > 0) { ts_set_msg(tb, "treesit: buffer exceeds treesit_max_bytes; syntax highlighting disabled"); }
   }
   return CUB_OK;
 }
@@ -1924,13 +1951,21 @@ fn int cub_ts_set_extra_path(char* path_ptr, long path_len) @export("cub_ts_set_
   if (path_len < 0) return CUB_E_INVALID;
   if (st.extra_path.len > 0) free(st.extra_path);
   st.extra_path = (path_ptr != null && path_len > 0) ? ((String)api_bytes(path_ptr, path_len)).copy(mem) : "";
+  st.warned_relative = false;
   return CUB_OK;
 }
 
 fn void cub_ts_set_max_bytes(long max_bytes) @export("cub_ts_set_max_bytes")
 {
   TsState* st = ts_state();
-  st.max_bytes = max_bytes > 0 ? (sz)max_bytes : TS_MAX_BYTES_DEFAULT;
+  st.max_bytes = max_bytes > 0 ? (sz)max_bytes : 0;
+  TsBuf* tb = st.active_head;
+  while (tb != null)
+  {
+    TsBuf* next = tb.next;
+    ts_apply_limit(tb);
+    tb = next;
+  }
 }
 
 fn void cub_ts_set_budget_us(long slice_us, long total_us) @export("cub_ts_set_budget_us")
