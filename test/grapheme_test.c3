@@ -290,6 +290,285 @@ fn void test_grapheme_clusters_across_leaves() @test
   assert(comb.display_column(0, comb.len(), 4) == MAX_LEAF_BYTES);
 }
 
+// Places one case text at every byte offset around a leaf border and checks
+// cluster stepping, display_column and pos_at_column against the contiguous
+// byte slice.
+fn void leaf_border_sweep_case_fn(TextBuf* text, char[] case_bytes)
+{
+  sz clen = case_bytes.len;
+  for (sz rel = -(sz)clen - 1; rel <= 2; rel++)
+  {
+    sz start = MAX_LEAF_BYTES + rel;
+    char[1400] all;
+    sz total = 0;
+    for (sz k = 0; k < start; k++) all[total++] = 'a';
+    foreach (c : case_bytes) all[total++] = c;
+    for (int k = 0; k < 16; k++) all[total++] = 'b';
+    text.load_bytes(all[:total]);
+
+    // Reference clusters of the contiguous bytes.
+    sz[1400] rstart;
+    sz[1400] rend;
+    int[1400] rcells;
+    int[1400] rcol;
+    uint[1400] rcp;
+    sz nr = 0;
+    int col = 0;
+    {
+      sz i = 0;
+      while (i < total)
+      {
+        sz s0 = i;
+        uint cp;
+        int cells;
+        next_cluster_slice(all[:total], &i, &cp, &cells);
+        assert(nr < 1400);
+        rstart[nr] = s0;
+        rend[nr] = i;
+        rcells[nr] = cells;
+        rcol[nr] = col;
+        rcp[nr] = cp;
+        if (cp == '\t')
+        {
+          col += 4 - col % 4;
+        }
+        else
+        {
+          col += cells;
+        }
+        nr += 1;
+      }
+    }
+
+    // Window around the case: clusters touching [start-1, start+clen+1].
+    sz j0 = 0;
+    while (j0 < nr && rend[j0] <= start - 1) j0 += 1;
+    sz j1 = j0;
+    while (j1 < nr && rstart[j1] < start + clen + 1) j1 += 1;
+
+    for (sz j = j0; j < j1; j++)
+    {
+      sz cs = rstart[j];
+      sz ce = rend[j];
+      assert(text.cluster_start(cs) == cs, "rel %d cluster %d: start", rel, j);
+      assert(text.display_column(0, cs, 4) == (sz)rcol[j], "rel %d cluster %d: column at start %d got %d want %d", rel, j, cs, text.display_column(0, cs, 4), rcol[j]);
+      assert(text.next_char_boundary(cs) == ce, "rel %d cluster %d: next", rel, j);
+      assert(text.prev_char_boundary(ce) == cs, "rel %d cluster %d: prev", rel, j);
+      if (j > 0) assert(text.prev_char_boundary(cs) == rstart[j - 1], "rel %d cluster %d: prev before", rel, j);
+      sz next_end = j + 1 < nr ? rend[j + 1] : total;
+      assert(text.next_char_boundary(ce) == next_end, "rel %d cluster %d: next after", rel, j);
+      assert(text.display_column(0, ce, 4) == (sz)(rcol[j] + (rcp[j] == '\t' ? 4 - rcol[j] % 4 : rcells[j])), "rel %d cluster %d: column at end", rel, j);
+      for (sz p = cs + 1; p < ce; p++)
+      {
+        assert(text.cluster_start(p) == cs, "rel %d cluster %d: cluster_start(%d)", rel, j, p);
+        assert(text.next_char_boundary(p) == ce, "rel %d cluster %d: next(%d)", rel, j, p);
+        assert(text.prev_char_boundary(p) == cs, "rel %d cluster %d: prev(%d)", rel, j, p);
+      }
+    }
+
+    ClusterIter iter = text.clusters_from(rstart[j0]);
+    Cluster cl;
+    for (sz j = j0; j < j1; j++)
+    {
+      assert(iter.next(&cl), "rel %d cluster %d: ClusterIter ended", rel, j);
+      assert(cl.start == rstart[j] && cl.len == rend[j] - rstart[j] && cl.cells == rcells[j],
+        "rel %d cluster %d: ClusterIter got %d/%d/%d want %d/%d/%d", rel, j,
+        cl.start, cl.len, cl.cells, rstart[j], rend[j] - rstart[j], rcells[j]);
+    }
+    if (j1 < nr)
+    {
+      assert(iter.next(&cl) && cl.start == rstart[j1] && cl.len == rend[j1] - rstart[j1]);
+    }
+
+    // Line 0 of the buffer ends at its first '\n' (the suffix has none).
+    sz finish = total;
+    for (sz q = 0; q < clen; q++)
+    {
+      if (case_bytes[q] == '\n')
+      {
+        finish = start + q;
+        break;
+      }
+    }
+
+    // pos_at_column around every cluster of the window.
+    for (sz j = j0; j < j1; j++)
+    {
+      int base_c = rcol[j];
+      for (int off = -1; off <= 1; off++)
+      {
+        int gcol = base_c + off;
+        if (gcol < 0) continue;
+        int at = rcol[j0];
+        sz pos = rstart[j0];
+        sz expected = finish > pos ? finish : pos;
+        bool found = false;
+        if (gcol < rcol[j0])
+        {
+          expected = (sz)gcol;
+          found = true;
+        }
+        for (sz k = j0; k < nr && !found; k++)
+        {
+          if (rstart[k] >= finish) break;
+          if (rcp[k] == '\n' || rcp[k] == '\r') continue;
+          sz end = rend[k] > finish ? finish : rend[k];
+          int w = rcp[k] == '\t' ? 4 - at % 4 : rcells[k];
+          if (w == 0)
+          {
+            if (at == gcol)
+            {
+              expected = rstart[k];
+              found = true;
+            }
+            pos = end;
+            continue;
+          }
+          if (at + w > gcol)
+          {
+            expected = rstart[k];
+            found = true;
+            break;
+          }
+          at += w;
+          pos = end;
+          if (at >= gcol)
+          {
+            expected = pos;
+            found = true;
+            break;
+          }
+        }
+        if (!found) expected = finish > pos ? finish : pos;
+        assert(text.pos_at_column(0, (sz)gcol, 4) == expected, "rel %d col %d: pos_at got %d want %d", rel, gcol, text.pos_at_column(0, (sz)gcol, 4), expected);
+      }
+    }
+    assert(text.display_column(0, total, 4) == (sz)col);
+  }
+}
+
+fn sz extract_case_bytes(String line, char[] bytes)
+{
+  sz nbytes = 0;
+  sz t = 0;
+  while (t < line.len)
+  {
+    while (t < line.len && (line[t] == ' ' || line[t] == '\t')) t += 1;
+    sz s = t;
+    while (t < line.len && line[t] != ' ' && line[t] != '\t') t += 1;
+    if (s == t) break;
+    String tok = line[s:t - s];
+    if (!is_break_token(tok) && !is_no_break_token(tok))
+    {
+      uint cp = parse_hex_token(tok);
+      char[4] enc;
+      sz n = encode_utf8(cp, &enc);
+      assert(n > 0 && nbytes + n <= bytes.len);
+      mem::copy(&bytes[nbytes], &enc[0], n);
+      nbytes += n;
+    }
+  }
+  return nbytes;
+}
+
+fn String trim_test_line(String line)
+{
+  sz a = 0;
+  sz b = line.len;
+  while (a < b && (line[a] == ' ' || line[a] == '\t' || line[a] == '\r')) a += 1;
+  for (sz k = a; k < b; k++)
+  {
+    if (line[k] == '#')
+    {
+      b = k;
+      break;
+    }
+  }
+  while (b > a && (line[b - 1] == ' ' || line[b - 1] == '\t' || line[b - 1] == '\r')) b -= 1;
+  return line[a:b];
+}
+
+fn void test_grapheme_leaf_border_sweep() @test
+{
+  char[] data = file::load(mem, "test/data/GraphemeBreakTest.txt")!!;
+  defer free(data);
+  TextBuf text;
+  defer text.free();
+
+  sz cases = 0;
+  sz i = 0;
+  while (i < data.len)
+  {
+    sz end = i;
+    while (end < data.len && data[end] != '\n') end += 1;
+    String line = trim_test_line((String)data[i:end - i]);
+    i = end < data.len ? end + 1 : end;
+    if (line.len == 0) continue;
+    char[256] bytes;
+    sz n = extract_case_bytes(line, bytes[..]);
+    leaf_border_sweep_case_fn(&text, bytes[:n]);
+    cases += 1;
+  }
+  assert(cases > 700, "expected the full official test file, got %d cases", cases);
+
+  // Long clusters bigger than any codepoint: ZWJ chain, combining-mark run,
+  // flag run, Hangul jamo run and an Indic conjunct run.
+  {
+    char[256] z;
+    sz n = 0;
+    String man = "\xF0\x9F\x91\xA8";
+    String zwj_woman = "\xE2\x80\x8D\xF0\x9F\x91\xA9";
+    foreach (c : man) z[n++] = c;
+    for (int k = 0; k < 15; k++) foreach (c : zwj_woman) z[n++] = c;
+    leaf_border_sweep_case_fn(&text, z[:n]);
+  }
+  {
+    char[256] m;
+    sz n = 0;
+    m[n++] = 'e';
+    for (int k = 0; k < 40; k++)
+    {
+      m[n++] = (char)0xCC;
+      m[n++] = (char)0x81;
+    }
+    leaf_border_sweep_case_fn(&text, m[:n]);
+  }
+  {
+    char[256] f;
+    sz n = 0;
+    String ru = "\xF0\x9F\x87\xBA";
+    String us = "\xF0\x9F\x87\xB8";
+    for (int k = 0; k < 6; k++)
+    {
+      foreach (c : ru) f[n++] = c;
+      foreach (c : us) f[n++] = c;
+    }
+    leaf_border_sweep_case_fn(&text, f[:n]);
+  }
+  {
+    char[256] h;
+    sz n = 0;
+    String l = "\xE1\x84\x80";
+    String v = "\xE1\x85\xA1";
+    foreach (c : l) h[n++] = c;
+    for (int k = 0; k < 20; k++) foreach (c : v) h[n++] = c;
+    leaf_border_sweep_case_fn(&text, h[:n]);
+  }
+  {
+    char[256] ind;
+    sz n = 0;
+    String ka = "\xE0\xA4\x95";
+    String virama = "\xE0\xA5\x8D";
+    foreach (c : ka) ind[n++] = c;
+    for (int k = 0; k < 10; k++)
+    {
+      foreach (c : virama) ind[n++] = c;
+      foreach (c : ka) ind[n++] = c;
+    }
+    leaf_border_sweep_case_fn(&text, ind[:n]);
+  }
+}
+
 fn void test_grapheme_wrap_wide_and_positions() @test
 {
   Renderer r = { .headless = true, .line_spacing = 0 };

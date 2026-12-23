@@ -355,6 +355,16 @@ fn bool next_cluster_slice(char[] s, sz* i, uint* cp_out, int* cells_out)
   return true;
 }
 
+// True when the unit starting at s[pos] is complete inside s. A lead byte whose
+// announced bytes run past the end of s may continue in the next chunk and join
+// the following codepoint, so its cluster cannot be trusted from this slice.
+fn bool slice_has_codepoint(char[] s, sz pos) @inline
+{
+  if (pos >= s.len) return false;
+  sz n = utf8_seq_len(s[pos]);
+  return n == 1 || pos + n <= s.len;
+}
+
 // Display columns of s when it starts at column 0 (tabs advance to the next multiple
 // of tab_width, which is 1 when <= 0).
 fn sz text_width_slice(char[] s, sz tab_width)
