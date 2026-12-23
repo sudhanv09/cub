@@ -35,14 +35,20 @@ local function sh(cmd) assert(os.execute(cmd .. " >/dev/null 2>&1") == 0, cmd) e
 local function change(path, text)
   spit(path, text)
   stamp = stamp + 1
-  sh(string.format("touch -d '2001-01-01 00:00:%02d' %s", stamp, path))
+  sh(string.format("touch -d '2001-01-01 00:%02d:%02d' %s", math.floor(stamp / 60), stamp % 60, path))
 end
+-- Background merges wait a second after the last edit: the clock can be moved on.
+local real_now, later = core.sys.now, 0
+core.sys.now = function() return real_now() + later end
 local function focus(on)
+  later = later + 2000
   local ev = ffi.new("CubEvent")
   ev.kind = core.EV.FOCUS
   ev.button = on and 1 or 0
   H.dispatch(ev)
 end
+local commands = require "commands"
+local function resolve() commands.run("resolve_revert_conflict") end
 local function open(path)
   H.keys("C-x C-f")
   H.type("/" .. path)
@@ -296,6 +302,13 @@ H.keys("C-?")
 H.eq(mbuf:text(), after_merge, "redo applies the merge again")
 kill(mbuf)
 
+-- the highlighted text of a view buffer
+local decor = require "decor"
+local function marked(b)
+  local span = decor.spans(b, "revert_conflict")[1]
+  return b:read(span.start, span.finish - span.start)
+end
+
 -- clash view: yours left, disk right, next/previous, choices yours/theirs/both
 local cp = dir .. "/clash.txt"
 change(cp, "a\nb\nc\nd\ne\nf\n")
@@ -309,25 +322,25 @@ H.type("O") -- line 5: Oe
 local ours_clash = cbuf:text()
 H.eq(ours_clash, "Oa\nb\nOc\nd\nOe\nf\n")
 change(cp, "D1\nb\nD3\nd\nD5\nf\n")
-focus(true)
+resolve()
 H.eq(require("commands").busy(), true, "clash view waits for keys")
 H.eq(#window.list(), 2, "two side-by-side windows")
 H.eq(window.list()[1].view.buf.name, "*Conflict: yours*")
 H.eq(window.list()[2].view.buf.name, "*Conflict: disk*")
-H.eq(window.list()[1].view.buf:text(), "Oa\n", "yours on the left")
-H.eq(window.list()[2].view.buf:text(), "D1\n", "disk on the right")
+H.ok(window.list()[1].view.buf:text():find("     1  Oa\n", 1, true), "yours on the left")
+H.ok(window.list()[2].view.buf:text():find("     1  D1\n", 1, true), "disk on the right")
 H.eq(echo.last:find("Conflict 1/3", 1, true) ~= nil, true, "first clash named")
 H.keys("y")
 H.keys("n")
-H.eq(window.list()[1].view.buf:text(), "Oc\n")
-H.eq(window.list()[2].view.buf:text(), "D3\n")
+H.eq(marked(window.list()[1].view.buf), "     3  Oc\n")
+H.eq(marked(window.list()[2].view.buf), "     3  D3\n")
 H.keys("t")
 H.keys("n")
-H.eq(window.list()[1].view.buf:text(), "Oe\n")
-H.eq(window.list()[2].view.buf:text(), "D5\n")
+H.eq(marked(window.list()[1].view.buf), "     5  Oe\n")
+H.eq(marked(window.list()[2].view.buf), "     5  D5\n")
 H.keys("b")
 H.keys("p")
-H.eq(window.list()[1].view.buf:text(), "Oc\n", "previous goes back")
+H.eq(marked(window.list()[1].view.buf), "     3  Oc\n", "previous goes back")
 H.keys("n")
 H.keys("f")
 H.eq(require("commands").busy(), false)
@@ -347,7 +360,7 @@ H.view():set_point(0)
 H.type("X")
 local xours = xbuf:text()
 change(xp, "ONE\ntwo\n")
-focus(true)
+resolve()
 H.eq(require("commands").busy(), true)
 H.keys("c")
 H.eq(require("commands").busy(), false)
@@ -415,7 +428,7 @@ local dbuf = open(dp)
 H.view():set_point(0)
 H.type("X")
 change(dp, "a\nb\nC\n")
-focus(true)
+resolve()
 H.eq(require("commands").busy(), true, "diff mode opens the view")
 H.eq(#window.list(), 2)
 H.eq(echo.last, "Changes from disk: f finish, c cancel")
@@ -430,7 +443,7 @@ local dbuf2 = open(dp)
 H.view():set_point(0)
 H.type("X")
 change(dp, "a\nb\nC\n")
-focus(true)
+resolve()
 H.eq(require("commands").busy(), true)
 H.keys("f")
 H.eq(dbuf2:text(), "Xa\nb\nC\n", "finish applies the merged changes")
@@ -510,7 +523,7 @@ change(largep, "abcd\n")
 local largebuf = open(largep)
 H.view():set_point(0)
 H.type("X")
-H.eq(largebuf.base_text, nil, "too large to keep base text")
+H.eq(largebuf.base_text, false, "too large to keep base text")
 change(largep, "ABCD\n")
 focus(true)
 H.eq(largebuf:text(), "Xabcd\n", "large file is untouched on focus")
@@ -522,5 +535,318 @@ H.eq(echo.last, "Save cancelled")
 H.eq(slurp(largep), "ABCD\n")
 vars.set("revert_conflict_max_bytes", 8 * 1024 * 1024)
 kill(largebuf)
+
+---------------------------------------------------------------------------
+-- review 1: a background check never opens the view and waits for a pause
+---------------------------------------------------------------------------
+
+local function reset()
+  for _, b in ipairs(buffer.list()) do
+    if b.path or b.name:find("Conflict", 1, true) then buffer.kill(b) end
+  end
+  window.delete_others()
+  echo.show("")
+end
+local function busy() return commands.busy() end
+local function mode_right()
+  window.sync_all()
+  return select(2, H.mode_line())
+end
+-- Opens `name` holding `text`, then types `typed` at `pos`.
+local function edited(name, text, typed, pos)
+  reset()
+  local path = dir .. "/" .. name
+  change(path, text)
+  local b = open(path)
+  H.view():set_point(pos or 0)
+  H.type(typed)
+  return b, path
+end
+local function focus_now()
+  local ev = ffi.new("CubEvent")
+  ev.kind = core.EV.FOCUS
+  ev.button = 1
+  H.dispatch(ev)
+end
+
+local b1, p1 = edited("r1", "one\ntwo\n", "X")
+change(p1, "ONE\ntwo\n")
+focus(true)
+H.eq(busy(), false, "no view opens by itself")
+H.eq(#window.list(), 1)
+H.eq(b1:text(), "Xone\ntwo\n", "a clash changes nothing")
+H.eq(echo.last, "r1 changed on disk and clashes with your changes; M-x resolve_revert_conflict, or save")
+H.ok(mode_right():find("Disk-changed", 1, true), "state in the mode line")
+echo.show("")
+focus(true)
+H.eq(echo.last, "", "one message per version on disk")
+H.type("tf")
+H.eq(b1:text(), "Xtfone\ntwo\n", "keys typed afterwards go into the buffer")
+change(p1, "UNO\ntwo\n")
+focus(true)
+H.ok(echo.last:find("clashes", 1, true), "a new version is reported again")
+change(p1, "EINS\ntwo\n")
+resolve()
+H.eq(marked(window.list()[1].view.buf), "     1  Xtfone\n", "the view takes the present buffer")
+H.eq(marked(window.list()[2].view.buf), "     1  EINS\n", "and the present disk")
+H.keys("t")
+H.keys("f")
+H.eq(b1:text(), "EINS\ntwo\n")
+H.ok(not mode_right():find("Disk-changed", 1, true))
+
+local b2, p2 = edited("r2", "a\nb\nc\n", "X")
+change(p2, "a\nb\nC\n")
+focus_now()
+H.eq(b2:text(), "Xa\nb\nc\n", "not within a second of an edit")
+later = later + 1500
+focus_now()
+H.eq(b2:text(), "Xa\nb\nC\n")
+
+local b3, p3 = edited("r3", "a\nb\nc\n", "X")
+H.keys("C-x (")
+change(p3, "a\nb\nC\n")
+focus(true)
+H.eq(b3:text(), "Xa\nb\nc\n", "not while a macro is being defined")
+H.keys("C-x )")
+focus(true)
+H.eq(b3:text(), "Xa\nb\nC\n")
+
+vars.set("revert_conflict", "diff")
+local b4, p4 = edited("r4", "a\nb\nc\n", "X")
+change(p4, "a\nb\nC\n")
+focus(true)
+H.eq(busy(), false, "diff mode does not open the view either")
+H.eq(b4:text(), "Xa\nb\nc\n")
+H.eq(echo.last, "r4 changed on disk; M-x resolve_revert_conflict, or save")
+vars.set("revert_conflict", "merge")
+
+---------------------------------------------------------------------------
+-- review 2: after a merge or reload no older state counts as saved
+---------------------------------------------------------------------------
+
+local undo = require "undo"
+local function undo_step()
+  H.keys("C-g")
+  H.keys("C-/")
+end
+
+local m1, q1 = edited("m1", "a\nb\nc\n", "X")
+change(q1, "a\nb\nC\n")
+focus(true)
+undo_step()
+undo_step()
+H.eq(m1:text(), "a\nb\nc\n")
+H.ok(m1:is_dirty(), "the text from before the merge is not what the file holds")
+H.keys("C-?")
+H.keys("C-?")
+H.eq(m1:text(), "Xa\nb\nC\n")
+H.ok(m1:is_dirty())
+H.keys("C-x C-s")
+H.ok(not m1:is_dirty())
+H.eq(m1.base_text, nil)
+undo_step()
+H.ok(m1:is_dirty(), "undo past the save")
+
+-- save, then undo: the saved text is the base again
+local m2, q2 = edited("m2", "a\nb\nc\n", "X")
+H.keys("C-x C-s")
+undo_step()
+H.eq(m2:text(), "a\nb\nc\n")
+H.eq(m2.base_text, "Xa\nb\nc\n")
+change(q2, "Xa\nb\nC\n")
+focus(true)
+H.eq(m2:text(), "a\nb\nC\n", "merged with the undo kept")
+
+-- undo to clean and redo again
+local m3, q3 = edited("m3", "a\nb\nc\n", "X")
+undo_step()
+H.ok(not m3:is_dirty())
+H.eq(m3.base_text, nil, "no copy of an unmodified buffer")
+H.keys("C-?")
+H.eq(m3.base_text, "a\nb\nc\n")
+change(q3, "a\nb\nC\n")
+focus(true)
+H.eq(m3:text(), "Xa\nb\nC\n")
+
+-- reload, undo it, then the file changes again
+reset()
+local q4 = dir .. "/m4"
+change(q4, "a\nb\nc\n")
+local m4 = open(q4)
+change(q4, "A\nb\nc\n")
+focus(true)
+H.eq(m4:text(), "A\nb\nc\n")
+undo_step()
+H.ok(m4:is_dirty())
+H.eq(m4.base_text, "A\nb\nc\n", "base is what was read last")
+change(q4, "A\nb\nC\n")
+focus(true)
+H.eq(m4:text(), "a\nb\nC\n")
+
+-- a merge that ends in the disk's text is clean
+local m5, q5 = edited("m5", "a\nb\n", "X")
+change(q5, "Xa\nb\nc\n")
+focus(true)
+H.eq(m5:text(), "Xa\nb\nc\n")
+H.ok(not m5:is_dirty())
+H.eq(m5.base_text, nil)
+undo_step()
+H.ok(m5:is_dirty())
+
+---------------------------------------------------------------------------
+-- review 3: lines are not glued where a side has no final newline
+---------------------------------------------------------------------------
+
+local n1, r1 = edited("n1", "a\n", "")
+require("edit").replace(n1, 0, n1:len(), "ours")
+change(r1, "theirs\n")
+resolve()
+H.keys("b")
+H.keys("f")
+H.eq(n1:text(), "ours\ntheirs\n")
+
+local n2, r2 = edited("n2", "a\nb\n", "")
+require("edit").replace(n2, 0, n2:len(), "a\nB")
+change(r2, "a\nb\nc\n")
+focus(true)
+H.eq(n2:text(), "a\nB\nc\n", "an appended line stays a line")
+
+---------------------------------------------------------------------------
+-- review 4: the disk changes, vanishes or cannot be read while saving
+---------------------------------------------------------------------------
+
+local function asks_overwrite()
+  H.eq(H.minibuffer(), "File changed on disk; overwrite? (y/n): ")
+end
+
+local s1, t1 = edited("s1", "one\ntwo\n", "X")
+change(t1, "ONE\ntwo\n")
+H.keys("C-x C-s")
+change(t1, "ONE\nTWO\n")
+H.keys("t")
+H.keys("f")
+H.eq(slurp(t1), "ONE\nTWO\n", "the later change is merged before writing")
+H.ok(not s1:is_dirty())
+
+local s2, t2 = edited("s2", "one\ntwo\n", "X")
+change(t2, "ONE\ntwo\n")
+H.keys("C-x C-s")
+sh("rm " .. t2)
+H.keys("y")
+H.keys("f")
+asks_overwrite()
+H.type("n")
+H.eq(core.file.stat(t2), nil, "nothing written")
+H.ok(s2:is_dirty())
+
+if os.getenv("USER") ~= "root" then
+  local s3, t3 = edited("s3", "one\ntwo\n", "X")
+  change(t3, "ONE\ntwo\n")
+  sh("chmod 000 " .. t3)
+  H.keys("C-x C-s")
+  asks_overwrite()
+  H.type("n")
+  sh("chmod 644 " .. t3)
+  H.eq(slurp(t3), "ONE\ntwo\n")
+  H.ok(s3:is_dirty())
+end
+
+---------------------------------------------------------------------------
+-- review 5: the view shows the clash among its lines
+---------------------------------------------------------------------------
+
+local text = {}
+for i = 1, 20 do text[i] = "line " .. i .. "\n" end
+text = table.concat(text)
+local v1, u1 = edited("v1", text, "X", text:find("line 10", 1, true) - 1)
+change(u1, "top\n" .. text:gsub("line 10\n", "disk 10\n"))
+resolve()
+local left, right = window.list()[1].view, window.list()[2].view
+H.eq(left.buf:text(), "     7  line 7\n     8  line 8\n     9  line 9\n    10  Xline 10\n"
+  .. "    11  line 11\n    12  line 12\n    13  line 13\n")
+H.eq(right.buf:text(), "     8  line 7\n     9  line 8\n    10  line 9\n    11  disk 10\n"
+  .. "    12  line 11\n    13  line 12\n    14  line 13\n")
+H.eq(marked(left.buf), "    10  Xline 10\n")
+H.eq(marked(right.buf), "    11  disk 10\n")
+H.eq(left.scroll_line, 0)
+H.eq(right.scroll_line, 0)
+H.ok(echo.last:find("line 10", 1, true), echo.last)
+H.keys("c")
+
+-- near the top of one file only, the clashes still start on the same row
+local v2, u2 = edited("v2", "a\nb\n", "X")
+change(u2, "A\nb\n")
+resolve()
+H.keys("c")
+change(u2, "n1\nn2\na\nb\n")
+require("edit").replace(v2, 0, v2:len(), "m1\nm2\na\nb\n")
+resolve()
+left, right = window.list()[1].view, window.list()[2].view
+H.eq(left.buf:byte_to_line(decor.spans(left.buf, "revert_conflict")[1].start),
+  right.buf:byte_to_line(decor.spans(right.buf, "revert_conflict")[1].start))
+H.keys("c")
+
+---------------------------------------------------------------------------
+-- review 6: every way out restores the windows and ends the session
+---------------------------------------------------------------------------
+
+local w1, x1 = edited("w1", "one\ntwo\n", "X")
+change(x1, "ONE\ntwo\n")
+local function view_opens()
+  window.delete_others()
+  window.set_buffer(window.current(), w1)
+  resolve()
+  H.eq(busy(), true, "the view opens")
+  H.eq(#window.list(), 2)
+end
+local function gone(what)
+  H.eq(busy(), false, what .. " ends the view")
+  H.eq(#window.list(), 1, what .. " restores the windows")
+  H.eq(window.current().view.buf, w1, what)
+  H.eq(w1:text(), "Xone\ntwo\n", what)
+  for _, b in ipairs(buffer.list()) do H.ok(not b.name:find("Conflict", 1, true), what) end
+end
+for _, keys in ipairs { "c", "C-g" } do
+  view_opens()
+  H.keys(keys)
+  gone(keys)
+end
+view_opens()
+H.keys("C-x 0")
+gone("deleting a window")
+view_opens()
+H.keys("C-x 1")
+gone("deleting the other window")
+view_opens()
+buffer.kill(window.list()[2].view.buf)
+H.keys("right")
+gone("killing a view buffer")
+view_opens()
+window.set_buffer(window.current(), buffer.get_or_create("elsewhere"))
+H.keys("right")
+gone("showing another buffer")
+
+local real_set = decor.set
+view_opens()
+decor.set = function() error("boom", 0) end
+H.keys("n")
+decor.set = real_set
+gone("an error in a command of the view")
+view_opens()
+H.keys("y")
+local edit = require "edit"
+local real_replace = edit.replace
+edit.replace = function(b, ...)
+  if b == w1 then error("boom", 0) end
+  return real_replace(b, ...)
+end
+H.keys("f")
+edit.replace = real_replace
+gone("an error while applying")
+decor.set = function() error("boom", 0) end
+window.set_buffer(window.current(), w1)
+resolve()
+decor.set = real_set
+gone("an error while opening")
 
 os.execute("rm -rf " .. dir)

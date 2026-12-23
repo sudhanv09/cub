@@ -44,6 +44,8 @@
 --                                       the text; is_dirty is true whenever the state differs
 --                                       (undoing back to the saved state is clean again).
 --                                       reset forgets all history and marks the buffer clean.
+--   undo.forget_saved(buf)              no state in the history counts as saved any more
+--                                       (the file changed under the buffer)
 -- Undo and redo apply their inverse edits through `edit` with { undo = false}, so markers and
 -- change hooks keep working.
 local core = require "core"
@@ -692,6 +694,12 @@ function M.mark_saved(buf)
   local st = state(buf)
   end_step(st)
   st.saved = current_state(st)
+end
+
+function M.forget_saved(buf)
+  local st = state(buf)
+  end_step(st)
+  st.saved = new_state()
 end
 
 function M.is_dirty(buf)

@@ -431,7 +431,7 @@ function Buffer:load(path)
   if not ok then return nil, err end
   self:set_path(path)
   self:stamp(st)
-  self.base_text = nil
+  self.base_text, self.disk_clash = nil, nil
   require("edit").reset_markers(self)
   require("undo").reset(self)
   self.gen = (self.gen or 0) + 1
@@ -442,7 +442,7 @@ end
 function Buffer:visit_new(path)
   self:set_path(path)
   self:stamp(nil)
-  self.base_text = nil
+  self.base_text, self.disk_clash = nil, nil
   self.binary, self.file_locked = false, false
   require("editorconfig").apply(self, path, true)
 end

@@ -14,12 +14,15 @@
 --       one past the last line. Only differing regions are listed.
 --   diff.merge(base, ours, theirs) -> pieces, conflicts
 --       pieces is an array of { text = string } or { ours = string, base = string,
---       theirs = string }, in order. `conflicts` is the number of conflict pieces.
+--       theirs = string, ours_line = n, theirs_line = n } (the 1-based line of `ours`
+--       and `theirs` where that side's text starts), in order. `conflicts` is the number of conflict pieces.
 --       Changes on one side only are combined; an identical change on both sides is
 --       taken once and is not a conflict. Overlapping changes (or insertions at the
 --       same line, or an insertion strictly inside the other side's changed lines)
 --       that differ give a conflict piece holding each side's text for the region and
 --       the base text it replaces. Choosing "both" for a conflict means ours .. theirs.
+--       A side's last line without newline stays a line of its own when the other side
+--       appends behind it.
 --
 -- Differences compare interned line ids (strings hashed once per distinct line). Common
 -- lines at both ends are removed, then patience anchors (lines unique on both sides) split
@@ -301,17 +304,19 @@ function M.merge(base, ours, theirs)
     if not s or s == "" then return end
     local last = pieces[#pieces]
     if last and last.text then
+      if last.text:sub(-1) ~= "\n" then s = "\n" .. s end
       last.text = last.text .. s
     else
       pieces[#pieces + 1] = { text = s }
     end
   end
-  local function add_conflict(o, b, t)
-    pieces[#pieces + 1] = { ours = o, base = b, theirs = t }
+  local function add_conflict(o, b, t, o_line, t_line)
+    pieces[#pieces + 1] = { ours = o, base = b, theirs = t, ours_line = o_line, theirs_line = t_line }
     conflicts = conflicts + 1
   end
   local io, it = 1, 1
   local pos = 0
+  local shift_o, shift_t = 0, 0 -- lines each side gained before the current position
   while pos < nb or io <= #O or it <= #T do
     local o, t = O[io], T[it]
     local next_pos = nb
@@ -325,12 +330,14 @@ function M.merge(base, ours, theirs)
     o, t = O[io], T[it]
     local oins = o and o.s == pos and o.e == pos
     local tins = t and t.s == pos and t.e == pos
+    local o_line, t_line = pos + shift_o + 1, pos + shift_t + 1
+    local first_o, first_t = io, it
     if oins or tins then
       local os, ts = "", ""
       if oins then io = io + 1; os = side_text(bl, ol, { o }, pos, pos) end
       if tins then it = it + 1; ts = side_text(bl, tl, { t }, pos, pos) end
       if oins and tins then
-        if os == ts then add_text(os) else add_conflict(os, "", ts) end
+        if os == ts then add_text(os) else add_conflict(os, "", ts, o_line, t_line) end
       elseif oins then
         add_text(os)
       else
@@ -369,7 +376,7 @@ function M.merge(base, ours, theirs)
       local otext = #compO > 0 and side_text(bl, ol, compO, gs, ge) or nil
       local ttext = #compT > 0 and side_text(bl, tl, compT, gs, ge) or nil
       if otext and ttext then
-        if otext == ttext then add_text(otext) else add_conflict(otext, base_text, ttext) end
+        if otext == ttext then add_text(otext) else add_conflict(otext, base_text, ttext, o_line, t_line) end
       elseif otext then
         add_text(otext)
       else
@@ -377,6 +384,8 @@ function M.merge(base, ours, theirs)
       end
       pos = ge
     end
+    for i = first_o, io - 1 do shift_o = shift_o + O[i].bc - (O[i].e - O[i].s) end
+    for i = first_t, it - 1 do shift_t = shift_t + T[i].bc - (T[i].e - T[i].s) end
   end
   return pieces, conflicts
 end
