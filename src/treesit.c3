@@ -837,6 +837,7 @@ fn TsGrammar* ts_load_grammar_impl(String raw_name, bool retry_failed, bool fenc
 
 fn TsGrammar* ts_load_grammar(String name, bool retry_failed) => ts_load_grammar_impl(name, retry_failed, false);
 
+fn TsGrammar* ts_load_grammar_for_fence(String name) => ts_load_grammar_impl(name, false, true);
 
 fn void ts_reset_all()
 {
@@ -2060,7 +2061,7 @@ fn void ts_collect_injections(TsBuf* tb, sz start_byte, sz end_byte,
     lang_name = ts_normalize_inj_lang(lang_name);
     if (lang_name.len == 0 || lang_name == tb.grammar.name) continue;
 
-    TsGrammar* inj_g = ts_load_grammar_impl(lang_name, false, true);
+    TsGrammar* inj_g = ts_load_grammar_for_fence(lang_name);
     if (inj_g == null || inj_g.failed || inj_g.hl_query == null) continue;
 
     uint rs = ts_node_start_byte(content_node);
