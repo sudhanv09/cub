@@ -1197,9 +1197,20 @@ local function isearch(backward_init, pattern_mode, initial_opts)
     run_search(job, state)
   end
 
+  -- Whether a character typed onto the query joins its last cluster (a combining mark). The
+  -- longer query can then match where the shorter one was rejected, so a cut-off search for
+  -- the shorter one cannot say where the longer one starts.
+  local function joins(text)
+    return not pattern_mode and #text > #query and text_splits(text, #query)
+      and not starts_with_mark(query)
+  end
+
   local function on_change(text, state)
-    -- A repeat (DEL returns to its match) and a backward pattern decide where the next search starts.
-    if active_job and (active_job.opts or (backward and pattern_mode)) then settle(state) end
+    -- A repeat (DEL returns to its match), a backward pattern and a joining character decide
+    -- where the next search starts.
+    if active_job and (active_job.opts or (backward and pattern_mode) or joins(text)) then
+      settle(state)
+    end
     local unfinished = searching
     cancel_search()
     if restoring then

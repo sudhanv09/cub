@@ -1247,7 +1247,25 @@ do
     H.eq(H.point(), case[4], case[3] .. " finds the only whole match")
     H.keys("enter")
   end
-  search.SLICE_MS = slice_ms
+
+  -- a mark typed while the letter is still being searched for: same result as if it had finished
+  local pad = ("."):rep(2000)
+  for _, case in ipairs({ { E .. pad .. "e" .. pad, 0, "C-s" }, { pad .. "e" .. pad .. E, #pad * 2 + 4, "C-r" } }) do
+    local function go(bytes, wait)
+      search.SLICE_LIT_BYTES = bytes
+      H.set_text(case[1], case[2])
+      H.keys(case[3])
+      H.type("e")
+      if wait then drain() end
+      H.type(MARK)
+      drain()
+      local point, failing = H.point(), st.error
+      H.keys("C-g")
+      return point .. " " .. tostring(failing)
+    end
+    H.eq(go(1, false), go(lit_bytes, true), case[3])
+  end
+  search.SLICE_LIT_BYTES, search.SLICE_MS = lit_bytes, slice_ms
 end
 
 prompt.read = real_read
