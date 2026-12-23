@@ -108,7 +108,11 @@ fn int run_window(String[] args)
 
     // Drain every queued event in arrival order before redrawing so fast typing never
     // drops keys or reorders them relative to mouse and focus events.
-    if (!platform_queue_has_events()) (void)gfx::wait(wait_for);
+    if (!platform_queue_has_events())
+    {
+      (void)gfx::wait(wait_for);
+      platform_discard_gfx_events();
+    }
     PlatformQueueItem item;
     while (platform_queue_pop(&item))
     {
@@ -147,6 +151,7 @@ fn int run_window(String[] args)
       if (win.should_close()) win.set_should_close(false);
       if (sys_quit_requested()) break;
       (void)gfx::poll();
+      platform_discard_gfx_events();
     }
     CubEvent hover;
     if (!sys_quit_requested() && norm.hover(win, &hover)) rt.dispatch(&hover);

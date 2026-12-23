@@ -152,6 +152,14 @@ fn void platform_on_gfx_event(GfxEvent* event)
   platform_queue_push({ .kind = GFX, .gfx = *event });
 }
 
+// gfx::wait and gfx::poll re-enable gfx's own 32-slot queue on every call.
+// Every event has already reached platform_on_gfx_event, so discard its copy.
+fn void platform_discard_gfx_events()
+{
+  gfx::event_queue_flush();
+  gfx::set_queue_events(false);
+}
+
 fn void platform_push_drop_event()
 {
   CubEvent ev = { .kind = CUB_EV_DROP };
