@@ -7,6 +7,7 @@ local echo = require "echo"
 local edit = require "edit"
 local keymap = require "keymap"
 local marginalia = require "marginalia"
+local prompt = require "prompt"
 local vars = require "vars"
 
 local function segments_text(segs)
@@ -26,6 +27,21 @@ end
 
 local function note(category, text, cols, full, buf)
   return segments_text(annotate({ category = category }, { text = text }, cols, full, buf))
+end
+
+local function pad(text, width, right)
+  local spaces = string.rep(" ", math.max(0, width - core.text.width(text)))
+  return right and (spaces .. text) or (text .. spaces)
+end
+
+local function trimmed(text)
+  return (text:gsub(" +$", ""))
+end
+
+local function column_of(text, marker)
+  local idx = text:find(marker, 1, true)
+  H.ok(idx, "missing " .. marker .. " in " .. tostring(text))
+  return core.text.width(text:sub(1, idx - 1))
 end
 
 ---------------------------------------------------------------------------
@@ -124,6 +140,10 @@ H.eq(#errs, 2, "another category reports its own error")
 local bad_source = { category = "t_err3", annotate = function() error("custom boom") end }
 H.eq(segments_text(annotate(bad_source, { text = "a" }, 80, "full")), nil)
 H.eq(#errs, 3)
+local no_category = { annotate = function() error("no category") end }
+H.eq(segments_text(annotate(no_category, { text = "a" }, 80, "full")), nil)
+H.eq(segments_text(annotate(no_category, { text = "b" }, 80, "full")), nil)
+H.eq(#errs, 4, "errors are keyed by the annotator function")
 echo.show = real_show
 
 H.eq(vars.info("completion_annotations").default, true)
@@ -150,26 +170,44 @@ keymap.bind(keymap.global, "M-1", "zz_marg_plain")
 keymap.bind(keymap.global, "C-c z", "zz_marg_plain")
 
 local segs = annotate({ category = "command" }, { text = "zz_marg_plain" }, 80)
-H.eq(segments_text(segs), "M-0, M-1  First sentence.")
+H.eq(segments_text(segs), pad("M-0, M-1", 16) .. "  First sentence. Second sentence.")
 H.eq(segs[1].face, "completion_key", "key bindings use completion_key")
-H.eq(segments_text(annotate({ category = "command" }, { text = "zz_marg_line" }, 80)),
-  "Just a line", "a doc without a sentence uses its first line")
+local no_keys = note("command", "zz_marg_line", 80)
+H.eq(no_keys, pad("", 16) .. "  Just a line",
+  "a doc without a sentence uses its first line; columns stay aligned without keys")
+H.eq(column_of(note("command", "zz_marg_plain", 80), "First sentence."), 18,
+  "the command doc column lines up with and without keys")
+H.eq(column_of(no_keys, "Just a line"), 18)
 H.eq(note("command", "zz_marg_bare", 80), nil,
   "a command without doc or binding has no note")
 
 keymap.bind(keymap.global, "f1", "zz_marg_plain")
-H.eq(note("command", "zz_marg_plain", 80), "f1, M-0  First sentence.",
+H.eq(note("command", "zz_marg_plain", 80), pad("f1, M-0", 16) .. "  First sentence. Second sentence.",
   "a shorter binding appears")
 keymap.unbind(keymap.global, "f1")
 
 local overlay = keymap.new()
 keymap.bind(overlay, "f2", "zz_marg_plain")
 keymap.push(overlay)
-H.eq(note("command", "zz_marg_plain", 80), "f2, M-0  First sentence.",
-  "bindings from the prompt's overlay are seen")
+H.eq(note("command", "zz_marg_plain", 80),
+  pad("M-0, M-1", 16) .. "  First sentence. Second sentence.",
+  "bindings from an overlay are ignored")
 keymap.pop(overlay)
-H.eq(note("command", "zz_marg_plain", 80), "M-0, M-1  First sentence.",
-  "bindings are rebuilt when the prompt changes")
+H.eq(note("command", "zz_marg_plain", 80),
+  pad("M-0, M-1", 16) .. "  First sentence. Second sentence.")
+
+local orig_buf = buffer.current()
+local prompt_result = "unset"
+commands.run(function()
+  prompt_result = prompt.read("P", { keys = { ["C-n"] = function() end } })
+end)
+H.ok(prompt.active(), "a real prompt is open")
+local prompt_note = note("command", "next_line", 200, "next_line", orig_buf)
+H.ok(prompt_note and prompt_note:find("C-n", 1, true),
+  "next_line shows C-n from outside the prompt: " .. tostring(prompt_note))
+H.keys("escape")
+H.eq(prompt_result, nil)
+H.eq(prompt.active(), false)
 
 keymap.bind(keymap.global, "M-5", "zz_marg_nodoc")
 H.eq(note("command", "zz_marg_nodoc", 80), "M-5", "a command without doc still shows keys")
@@ -183,9 +221,9 @@ keymap.unbind(keymap.global, "C-c z")
 ---------------------------------------------------------------------------
 
 vars.define("zz_marg_var", { default = "hello", doc = "A test variable." })
-H.eq(note("variable", "zz_marg_var", 80), '"hello"  A test variable.')
+H.eq(note("variable", "zz_marg_var", 80), pad('"hello"', 26) .. "  A test variable.")
 H.ok(vars.set("zz_marg_var", { a = 1, b = 2 }))
-H.eq(note("variable", "zz_marg_var", 80), "{...}  A test variable.",
+H.eq(note("variable", "zz_marg_var", 80), pad("{...}", 26) .. "  A test variable.",
   "tables are abbreviated")
 local long = string.rep("x", 100)
 H.ok(vars.set("zz_marg_var", long))
@@ -194,22 +232,26 @@ H.ok(long_note:find("…", 1, true) and not long_note:find(long, 1, true),
   "a long string is shortened")
 H.ok(core.text.width(long_note) <= 80)
 H.ok(vars.set("zz_marg_var", nil))
-H.eq(note("variable", "zz_marg_var", 80), "nil  A test variable.")
+H.eq(note("variable", "zz_marg_var", 80), pad("nil", 26) .. "  A test variable.")
 H.ok(vars.set("zz_marg_var", false))
-H.eq(note("variable", "zz_marg_var", 80), "false  A test variable.")
+H.eq(note("variable", "zz_marg_var", 80), pad("false", 26) .. "  A test variable.")
 H.ok(vars.set("zz_marg_var", "hello"))
+H.eq(column_of(note("variable", "zz_marg_var", 80), "A test variable."), 28,
+  "the variable doc column lines up")
+H.eq(column_of(long_note, "A test variable."), 28)
 
 vars.define("zz_marg_multidoc", { default = 1, doc = "One line\nTwo line." })
 local multi = note("variable", "zz_marg_multidoc", 80)
-H.eq(multi, "1  One line\\nTwo line.", "doc newlines stay on one line")
+H.eq(multi, pad("1", 26) .. "  One line", "the doc uses its first line")
 H.ok(not multi:find("\n"))
 
 vars.define("zz_marg_bufvar", { default = "global", buffer_local = true, doc = "Local value." })
 local b1, b2 = buffer.new("zz_marg_b1"), buffer.new("zz_marg_b2")
 H.ok(vars.set_local(b1, "zz_marg_bufvar", "local"))
-H.eq(note("variable", "zz_marg_bufvar", 80, nil, b1), '"local"  Local value.',
+H.eq(note("variable", "zz_marg_bufvar", 80, nil, b1), pad('"local"', 26) .. "  Local value.",
   "the buffer-local value in env.buf is shown")
-H.eq(note("variable", "zz_marg_bufvar", 80, nil, b2), '"global"  Local value.')
+H.eq(note("variable", "zz_marg_bufvar", 80, nil, b2), pad('"global"', 26) .. "  Local value.")
+H.eq(column_of(note("variable", "zz_marg_bufvar", 80, nil, b2), "Local value."), 28)
 H.eq(note("variable", "zz_marg_nope", 80), nil)
 
 ---------------------------------------------------------------------------
@@ -231,16 +273,33 @@ require("modes").set_major(pb, "lua-mode")
 edit.insert(pb, 0, "hello")
 local home = os.getenv("HOME"):gsub("/+$", "")
 local shown_path = "~" .. abs_sample:sub(#home + 1)
-H.eq(note("buffer", pb.name, 200), "*  5  lua-mode  " .. shown_path)
+local function buffer_note(flags, size, mode, path)
+  local text = pad(flags, 2) .. "  " .. pad(size, 7, true) .. "  " .. pad(mode, 18)
+  if path then text = text .. "  " .. path end
+  return trimmed(text)
+end
+H.eq(note("buffer", pb.name, 200), buffer_note("*", "5", "lua-mode", shown_path))
 
 local nob = buffer.new("zz_marg_nopath")
 edit.insert(nob, 0, "12345")
-H.eq(note("buffer", nob.name, 80), "*  5  fundamental-mode",
+H.eq(note("buffer", nob.name, 80), buffer_note("*", "5", "fundamental-mode"),
   "a buffer without a path has no path field")
 
 local rob = buffer.new("zz_marg_ro", { read_only = true })
-H.eq(note("buffer", rob.name, 80), "%  0  fundamental-mode")
+H.eq(note("buffer", rob.name, 80), buffer_note("%", "0", "fundamental-mode"))
 H.eq(note("buffer", "zz_marg_not_a_buffer", 80), nil)
+
+write(dir .. "/sample2.lua", "abcd")
+write(dir .. "/sample3.lua", "")
+local pb2 = buffer.new("sample2.lua", { path = buffer.normalize_path(dir .. "/sample2.lua") })
+local pb3 = buffer.new("sample3.lua", {
+  path = buffer.normalize_path(dir .. "/sample3.lua"), read_only = true,
+})
+for _, buf in ipairs { pb, pb2, pb3 } do
+  local path = "~" .. buf.path:sub(#home + 1)
+  H.eq(column_of(note("buffer", buf.name, 300), path), 33,
+    "the buffer path column lines up")
+end
 
 ---------------------------------------------------------------------------
 -- File annotator
@@ -254,14 +313,21 @@ H.ok(core.file.symlink("missing-target", dir .. "/broken"))
 
 local st = core.file.stat(file_path)
 local date = os.date(vars.get("dired_time_format"), math.floor(tonumber(st.mtime_ns) / 1e9))
-H.eq(note("file", "a.txt", 80, file_path), "5  " .. date)
-H.eq(note("file", "sub", 80, sub), date, "a directory has a date only")
+local file_note = note("file", "a.txt", 80, file_path)
+H.eq(file_note, pad("5", 7, true) .. "  " .. date)
+H.eq(column_of(file_note, date), 9, "the file date column lines up")
+local dst = core.file.stat(sub)
+local dir_date = os.date(vars.get("dired_time_format"), math.floor(tonumber(dst.mtime_ns) / 1e9))
+local dir_note = note("file", "sub", 80, sub)
+H.eq(dir_note, pad("", 7, true) .. "  " .. dir_date, "a directory has a blank size and a date")
+H.eq(column_of(dir_note, dir_date), 9, "the directory date column lines up")
 H.eq(note("file", "broken", 80, dir .. "/broken"), nil, "a dangling symlink has no note")
 H.eq(note("file", "missing", 80, dir .. "/missing"), nil, "a missing file has no note")
 
 local abs_file = buffer.normalize_path(file_path)
 local tilde = "~" .. abs_file:sub(#home + 1)
-H.eq(note("file", "a.txt", 80, tilde), "5  " .. date, "file paths are expanded from ~")
+H.eq(note("file", "a.txt", 80, tilde), pad("5", 7, true) .. "  " .. date,
+  "file paths are expanded from ~")
 
 ---------------------------------------------------------------------------
 -- Time to annotate ten candidates of each built-in category
@@ -319,5 +385,7 @@ buffer.kill(b2)
 buffer.kill(pb)
 buffer.kill(nob)
 buffer.kill(rob)
+buffer.kill(pb2)
+buffer.kill(pb3)
 for _, b in ipairs(extras) do buffer.kill(b) end
 assert(os.execute("rm -rf '" .. dir .. "'") == 0)

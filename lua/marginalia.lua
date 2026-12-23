@@ -20,6 +20,7 @@ local commands = require "commands"
 local dired = require "dired"
 local echo = require "echo"
 local keymap = require "keymap"
+local modes = require "modes"
 local sources = require "completion_sources"
 local vars = require "vars"
 
@@ -36,7 +37,7 @@ local reported = {}
 
 function M.register(category, fn)
   annotators[category] = fn
-  reported[category] = nil
+  if fn then reported[fn] = nil end
 end
 
 ---------------------------------------------------------------------------
@@ -45,18 +46,14 @@ end
 
 local ELLIPSIS = "…"
 
--- One line, with control characters and bad UTF-8 escaped instead of shown raw.
+-- One line: dired.escape_name handles newlines and invalid UTF-8; escape the rest.
 local function one_line(text)
   local s = dired.escape_name(tostring(text))
-  if s:find("[%z\1-\31\127]") then
-    s = s:gsub("\r", "\\r"):gsub("\t", "\\t")
-    if s:find("[%z\1-\8\11-\31\127]") then
-      s = s:gsub("[%z\1-\8\11-\31\127]", function(ch)
-        return string.format("\\x%02x", ch:byte())
-      end)
-    end
-  end
-  return s
+  return (s:gsub("[%z\1-\31\127]", function(ch)
+    if ch == "\t" then return "\\t" end
+    if ch == "\r" then return "\\r" end
+    return string.format("\\x%02x", ch:byte())
+  end))
 end
 
 -- `text` cut to at most `cols` display columns, with "…" when it does not fit.
@@ -123,15 +120,22 @@ local function trim_trailing_blanks(segs)
   return segs
 end
 
+local function first_line(doc)
+  if type(doc) ~= "string" then return nil end
+  local line = doc:match("^([^\r\n]*)")
+  line = line and line:gsub("%s+$", "")
+  if not line or line == "" then return nil end
+  return line
+end
+
 ---------------------------------------------------------------------------
 -- Command notes
 ---------------------------------------------------------------------------
 
--- Measured cost of keymap.where_is; once it is worth it, one map per prompt serves every
--- visible command. keymap.gen, modes.gen and the overlay stack change with bindings and prompts.
-local where_is_cost
+-- One map per prompt serves every visible command. Bindings outside the prompt's overlay
+-- stack; keymap.gen and modes.gen change with bindings and mode maps.
 local binding_cache
-local SLOW_WHERE_IS = 0.1
+local OUTSIDE_PROMPT = { overlays = false }
 
 local function shortest_first(keys)
   table.sort(keys, function(a, b)
@@ -142,17 +146,12 @@ local function shortest_first(keys)
 end
 
 local function cached_bindings(buf)
-  local modes_mod = package.loaded.modes
-  local modes_gen = modes_mod and modes_mod.gen
-  local stack = keymap.stack
-  local top = stack[#stack]
   local c = binding_cache
-  if c and c.buf == buf and c.gen == keymap.gen and c.modes_gen == modes_gen
-      and c.stack_len == #stack and c.top == top then
+  if c and c.buf == buf and c.gen == keymap.gen and c.modes_gen == modes.gen then
     return c.by_cmd
   end
   local by_cmd = {}
-  local bindings = keymap.active_bindings(buf)
+  local bindings = keymap.active_bindings(buf, OUTSIDE_PROMPT)
   for i = 1, #bindings do
     local b = bindings[i]
     if type(b.cmd) == "string" then
@@ -165,50 +164,21 @@ local function cached_bindings(buf)
     end
   end
   for _, keys in pairs(by_cmd) do shortest_first(keys) end
-  binding_cache = {
-    buf = buf, gen = keymap.gen, modes_gen = modes_gen,
-    stack_len = #stack, top = top, by_cmd = by_cmd,
-  }
+  binding_cache = { buf = buf, gen = keymap.gen, modes_gen = modes.gen, by_cmd = by_cmd }
   return by_cmd
-end
-
-local function command_keys(name, buf)
-  if where_is_cost == nil then
-    local start = core.sys.now()
-    local keys = shortest_first(keymap.where_is(name, buf))
-    where_is_cost = core.sys.now() - start
-    if where_is_cost > SLOW_WHERE_IS then cached_bindings(buf) end
-    return keys
-  end
-  if where_is_cost > SLOW_WHERE_IS then
-    return cached_bindings(buf)[name] or {}
-  end
-  return shortest_first(keymap.where_is(name, buf))
-end
-
-local function first_sentence(doc)
-  if type(doc) ~= "string" then return nil end
-  local line = doc:match("^%s*([^\r\n]*)")
-  if not line or line == "" then return nil end
-  line = line:gsub("%s+$", "")
-  if line == "" then return nil end
-  local sentence = line:match("^(.-[%.%!%?])%s") or line:match("^(.-[%.%!%?])$")
-  return sentence or line
 end
 
 local function command_annotator(cand, env)
   local name = cand.text
-  local fields = {}
-  local keys = command_keys(name, env.buf or buffer.current())
-  if #keys > 0 then
-    local shown = {}
-    for i = 1, math.min(2, #keys) do shown[i] = keys[i] end
-    fields[#fields + 1] = { text = table.concat(shown, ", "), face = "completion_key" }
-  end
+  local keys = cached_bindings(env.buf or buffer.current())[name] or {}
+  local shown = {}
+  for i = 1, math.min(2, #keys) do shown[i] = keys[i] end
+  local fields = {
+    { text = table.concat(shown, ", "), face = "completion_key", width = 16 },
+  }
   local info = commands.get(name)
-  local doc = info and first_sentence(info.doc)
+  local doc = info and first_line(info.doc)
   if doc then fields[#fields + 1] = { text = doc } end
-  if #fields == 0 then return nil end
   return fields
 end
 
@@ -240,10 +210,11 @@ end
 local function variable_annotator(cand, env)
   local info = vars.info(cand.text)
   if not info then return nil end
-  local fields = { { text = short_value(vars.get(cand.text, env.buf)) } }
-  if type(info.doc) == "string" and info.doc ~= "" then
-    fields[#fields + 1] = { text = info.doc }
-  end
+  local fields = {
+    { text = short_value(vars.get(cand.text, env.buf)), width = 26 },
+  }
+  local doc = first_line(info.doc)
+  if doc then fields[#fields + 1] = { text = doc } end
   return fields
 end
 
@@ -269,12 +240,13 @@ end
 local function buffer_annotator(cand, _)
   local buf = buffer.get(cand.text)
   if not buf then return nil end
-  local fields = {}
   local flags = (buf.read_only and "%" or "") .. (buf:is_dirty() and "*" or "")
-  if flags ~= "" then fields[#fields + 1] = { text = flags } end
   local size = dired.columns.size({ size = buf:len() }, { options = { size_format = "human" } })
-  fields[#fields + 1] = { text = size }
-  fields[#fields + 1] = { text = buf.major_mode or "fundamental-mode" }
+  local fields = {
+    { text = flags, width = 2 },
+    { text = size, width = 7, right = true },
+    { text = buf.major_mode or "fundamental-mode", width = 18 },
+  }
   local path = home_path(buf.path)
   if path then fields[#fields + 1] = { text = path } end
   return fields
@@ -287,16 +259,16 @@ end
 local function file_annotator(_, env)
   local st = core.file.stat(sources.expand(env.full))
   if not st then return nil end
-  local fields = {}
   local ctx = { options = {
     size_format = vars.get("dired_size_format"),
     time_format = vars.get("dired_time_format"),
   } }
-  if not st.is_dir then
-    fields[#fields + 1] = { text = dired.columns.size({ size = st.size }, ctx) }
-  end
-  fields[#fields + 1] = { text = dired.columns.mtime({ mtime_ns = st.mtime_ns }, ctx) }
-  return fields
+  local size = ""
+  if not st.is_dir then size = dired.columns.size({ size = st.size }, ctx) end
+  return {
+    { text = size, width = 7, right = true },
+    { text = dired.columns.mtime({ mtime_ns = st.mtime_ns }, ctx) },
+  }
 end
 
 M.register("command", command_annotator)
@@ -315,9 +287,9 @@ function M.annotate(source, cand, env)
   if not fn then return nil end
   local ok, fields = pcall(fn, cand, env)
   if not ok then
-    if not reported[category] then
-      reported[category] = true
-      echo.error("completion annotation " .. tostring(category) .. ": " .. tostring(fields))
+    if not reported[fn] then
+      reported[fn] = true
+      echo.error("completion annotation " .. tostring(category or "custom") .. ": " .. tostring(fields))
     end
     return nil
   end
