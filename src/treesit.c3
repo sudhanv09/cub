@@ -304,50 +304,61 @@ fn String ts_snippet_at(String src, sz off)
   return src[off:end - off];
 }
 
+struct TsQueryScan
+{
+  String src;
+  sz i;
+  uint depth;
+}
+
+// Consumes one query unit (a string with escapes, a comment through its newline, or one
+// character) and returns the character that started it; brackets update `depth`.
+fn char ts_query_unit(TsQueryScan* s)
+{
+  if (s.i >= s.src.len) return 0;
+  char c = s.src[s.i];
+  s.i += 1;
+  if (c == ';')
+  {
+    while (s.i < s.src.len && s.src[s.i] != '\n') s.i += 1;
+    if (s.i < s.src.len) s.i += 1;
+  }
+  else if (c == '"')
+  {
+    while (s.i < s.src.len)
+    {
+      char d = s.src[s.i];
+      s.i += 1;
+      if (d == '\\' && s.i < s.src.len)
+      {
+        s.i += 1;
+      }
+      else if (d == '"')
+      {
+        break;
+      }
+    }
+  }
+  else if (c == '(' || c == '[')
+  {
+    s.depth += 1;
+  }
+  else if (c == ')' || c == ']')
+  {
+    if (s.depth > 0) s.depth -= 1;
+  }
+  return c;
+}
+
 // Returns true if query nesting depth stays within TS_QUERY_MAX_DEPTH.
 fn bool ts_query_check_depth(String src)
 {
   if (src.len > TS_QUERY_MAX_BYTES) return false;
-  uint depth = 0;
-  bool in_str = false;
-  bool in_comment = false;
-  for (sz i = 0; i < src.len; i++)
+  TsQueryScan s = { .src = src };
+  while (s.i < src.len)
   {
-    char c = src[i];
-    if (in_comment)
-    {
-      if (c == '\n') in_comment = false;
-      continue;
-    }
-    if (in_str)
-    {
-      if (c == '\\' && i + 1 < src.len)
-      {
-        i += 1;
-      }
-      else if (c == '"')
-      {
-        in_str = false;
-      }
-      continue;
-    }
-    if (c == ';')
-    {
-      in_comment = true;
-    }
-    else if (c == '"')
-    {
-      in_str = true;
-    }
-    else if (c == '(' || c == '[')
-    {
-      depth += 1;
-      if (depth > TS_QUERY_MAX_DEPTH) return false;
-    }
-    else if (c == ')' || c == ']')
-    {
-      if (depth > 0) depth -= 1;
-    }
+    (void)ts_query_unit(&s);
+    if (s.depth > TS_QUERY_MAX_DEPTH) return false;
   }
   return true;
 }
@@ -383,65 +394,19 @@ fn void ts_split_patterns(String src, List{TsPatternSlice}* out)
     }
     if (i >= src.len) break;
     sz start = i;
-    int depth = 0;
-    bool in_str = false;
-    bool in_comment = false;
-    while (i < src.len)
+    TsQueryScan s = { .src = src, .i = i };
+    while (s.i < src.len)
     {
-      char c = src[i];
-      if (in_comment)
+      sz pos = s.i;
+      char c = ts_query_unit(&s);
+      if ((c == ')' || c == ']') && s.depth == 0) break;
+      if (s.depth == 0 && ts_is_space(c))
       {
-        if (c == '\n') in_comment = false;
-        i += 1;
-        continue;
-      }
-      if (in_str)
-      {
-        if (c == '\\' && i + 1 < src.len)
-        {
-          i += 2;
-          continue;
-        }
-        if (c == '"') in_str = false;
-        i += 1;
-        continue;
-      }
-      if (c == ';')
-      {
-        in_comment = true;
-        i += 1;
-        continue;
-      }
-      if (c == '"')
-      {
-        in_str = true;
-        i += 1;
-        continue;
-      }
-      if (c == '(' || c == '[')
-      {
-        depth += 1;
-      }
-      else if (c == ')' || c == ']')
-      {
-        depth -= 1;
-        if (depth == 0)
-        {
-          i += 1;
-          break;
-        }
-        if (depth < 0)
-        {
-          i += 1;
-          break;
-        }
-      }
-      else if (depth == 0 && ts_is_space(c))
-      {
+        s.i = pos;
         break;
       }
-      i += 1;
     }
+    i = s.i;
     if (i > start)
     {
       // Attach any trailing capture names (@foo, @foo.bar) that belong to this pattern.
@@ -706,20 +671,7 @@ fn bool ts_grammar_file_exists(String name)
   {
     alt_name = ts_grammar_alt_name(name);
     String[4] dirs;
-    int nd = 0;
-    TsState* st = ts_state();
-    if (st.extra_path.len > 0) dirs[nd++] = st.extra_path;
-    ZString xdg = libc::getenv("XDG_DATA_HOME");
-    if (xdg != null && xdg.str_view().len > 0)
-    {
-      dirs[nd++] = string::tformat("%s/cub/grammars", xdg.str_view());
-    }
-    ZString home = libc::getenv("HOME");
-    if (home != null && home.str_view().len > 0)
-    {
-      dirs[nd++] = string::tformat("%s/.local/share/cub/grammars", home.str_view());
-    }
-    dirs[nd++] = "/usr/lib64";
+    int nd = ts_grammar_dirs(ts_state(), false, dirs[..]);
 
     foreach (dir : dirs[:nd])
     {
@@ -799,6 +751,30 @@ fn bool ts_dir_valid(TsState* st, String raw, String* out)
   return true;
 }
 
+// Collects the grammar search directories in order; `strict` expands ~ and rejects
+// relative paths (loading), while existence checks use the paths as given.
+fn int ts_grammar_dirs(TsState* st, bool strict, String[] dirs)
+{
+  int nd = 0;
+  String ndir;
+  if (st.extra_path.len > 0 && (!strict || ts_dir_valid(st, st.extra_path, &ndir)))
+  {
+    dirs[nd++] = strict ? ndir : st.extra_path;
+  }
+  ZString xdg = libc::getenv("XDG_DATA_HOME");
+  if (xdg != null && xdg.str_view().len > 0 && (!strict || ts_dir_valid(st, xdg.str_view(), &ndir)))
+  {
+    dirs[nd++] = string::tformat("%s/cub/grammars", strict ? ndir : xdg.str_view());
+  }
+  ZString home = libc::getenv("HOME");
+  if (home != null && home.str_view().len > 0 && (!strict || ts_dir_valid(st, home.str_view(), &ndir)))
+  {
+    dirs[nd++] = string::tformat("%s/.local/share/cub/grammars", strict ? ndir : home.str_view());
+  }
+  dirs[nd++] = "/usr/lib64";
+  return nd;
+}
+
 // Loads a grammar (cached). Search order:
 //   1. treesit_extra_load_path (g_ts.extra_path)
 //   2. $XDG_DATA_HOME/cub/grammars (or $HOME/.local/share/cub/grammars)
@@ -842,20 +818,7 @@ fn TsGrammar* ts_load_grammar_impl(String raw_name, bool retry_failed, bool fenc
     // Convert markdown_inline -> markdown-inline as alternate filename.
     alt_name = ts_grammar_alt_name(name);
     String[4] dirs;
-    int nd = 0;
-    String ndir;
-    if (st.extra_path.len > 0 && ts_dir_valid(st, st.extra_path, &ndir)) dirs[nd++] = ndir;
-    ZString xdg = libc::getenv("XDG_DATA_HOME");
-    if (xdg != null && xdg.str_view().len > 0 && ts_dir_valid(st, xdg.str_view(), &ndir))
-    {
-      dirs[nd++] = string::tformat("%s/cub/grammars", ndir);
-    }
-    ZString home = libc::getenv("HOME");
-    if (home != null && home.str_view().len > 0 && ts_dir_valid(st, home.str_view(), &ndir))
-    {
-      dirs[nd++] = string::tformat("%s/.local/share/cub/grammars", ndir);
-    }
-    dirs[nd++] = "/usr/lib64";
+    int nd = ts_grammar_dirs(st, true, dirs[..]);
 
     String fail_reason = "missing";
     String found_path = "";
