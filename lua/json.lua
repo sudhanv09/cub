@@ -174,8 +174,11 @@ local function number(i)
     if p[i] == 43 or p[i] == 45 then i = i + 1 end
     i = digits(i)
   end
-  v = tonumber(sub(s, start + 1, i))
-  if v == huge or v == -huge then fail(start, "number out of range") end
+  local digits_text = sub(s, start + 1, i)
+  v = tonumber(digits_text)
+  -- LuaJIT gives nil for exponents beyond about a million: 0 or out of range.
+  if not v and (digits_text:find("[eE]%-") or not digits_text:find("^%-?[0.]*[1-9]")) then v = 0 end
+  if not v or v == huge or v == -huge then fail(start, "number out of range") end
   return v, i
 end
 
