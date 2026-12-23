@@ -154,11 +154,18 @@ do
   local start_pos, finish_pos = h.start.pos, h.finish.pos
   echo.clear()
   H.type("X")
-  H.ok(H.echo():find("Text is read%-only"), "echo shows read-only error: " .. tostring(H.echo()))
+  H.eq(H.echo(), "Text is read-only", "echo shows plain read-only error without file path")
   H.eq(H.text(), "abcdef", "typing did not change text")
   H.eq(H.point(), 3, "point unchanged")
   H.eq(h.start.pos, start_pos, "start marker unchanged")
   H.eq(h.finish.pos, finish_pos, "finish marker unchanged")
+
+  -- Whole-buffer read-only also echoes without a Lua file path prefix.
+  b.read_only = true
+  echo.clear()
+  H.type("Y")
+  H.eq(H.echo(), "Buffer is read-only", "echo shows plain buffer read-only error")
+  b.read_only = false
 end
 
 -- Killing a buffer drops its protected range list.

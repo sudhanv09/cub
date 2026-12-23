@@ -245,7 +245,7 @@ function M.split(dir, win)
   local size = dir == "below" and win.rect.h or win.rect.w
   local min = min_size(win, m, dir)
   local half = math.floor(size / 2)
-  if half < min or size - half < min then error("Window too small to split", 2) end
+  if half < min or size - half < min then error("Window too small to split", 0) end
 
   local new = leaf(clone_view(win.view))
   local node = { dir = dir, ratio = 0.5 }
@@ -482,7 +482,7 @@ function M.enlarge(lines, win)
   win = live_win(win)
   local delta = math.floor((lines or 1) * core.ui.metrics().line_h)
   local ok, err = resize_by(win, "below", delta, core.ui.metrics())
-  if not ok and err then error(err, 2) end
+  if not ok and err then error(err, 0) end
   return ok
 end
 
@@ -490,7 +490,7 @@ function M.enlarge_horizontally(cols, win)
   win = live_win(win)
   local delta = math.floor((cols or 1) * core.ui.metrics().char_w)
   local ok, err = resize_by(win, "right", delta, core.ui.metrics())
-  if not ok and err then error(err, 2) end
+  if not ok and err then error(err, 0) end
   return ok
 end
 
@@ -575,7 +575,7 @@ end
 function M.swap(win1, win2)
   win1 = live_win(win1)
   win2 = win2 or M.next(win1)
-  if win2 == win1 then error("There is no other window", 2) end
+  if win2 == win1 then error("There is no other window", 0) end
   index_of(M.list(), win2)
   local v1, v2 = win1.view, win2.view
   local b1, b2 = v1.buf, v2.buf
@@ -607,7 +607,7 @@ end
 
 function M.scroll_other(lines)
   local win = M.next(frame.selected)
-  if win == frame.selected then error("There is no other window", 2) end
+  if win == frame.selected then error("There is no other window", 0) end
   local v = win.view
   v:scroll(lines)
   -- Keep point on screen, like Emacs moves window point into the scrolled text.

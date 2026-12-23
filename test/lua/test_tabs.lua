@@ -239,7 +239,11 @@ H.eq(#window.all(), #window.list(), "hidden windows released")
 H.eq((height_used()), 0, "bar gone")
 H.keys("C-x t 0")
 H.eq(tabs.count(), 1, "sole tab stays")
-H.ok((H.echo() or ""):find("sole tab", 1, true), "says why")
+H.eq(H.echo(), "Attempt to delete the sole tab", "says why without path")
+local ok_sel, err_sel = pcall(tabs.select, 99)
+H.ok(not ok_sel and err_sel == "No such tab: 99", "select plain error: " .. tostring(err_sel))
+local ok_cls, err_cls = pcall(tabs.close, 99)
+H.ok(not ok_cls and err_cls == "No such tab: 99", "close plain error: " .. tostring(err_cls))
 
 -- Numeric prefix moves several tabs.
 H.keys("C-x t 2 C-x t 2 C-x t 2")

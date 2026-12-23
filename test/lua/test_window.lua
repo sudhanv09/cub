@@ -122,7 +122,7 @@ local n = 0
 while true do
   local sok, serr = pcall(window.split, "below", window.list()[1])
   if not sok then
-    H.ok(tostring(serr):find("Window too small to split", 1, true), "too small error: " .. tostring(serr))
+    H.eq(serr, "Window too small to split", "too small error without path")
     break
   end
   n = n + 1
@@ -706,4 +706,17 @@ do
   buffer.kill(opened)
   buffer.kill(base)
   os.remove(tmp)
+end
+
+-- User-facing window errors omit internal Lua file/line prefixes.
+do
+  window.delete_others(window.list()[1])
+  local ok1, err1 = pcall(window.swap)
+  H.ok(not ok1 and err1 == "There is no other window", "swap plain error: " .. tostring(err1))
+  local ok2, err2 = pcall(window.scroll_other, 1)
+  H.ok(not ok2 and err2 == "There is no other window", "scroll_other plain error: " .. tostring(err2))
+  local ok3, err3 = pcall(window.enlarge, 1)
+  H.ok(not ok3 and err3 == "No window to resize", "enlarge plain error: " .. tostring(err3))
+  local ok4, err4 = pcall(window.enlarge_horizontally, 1)
+  H.ok(not ok4 and err4 == "No window to resize", "enlarge_horizontally plain error: " .. tostring(err4))
 end

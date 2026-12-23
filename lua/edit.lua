@@ -68,7 +68,7 @@ end
 
 local function check_writable(buf, opts)
   if buf.read_only and not (opts and opts.force) and not buf._writable_depth then
-    error("Buffer is read-only", 3)
+    error("Buffer is read-only", 0)
   end
 end
 
@@ -117,7 +117,7 @@ local function check_unprotected(buf, opts, insert_pos, del_s, del_e)
       local r = list[i]
       local s, e = r.start.pos, r.finish.pos
       if s < e and insert_pos > s and insert_pos < e then
-        error("Text is read-only", 3)
+        error("Text is read-only", 0)
       end
     end
   else
@@ -125,7 +125,7 @@ local function check_unprotected(buf, opts, insert_pos, del_s, del_e)
       local r = list[i]
       local s, e = r.start.pos, r.finish.pos
       if s < e and del_s < e and s < del_e then
-        error("Text is read-only", 3)
+        error("Text is read-only", 0)
       end
     end
   end

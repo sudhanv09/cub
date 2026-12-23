@@ -227,7 +227,7 @@ end
 
 function M.select(i)
   entries()
-  if not list[i] then error("No such tab: " .. tostring(i), 2) end
+  if not list[i] then error("No such tab: " .. tostring(i), 0) end
   if i == current then return end
   close_transients()
   show(i)
@@ -243,7 +243,7 @@ end
 function M.close(i)
   entries()
   i = i or current
-  if not list[i] then error("No such tab: " .. tostring(i), 2) end
+  if not list[i] then error("No such tab: " .. tostring(i), 0) end
   if #list == 1 then error("Attempt to delete the sole tab", 0) end
   close_transients()
   if i == current then
