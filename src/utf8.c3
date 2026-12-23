@@ -84,17 +84,8 @@ fn uint utf8_unit(char[] s, sz* used)
   sz n = utf8_seq_len(b0);
   if (n > 1 && s.len >= n)
   {
-    bool ok = true;
-    for (sz k = 1; k < n; k++)
-    {
-      if (!is_utf8_cont(s[k]))
-      {
-        ok = false;
-        break;
-      }
-    }
     uint cp;
-    if (ok && utf8_decode_seq(s[:n], &cp))
+    if (utf8_decode_seq(s[:n], &cp))
     {
       *used = n;
       return cp;
@@ -102,15 +93,6 @@ fn uint utf8_unit(char[] s, sz* used)
   }
   *used = 1;
   return REPLACEMENT_CHAR;
-}
-
-// Decodes the character starting at s[*i] and advances *i past it (always at least one byte).
-fn uint utf8_next(char[] s, sz* i)
-{
-  sz used;
-  uint cp = utf8_unit(s[*i..], &used);
-  *i += used;
-  return cp;
 }
 
 fn sz encode_utf8(uint cp, char[4]* out)
