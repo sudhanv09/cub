@@ -1378,32 +1378,21 @@ fn void x11_on_repaint_cb(GfxWindow* win, GfxRect bounds)
   }
 }
 
-fn int x11_button_press_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
+fn int x11_mods_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
 {
-  int ok = g_x11_prev_button_press != null ? g_x11_prev_button_press(d, ev, wire) : 1;
-  if (ok != 0 && ev.type == 4 && g_win != null && ev.xbutton.window == g_win.src.window)
+  X11WireFn prev = ev.type == 4 ? g_x11_prev_button_press
+                 : ev.type == 5 ? g_x11_prev_button_release : g_x11_prev_motion;
+  int ok = prev != null ? prev(d, ev, wire) : 1;
+  if (ok != 0 && g_win != null)
   {
-    g_server_mods = x11_state_to_mods(ev.xbutton.state);
-  }
-  return ok;
-}
-
-fn int x11_button_release_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
-{
-  int ok = g_x11_prev_button_release != null ? g_x11_prev_button_release(d, ev, wire) : 1;
-  if (ok != 0 && ev.type == 5 && g_win != null && ev.xbutton.window == g_win.src.window)
-  {
-    g_server_mods = x11_state_to_mods(ev.xbutton.state);
-  }
-  return ok;
-}
-
-fn int x11_motion_wire(x11::XDisplay* d, x11::XEvent* ev, void* wire)
-{
-  int ok = g_x11_prev_motion != null ? g_x11_prev_motion(d, ev, wire) : 1;
-  if (ok != 0 && ev.type == 6 && g_win != null && ev.xmotion.window == g_win.src.window)
-  {
-    g_server_mods = x11_state_to_mods(ev.xmotion.state);
+    if (ev.type == 6)
+    {
+      if (ev.xmotion.window == g_win.src.window) g_server_mods = x11_state_to_mods(ev.xmotion.state);
+    }
+    else if (ev.type == 4 || ev.type == 5)
+    {
+      if (ev.xbutton.window == g_win.src.window) g_server_mods = x11_state_to_mods(ev.xbutton.state);
+    }
   }
   return ok;
 }
@@ -1561,9 +1550,9 @@ fn void x11_open(GfxWindow* win)
 
   x11_wire_install(2, &x11_key_press_wire, &g_x11_prev_press);
   x11_wire_install(3, &x11_key_release_wire, &g_x11_prev_release);
-  x11_wire_install(4, &x11_button_press_wire, &g_x11_prev_button_press);
-  x11_wire_install(5, &x11_button_release_wire, &g_x11_prev_button_release);
-  x11_wire_install(6, &x11_motion_wire, &g_x11_prev_motion);
+  x11_wire_install(4, &x11_mods_wire, &g_x11_prev_button_press);
+  x11_wire_install(5, &x11_mods_wire, &g_x11_prev_button_release);
+  x11_wire_install(6, &x11_mods_wire, &g_x11_prev_motion);
   x11_wire_install(28, &x11_property_wire, &g_x11_prev_property);
   x11_wire_install(34, &x11_mapping_wire, &g_x11_prev_mapping);
   x11_wire_install(31, &x11_selectnotify_wire, &g_x11_prev_selectnotify);
