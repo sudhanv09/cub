@@ -31,9 +31,26 @@
 --                     line = 1-based line in the new file } without the file headers
 --   vcs.on_log(repo, argv, r), vcs.on_change()   set by cmd.vcs
 --
+-- The status is read once for all who show it:
+--   vcs.read(repo, snapshot, cb(model))   cb gets the backend's model, or
+--                     { head, error }. A run already under way is joined unless the
+--                     repository was invalidated since it started (or it does not
+--                     snapshot and this request does); the next one waits for it.
+--   vcs.invalidate(repo, snapshot)        something changed: subscribers read again.
+--                     Called after saving a file of the repository (and, for every
+--                     repository, without a snapshot when cub gets the focus), and
+--                     by whoever changes it.
+--   vcs.subscribe(fn(repo, snapshot))
+--
+-- What a file of the working tree is, for Dired: model.tree
+--   vcs.tree() -> tree                    { flags = { path -> bits }, ignored = { path } }
+--   vcs.tree_add(tree, path, flag)        a changed file (vcs.STAGED, CHANGED, UNTRACKED,
+--                     CONFLICT); its directories get the flag too
+--   vcs.ignored(tree, path) -> bool       path or a directory above it
+--
 -- A backend:
 --   status(job, snapshot, cb(model | nil, message))
---       model = { head, groups = { { name, title, entries = { { path, orig?, word } } } } }
+--       model = { head, tree, groups = { { name, title, entries = { { path, orig?, word } } } } }
 --       An entry may be left as its path (a string) until vcs.entry asks for it,
 --       which takes the group's `word`: building tens of thousands is slow.
 --   diff(job, group, entry, cb(text | nil, message))
@@ -41,14 +58,18 @@
 --       vcs.SHOWN), count, initial, state (differs when what would be committed does),
 --       question? (ask before committing), all?, change?, description? (jj) }
 --   commit(job, message, info, cb(r))
---   stage / unstage(job, paths | nil, cb(r))    only where there is an index;
---       nil: everything (not to be used while there are conflicts)
+--   stage / unstage(job, paths, cb(r))    only where there is an index
+--   stage_groups(job, wanted, conflicts, cb(r)), unstage_all(job, conflicts, cb(r))
+--       everything of the groups in wanted / of the index, but for the conflicting
+--       paths, without the caller naming the files
 --   pull(job, cb(r))
 --   push(job, cb(r, message, question))   r.pushed says what went where. message
 --       without r: nothing was run. question = { text, run(job, cb) }: push after a yes
 local core = require "core"
 local proc = require "proc"
 local echo = require "echo"
+local hooks = require "hooks"
+local bor, band = bit.bor, bit.band
 
 local M = {}
 
@@ -79,7 +100,7 @@ function M.repo(kind, root)
   if not repo or repo.kind ~= kind then
     repo = {
       kind = kind, root = root, name = root:match("([^/]+)$") or "/",
-      backend = require("vcs." .. kind), queue = {},
+      backend = require("vcs." .. kind), queue = {}, version = 0,
     }
     repos[root] = repo
   end
@@ -185,6 +206,101 @@ function M.cancel(repo)
     if not next(current.procs) then current:done() end
   end
   return label
+end
+
+---------------------------------------------------------------------------
+-- Reading the status, shared
+---------------------------------------------------------------------------
+
+local function start_read(repo, snapshot, callbacks)
+  local reading = { version = repo.version, snapshot = snapshot, callbacks = callbacks }
+  repo.reading = reading
+  -- A snapshot writes to a jj repository, so it takes its turn among the actions.
+  local queued = repo.kind == "jj" and snapshot and not M.busy(repo)
+  local function load(job)
+    repo.backend.status(job, queued, function(model, message)
+      job:done()
+      repo.reading = nil
+      model = model or { head = repo.root, error = message }
+      for i = 1, #reading.callbacks do
+        local ok, err = pcall(reading.callbacks[i], model)
+        if not ok then echo.error(tostring(err)) end
+      end
+      local next_read = repo.next_read
+      if next_read and not repo.reading then
+        repo.next_read = nil
+        start_read(repo, next_read.snapshot, next_read.callbacks)
+      end
+    end)
+  end
+  if queued then M.enqueue(repo, nil, load) else load(M.job(repo)) end
+end
+
+function M.read(repo, snapshot, cb)
+  local reading = repo.reading
+  if not reading then return start_read(repo, snapshot, { cb }) end
+  if reading.version == repo.version and (reading.snapshot or not snapshot) then
+    reading.callbacks[#reading.callbacks + 1] = cb
+    return
+  end
+  local next_read = repo.next_read
+  if not next_read then
+    next_read = { callbacks = {} }
+    repo.next_read = next_read
+  end
+  next_read.snapshot = next_read.snapshot or snapshot
+  next_read.callbacks[#next_read.callbacks + 1] = cb
+end
+
+local subscribers = {}
+
+function M.subscribe(fn) subscribers[#subscribers + 1] = fn end
+
+function M.invalidate(repo, snapshot)
+  repo.version = repo.version + 1
+  for i = 1, #subscribers do subscribers[i](repo, snapshot) end
+end
+
+hooks.add("after_save", function(buf)
+  if not next(repos) or not buf.path then return end
+  local path = core.file.realpath(buf.path) or buf.path
+  for root, repo in pairs(repos) do
+    local prefix = root == "/" and root or root .. "/"
+    if path:sub(1, #prefix) == prefix then M.invalidate(repo, true) end
+  end
+end)
+
+hooks.add("pre_event", function(ev)
+  if ev.kind ~= core.EV.FOCUS or ev.button ~= 1 then return end
+  for _, repo in pairs(repos) do M.invalidate(repo, false) end
+end)
+
+---------------------------------------------------------------------------
+-- The working tree by path
+---------------------------------------------------------------------------
+
+M.STAGED, M.CHANGED, M.UNTRACKED, M.CONFLICT = 1, 2, 4, 8
+
+function M.tree() return { flags = {}, ignored = {} } end
+
+function M.tree_add(tree, path, flag)
+  local flags = tree.flags
+  if path:byte(-1) == 47 then path = path:sub(1, -2) end
+  -- A directory that has the flag got it for all above it too.
+  while path do
+    local old = flags[path] or 0
+    if band(old, flag) ~= 0 then return end
+    flags[path] = bor(old, flag)
+    path = path:match("^(.*)/")
+  end
+end
+
+function M.ignored(tree, path)
+  while path do
+    if tree.ignored[path] then return true end
+    path = path:match("^(.*)/")
+  end
+  return false
 end
 
 ---------------------------------------------------------------------------

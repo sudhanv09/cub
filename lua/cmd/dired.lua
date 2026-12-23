@@ -62,7 +62,7 @@ modes.define_major("dired-mode", {
   label = "Dired",
   keymap = M.map,
   init = function(buf) header_line.set(buf, dir_header) end,
-  doc = "Major mode for browsing and operating on directories. Press Enter/e/f to open, m/u to mark, d/x/D to delete, C/R/+/M/S/T for file operations, g to refresh, C-x C-q for wdired, or q to quit.",
+  doc = "Major mode for browsing and operating on directories. Press Enter/e/f to open, m/u to mark, d/x/D to delete, C/R/+/M/S/T for file operations, g to refresh, C-x C-q for wdired, or q to quit. In a Git or jj repository a column shows + staged, ~ changed, ? untracked, ! conflicted and · ignored (on a directory: something below it); C-x g opens the status with the file at point selected.",
 })
 
 local view_ro_buffers = setmetatable({}, { __mode = "k" })

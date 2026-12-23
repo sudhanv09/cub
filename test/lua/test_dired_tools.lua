@@ -198,6 +198,31 @@ local function run()
     has(text, "+changed thirty\n")
     H.ok(not text:find("line 20", 1, true), "only three lines of context")
   end
+  -- The mark's file is offered only while the mark is active, and only a file.
+  do
+    local window_text = function() return H.minibuffer():match("with: (.*)$") end
+    local function offered()
+      H.type("=")
+      local got = window_text()
+      H.keys("C-g")
+      return got
+    end
+    to("qu'ote")
+    H.keys("C-space")
+    to("a b.txt")
+    H.eq(offered(), ddir .. "/qu'ote", "the file at the active mark")
+    H.keys("C-g")
+    H.eq(offered(), ddir .. "/", "a mark left behind is not offered")
+    assert(core.file.mkdir(ddir .. "/sub", 448))
+    H.keys("g")
+    to("sub")
+    H.keys("C-space")
+    to("a b.txt")
+    H.eq(offered(), ddir .. "/", "a directory is not offered")
+    H.keys("C-g")
+    assert(core.file.rmdir(ddir .. "/sub"))
+    H.keys("g")
+  end
   mark("-dash.txt")
   to("a b.txt")
   H.type("=")

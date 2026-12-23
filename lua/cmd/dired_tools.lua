@@ -661,8 +661,8 @@ local function other_dired(buf)
   return nil
 end
 
--- What `=` offers: the one other '*' marked file, the file at the mark, the backup, or the
--- same name in the other Dired window.
+-- What `=` offers: the one other '*' marked file, the file at the active mark, the backup,
+-- or the same name in the other Dired window.
 local function diff_default(buf, entry)
   local marked = dired.marked(buf, "*", { fallback = false })
   local others = {}
@@ -670,8 +670,10 @@ local function diff_default(buf, entry)
     if e.path ~= entry.path then others[#others + 1] = e end
   end
   if #others == 1 then return others[1].path end
-  local at_mark = dired.entry_at(buf, view.current():raw_mark())
-  if at_mark and at_mark.path ~= entry.path then return at_mark.path end
+  -- A mark that is not active was left by a search or a jump, not chosen for this.
+  local v = view.current()
+  local at_mark = v.mark_active and dired.entry_at(buf, v:raw_mark())
+  if at_mark and at_mark.type == "file" and at_mark.path ~= entry.path then return at_mark.path end
   if core.file.stat(entry.path .. "~") then return entry.path .. "~" end
   local dir = other_dired(buf)
   if dir and dir ~= buf.dired.dir then

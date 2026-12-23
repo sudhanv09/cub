@@ -91,7 +91,7 @@ end
 
 local DIM = {
   shadow = true, mode_line_inactive = true, dired_hidden = true, dired_details = true,
-  syntax_comment = true, syntax_doc_comment = true,
+  syntax_comment = true, syntax_doc_comment = true, dired_vcs_untracked = true, dired_vcs_ignored = true,
 }
 
 -- Distance in CIE Lab, for backgrounds that must be told apart at a glance.
