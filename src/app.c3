@@ -43,6 +43,7 @@ fn int run_window(String[] args)
   win.set_disabled_events({ .mouse_motion, .mouse_raw_motion, .mouse_enter, .mouse_leave, .window_moved });
 
   sys_reset(false, win);
+  defer platform_close();
   if (catch err = ui_open(win))
   {
     io::eprintfn("cub: cannot open ui: %s", err);

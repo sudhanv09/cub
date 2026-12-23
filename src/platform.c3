@@ -16,9 +16,11 @@ extern fn int cub_xkb_keymap_num_levels_for_key(void* keymap, uint key, uint lay
 extern fn int cub_xkb_keymap_num_layouts(void* keymap) @cname("xkb_keymap_num_layouts");
 extern fn int cub_xkb_keymap_key_repeats(void* keymap, uint key) @cname("xkb_keymap_key_repeats");
 extern fn void* cub_xkb_compose_state_new(void* table, int flags) @cname("xkb_compose_state_new");
+extern fn void cub_xkb_compose_state_unref(void* state) @cname("xkb_compose_state_unref");
 extern fn void cub_xkb_compose_state_reset(void* state) @cname("xkb_compose_state_reset");
 extern fn int cub_xkb_compose_state_get_utf8(void* state, char* buf, usz size) @cname("xkb_compose_state_get_utf8");
 extern fn void* cub_xkb_context_new(int flags) @cname("xkb_context_new");
+extern fn void cub_xkb_context_unref(void* ctx) @cname("xkb_context_unref");
 extern fn void* cub_xkb_compose_table_new_from_locale(void* ctx, ZString locale, int flags) @cname("xkb_compose_table_new_from_locale");
 extern fn void cub_xkb_compose_table_unref(void* table) @cname("xkb_compose_table_unref");
 
@@ -403,6 +405,7 @@ fn void platform_compose_init()
     g_compose_state = cub_xkb_compose_state_new(table, 0);
     cub_xkb_compose_table_unref(table);
   }
+  cub_xkb_context_unref(ctx);
 }
 
 // Feeds `sym` to Compose; returns the composed keysym when a sequence completed,
@@ -560,16 +563,30 @@ struct WlFractionalScaleListener
   void* preferred_scale;
 }
 
+const int WL_SURFACE_OUTPUTS_MAX = 16;
+wl::WlProxy*[WL_SURFACE_OUTPUTS_MAX] g_surface_outputs;
+int g_surface_outputs_len;
+
 fn void wl_recompute_integer_scale(GfxWindow* win)
 {
   if (g_fractional_mode) return;
-  int iscale = 1;
-  if (win != null && win.src.active_monitor != null)
+  int iscale = 0;
+  for (int i = 0; i < g_surface_outputs_len; i++)
+  {
+    GfxMonitorNode* node = (GfxMonitorNode*)wl::wl_proxy_get_user_data(g_surface_outputs[i]);
+    if (node != null)
+    {
+      float s = node.mon.scale.x;
+      int si = s >= 1.0f ? (int)(s + 0.5f) : 1;
+      if (si > iscale) iscale = si;
+    }
+  }
+  if (iscale < 1 && win != null && win.src.active_monitor != null)
   {
     float s = win.src.active_monitor.mon.scale.x;
     if (s >= 1.0f) iscale = (int)(s + 0.5f);
   }
-  else
+  if (iscale < 1)
   {
     if (try mon = gfx::get_primary_monitor())
     {
@@ -590,6 +607,7 @@ fn void wl_scale_open(GfxWindow* win)
   g_viewport = null;
   g_fractional = null;
   g_fractional_mode = false;
+  g_surface_outputs_len = 0;
 
   static wl::WlRegistryListener registry_listener;
   WlGlobalFn global = &wl_scale_global;
@@ -598,6 +616,7 @@ fn void wl_scale_open(GfxWindow* win)
   wl::WlProxy* registry = wl::wl_display_get_registry(wl::ctx.wl_display);
   wl::wl_registry_add_listener(registry, &registry_listener, null);
   wl::wl_display_roundtrip(wl::ctx.wl_display);
+  wl::wl_registry_destroy(registry);
 
   if (g_viewporter != null && g_fractional_manager != null)
   {
@@ -618,9 +637,11 @@ fn void wl_scale_open(GfxWindow* win)
 
 alias WlPreferredScaleFn = fn void(void*, wl::WlProxy*, uint);
 alias WlSurfaceEnterFn = fn void(void*, wl::WlProxy*, wl::WlProxy*);
+alias WlSurfaceLeaveFn = fn void(void*, wl::WlProxy*, wl::WlProxy*);
 alias WlOutputScaleFn = fn void(void*, wl::WlProxy*, int);
 
 WlSurfaceEnterFn g_surface_enter_original;
+WlSurfaceLeaveFn g_surface_leave_original;
 WlOutputScaleFn g_output_scale_original;
 bool g_surface_hooked;
 bool g_output_hooked;
@@ -628,6 +649,35 @@ bool g_output_hooked;
 fn void wl_surface_enter_hook(void* data, wl::WlProxy* surface, wl::WlProxy* output)
 {
   if (g_surface_enter_original != null) g_surface_enter_original(data, surface, output);
+  if (output != null)
+  {
+    bool seen = false;
+    for (int i = 0; i < g_surface_outputs_len; i++)
+    {
+      if (g_surface_outputs[i] == output) { seen = true; break; }
+    }
+    if (!seen && g_surface_outputs_len < WL_SURFACE_OUTPUTS_MAX)
+    {
+      g_surface_outputs[g_surface_outputs_len++] = output;
+    }
+  }
+  if (!g_fractional_mode && data != null) wl_recompute_integer_scale((GfxWindow*)data);
+}
+
+fn void wl_surface_leave_hook(void* data, wl::WlProxy* surface, wl::WlProxy* output)
+{
+  if (g_surface_leave_original != null) g_surface_leave_original(data, surface, output);
+  if (output != null)
+  {
+    for (int i = 0; i < g_surface_outputs_len; i++)
+    {
+      if (g_surface_outputs[i] == output)
+      {
+        g_surface_outputs[i] = g_surface_outputs[--g_surface_outputs_len];
+        break;
+      }
+    }
+  }
   if (!g_fractional_mode && data != null) wl_recompute_integer_scale((GfxWindow*)data);
 }
 
@@ -642,33 +692,38 @@ fn void wl_window_scale_hooks(GfxWindow* win)
   if (!g_surface_hooked && win.src.surface != null)
   {
     wl::WlSurfaceListener* l = (wl::WlSurfaceListener*)wl_proxy_get_listener(win.src.surface);
-    WlSurfaceEnterFn enter = &wl_surface_enter_hook;
-    if (l.enter != (void*)enter)
+    if (l != null)
     {
-      g_surface_enter_original = (WlSurfaceEnterFn)l.enter;
-      l.enter = (void*)enter;
-    }
-    g_surface_hooked = true;
-  }
-  if (!g_output_hooked)
-  {
-    GfxMonitorNode* node = gfx::_gfx.monitors.list.head;
-    while (node != null)
-    {
-      if (node.output != null)
+      WlSurfaceEnterFn enter = &wl_surface_enter_hook;
+      WlSurfaceLeaveFn leave = &wl_surface_leave_hook;
+      if (l.enter != (void*)enter)
       {
-        wl::WlOutputListener* l = (wl::WlOutputListener*)wl_proxy_get_listener(node.output);
-        WlOutputScaleFn scale = &wl_output_scale_hook;
-        if (l.scale != (void*)scale)
-        {
-          g_output_scale_original = (WlOutputScaleFn)l.scale;
-          l.scale = (void*)scale;
-        }
-        g_output_hooked = true;
-        break;
+        g_surface_enter_original = (WlSurfaceEnterFn)l.enter;
+        l.enter = (void*)enter;
       }
-      node = node.next;
+      if (l.leave != (void*)leave)
+      {
+        g_surface_leave_original = (WlSurfaceLeaveFn)l.leave;
+        l.leave = (void*)leave;
+      }
+      g_surface_hooked = true;
     }
+  }
+  GfxMonitorNode* node = gfx::_gfx.monitors.list.head;
+  WlOutputScaleFn scale = &wl_output_scale_hook;
+  while (node != null)
+  {
+    if (node.output != null)
+    {
+      wl::WlOutputListener* l = (wl::WlOutputListener*)wl_proxy_get_listener(node.output);
+      if (l != null && l.scale != (void*)scale)
+      {
+        if (g_output_scale_original == null) g_output_scale_original = (WlOutputScaleFn)l.scale;
+        l.scale = (void*)scale;
+      }
+      g_output_hooked = true;
+    }
+    node = node.next;
   }
 }
 
@@ -683,7 +738,11 @@ fn void platform_surface_sized(GfxWindow* win)
   }
   else if (win.src.surface != null)
   {
-    wl::wl_proxy_marshal_flags(win.src.surface, 8, null, wl::wl_proxy_get_version(win.src.surface), 0, g_integer_scale);
+    uint ver = wl::wl_proxy_get_version(win.src.surface);
+    if (ver >= 3)
+    {
+      wl::wl_proxy_marshal_flags(win.src.surface, 8, null, ver, 0, g_integer_scale);
+    }
   }
 }
 
@@ -965,6 +1024,7 @@ fn void wl_drop_hook()
 {
   if (g_wl_drop_hooked || wl::ctx.data_device == null) return;
   wl::WlDataDeviceListener* l = (wl::WlDataDeviceListener*)wl_proxy_get_listener(wl::ctx.data_device);
+  if (l == null) return;
   WlDropFn drop = &platform_wl_drop;
   if (l.drop != (void*)drop)
   {
@@ -1012,13 +1072,16 @@ fn void wl_window_hooks(GfxWindow* win)
   if (!g_wl_toplevel_hooked && win.src.xdg_toplevel != null)
   {
     wl::XdgToplevelListener* l = (wl::XdgToplevelListener*)wl_proxy_get_listener(win.src.xdg_toplevel);
-    XdgToplevelConfigureFn conf = &wl_toplevel_configure_hook;
-    if (l.configure != (void*)conf)
+    if (l != null)
     {
-      g_xdg_configure_original = (XdgToplevelConfigureFn)l.configure;
-      l.configure = (void*)conf;
+      XdgToplevelConfigureFn conf = &wl_toplevel_configure_hook;
+      if (l.configure != (void*)conf)
+      {
+        g_xdg_configure_original = (XdgToplevelConfigureFn)l.configure;
+        l.configure = (void*)conf;
+      }
+      g_wl_toplevel_hooked = true;
     }
-    g_wl_toplevel_hooked = true;
   }
   wl_window_scale_hooks(win);
 }
@@ -1510,6 +1573,47 @@ fn void platform_open(GfxWindow* win)
   else
   {
     x11_open(win);
+  }
+}
+
+fn void platform_close()
+{
+  wl_drop_finish(false);
+  platform_queue_clear();
+  platform_repeat_clear();
+  if (g_drop_mem.len > 0)
+  {
+    free(g_drop_mem);
+    g_drop_mem = {};
+  }
+  if (g_compose_state != null)
+  {
+    cub_xkb_compose_state_unref(g_compose_state);
+    g_compose_state = null;
+  }
+  if (on_wayland())
+  {
+    if (g_fractional != null)
+    {
+      wl::wl_proxy_marshal_flags(g_fractional, 0, null, 1, wl::WL_MARSHAL_FLAG_DESTROY);
+      g_fractional = null;
+    }
+    if (g_viewport != null)
+    {
+      wl::wl_proxy_marshal_flags(g_viewport, 0, null, 1, wl::WL_MARSHAL_FLAG_DESTROY);
+      g_viewport = null;
+    }
+    if (g_fractional_manager != null)
+    {
+      wl::wl_proxy_marshal_flags(g_fractional_manager, 0, null, 1, wl::WL_MARSHAL_FLAG_DESTROY);
+      g_fractional_manager = null;
+    }
+    if (g_viewporter != null)
+    {
+      wl::wl_proxy_marshal_flags(g_viewporter, 0, null, 1, wl::WL_MARSHAL_FLAG_DESTROY);
+      g_viewporter = null;
+    }
+    g_surface_outputs_len = 0;
   }
 }
 

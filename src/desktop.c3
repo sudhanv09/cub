@@ -140,7 +140,7 @@ fn void wl_hook_input()
   {
     wl::WlPointerListener* l = (wl::WlPointerListener*)wl_proxy_get_listener(wl::ctx.wl_pointer);
     WlButtonFn button = &wl_on_button;
-    if (l.button != (void*)button)
+    if (l != null && l.button != (void*)button)
     {
       g_wl_enter = (WlEnterFn)l.enter;
       g_wl_motion = (WlMotionFn)l.motion;
@@ -156,7 +156,7 @@ fn void wl_hook_input()
   {
     wl::WlKeyboardListener* l = (wl::WlKeyboardListener*)wl_proxy_get_listener(wl::ctx.wl_keyboard);
     WlKeyFn key = &wl_on_key;
-    if (l.key != (void*)key)
+    if (l != null && l.key != (void*)key)
     {
       g_wl_kb_enter = (WlKbEnterFn)l.enter;
       g_wl_kb_leave = (WlKbLeaveFn)l.leave;
