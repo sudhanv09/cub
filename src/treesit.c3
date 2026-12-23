@@ -326,7 +326,10 @@ fn char ts_query_unit(TsQueryScan* s)
     {
       char d = s.src[s.i];
       s.i += 1;
-      if (d == '\\' && s.i < s.src.len) { s.i += 1; }
+      if (d == '\\' && s.i < s.src.len)
+      {
+        s.i += 1;
+      }
       else if (d == '"')
       {
         break;
@@ -376,7 +379,11 @@ fn void ts_split_patterns(String src, List{TsPatternSlice}* out)
       sz pos = skip.i;
       char c = ts_query_unit(&skip);
       if (c == ';') continue;
-      if (!ts_is_space(c)) { skip.i = pos; break; }
+      if (!ts_is_space(c))
+      {
+        skip.i = pos;
+        break;
+      }
     }
     i = skip.i;
     if (i >= src.len) break;
@@ -401,13 +408,19 @@ fn void ts_split_patterns(String src, List{TsPatternSlice}* out)
       {
         sz ws = i;
         while (ws < src.len && ts_is_space(src[ws])) ws += 1;
-        if (ws >= src.len || src[ws] != '@') break;
-        i = ws + 1;
-        while (i < src.len)
+        if (ws < src.len && src[ws] == '@')
         {
-          char ch = src[i];
-          if (ts_is_space(ch) || ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == ';') break;
-          i += 1;
+          i = ws + 1;
+          while (i < src.len)
+          {
+            char ch = src[i];
+            if (ts_is_space(ch) || ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == ';') break;
+            i += 1;
+          }
+        }
+        else
+        {
+          break;
         }
       }
       out.push({ start, i });
@@ -539,6 +552,24 @@ fn void ts_grammar_update_faces(TsGrammar* g)
   g.has_layout_captures = any_layout;
 }
 
+fn void ts_update_all_grammar_faces()
+{
+  TsState* st = ts_state();
+  for (sz i = 0; i < st.grammar_count; i++)
+  {
+    if (st.grammars[i] != null && st.grammars[i].hl_query != null)
+    {
+      ts_grammar_update_faces(st.grammars[i]);
+    }
+  }
+}
+
+fn bool ts_predicate_known(String name)
+{
+  return name == "eq?" || name == "any-of?" || name == "lua-match?"
+      || name == "not-eq?" || name == "not-any-of?" || name == "not-lua-match?";
+}
+
 fn void ts_collect_unknown_predicates(TsGrammar* g)
 {
   if (g.hl_query == null) return;
@@ -563,8 +594,7 @@ fn void ts_collect_unknown_predicates(TsGrammar* g)
       expect_name = false;
       if (step[i].type != TS_QUERY_PREDICATE_STEP_TYPE_STRING) continue;
       String name = ts_query_string(g.hl_query, step[i].value_id);
-      if (name != "eq?" && name != "any-of?" && name != "lua-match?"
-        && name != "not-eq?" && name != "not-any-of?" && name != "not-lua-match?")
+      if (!ts_predicate_known(name))
       {
         bool dup = false;
         foreach (u : unknown)
@@ -650,6 +680,17 @@ fn bool ts_grammar_file_exists(String name)
   return false;
 }
 
+fn TsGrammar* ts_find_grammar_cached(String name)
+{
+  TsState* st = ts_state();
+  for (sz i = 0; i < st.grammar_count; i++)
+  {
+    TsGrammar* g = st.grammars[i];
+    if (g != null && g.name == name) return g;
+  }
+  return null;
+}
+
 fn void ts_grammar_free(TsGrammar* g)
 {
   if (g == null) return;
@@ -661,9 +702,15 @@ fn void ts_grammar_free(TsGrammar* g)
   if (g.extra_path_used.len > 0) free(g.extra_path_used);
   if (g.capture_faces.len > 0) free(g.capture_faces);
   if (g.capture_is_layout.len > 0) free(g.capture_is_layout);
-  foreach (bp : g.bad_patterns) if (bp.snippet.len > 0) free(bp.snippet);
+  foreach (bp : g.bad_patterns)
+  {
+    if (bp.snippet.len > 0) free(bp.snippet);
+  }
   if (g.bad_patterns.len > 0) free(g.bad_patterns);
-  foreach (u : g.unknown_predicates) if (u.len > 0) free(u);
+  foreach (u : g.unknown_predicates)
+  {
+    if (u.len > 0) free(u);
+  }
   if (g.unknown_predicates.len > 0) free(g.unknown_predicates);
   free(g);
 }
@@ -725,16 +772,7 @@ fn TsGrammar* ts_load_grammar_impl(String raw_name, bool retry_failed, bool fenc
   if (raw_name.len == 0) return null;
   String name = ts_canonical_lang(raw_name);
   TsState* st = ts_state();
-  TsGrammar* existing = null;
-  for (sz i = 0; i < st.grammar_count; i++)
-  {
-    TsGrammar* g = st.grammars[i];
-    if (g != null && g.name == name)
-    {
-      existing = g;
-      break;
-    }
-  }
+  TsGrammar* existing = ts_find_grammar_cached(name);
   if (existing != null)
   {
     if (!existing.failed) return existing;
@@ -761,6 +799,7 @@ fn TsGrammar* ts_load_grammar_impl(String raw_name, bool retry_failed, bool fenc
   g.name = name.copy(mem);
   g.extra_path_used = st.extra_path.len > 0 ? st.extra_path.copy(mem) : "";
 
+  String file_name = name;
   String alt_name = "";
   @pool()
   {
@@ -776,7 +815,7 @@ fn TsGrammar* ts_load_grammar_impl(String raw_name, bool retry_failed, bool fenc
     bool ok = false;
     foreach (dir : dirs[:nd])
     {
-      ok = ts_try_open_grammar(dir, name, name, &handle, &lang, &found_path, &fail_reason);
+      ok = ts_try_open_grammar(dir, file_name, name, &handle, &lang, &found_path, &fail_reason);
       if (!ok && alt_name.len > 0 && fail_reason == "missing")
       {
         ok = ts_try_open_grammar(dir, alt_name, name, &handle, &lang, &found_path, &fail_reason);
@@ -934,7 +973,10 @@ fn bool ts_progress_cb(TSParseState* state)
     ctx.hit_total_budget = true;
     return true;
   }
-  if (ctx.slice_us > 0 && elapsed >= ctx.slice_us) return true;
+  if (ctx.slice_us > 0 && elapsed >= ctx.slice_us)
+  {
+    return true;
+  }
   return false;
 }
 
@@ -1035,7 +1077,10 @@ fn TsInjection* ts_injection_for(TsBuf* tb, TsGrammar* grammar, TsByteRange[] ra
       break;
     }
     if (found == null && inj.seen_pass != tb.inj_pass
-      && inj.ranges[0].start < ranges[^1].end && ranges[0].start < inj.ranges[^1].end) found = inj;
+      && inj.ranges[0].start < ranges[^1].end && ranges[0].start < inj.ranges[^1].end)
+    {
+      found = inj;
+    }
   }
   if (found == null)
   {
@@ -1139,7 +1184,10 @@ fn void ts_list_add(TsBuf* tb)
 fn void ts_list_remove(TsBuf* tb)
 {
   TsState* st = ts_state();
-  if (tb.prev != null) { tb.prev.next = tb.next; }
+  if (tb.prev != null)
+  {
+    tb.prev.next = tb.next;
+  }
   else if (st.active_head == tb)
   {
     st.active_head = tb.next;
@@ -1169,7 +1217,10 @@ fn TSPoint ts_advance_point(TSPoint start, char[] text)
       last_nl = i;
     }
   }
-  if (nl == 0) return { start.row, start.column + (uint)text.len };
+  if (nl == 0)
+  {
+    return { start.row, start.column + (uint)text.len };
+  }
   return { start.row + nl, (uint)(text.len - last_nl - 1) };
 }
 
@@ -1486,7 +1537,10 @@ fn bool ts_step_pass(TsState* st, ulong slice, ulong start, bool shown)
       ulong elapsed = ts_now_us() - start;
       if (elapsed >= slice) return true;
       st.step_cursor = next;
-      if (ts_buf_needs_parse(scan)) { (void)ts_parse_slice_buf(scan, slice - elapsed); }
+      if (ts_buf_needs_parse(scan))
+      {
+        (void)ts_parse_slice_buf(scan, slice - elapsed);
+      }
       else
       {
         while (TsInjection* inj = ts_next_injection(scan))
@@ -1690,7 +1744,10 @@ fn bool ts_pred_arg_text(TSQuery* q, TSQueryMatch* match, TextBuf* text, TSQuery
   {
     for (ushort i = 0; i < match.capture_count; i++)
     {
-      if (match.captures[i].index == arg.value_id) return ts_read_node_text(text, match.captures[i].node, buf, out);
+      if (match.captures[i].index == arg.value_id)
+      {
+        return ts_read_node_text(text, match.captures[i].node, buf, out);
+      }
     }
   }
   return false;
@@ -1719,9 +1776,21 @@ fn bool ts_predicates_pass(TSQuery* q, uint pattern, TSQueryMatch* match, TextBu
     if (step[i].type != TS_QUERY_PREDICATE_STEP_TYPE_STRING) return false;
     String name = ts_query_string(q, step[i].value_id);
     bool neg = false;
-    if (name == "not-eq?") { neg = true; name = "eq?"; }
-    else if (name == "not-any-of?") { neg = true; name = "any-of?"; }
-    else if (name == "not-lua-match?") { neg = true; name = "lua-match?"; }
+    if (name == "not-eq?")
+    {
+      neg = true;
+      name = "eq?";
+    }
+    else if (name == "not-any-of?")
+    {
+      neg = true;
+      name = "any-of?";
+    }
+    else if (name == "not-lua-match?")
+    {
+      neg = true;
+      name = "lua-match?";
+    }
 
     if (name == "eq?")
     {
@@ -1932,7 +2001,10 @@ fn void ts_collect_spans_for_query(TextBuf* text, TsGrammar* g, TSTree* tree,
         .priority = pri_base + (int)match.pattern_index,
       };
       out.push(sp);
-      if (layout_out != null && g.capture_is_layout[cap.index]) layout_out.push(sp);
+      if (layout_out != null && g.capture_is_layout[cap.index])
+      {
+        layout_out.push(sp);
+      }
     }
   }
 }
@@ -2104,8 +2176,8 @@ fn void ts_update_view_syntax(UiView* v, TextBuf* text, List{TsByteRange}* range
   TsBuf* tb = text != null ? (TsBuf*)text.ts : null;
   if (tb == null || tb.tree == null || tb.grammar == null || tb.grammar.failed)
   {
-    v.syntax_spans.free();
-    v.syntax_layout_spans.free();
+    if (!v.syntax_spans.is_empty()) v.syntax_spans.free();
+    if (!v.syntax_layout_spans.is_empty()) v.syntax_layout_spans.free();
     v.syntax_key = {};
     return;
   }
@@ -2127,12 +2199,18 @@ fn void ts_update_view_syntax(UiView* v, TextBuf* text, List{TsByteRange}* range
     .range_hash = ts_ranges_hash(ranges.array_view()),
   };
   if (v.syntax_key.valid
-    && v.syntax_key.buf == key.buf && v.syntax_key.ts_gen == key.ts_gen
-    && v.syntax_key.text_edits == key.text_edits && v.syntax_key.face_gen == key.face_gen
-    && v.syntax_key.span_gen == key.span_gen && v.syntax_key.folds_gen == key.folds_gen
-    && v.syntax_key.narrow_gen == key.narrow_gen && v.syntax_key.wrap == key.wrap
-    && v.syntax_key.scroll_x == key.scroll_x && v.syntax_key.inj_gen == key.inj_gen
-    && v.syntax_key.range_count == key.range_count && v.syntax_key.range_hash == key.range_hash)
+    && v.syntax_key.buf == key.buf
+    && v.syntax_key.ts_gen == key.ts_gen
+    && v.syntax_key.text_edits == key.text_edits
+    && v.syntax_key.face_gen == key.face_gen
+    && v.syntax_key.span_gen == key.span_gen
+    && v.syntax_key.folds_gen == key.folds_gen
+    && v.syntax_key.narrow_gen == key.narrow_gen
+    && v.syntax_key.wrap == key.wrap
+    && v.syntax_key.scroll_x == key.scroll_x
+    && v.syntax_key.inj_gen == key.inj_gen
+    && v.syntax_key.range_count == key.range_count
+    && v.syntax_key.range_hash == key.range_hash)
   {
     return;
   }
@@ -2198,7 +2276,10 @@ fn int cub_ts_attach(long buf, char* lang_ptr, long lang_len) @export("cub_ts_at
   text.ts = tb;
   ts_list_add(tb);
 
-  if (ts_len_over_limit(st, text.len())) ts_mark_too_large(tb);
+  if (ts_len_over_limit(st, text.len()))
+  {
+    ts_mark_too_large(tb);
+  }
   return CUB_OK;
 }
 
@@ -2252,10 +2333,7 @@ fn int cub_ts_set_face_id(char* name_ptr, long name_len, int face_id) @export("c
     {
       st.face_ids[i] = face_id;
       st.face_gen += 1;
-      for (sz k = 0; k < st.grammar_count; k++)
-      {
-        if (st.grammars[k] != null && st.grammars[k].hl_query != null) ts_grammar_update_faces(st.grammars[k]);
-      }
+      ts_update_all_grammar_faces();
       ui_state().redraw = true;
       return CUB_OK;
     }
@@ -2381,7 +2459,10 @@ fn bool ts_nodes_equal(TSNode a, TSNode b)
   TSPoint sb = ts_node_start_point(b);
   TSPoint ea = ts_node_end_point(a);
   TSPoint eb = ts_node_end_point(b);
-  if (sa.row != sb.row || sa.column != sb.column || ea.row != eb.row || ea.column != eb.column) return false;
+  if (sa.row != sb.row || sa.column != sb.column || ea.row != eb.row || ea.column != eb.column)
+  {
+    return false;
+  }
   if (ts_node_type_string(a) != ts_node_type_string(b)) return false;
   if (ts_node_is_named(a) != ts_node_is_named(b)) return false;
   uint ca = ts_node_child_count(a);
@@ -2664,7 +2745,10 @@ fn int cub_ts_node_motion(long buf, long pos, int kind, long* out_pos) @export("
               }
               descend = true;
             }
-            else if (!text_node && (sb < p || node.id == root.id)) { descend = true; }
+            else if (!text_node && (sb < p || node.id == root.id))
+            {
+              descend = true;
+            }
           }
           if (!ts_cursor_next(&cursor, descend)) break;
         }
@@ -2788,19 +2872,23 @@ fn int cub_ts_fold_ranges(long buf, long* out_starts, long* out_ends, int max_co
     TSPoint sp = ts_node_start_point(node);
     TSPoint ep = ts_node_end_point(node);
     bool multi = ep.row > sp.row;
-    if (multi && node.id != root.id && eb > sb && ts_node_is_named(node)
-      && ts_is_foldable_type(ts_node_type_string(node)))
+    if (multi && node.id != root.id && eb > sb && ts_node_is_named(node))
     {
-      long start_row = (long)sp.row;
-      long end_row = (long)ep.row - (ep.column == 0 && ep.row > sp.row ? 1 : 0);
-      if (end_row > start_row)
+      String tname = ts_node_type_string(node);
+      if (ts_is_foldable_type(tname))
       {
-        if (count < max_count && out_starts != null && out_ends != null)
+        long start_row = (long)sp.row;
+        long end_row = (long)ep.row;
+        if (ep.column == 0 && end_row > start_row) end_row -= 1;
+        if (end_row > start_row)
         {
-          out_starts[count] = start_row;
-          out_ends[count] = end_row;
+          if (count < max_count && out_starts != null && out_ends != null)
+          {
+            out_starts[count] = start_row;
+            out_ends[count] = end_row;
+          }
+          count += 1;
         }
-        count += 1;
       }
     }
     if (!ts_cursor_next(&cursor, multi)) break;
@@ -2819,7 +2907,10 @@ fn long cub_ts_status_info(long buf, char* out, long cap) @export("cub_ts_status
   defer ds.free();
 
   TsBuf* tb = (TsBuf*)text.ts;
-  if (tb == null) { ds.append("treesit: not attached\n"); }
+  if (tb == null)
+  {
+    ds.append("treesit: not attached\n");
+  }
   else
   {
     TsGrammar* g = tb.grammar;
@@ -2836,7 +2927,10 @@ fn long cub_ts_status_info(long buf, char* out, long cap) @export("cub_ts_status
       tb.last_slice_us, tb.max_slice_us, tb.budget_drops);
     ds.appendf("query: %d patterns, %d captures, %d skipped\n",
       g.hl_pattern_count, g.hl_capture_count, g.bad_patterns.len);
-    foreach (bp : g.bad_patterns) ds.appendf("  skipped line %d (err %d): %s\n", bp.line, bp.error_type, bp.snippet);
+    foreach (bp : g.bad_patterns)
+    {
+      ds.appendf("  skipped line %d (err %d): %s\n", bp.line, bp.error_type, bp.snippet);
+    }
     if (g.unknown_predicates.len > 0)
     {
       ds.append("unknown predicates:");
