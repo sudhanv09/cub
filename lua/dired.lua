@@ -251,9 +251,19 @@ local function format_size(n, fmt)
   return string.format("%d%s", math.ceil(v), SIZE_UNITS[i])
 end
 
-local mtime_cached_secs, mtime_cached_fmt, mtime_cached_text
-local size_cached_n, size_cached_fmt, size_cached_text
-local nlink_cache = {}
+local function cached(fn)
+  local k1, k2, val
+  return function(a, b)
+    if a == k1 and b == k2 then return val end
+    val = fn(a, b)
+    k1, k2 = a, b
+    return val
+  end
+end
+
+local cached_size = cached(format_size)
+local cached_mtime = cached(function(secs, fmt) return os.date(fmt, secs) end)
+local cached_nlink = cached(tostring)
 local function entry_face(entry)
   local t = entry.type
   if t == "symlink" then
@@ -273,38 +283,18 @@ end
 M.columns = {
   mark = function(entry, ctx)
     local state = ctx.buf.dired
-    local ch = state and state.marks[entry.name]
-    return ch or " "
+    return (state and state.marks[entry.name]) or " "
   end,
   mode = function(entry) return mode_string(entry) end,
-  nlink = function(entry)
-    local n = entry.nlink or 0
-    local s = nlink_cache[n]
-    if not s then
-      s = tostring(n)
-      nlink_cache[n] = s
-    end
-    return s
-  end,
+  nlink = function(entry) return cached_nlink(entry.nlink or 0) end,
   owner = function(entry) return core.file.user_name(entry.uid or 0) end,
   group = function(entry) return core.file.group_name(entry.gid or 0) end,
   size = function(entry, ctx)
-    local n = tonumber(entry.size) or 0
-    local fmt = ctx.options.size_format
-    if n == size_cached_n and fmt == size_cached_fmt then return size_cached_text end
-    local text = format_size(n, fmt)
-    size_cached_n, size_cached_fmt, size_cached_text = n, fmt, text
-    return text
+    return cached_size(tonumber(entry.size) or 0, ctx.options.size_format)
   end,
   mtime = function(entry, ctx)
     local secs = math.floor(tonumber(entry.mtime_ns) / 1e9)
-    local fmt = ctx.options.time_format
-    if secs == mtime_cached_secs and fmt == mtime_cached_fmt then
-      return mtime_cached_text
-    end
-    local text = os.date(fmt, secs)
-    mtime_cached_secs, mtime_cached_fmt, mtime_cached_text = secs, fmt, text
-    return text
+    return cached_mtime(secs, ctx.options.time_format)
   end,
   name = function(entry)
     local text = M.escape_name(entry.name)
@@ -445,26 +435,21 @@ end
 -- Every view currently showing buf: all window views plus the current view (which may be
 -- independent of the window tree, e.g. the minibuffer).
 local function views_showing(buf)
-  local out = {}
-  local seen = {}
+  local out, seen = {}, {}
+  local function add(v)
+    if v and v.buf == buf and not seen[v] then
+      seen[v] = true
+      out[#out + 1] = v
+    end
+  end
   local window = package.loaded["window"]
   if window then
     local ok_list, wins = pcall(window.all)
     if ok_list and wins then
-      for _, w in ipairs(wins) do
-        local v = w.view or w
-        if v and v.buf == buf and not seen[v] then
-          seen[v] = true
-          out[#out + 1] = v
-        end
-      end
+      for _, w in ipairs(wins) do add(w.view or w) end
     end
   end
-  local v = current_view_for(buf)
-  if v and not seen[v] then
-    seen[v] = true
-    out[#out + 1] = v
-  end
+  add(current_view_for(buf))
   return out
 end
 
@@ -801,8 +786,7 @@ function M.set_mark(buf, entry, char)
   if not state then return end
   local name = entry_name(entry)
   if not name then return end
-  local mark = char
-  if mark == " " then mark = nil end
+  local mark = (char ~= " " and char) or nil
   local old = state.marks[name]
   if old == mark then return end
   state.marks[name] = mark
@@ -858,12 +842,9 @@ function M.hide(buf, entry)
   local line_text = buf:line_text(line)
   local line_len = #line_text
   local line_count = buf:line_count()
-  local dstart, dfinish
-  if line == line_count - 1 then
-    dstart, dfinish = line_start - 1, line_start + line_len
-  else
-    dstart, dfinish = line_start, line_start + line_len + 1
-  end
+  local last = line == line_count - 1
+  local dstart = line_start - (last and 1 or 0)
+  local dfinish = line_start + line_len + (last and 0 or 1)
   local removed = dfinish - dstart
   buffer.with_writable(buf, function()
     edit.replace(buf, dstart, dfinish, "", { undo = false, force = true })
