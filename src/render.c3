@@ -796,14 +796,7 @@ fn bool LineIter.next(&self)
 fn int Renderer.point_x(&self, TextBuf* text, sz point, UiConfig* cfg)
 {
   LineCol lc = text.byte_to_line_col(point);
-  LineIter it;
-  it.init(self, text, point - lc.col, cfg);
-  while (it.next())
-  {
-    if (it.start >= point) return it.cell_x;
-    if (point < it.start + it.n) return it.cell_x;
-  }
-  return it.rx;
+  return self.point_x_in_row(text, point - lc.col, point, cfg);
 }
 
 const sz POINT_X_CHECKPOINT_STEP = 256;
