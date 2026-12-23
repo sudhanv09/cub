@@ -12,6 +12,9 @@ local modes = require "modes"
 local buffer = require "buffer"
 local echo = require "echo"
 local timer = require "timer"
+local commands = require "commands"
+local view = require "view"
+local fold = require "fold"
 
 local M = {}
 
@@ -175,6 +178,100 @@ hooks.add("post_event", function()
     schedule_retry_if_needed(buf)
   end
 end)
+
+-- Node motion helper used by cmd.sexp (0=fwd, 1=bwd, 2=up, 3=down).
+function M.node_motion(buf, pos, kind)
+  if not buf or not buf.treesit_lang or not buf.id then return nil end
+  return core.ts.node_motion(buf.id, pos, kind)
+end
+
+-- Expand / contract region by syntax node.
+local expand_stacks = setmetatable({}, { __mode = "k" })
+
+commands.define("expand_region", function()
+  local buf, v = buffer.current(), view.current()
+  if not buf or not buf.treesit_lang then
+    echo.show("treesit: no syntax tree in buffer")
+    return
+  end
+  local pt = v:point()
+  local s, e = pt, pt
+  if v.mark_active then
+    local mk = v:mark()
+    s, e = math.min(pt, mk), math.max(pt, mk)
+  end
+  local ns, ne = core.ts.node_expand(buf.id, s, e)
+  if not ns then return end
+  local stack = expand_stacks[v]
+  if not stack then
+    stack = {}
+    expand_stacks[v] = stack
+  end
+  stack[#stack + 1] = { point = pt, mark = v:mark(), active = v.mark_active }
+  v:set_mark(ns)
+  v:set_point(ne)
+  v.mark_active = true
+end, "Expand the selected region to the enclosing syntax node.")
+
+commands.define("contract_region", function()
+  local v = view.current()
+  local stack = expand_stacks[v]
+  if not stack or #stack == 0 then return end
+  local prev = table.remove(stack)
+  v:set_point(prev.point)
+  if prev.mark ~= nil then v:set_mark(prev.mark) end
+  v.mark_active = prev.active
+end, "Contract the selected region to its previous expand_region state.")
+
+commands.define("treesit_inspect", function()
+  local buf, v = buffer.current(), view.current()
+  if not buf or not buf.id then return end
+  local text = core.ts.status_info(buf.id)
+  if buf.treesit_lang then
+    local ninfo = core.ts.node_info(buf.id, v:point())
+    if ninfo ~= "" then text = text .. "\n" .. ninfo end
+  end
+  local ibuf
+  for _, b in ipairs(buffer.list()) do
+    if b.name == "*Treesit*" then ibuf = b; break end
+  end
+  if not ibuf then
+    ibuf = buffer.new("*Treesit*")
+  end
+  local edit = require "edit"
+  ibuf.read_only = false
+  if ibuf:len() > 0 then edit.delete(ibuf, 0, ibuf:len()) end
+  edit.insert(ibuf, 0, text)
+  ibuf.read_only = true
+  ibuf.saved_gen = ibuf.gen
+  v:set_buffer(ibuf)
+  buffer.set_current(ibuf)
+  v:set_point(0)
+end, "Inspect tree-sitter grammar, query diagnostics, and syntax node at point.")
+
+-- Fold provider (priority 25: above delimiter=20 and indent=10, below marker=30).
+fold.register_provider("treesit", {
+  priority = 25,
+  all_ranges = function(buf)
+    if not buf or not buf.treesit_lang or not buf.id then return {} end
+    return core.ts.fold_ranges(buf.id)
+  end,
+  range_at = function(buf, line)
+    if not buf or not buf.treesit_lang or not buf.id then return nil end
+    local ranges = core.ts.fold_ranges(buf.id)
+    local best_s, best_e
+    for i = 1, #ranges do
+      local s, e = ranges[i][1], ranges[i][2]
+      if s <= line and e >= line then
+        if not best_s or (e - s) < (best_e - best_s) then
+          best_s, best_e = s, e
+        end
+      end
+    end
+    if best_s then return best_s, best_e end
+    return nil
+  end,
+})
 
 M.sync_faces()
 

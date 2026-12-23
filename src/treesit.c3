@@ -2118,6 +2118,272 @@ fn long cub_ts_grammar_status(char* lang_ptr, long lang_len, char* out, long cap
   return len;
 }
 
+// Copies and returns node hierarchy at `pos` for `treesit_inspect`.
+fn long cub_ts_node_info(long buf, long pos, char* out, long cap) @export("cub_ts_node_info")
+{
+  if (cap < 0) return CUB_E_INVALID;
+  TextBuf* text = api_buf(buf);
+  if (text == null) return CUB_E_BAD_HANDLE;
+  if (pos < 0 || pos > (long)text.len()) return CUB_E_RANGE;
+  TsBuf* tb = (TsBuf*)text.ts;
+  if (tb == null || tb.tree == null) return 0;
+
+  DString ds;
+  ds.init(mem);
+  defer ds.free();
+
+  TSNode root = ts_tree_root_node(tb.tree);
+  TSNode cur = ts_node_named_descendant_for_byte_range(root, (uint)pos, (uint)pos);
+  int depth = 0;
+  while (!ts_node_is_null(cur) && depth < 64)
+  {
+    uint sb = ts_node_start_byte(cur);
+    uint eb = ts_node_end_byte(cur);
+    TSPoint sp = ts_node_start_point(cur);
+    TSPoint ep = ts_node_end_point(cur);
+    char* tptr = ts_node_type(cur);
+    String tname = tptr != null ? ((ZString)tptr).str_view() : "?";
+    ds.appendf("%s%s [%d..%d] (%d:%d..%d:%d)%s\n",
+      depth == 0 ? "node: " : "  <- ",
+      tname, sb, eb,
+      sp.row + 1, sp.column + 1, ep.row + 1, ep.column + 1,
+      ts_node_has_error(cur) ? " [ERROR]" : "");
+    cur = ts_node_parent(cur);
+    depth += 1;
+  }
+  String s = ds.str_view();
+  long len = (long)s.len;
+  if (len <= cap && out != null && len > 0) mem::copy(out, s.ptr, (sz)len);
+  return len;
+}
+
+// Node movement for C-M-f (0), C-M-b (1), C-M-u (2), C-M-d (3).
+// Returns 1 if moved, 0 if no tree or nowhere to move, negative on error.
+fn int cub_ts_node_motion(long buf, long pos, int kind, long* out_pos) @export("cub_ts_node_motion")
+{
+  TextBuf* text = api_buf(buf);
+  if (text == null) return CUB_E_BAD_HANDLE;
+  if (out_pos == null) return CUB_E_INVALID;
+  sz len = text.len();
+  if (pos < 0 || pos > (long)len) return CUB_E_RANGE;
+  TsBuf* tb = (TsBuf*)text.ts;
+  if (tb == null || tb.tree == null) return 0;
+
+  TSNode root = ts_tree_root_node(tb.tree);
+  if (ts_node_is_null(root)) return 0;
+  uint p = (uint)pos;
+
+  switch (kind)
+  {
+    case 0: // forward
+      TSNode cur = ts_node_named_descendant_for_byte_range(root, p, p);
+      while (!ts_node_is_null(cur))
+      {
+        uint eb = ts_node_end_byte(cur);
+        if (eb > p && ts_node_start_byte(cur) >= p && cur.id != root.id)
+        {
+          *out_pos = (long)eb;
+          return 1;
+        }
+        TSNode next = ts_node_next_named_sibling(cur);
+        if (!ts_node_is_null(next))
+        {
+          uint neb = ts_node_end_byte(next);
+          if (neb > p)
+          {
+            *out_pos = (long)neb;
+            return 1;
+          }
+        }
+        cur = ts_node_parent(cur);
+      }
+      return 0;
+
+    case 1: // backward
+      TSNode cur = ts_node_named_descendant_for_byte_range(root, p > 0 ? p - 1 : 0, p > 0 ? p - 1 : 0);
+      while (!ts_node_is_null(cur))
+      {
+        uint sb = ts_node_start_byte(cur);
+        if (sb < p && cur.id != root.id)
+        {
+          *out_pos = (long)sb;
+          return 1;
+        }
+        TSNode prev = ts_node_prev_named_sibling(cur);
+        if (!ts_node_is_null(prev))
+        {
+          uint psb = ts_node_start_byte(prev);
+          if (psb < p)
+          {
+            *out_pos = (long)psb;
+            return 1;
+          }
+        }
+        cur = ts_node_parent(cur);
+      }
+      return 0;
+
+    case 2: // up (parent start strictly before pos, or strictly larger node)
+      TSNode cur = ts_node_named_descendant_for_byte_range(root, p, p);
+      while (!ts_node_is_null(cur))
+      {
+        TSNode par = ts_node_parent(cur);
+        if (ts_node_is_null(par) || par.id == root.id) break;
+        uint psb = ts_node_start_byte(par);
+        uint peb = ts_node_end_byte(par);
+        if (psb < p || (psb < ts_node_start_byte(cur) || peb > ts_node_end_byte(cur)))
+        {
+          if (psb != p)
+          {
+            *out_pos = (long)psb;
+            return 1;
+          }
+        }
+        cur = par;
+      }
+      return 0;
+
+    case 3: // down (first named child starting at/after pos)
+      TSNode cur = ts_node_named_descendant_for_byte_range(root, p, p);
+      if (ts_node_is_null(cur)) return 0;
+      uint nc = ts_node_named_child_count(cur);
+      for (uint i = 0; i < nc; i++)
+      {
+        TSNode ch = ts_node_named_child(cur, i);
+        uint csb = ts_node_start_byte(ch);
+        if (csb > p)
+        {
+          *out_pos = (long)csb;
+          return 1;
+        }
+      }
+      // If none starts strictly after pos, try first named child of next sibling.
+      TSNode next = ts_node_next_named_sibling(cur);
+      while (!ts_node_is_null(next))
+      {
+        if (ts_node_named_child_count(next) > 0)
+        {
+          TSNode ch = ts_node_named_child(next, 0);
+          uint csb = ts_node_start_byte(ch);
+          if (csb > p)
+          {
+            *out_pos = (long)csb;
+            return 1;
+          }
+        }
+        next = ts_node_next_named_sibling(next);
+      }
+      return 0;
+
+    default:
+      return CUB_E_INVALID;
+  }
+}
+
+// Expands [start, end] to the smallest strictly larger named syntax node.
+// Returns 1 if expanded, 0 if no tree or already at root.
+fn int cub_ts_node_expand(long buf, long start, long end, long* out_start, long* out_end) @export("cub_ts_node_expand")
+{
+  TextBuf* text = api_buf(buf);
+  if (text == null) return CUB_E_BAD_HANDLE;
+  if (out_start == null || out_end == null) return CUB_E_INVALID;
+  sz len = text.len();
+  if (start < 0 || end < start || end > (long)len) return CUB_E_RANGE;
+  TsBuf* tb = (TsBuf*)text.ts;
+  if (tb == null || tb.tree == null) return 0;
+
+  TSNode root = ts_tree_root_node(tb.tree);
+  TSNode cur = ts_node_named_descendant_for_byte_range(root, (uint)start, (uint)end);
+  while (!ts_node_is_null(cur))
+  {
+    uint sb = ts_node_start_byte(cur);
+    uint eb = ts_node_end_byte(cur);
+    if (eb > sb && ((long)sb < start || (long)eb > end))
+    {
+      *out_start = (long)sb;
+      *out_end = (long)eb;
+      return 1;
+    }
+    cur = ts_node_parent(cur);
+  }
+  return 0;
+}
+
+fn bool ts_is_foldable_type(String t)
+{
+  return t == "function_declaration" || t == "function_definition" || t == "function_statement"
+      || t == "method_declaration" || t == "method_definition" || t == "func_declaration"
+      || t == "func_def" || t == "class_definition" || t == "struct_declaration"
+      || t == "enum_declaration" || t == "interface_declaration" || t == "impl_item"
+      || t == "struct_item" || t == "enum_item" || t == "trait_item" || t == "mod_item"
+      || t == "block" || t == "compound_statement" || t == "do_statement"
+      || t == "if_statement" || t == "for_statement" || t == "while_statement"
+      || t == "repeat_statement" || t == "match_expression" || t == "switch_statement"
+      || t == "table_constructor" || t == "object" || t == "array"
+      || t == "table" || t == "block_mapping" || t == "block_sequence"
+      || t == "fenced_code_block" || t == "section" || t == "comment"
+      || t == "field_declaration_list" || t == "declaration_list" || t == "enum_variant_list";
+}
+
+// Collects multi-line foldable ranges into caller buffers. Returns total count found
+// (writes up to max_count entries). Skips zero-width nodes and the root node.
+fn int cub_ts_fold_ranges(long buf, long* out_starts, long* out_ends, int max_count) @export("cub_ts_fold_ranges")
+{
+  TextBuf* text = api_buf(buf);
+  if (text == null) return CUB_E_BAD_HANDLE;
+  if (max_count < 0) return CUB_E_INVALID;
+  TsBuf* tb = (TsBuf*)text.ts;
+  if (tb == null || tb.tree == null) return 0;
+
+  TSNode root = ts_tree_root_node(tb.tree);
+  if (ts_node_is_null(root)) return 0;
+
+  TSTreeCursor cursor = ts_tree_cursor_new(root);
+  defer ts_tree_cursor_delete(&cursor);
+
+  int count = 0;
+  int steps = 0;
+  const int MAX_STEPS = 50000;
+  bool reached_root = false;
+  while (!reached_root && steps < MAX_STEPS)
+  {
+    steps += 1;
+    TSNode node = ts_tree_cursor_current_node(&cursor);
+    uint sb = ts_node_start_byte(node);
+    uint eb = ts_node_end_byte(node);
+    if (node.id != root.id && eb > sb && ts_node_is_named(node))
+    {
+      TSPoint sp = ts_node_start_point(node);
+      TSPoint ep = ts_node_end_point(node);
+      if (ep.row > sp.row)
+      {
+        char* tptr = ts_node_type(node);
+        String tname = tptr != null ? ((ZString)tptr).str_view() : "";
+        if (ts_is_foldable_type(tname))
+        {
+          if (count < max_count && out_starts != null && out_ends != null)
+          {
+            out_starts[count] = (long)sp.row;
+            out_ends[count] = (long)ep.row;
+          }
+          count += 1;
+        }
+      }
+    }
+    if (eb > sb && ts_tree_cursor_goto_first_child(&cursor)) continue;
+    while (true)
+    {
+      if (ts_tree_cursor_goto_next_sibling(&cursor)) break;
+      if (!ts_tree_cursor_goto_parent(&cursor))
+      {
+        reached_root = true;
+        break;
+      }
+    }
+  }
+  return count;
+}
+
 // Human-readable buffer/tree/grammar diagnostics for `treesit_inspect`.
 fn long cub_ts_status_info(long buf, char* out, long cap) @export("cub_ts_status_info")
 {

@@ -503,10 +503,30 @@ local function move_point(pos)
   view.current():set_point(pos, { extend = keymap.shift_held() })
 end
 
+local function ts_move(buf, pos, kind, count)
+  if not buf.treesit_lang then return nil end
+  local treesit = package.loaded["treesit"]
+  if not treesit then return nil end
+  local cur = pos
+  local moved = false
+  for _ = 1, count do
+    local next_pos = treesit.node_motion(buf, cur, kind)
+    if not next_pos or next_pos == cur then break end
+    cur = next_pos
+    moved = true
+  end
+  if moved then return cur end
+  return nil
+end
+
 commands.define("forward_sexp", function()
   local buf, v = buffer.current(), view.current()
   local n = commands.numeric_prefix(1)
   if n == 0 then return end
+  if buf.treesit_lang then
+    local t = ts_move(buf, v:point(), n > 0 and 0 or 1, math.abs(n))
+    if t then move_point(t); return end
+  end
   local target, err = move_sexps(buf, v:point(), n)
   if not target then echo.error(err or "Unbalanced parentheses"); return end
   move_point(target)
@@ -516,6 +536,10 @@ commands.define("backward_sexp", function()
   local buf, v = buffer.current(), view.current()
   local n = commands.numeric_prefix(1)
   if n == 0 then return end
+  if buf.treesit_lang then
+    local t = ts_move(buf, v:point(), n > 0 and 1 or 0, math.abs(n))
+    if t then move_point(t); return end
+  end
   local target, err = move_sexps(buf, v:point(), -n)
   if not target then echo.error(err or "Unbalanced parentheses"); return end
   move_point(target)
@@ -527,6 +551,10 @@ commands.define("backward_up_list", function()
   if n == 0 then return end
   local cur = v:point()
   if n > 0 then
+    if buf.treesit_lang then
+      local t = ts_move(buf, cur, 2, n)
+      if t then move_point(t); return end
+    end
     for _ = 1, n do
       local at, err = find_enclosing_opener(buf, cur)
       if not at then echo.error(err or "Unbalanced parentheses"); return end
@@ -550,6 +578,10 @@ commands.define("down_list", function()
   if n == 0 then return end
   local cur = v:point()
   if n > 0 then
+    if buf.treesit_lang then
+      local t = ts_move(buf, cur, 3, n)
+      if t then move_point(t); return end
+    end
     for _ = 1, n do
       local at = find_next_opener(buf, cur)
       if not at then echo.error("At bottom level"); return end

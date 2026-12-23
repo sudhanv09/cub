@@ -286,6 +286,10 @@ int64_t cub_ts_sexp(int64_t buf, char* out, int64_t cap);
 int     cub_ts_verify_fresh(int64_t buf);
 int64_t cub_ts_grammar_status(const char* lang, int64_t lang_len, char* out, int64_t cap);
 int64_t cub_ts_status_info(int64_t buf, char* out, int64_t cap);
+int64_t cub_ts_node_info(int64_t buf, int64_t pos, char* out, int64_t cap);
+int     cub_ts_node_motion(int64_t buf, int64_t pos, int kind, int64_t* out_pos);
+int     cub_ts_node_expand(int64_t buf, int64_t start, int64_t end, int64_t* out_start, int64_t* out_end);
+int     cub_ts_fold_ranges(int64_t buf, int64_t* out_starts, int64_t* out_ends, int max_count);
 ]]
 ffi.cdef(CDEF)
 
@@ -972,6 +976,43 @@ end
 
 function ts.status_info(buf)
   return ts_get_string(C.cub_ts_status_info, buf)
+end
+
+function ts.node_info(buf, pos)
+  return ts_get_string(C.cub_ts_node_info, buf, pos)
+end
+
+local ts_pos_out = ffi.new("int64_t[2]")
+function ts.node_motion(buf, pos, kind)
+  local rc = C.cub_ts_node_motion(buf, pos, kind, ts_pos_out)
+  if rc == 1 then return tonumber(ts_pos_out[0]) end
+  return nil
+end
+
+function ts.node_expand(buf, start, finish)
+  local rc = C.cub_ts_node_expand(buf, start, finish, ts_pos_out, ts_pos_out + 1)
+  if rc == 1 then return tonumber(ts_pos_out[0]), tonumber(ts_pos_out[1]) end
+  return nil
+end
+
+function ts.fold_ranges(buf, max_count)
+  local cap = max_count or 1024
+  local starts = ffi.new("int64_t[?]", cap)
+  local ends = ffi.new("int64_t[?]", cap)
+  local total = C.cub_ts_fold_ranges(buf, starts, ends, cap)
+  if total <= 0 then return {} end
+  if total > cap then
+    cap = total
+    starts = ffi.new("int64_t[?]", cap)
+    ends = ffi.new("int64_t[?]", cap)
+    total = C.cub_ts_fold_ranges(buf, starts, ends, cap)
+    if total <= 0 then return {} end
+  end
+  local out = {}
+  for i = 0, total - 1 do
+    out[i + 1] = { tonumber(starts[i]), tonumber(ends[i]) }
+  end
+  return out
 end
 
 return M

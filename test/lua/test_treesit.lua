@@ -80,7 +80,68 @@ else
   print("SKIP test_treesit: markdown grammar not found")
 end
 
--- 5. Switching to fundamental-mode detaches
+-- 5. Node movement (C-M-f/b/u/d), expand/contract region, treesit_inspect, fold provider
+local commands = require "commands"
+local fold = require "fold"
+local fn_src = "local function foo(a, b)\n  local x = a + b\n  return x\nend\n"
+set_text(buf, fn_src)
+modes.set_major(buf, "lua-mode")
+H.ok(core.ts.parse_now(buf.id), "lua fn parse")
+
+-- expand_region / contract_region
+v:set_point(fn_src:find("a + b", 1, true) - 1)
+v.mark_active = false
+commands.run("expand_region")
+H.ok(v.mark_active, "expand_region activates mark")
+local s1, e1 = math.min(v:point(), v:mark()), math.max(v:point(), v:mark())
+H.ok(e1 > s1, "expand_region selects non-empty node")
+commands.run("expand_region")
+local s2, e2 = math.min(v:point(), v:mark()), math.max(v:point(), v:mark())
+H.ok(s2 <= s1 and e2 >= e1 and (e2 - s2) > (e1 - s1), "second expand_region grows selection")
+commands.run("contract_region")
+local s3, e3 = math.min(v:point(), v:mark()), math.max(v:point(), v:mark())
+H.eq(s3, s1, "contract_region restores start")
+H.eq(e3, e1, "contract_region restores end")
+commands.run("contract_region")
+H.ok(not v.mark_active, "contract_region restores inactive mark")
+
+-- node movement
+v:set_point(0)
+commands.run("forward_sexp")
+H.ok(v:point() > 0, "forward_sexp moved forward")
+local after_fwd = v:point()
+commands.run("backward_sexp")
+H.ok(v:point() < after_fwd, "backward_sexp moved backward")
+
+v:set_point(fn_src:find("return", 1, true) - 1)
+commands.run("backward_up_list")
+H.ok(v:point() < fn_src:find("return", 1, true) - 1, "backward_up_list moved to enclosing node")
+local up_pos = v:point()
+commands.run("down_list")
+H.ok(v:point() > up_pos, "down_list moved into child node")
+
+-- fold provider
+local has_ts_fold = false
+for _, pname in ipairs(fold.providers()) do
+  if pname == "treesit" then has_ts_fold = true end
+end
+H.ok(has_ts_fold, "treesit fold provider registered")
+local franges = core.ts.fold_ranges(buf.id)
+H.ok(#franges > 0, "treesit fold_ranges found multi-line function")
+H.eq(franges[1][1], 0, "fold starts at line 0")
+H.eq(franges[1][2], 3, "fold ends at line 3")
+
+-- treesit_inspect
+commands.run("treesit_inspect")
+local ibuf = buffer.current()
+H.eq(ibuf.name, "*Treesit*", "treesit_inspect opened *Treesit*")
+local itext = ibuf:read(0, ibuf:len())
+H.ok(itext:find("language: lua", 1, true), "inspect shows language")
+H.ok(itext:find("node:", 1, true), "inspect shows node at point")
+v:set_buffer(buf)
+buffer.set_current(buf)
+
+-- 6. Switching to fundamental-mode detaches
 modes.set_major(buf, "lua-mode")
 H.eq(buf.treesit_lang, "lua", "re-attached lua")
 modes.set_major(buf, "fundamental-mode")

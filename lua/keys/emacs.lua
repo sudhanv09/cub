@@ -33,6 +33,8 @@ function M.apply(map)
   bind("C-M-u", "backward_up_list")
   bind("C-M-d", "down_list")
   bind("C-M-space", "mark_sexp")
+  bind("C-=", "expand_region")
+  bind("C--", "contract_region")
   bind("M-@", "mark_word")
   bind("M-h", "mark_paragraph")
 

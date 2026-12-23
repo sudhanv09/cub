@@ -676,6 +676,24 @@ local checks = {
     local out = ffi.new("char[256]")
     assert(n(C.cub_ts_status_info(b, out, 256)) > 0)
   end,
+  cub_ts_node_info = function()
+    eq(n(C.cub_ts_node_info(0, 0, nil, 0)), -1)
+    eq(n(C.cub_ts_node_info(b, 0, nil, 0)), 0)
+  end,
+  cub_ts_node_motion = function()
+    local out = ffi.new("int64_t[1]")
+    eq(C.cub_ts_node_motion(0, 0, 0, out), -1)
+    eq(C.cub_ts_node_motion(b, 0, 0, out), 0)
+  end,
+  cub_ts_node_expand = function()
+    local s, e = ffi.new("int64_t[1]"), ffi.new("int64_t[1]")
+    eq(C.cub_ts_node_expand(0, 0, 0, s, e), -1)
+    eq(C.cub_ts_node_expand(b, 0, 0, s, e), 0)
+  end,
+  cub_ts_fold_ranges = function()
+    eq(C.cub_ts_fold_ranges(0, nil, nil, 0), -1)
+    eq(C.cub_ts_fold_ranges(b, nil, nil, 0), 0)
+  end,
 }
 
 -- Run in declaration order; every declared function must have a check.
@@ -721,6 +739,7 @@ local run_order = {
   "cub_ts_set_budget_us", "cub_ts_set_face_id", "cub_ts_has_pending", "cub_ts_step",
   "cub_ts_parse_now", "cub_ts_retry", "cub_ts_needs_retry", "cub_ts_take_message",
   "cub_ts_sexp", "cub_ts_verify_fresh", "cub_ts_grammar_status", "cub_ts_status_info",
+  "cub_ts_node_info", "cub_ts_node_motion", "cub_ts_node_expand", "cub_ts_fold_ranges",
   "cub_buf_free", "cub_sys_quit",
 }
 eq(#run_order, #order, "run order covers every declared function")
