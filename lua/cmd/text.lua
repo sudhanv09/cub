@@ -163,11 +163,7 @@ end
 
 local function adjust_boundary(buf, pos)
   pos = math.max(0, math.min(pos, buf:len()))
-  while pos > 0 and pos < buf:len() do
-    local b = buf:read(pos, 1):byte()
-    if b >= 128 and b <= 191 then pos = pos - 1 else break end
-  end
-  return pos
+  return buf:cluster_start(pos)
 end
 
 local function map_pos(old, rs, re, new_text)
