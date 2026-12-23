@@ -159,66 +159,66 @@ To unify rendering, hit-testing, cursor placement, visual motion, folding, narro
 - **O(1) scrollbar:** thumb height and position are computed from logical (unfolded, narrowed) lines in O(1), independent of wrapping or file size.
 - **Clusters and cells everywhere:** rows, drawing, `point_x`, `pos_at`, cursor and selection geometry, `display_column` and mode-line `%c`, `View:column` / `View:pos_at_column`, fill and tab stops, and rectangle slicing all step by grapheme cluster and measure with the display cells above in cell runs (or the base glyph's own advance in a natural proportional run). A tab or a wide character crossing a rectangle edge becomes the spaces of its columns outside the edge. Combining marks are drawn over their base glyph (at the pen after the base when the font's ink sits left of the origin, centred over the base's cells otherwise), using the base's advance in the run that drew it.
 - **Visual guides:** optional 1 px vertical fill-column ruler (`fill_column > 0`) and whitespace indicators (`CUB_WS_TABS`, `CUB_WS_TRAILING`, `CUB_WS_SPACES`) drawn in `CUB_FACE_WHITESPACE` (fallback `mode_line_border` for the ruler and `gutter_fg` for indicators).
-+
-+## 9. Variable Pitch and Face Scale (0.4.7)
-+
-+Per-view base font family (`CubViewState.family`, `0` = the default `mono` family), per-face `scale`
-+(`CubFace.scale`, `0` = unset) and proportional advances. The main font still owns the gutter, mode
-+line, tabs, echo, prompt and all monospace views; only a view whose base family is a proportional
-+family draws text with per-run fonts.
-+
-+- **Run metrics.** `LineIter` walks a byte range as runs of one composed `(family, style, scale)`:
-+  the paint `SpanSet` (draw) and the layout `SpanSet` (geometry only) both compose through
-+  `SpanCursor`, but a layout run carries just the highest-priority `scale` that sets one and the
-+  `family` of the first covering span, each resolved through `inherit` in Lua. A run's family is the
-+  base family when the view is proportional and the face sets no family, the face's family when it
-+  sets one, and the default family in a monospace view (so a `code` face inside prose still
-+  measures with the main font's cells). A run's scale defaults to `1.0`.
-+- **Advances and kerning.** In a monospace view every run takes the main font's advance scaled by
-+  the run's scale (rounded, so scaled text is not cramped), kerning from the main font scaled the
-+  same way. In a proportional view a run takes its own font's advance at the base pixel size times
-+  the scale, rounded, and kerning between two glyphs of the same run and family only. A `family` of
-+  the default family always takes the main font's cells, whatever the view. Tab stops are measured
-+  in pixels from the line origin against the main font's space advance; a tab inside a scaled run
-+  keeps that stop. Control characters render as `^X` in the run's font, both when measuring and when
-+  drawing, so they agree.
-+- **Clusters in runs.** Clusters follow the rules of §3: a cell run's cluster takes its display
-+  cells times the cell width at the run's size; a natural run's cluster takes its base glyph's
-+  own advance, marks add nothing, and kerning applies only between single-codepoint clusters.
-+  `LineIter` resolves the run at a cluster's first byte, so a run boundary inside a cluster takes
-+  effect at the next cluster; drawing and mark placement use that same run and its advance.
-+  A wide character in a natural run takes its font's own advance, and the face's `scale` scales
-+  the run's font and advance.
-+- **Row height and baseline.** `ensure_rows` gives each `VisualRow` the height of its tallest run
-+  (each run's ascent, descent and line gap at its scaled size, `line_spacing` once per row) and
-+  `baseline` = the row's ascent, the maximum ascent of its runs. Every glyph on the row is drawn on
-+  that baseline; the row's `height` and `baseline` are what drawing, hit-testing, scrolling and
-+  cursor placement use. A row with no layout span takes the base family's line height, so the
-+  unwrapped fast path still does not scan characters. The glyph cache is keyed by the actual
-+  pixel size and a natural-vs-cell flag, so a scale or a family never reuses the wrong bitmap.
-+- **Chrome stays monospace.** Gutter numbers, mode lines, the prompt, fold markers, echo and tabs
-+  keep `line_h` and the main font. Selection and span backgrounds fill the full row height; the
-+  cursor takes the box of the run it sits in; underlines and whitespace marks are measured from the
-+  row's baseline or the run's own height. A fold marker, like the gutter, is drawn on the row
-+  baseline in the main font.
-+- **Vertical motion.** `cub_view_visual_move` keeps pixel `goal_x` in a proportional view and the
-+  display column in a monospace view (measured in unscaled cells, so a scaled span never moves the
-+  goal). Paging steps rows whose cumulative height fills the viewport, so a tall heading never
-+  scrolls past a line; `visible_lines` stays the base count for uniform rows. `ensure_visible`,
-+  `scroll_by_px`, `scroll_by_rows` and `recenter` all work off `RowCursor.height`, never `line_h`.
-+- **Prose.** `variable_pitch_mode` (buffer-local minor mode, lighter ` Variable Pitch`) switches a
-+  buffer to the `prose` family, named by `prose_font_family` (default `sans`); a buffer-local
-+  `variable_pitch` boolean (major modes set it in `init` via a local) is the source of truth the
-+  mode mirrors. The mode is off for chrome buffers; `prose` is loaded lazily on first use and the
-+  view's family is pushed through `CubViewState.family`.
-+- **Faces.** `heading` (bold, scale `1.25`), `emphasis` (italic), `code` (family `mono`, background)
-+  are built-in faces. `scale` and `family` are structural: themes state them only through the face
-+  defaults (a palette theme does not carry them), while colours, underline, bold and italic stay
-+  theme-derived.
-+- **Performance.** Layout geometry is driven by the layout `SpanSet`, pushed in full by Lua on
-+  every sync (memoized on the view's generation, so an unchanged view pushes nothing). A monospace
-+  view with no scaled spans runs the same code as before: one predictable branch per character,
-+  no allocation, no span walk. A scaled run changes only where `LineIter` branches.
+
+## 9. Variable Pitch and Face Scale (0.4.7)
+
+Per-view base font family (`CubViewState.family`, `0` = the default `mono` family), per-face `scale`
+(`CubFace.scale`, `0` = unset) and proportional advances. The main font still owns the gutter, mode
+line, tabs, echo, prompt and all monospace views; only a view whose base family is a proportional
+family draws text with per-run fonts.
+
+- **Run metrics.** `LineIter` walks a byte range as runs of one composed `(family, style, scale)`:
+  the paint `SpanSet` (draw) and the layout `SpanSet` (geometry only) both compose through
+  `SpanCursor`, but a layout run carries just the highest-priority `scale` that sets one and the
+  `family` of the first covering span, each resolved through `inherit` in Lua. A run's family is the
+  base family when the view is proportional and the face sets no family, the face's family when it
+  sets one, and the default family in a monospace view (so a `code` face inside prose still
+  measures with the main font's cells). A run's scale defaults to `1.0`.
+- **Advances and kerning.** In a monospace view every run takes the main font's advance scaled by
+  the run's scale (rounded, so scaled text is not cramped), kerning from the main font scaled the
+  same way. In a proportional view a run takes its own font's advance at the base pixel size times
+  the scale, rounded, and kerning between two glyphs of the same run and family only. A `family` of
+  the default family always takes the main font's cells, whatever the view. Tab stops are measured
+  in pixels from the line origin against the main font's space advance; a tab inside a scaled run
+  keeps that stop. Control characters render as `^X` in the run's font, both when measuring and when
+  drawing, so they agree.
+- **Clusters in runs.** Clusters follow the rules of §3: a cell run's cluster takes its display
+  cells times the cell width at the run's size; a natural run's cluster takes its base glyph's
+  own advance, marks add nothing, and kerning applies only between single-codepoint clusters.
+  `LineIter` resolves the run at a cluster's first byte, so a run boundary inside a cluster takes
+  effect at the next cluster; drawing and mark placement use that same run and its advance.
+  A wide character in a natural run takes its font's own advance, and the face's `scale` scales
+  the run's font and advance.
+- **Row height and baseline.** `ensure_rows` gives each `VisualRow` the height of its tallest run
+  (each run's ascent, descent and line gap at its scaled size, `line_spacing` once per row) and
+  `baseline` = the row's ascent, the maximum ascent of its runs. Every glyph on the row is drawn on
+  that baseline; the row's `height` and `baseline` are what drawing, hit-testing, scrolling and
+  cursor placement use. A row with no layout span takes the base family's line height, so the
+  unwrapped fast path still does not scan characters. The glyph cache is keyed by the actual
+  pixel size and a natural-vs-cell flag, so a scale or a family never reuses the wrong bitmap.
+- **Chrome stays monospace.** Gutter numbers, mode lines, the prompt, fold markers, echo and tabs
+  keep `line_h` and the main font. Selection and span backgrounds fill the full row height; the
+  cursor takes the box of the run it sits in; underlines and whitespace marks are measured from the
+  row's baseline or the run's own height. A fold marker, like the gutter, is drawn on the row
+  baseline in the main font.
+- **Vertical motion.** `cub_view_visual_move` keeps pixel `goal_x` in a proportional view and the
+  display column in a monospace view (measured in unscaled cells, so a scaled span never moves the
+  goal). Paging steps rows whose cumulative height fills the viewport, so a tall heading never
+  scrolls past a line; `visible_lines` stays the base count for uniform rows. `ensure_visible`,
+  `scroll_by_px`, `scroll_by_rows` and `recenter` all work off `RowCursor.height`, never `line_h`.
+- **Prose.** `variable_pitch_mode` (buffer-local minor mode, lighter ` Variable Pitch`) switches a
+  buffer to the `prose` family, named by `prose_font_family` (default `sans`); a buffer-local
+  `variable_pitch` boolean (major modes set it in `init` via a local) is the source of truth the
+  mode mirrors. The mode is off for chrome buffers; `prose` is loaded lazily on first use and the
+  view's family is pushed through `CubViewState.family`.
+- **Faces.** `heading` (bold, scale `1.25`), `emphasis` (italic), `code` (family `mono`, background)
+  are built-in faces. `scale` and `family` are structural: themes state them only through the face
+  defaults (a palette theme does not carry them), while colours, underline, bold and italic stay
+  theme-derived.
+- **Performance.** Layout geometry is driven by the layout `SpanSet`, pushed in full by Lua on
+  every sync (memoized on the view's generation, so an unchanged view pushes nothing). A monospace
+  view with no scaled spans runs the same code as before: one predictable branch per character,
+  no allocation, no span walk. A scaled run changes only where `LineIter` branches.
 
 ## Headless Screen Driver (for Agents and Scripts)
 
