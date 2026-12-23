@@ -213,6 +213,28 @@ H.type("h")
 H.eq(rows(), "alphabet")
 vars.set("completion_popup_min_length", 3)
 
+-- *scratch* is a special buffer that has the popup, over its own words too.
+do
+  local scratch = buffer.get("*scratch*")
+  H.eq(scratch.special, true)
+  show(scratch)
+  fresh("scribble_word\n")
+  H.type("scr")
+  H.eq(rows(), "scribble_word")
+  fresh()
+  show(main)
+end
+
+-- The list hangs from the word's row, its text in line with the word.
+do
+  fresh("x = ")
+  H.type("alp")
+  local x, y, h = core.ui.pos_rect(H.view().id, 4)
+  local r = popup.state().rect
+  H.eq(r.y, y + h, "below the row")
+  H.eq(r.x + core.ui.scale_px(6), x, "in line with the word")
+end
+
 -- Edits elsewhere add and remove words; the last use deletes a word.
 H.eq(words.count("zebra"), 1)
 edit.insert(other, 0, "quokka quokka\n")

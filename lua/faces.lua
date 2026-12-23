@@ -276,6 +276,8 @@ M.define("warning", { fg = 0xe6b450 }, "Warnings.")
 M.define("code", { bg = d.current_line_bg, family = "mono" }, "Inline code and key names in documentation.")
 M.define("emphasis", { italic = true }, "Emphasised text, e.g. a term in *Help*.")
 M.define("shadow", { fg = d.gutter_fg }, "Dimmed, less important text.")
+M.define("completion_popup", { bg = d.current_line_bg },
+  "Background of the completion popup at the cursor.")
 M.define("completions_highlight", { bg = d.match_bg }, "Selected candidate of a prompt.")
 M.define("completion_match", { fg = d.cursor, bold = true }, "The part of a candidate that matches the input.")
 M.define("completion_annotation", { fg = d.gutter_fg }, "Notes beside candidates.")

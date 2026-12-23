@@ -169,7 +169,7 @@ The third letter of a word opens a list under the cursor, and every further lett
 | `Escape` / `C-g` | Close it until the next word |
 | Click / wheel | Take a row / scroll |
 
-`C-M-i` (`M-x complete_at_point`) opens it at any length. One undo after taking a candidate brings back what you typed. It stays away in read-only and special buffers, prompts, Text and Markdown modes, rectangle mark mode and while a keyboard macro is defined or run. `cub.config.completion_popup = false` stops it opening by itself (`C-M-i` still works), and `cub.config.completion_popup_min_length` sets the length (3); both can be set per buffer.
+`C-M-i` (`M-x complete_at_point`) opens it at any length. One undo after taking a candidate brings back what you typed. It stays away in read-only and special buffers (`*scratch*` has it), prompts, Text and Markdown modes, rectangle mark mode and while a keyboard macro is defined or run. `cub.config.completion_popup = false` stops it opening by itself (`C-M-i` still works), and `cub.config.completion_popup_min_length` sets the length (3); both can be set per buffer. Its background is the face `completion_popup`.
 
 ### Choosing from a list
 `M-x`, `C-h f/v/w`, `C-x b`, `C-x C-f`, `C-x C-w`, the Dired prompts and every other prompt that knows the possible answers show them above the prompt and filter them while you type. Notes beside them show key bindings and descriptions of commands, values of variables, sizes and dates of files.

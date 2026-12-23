@@ -1,8 +1,10 @@
 -- completion_words: the words of the open buffers, for lua/completion_popup.lua.
 --
 -- API
+--   words.indexed(buf) -> bool    whether buf's words are taken: not a special buffer, but
+--                                 *scratch*, where code is written too
 --   words.collect(first, skip) -> { cand, ... }
---                                 every distinct word of the live non-special buffers, those of
+--                                 every distinct word of the live indexed buffers, those of
 --                                 `first` before those of the other buffers (most recently
 --                                 current first). A candidate is { text, folded (ASCII
 --                                 lower case), rank (1 = in `first`) }, the same table on
@@ -205,6 +207,10 @@ local function index_chunk(buf, x)
   x.complete = to == len
 end
 
+function M.indexed(buf)
+  return not buf.special or buf.name == "*scratch*"
+end
+
 local function start_index(buf, wc)
   drop(buf)
   local x = { count = {}, list = {}, slot = {}, done = 0, complete = false, gen = buf.gen, wc = wc }
@@ -215,7 +221,7 @@ end
 
 -- The buffer's index, started (or started over) when needed; nil for a special buffer.
 local function index_of(buf)
-  if buf.special or not buf.alive then return nil end
+  if not M.indexed(buf) or not buf.alive then return nil end
   local x = indexes[buf]
   local wc = custom_word_char(buf)
   if x and x.gen == buf.gen and x.wc == wc then return x end

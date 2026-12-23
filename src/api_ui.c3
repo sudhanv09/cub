@@ -59,6 +59,10 @@ struct UiView
   String prompt;
   int prompt_face;
   ulong prompt_gen;
+  bool styled; // cub_view_set_style: own background face and padding
+  int bg_face;
+  int pad_x;
+  int pad_y;
   PointXCache point_x_cache;
   PointXCache scroll_x_cache;
   WrapCache wrap_cache;
@@ -212,6 +216,19 @@ fn UiConfig view_cfg(UiState* u, UiView* v) @inline
   UiConfig cfg = u.cfg;
   cfg.tab_width = view_tab_width(u, v);
   cfg.family = v.state.family;
+  if (v.styled)
+  {
+    cfg.pad_x = v.pad_x;
+    cfg.pad_y = v.pad_y;
+    Face* f = face_get(v.bg_face);
+    if (f != null && (f.flags & CUB_FACE_HAS_BG) != 0)
+    {
+      char[3] bg = rgb_of(f.bg);
+      cfg.bg[0] = bg[0];
+      cfg.bg[1] = bg[1];
+      cfg.bg[2] = bg[2];
+    }
+  }
   cfg.layout_spans = !v.layout_spans.is_empty() ? &v.layout_spans : (!v.syntax_layout_spans.is_empty() ? &v.syntax_layout_spans : null);
   return cfg;
 }
@@ -961,6 +978,29 @@ fn int cub_view_point_x(long view) @export("cub_view_point_x")
   return u.r.point_x_cached(text, point, &vcfg, u.layout_gen, v.layout_gen, &v.point_x_cache);
 }
 
+// Where the text at `pos` is drawn, by the rows and advances the view is drawn with: 1 and
+// its left edge and row, or 0 when that row is not on screen.
+fn int cub_view_pos_rect(long view, long pos, CubPointRect* out) @export("cub_view_pos_rect")
+{
+  TextBuf* text;
+  UiView* v = ui_view_text(view, &text);
+  if (v == null) return CUB_E_BAD_HANDLE;
+  if (out == null || pos < 0 || pos > (long)text.len()) return CUB_E_INVALID;
+
+  UiState* u = ui_state();
+  UiConfig vcfg = view_cfg(u, v);
+  ViewFrame f = view_frame(u, v, text);
+  if ((sz)pos < f.nb.start_byte || (sz)pos > f.nb.end_byte) return 0;
+  ensure_rows(u, v, text, &f.rect, &f.layout, &f.nb);
+
+  VisualRow* row;
+  int x = u.r.point_x_in_rows(v.rows[:v.rows_len], text, (sz)pos, &vcfg, 0, false, &row);
+  if (row == null || row.y_top >= f.layout.text_y1 || row.y_top + row.height <= f.layout.text_y) return 0;
+  int scroll_x = v.state.wrap != 0 || v.state.scroll_x < 0 ? 0 : v.state.scroll_x;
+  *out = { .x = f.layout.text_x - scroll_x + x, .y = row.y_top, .h = row.height };
+  return 1;
+}
+
 fn long cub_view_pos_at(long view, int x, int y) @export("cub_view_pos_at")
 {
   TextBuf* text;
@@ -1123,6 +1163,23 @@ fn int cub_view_set_prompt(long view, char* text, long len, int face_id) @export
   store_text(&v.prompt, text, len);
   v.prompt_face = face_id;
   v.prompt_gen += 1;
+  ui_state().redraw = true;
+  return CUB_OK;
+}
+
+// A view drawn over others (a popup): its background is that of face_id (0: the default one),
+// and it is padded by pad_x, pad_y instead of the configured padding.
+fn int cub_view_set_style(long view, int face_id, int pad_x, int pad_y) @export("cub_view_set_style")
+{
+  UiView* v = ui_view(view);
+  if (v == null) return CUB_E_BAD_HANDLE;
+  if (face_id < 0 || face_id >= MAX_FACES || pad_x < 0 || pad_y < 0) return CUB_E_INVALID;
+  if (v.styled && v.bg_face == face_id && v.pad_x == pad_x && v.pad_y == pad_y) return CUB_OK;
+  v.styled = true;
+  v.bg_face = face_id;
+  v.pad_x = pad_x;
+  v.pad_y = pad_y;
+  v.row_key.valid = false;
   ui_state().redraw = true;
   return CUB_OK;
 }

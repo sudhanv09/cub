@@ -30,7 +30,7 @@
 --
 -- Typing opens it once the word before point has completion_popup_min_length characters;
 -- every further letter and Backspace update it in the same event. It never opens by itself in
--- read-only or special buffers, prompts, prose modes, rectangle mark mode, or while a
+-- read-only or special buffers (*scratch* is no special one here), prompts, prose modes, rectangle mark mode, or while a
 -- keyboard macro is defined or run. Matching is orderless's literal style on the one word
 -- before point (words starting with it first), then source priority, the buffer the word is
 -- from, length and bytes. Only the rows that were looked at are sorted, and a further letter
@@ -45,6 +45,7 @@ local completion_list = require "completion_list"
 local decor = require "decor"
 local echo = require "echo"
 local edit = require "edit"
+local faces = require "faces"
 local hooks = require "hooks"
 local keymap = require "keymap"
 local minibuffer = require "minibuffer"
@@ -63,7 +64,8 @@ local NAME = " *popup*"
 local NS = "popup"
 local PROSE = { ["text-mode"] = true, ["markdown-mode"] = true }
 local VIEW = core.ui.VIEW
-local VIEW_FLAGS = VIEW.HIDE_CURSOR + VIEW.DIVIDER_TOP + VIEW.DIVIDER_LEFT + VIEW.OPAQUE
+local VIEW_FLAGS = VIEW.HIDE_CURSOR + VIEW.OPAQUE
+local PAD_X, PAD_Y = 6, 2 -- logical pixels
 
 vars.define("completion_popup", {
   default = true,
@@ -289,7 +291,7 @@ end
 ---------------------------------------------------------------------------
 
 local function allowed(buf)
-  if buf.special or buf.read_only or buf.rectangle_mark or PROSE[buf.major_mode]
+  if not words.indexed(buf) or buf.read_only or buf.rectangle_mark or PROSE[buf.major_mode]
     or minibuffer.depth() > 0 then
     return false
   end
@@ -552,37 +554,6 @@ local function ensure_view()
   pop_view.follow = false
 end
 
--- The first value in [lo, hi) for which test holds, else hi.
-local function first_where(lo, hi, test)
-  while lo < hi do
-    local mid = math.floor((lo + hi) / 2)
-    if test(mid) then hi = mid else lo = mid + 1 end
-  end
-  return lo
-end
-
--- Pixel position of the text at `pos` in the window: left and top of its row; nil when it is
--- not on screen. Core maps pixels to positions, so the way back is a search.
-local function locate(v, rect, pos, m)
-  local id, left = v.id, rect.x - 1 -- left of the text: pos_at gives the row's first byte
-  local pos_at = core.ui.pos_at
-  local top, bottom = rect.y, rect.y + rect.h
-  if pos < pos_at(id, left, top) then return nil end
-  local after = first_where(top, bottom, function(y) return pos_at(id, left, y) > pos end)
-  local row = pos_at(id, left, after - 1)
-  local y = first_where(top, after, function(py) return pos_at(id, left, py) >= row end)
-  local right = rect.x + rect.w
-  if pos_at(id, right, y + 1) < pos then return nil end
-  local half = math.floor(m.char_w / 2)
-  local x
-  if pos == row then
-    x = first_where(rect.x, right, function(px) return pos_at(id, px, y + 1) > row end) - half
-  else
-    x = first_where(rect.x, right, function(px) return pos_at(id, px, y + 1) >= pos end) + half
-  end
-  return x, y
-end
-
 local function apply_spans(s, rows)
   local spans = {}
   for r = 1, #rows do
@@ -641,15 +612,15 @@ local function sync()
   local s = session
   if not s or s.count == 0 then return end
   local m = core.ui.metrics()
-  local x, y = locate(s.view, s.win.rect, s.anchor, m)
+  local x, y, row_h = core.ui.pos_rect(s.view.id, s.anchor)
   if not x then
     close()
     core.ui.set_rect(pop_view.id, { x = 0, y = 0, w = 0, h = 0, flags = VIEW_FLAGS })
     return
   end
-  local pad_x = core.ui.scale_px(vars.get("ui.pad_x"))
-  local pad_y = core.ui.scale_px(vars.get("ui.pad_y"))
-  local below = m.fb_h - m.echo_h - (y + m.line_h)
+  local pad_x, pad_y = core.ui.scale_px(PAD_X), core.ui.scale_px(PAD_Y)
+  core.ui.set_style(pop_view.id, faces.id("completion_popup"), pad_x, pad_y)
+  local below = m.fb_h - m.echo_h - (y + row_h)
   local rows = math.min(ROWS, s.count)
   -- Under the word unless it only fits (or fits better) above it.
   local under = below >= rows * m.line_h + 2 * pad_y or below >= y
@@ -669,7 +640,7 @@ local function sync()
   local h = rows * m.line_h + 2 * pad_y
   local rect = {
     x = math.max(0, math.min(x - pad_x, m.fb_w - w)),
-    y = math.max(0, under and y + m.line_h or y - h),
+    y = math.max(0, under and y + row_h or y - h),
     w = w, h = h,
   }
   s.rect = rect
@@ -703,7 +674,7 @@ end
 function M.row_at(x, y)
   if not M.contains(x, y) then return nil end
   local s = session
-  local pad = core.ui.scale_px(vars.get("ui.pad_y"))
+  local pad = core.ui.scale_px(PAD_Y)
   local row = math.floor((y - s.rect.y - pad) / core.ui.metrics().line_h) + 1
   if row >= 1 and row <= s.rows then return s.first + row - 1 end
 end
