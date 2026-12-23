@@ -161,12 +161,12 @@ fn bool Renderer.sync_size(&self, GfxWindow* win)
   bool fb_changed = tw != self.fb_w || th != self.fb_h;
   bool logical_changed = cur.x != self.logical_w || cur.y != self.logical_h;
   if (!scale_changed && !fb_changed && !logical_changed) return false;
-  self.display_scale = ds;
   if (fb_changed)
   {
     // On failure keep drawing into the old framebuffer; the size check retries next frame.
     if (catch self.alloc_fb(tw, th, win)) return false;
   }
+  self.display_scale = ds;
   self.logical_w = cur.x;
   self.logical_h = cur.y;
   platform_surface_sized(win);
