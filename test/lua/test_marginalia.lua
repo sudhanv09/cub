@@ -271,8 +271,10 @@ local abs_sample = buffer.normalize_path(dir .. "/sample.lua")
 local pb = buffer.new("sample.lua", { path = abs_sample })
 require("modes").set_major(pb, "lua-mode")
 edit.insert(pb, 0, "hello")
+-- Another suite in the same process may have moved HOME away from this path.
 local home = os.getenv("HOME"):gsub("/+$", "")
-local shown_path = "~" .. abs_sample:sub(#home + 1)
+local under_home = abs_sample:sub(1, #home + 1) == home .. "/"
+local shown_path = under_home and "~" .. abs_sample:sub(#home + 1) or abs_sample
 local function buffer_note(flags, size, mode, path)
   local text = pad(flags, 2) .. "  " .. pad(size, 7, true) .. "  " .. pad(mode, 18)
   if path then text = text .. "  " .. path end
