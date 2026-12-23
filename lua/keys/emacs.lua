@@ -124,6 +124,9 @@ function M.apply(map)
   bind("M-l", "downcase_word")
   bind("M-c", "capitalize_word")
 
+  -- Completion popup (opens by itself while typing).
+  bind("C-M-i", "complete_at_point")
+
   -- Dynamic abbreviation.
   bind("M-/", "dabbrev_expand")
   bind("C-M-/", "dabbrev_completion")

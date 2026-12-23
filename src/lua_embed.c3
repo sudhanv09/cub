@@ -48,6 +48,8 @@ const LuaModule[*] LUA_MODULES = {
   { "minibuffer", $embed("../lua/minibuffer.lua") },
   { "completion", $embed("../lua/completion.lua") },
   { "completion_list", $embed("../lua/completion_list.lua") },
+  { "completion_popup", $embed("../lua/completion_popup.lua") },
+  { "completion_words", $embed("../lua/completion_words.lua") },
   { "completion_sources", $embed("../lua/completion_sources.lua") },
   { "orderless", $embed("../lua/orderless.lua") },
   { "marginalia", $embed("../lua/marginalia.lua") },

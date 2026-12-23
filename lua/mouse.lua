@@ -31,7 +31,8 @@
 --   the anchor and moves point in the same view, clamped to its text when outside it.
 --   A click (release without having moved) on a link in *Help* follows it, and on a row of
 --   the completion list accepts that candidate as Enter does (which does not select the
---   window); the list takes every event over its rectangle, never the window under it.
+--   window); the list takes every event over its rectangle, never the window under it. The
+--   completion popup (completion_popup) does the same: a click takes the row, the wheel scrolls.
 --   On a scrollbar, the thumb is dragged by the point it was grabbed at; a press beside it
 --   scrolls a page toward the pointer. None of this changes the selected window.
 --   A lost release (the next press, a hover move or focus out) ends the drag without
@@ -61,6 +62,7 @@ local echo = require "echo"
 local vars = require "vars"
 local hooks = require "hooks"
 local completion_list = require "completion_list"
+local completion_popup = require "completion_popup"
 local minibuffer = require "minibuffer"
 local smooth_scroll = require "smooth_scroll"
 
@@ -131,6 +133,9 @@ local function hit(x, y)
   if index then return "tab", index end
   local target, part = M.window_at(x, y)
   if target == "minibuffer" then return "minibuffer" end
+  if completion_popup.contains(x, y) then
+    return "popup", completion_popup.row_at(x, y)
+  end
   if completion_list.contains(x, y) then
     local cand, result = completion_list.row_at(x, y)
     return "completions", cand, result
@@ -168,7 +173,9 @@ end
 
 local function activate(link)
   click.time = -math.huge
-  if link[1] == "choose" then
+  if link[1] == "popup" then
+    commands.run("completion_popup_accept", link[2])
+  elseif link[1] == "choose" then
     minibuffer.choose(link[2], link[3])
   else
     local win = link.win
@@ -183,7 +190,7 @@ local function shape_at(x, y)
   local kind, a, b = hit(x, y)
   if kind == "tab" then return POINTER.HAND end
   if kind == "minibuffer" then return POINTER.TEXT end
-  if kind == "completions" then return a and POINTER.HAND or POINTER.ARROW end
+  if kind == "completions" or kind == "popup" then return a and POINTER.HAND or POINTER.ARROW end
   if kind == "divider" then return b == "right" and POINTER.RESIZE_H or POINTER.RESIZE_V end
   if kind == "text" then
     if not minibuffer.active() and link_at(a, x, y) then return POINTER.HAND end
@@ -337,6 +344,10 @@ local function press_left(ev)
     require("tabs").select(a)
   elseif kind == "minibuffer" then
     press_text(window.minibuffer_view(), nil, ev)
+  elseif kind == "popup" then
+    if a then
+      drag = { kind = "click", link = { "popup", a }, x = ev.x, y = ev.y }
+    end
   elseif kind == "completions" then
     if a then
       drag = { kind = "click", link = { "choose", a, b }, x = ev.x, y = ev.y }
@@ -371,6 +382,8 @@ local function press_middle(ev)
     v = window.minibuffer_view()
   elseif kind == "completions" then
     if a then activate({ "choose", a, b }) end
+    return
+  elseif kind == "popup" then
     return
   elseif kind == "text" then
     local action, first, second = link_at(a, ev.x, ev.y)
@@ -537,6 +550,11 @@ local function scroll_steps(delta, per_step)
 end
 
 local function scroll(ev)
+  if completion_popup.contains(ev.x, ev.y) then
+    local steps = scroll_steps(ev.dy, vars.get("mouse_wheel_scroll_lines"))
+    if steps ~= 0 then completion_popup.scroll(steps) end
+    return
+  end
   if completion_list.contains(ev.x, ev.y) then
     local steps = scroll_steps(ev.dy, vars.get("mouse_wheel_scroll_lines"))
     if steps ~= 0 then completion_list.scroll(steps) end
