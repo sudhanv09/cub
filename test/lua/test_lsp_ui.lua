@@ -226,6 +226,52 @@ test("diagnostics: underlines, counts, echo, edits, outdated, next and previous"
   close_all()
 end)
 
+test("messages at line ends: point's line, all, none, and not while typing", function()
+  use()
+  local dir = project { ["a.txt"] = "ok\nWARN then ERR\nHINT\n" }
+  local buf = ready(open(dir .. "/a.txt"))
+  counted(buf, 3)
+  local function messages()
+    dispatch(core.EV.TIMER)
+    local out = {}
+    for _, item in ipairs(require("inline").items(buf, "lsp_diagnostics")) do
+      out[#out + 1] = buf:byte_to_line(item.pos) .. " " .. item.text
+      H.eq(item.kind, "end")
+    end
+    return table.concat(out, ", ")
+  end
+  local text = buf:text()
+  H.eq(messages(), "", "point's line has none")
+  H.keys("down")
+  H.eq(messages(), "1 ERR found by fake", "the worst of the line")
+  H.keys("down")
+  H.eq(messages(), "2 HINT found by fake")
+  H.eq(buf:text(), text)
+
+  H.keys("up")
+  cub.config.lsp_diagnostic_delay_ms = 200
+  H.type("x")
+  H.eq(messages(), "", "away while the line is typed on")
+  H.type("y")
+  H.eq(messages(), "")
+  pump(function() return messages() == "1 ERR found by fake" end, "the message to come back")
+  cub.config.lsp_diagnostic_delay_ms = 30
+
+  cub.config.lsp_inline_diagnostics = "all"
+  H.eq(messages(), "1 ERR found by fake, 2 HINT found by fake")
+  H.type("z")
+  H.eq(messages(), "2 HINT found by fake", "the other lines keep theirs")
+  cub.config.lsp_inline_diagnostics = false
+  H.eq(messages(), "")
+  cub.config.lsp_inline_diagnostics = "line"
+  idle(100)
+  H.eq(messages(), "1 ERR found by fake")
+  commands.run("lsp_stop")
+  counted(buf, 0)
+  H.eq(messages(), "")
+  close_all()
+end)
+
 test("diagnostics of two servers, and pulled ones", function()
   use(fake("pushes"), fake("pulls", { "--pull", "--encoding", "utf-8" }))
   local dir = project { ["a.txt"] = "é𝄞 ERR\n" }

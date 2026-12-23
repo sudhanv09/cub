@@ -7,6 +7,11 @@
 -- that came after point got there. Their places follow edits until the server sends
 -- new ones; what was computed for an older text is dropped.
 --
+-- The worst message of a line also stands at its end, its first line only, in a quiet
+-- color of its severity (lua/inline.lua, which moves no text): of point's line, or
+-- with cub.config.lsp_inline_diagnostics = "all" of every line (false: none). The line
+-- being typed on goes without until a short rest (lsp_diagnostic_delay_ms).
+--
 -- Commands
 --   lsp_next_diagnostic          M-g n     to the next one in the buffer (wraps)
 --   lsp_previous_diagnostic      M-g p
@@ -24,9 +29,11 @@ local buffer = require "buffer"
 local commands = require "commands"
 local core = require "core"
 local decor = require "decor"
+local faces = require "faces"
 local echo = require "echo"
 local edit = require "edit"
 local hooks = require "hooks"
+local inline = require "inline"
 local json = require "json"
 local keymap = require "keymap"
 local lsp = require "lsp"
@@ -44,6 +51,9 @@ local M = {}
 
 local NS = "lsp_diagnostics"
 local FACES = { "diagnostic_error", "diagnostic_warning", "diagnostic_info", "diagnostic_hint" }
+local TEXT_FACES = {
+  "diagnostic_error_text", "diagnostic_warning_text", "diagnostic_info_text", "diagnostic_hint_text",
+}
 local LIST_FACES = { "error", "warning", "link", "shadow" }
 local LETTERS = { "E", "W", "I", "H" }
 local NAMES = { "error", "warning", "info", "hint" }
@@ -53,6 +63,12 @@ vars.define("lsp_diagnostic_delay_ms", {
   default = 300,
   type = { integer = { min = 0 } },
   doc = "Rest of point after which the diagnostic of its line is shown in the echo area (0: never).",
+})
+vars.define("lsp_inline_diagnostics", {
+  default = "line",
+  type = { enum = { "all", "line", false } },
+  buffer_local = true,
+  doc = "Diagnostic messages at line ends: \"all\" lines that have one, \"line\": point's line only, false: none.",
 })
 
 local store = {} -- path -> { [client] = { push = list, pull = list, result_id = ... } }
@@ -88,9 +104,69 @@ local function underline(buf, d, len)
   return s, e
 end
 
--- The one place that draws a buffer's diagnostics. Text at the line end (the message,
--- through lua/inline.lua) belongs here too, next to the underlines.
+-- buf -> until when the line being typed on keeps its message back
+local typing = setmetatable({}, { __mode = "k" })
+
+-- The messages at line ends (lua/inline.lua) buf is to have now: of every line with
+-- diagnostics, or of point's line, the worst; not of the line being typed on.
+local function line_messages(buf)
+  local list, mode = shown[buf], vars.get("lsp_inline_diagnostics", buf)
+  if not list or not mode then return {} end
+  -- The selected window's, so that it stays while a prompt is open.
+  local v = window.current().view
+  local len = buf:len()
+  local here = v.buf == buf and buf:byte_to_line(v:point())
+  if mode == "line" and not here then return {} end
+  local quiet = typing[buf] and here
+  local worst, order = {}, {}
+  for i = 1, #list do
+    local d = list[i]
+    local line = buf:byte_to_line(math.min(d.s, len))
+    if line ~= quiet and (mode == "all" or line == here) then
+      if not worst[line] then order[#order + 1] = line end
+      if not worst[line] or d.severity < worst[line].severity then worst[line] = d end
+    end
+  end
+  local items = {}
+  for i, line in ipairs(order) do
+    local d = worst[line]
+    items[i] = { pos = math.min(d.s, len), text = d.message:match("^[^\r\n]*"), face = faces.id(TEXT_FACES[d.severity]),
+      kind = "end" }
+  end
+  return items
+end
+
+local function show_line_messages(buf)
+  local want, have = line_messages(buf), inline.items(buf, NS)
+  local same = #want == #have
+  for i = 1, #want do
+    local a, b = want[i], have[i]
+    same = same and a.pos == b.pos and a.text == b.text and a.face == b.face
+  end
+  -- Setting what is there already would redraw for nothing.
+  if not same then inline.set(buf, NS, want) end
+end
+
+-- A line's message comes back after point has not edited it for a short while.
+local typing_timer
+
+local function typed_long_ago()
+  typing_timer = nil
+  local now, wait = core.sys.now(), nil
+  for buf, till in pairs(typing) do
+    if till > now then
+      wait = math.min(wait or till - now, till - now)
+    else
+      typing[buf] = nil
+      if buf.alive then show_line_messages(buf) end
+    end
+  end
+  if wait then typing_timer = timer.after(wait, typed_long_ago) end
+end
+
+-- The one place that draws a buffer's diagnostics: underlines and line-end messages.
 local function decorate(buf)
+  show_line_messages(buf)
   local list = shown[buf]
   if not list then
     decor.clear(buf, NS)
@@ -271,6 +347,11 @@ end)
 hooks.add("after_change", function(buf, pos, new_finish, old_len)
   local list = shown[buf]
   if not list then return end
+  local delay = vars.get("lsp_diagnostic_delay_ms")
+  if delay > 0 and view.current().buf == buf then
+    typing[buf] = core.sys.now() + delay
+    typing_timer = typing_timer or timer.after(delay, typed_long_ago)
+  end
   local n = new_finish - pos
   local finish = pos + old_len
   local touched = false
@@ -288,7 +369,7 @@ hooks.add("after_change", function(buf, pos, new_finish, old_len)
     end
   end
   -- decor moved the underlines the edit did not touch, and dropped the rest.
-  if touched then decorate(buf) end
+  if touched then decorate(buf) else show_line_messages(buf) end
 end)
 
 ---------------------------------------------------------------------------
@@ -366,13 +447,22 @@ local function rested()
   if d and not (ours() and describe(d) == message) then show(d) end
 end
 
+local at_mode -- lsp_inline_diagnostics of the current buffer at the last event
+
 hooks.add("post_event", function()
   local v = view.current()
   local buf = v.buf
   local point = v:point()
-  if v ~= at_view or buf ~= at_buf or point ~= at_point or rest_dirty then
+  local mode = vars.get("lsp_inline_diagnostics", buf)
+  local moved = v ~= at_view or buf ~= at_buf or point ~= at_point
+  if moved or rest_dirty or mode ~= at_mode then
+    if at_buf and at_buf ~= buf and at_buf.alive and shown[at_buf] then show_line_messages(at_buf) end
+    if shown[buf] or mode ~= at_mode then show_line_messages(buf) end
+    at_mode = mode
+  end
+  if moved or rest_dirty then
     -- A message of the command that moved point counts as one that came after.
-    if v ~= at_view or buf ~= at_buf or point ~= at_point then arrived_count = seen_count end
+    if moved then arrived_count = seen_count end
     at_view, at_buf, at_point, rest_dirty = v, buf, point, false
     local d = minibuffer.depth() == 0 and for_point(buf, point)
     if ours() and not (d and describe(d) == message) then

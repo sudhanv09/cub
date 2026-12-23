@@ -321,5 +321,9 @@ M.define("diagnostic_error", { underline = "wavy", ul_color = 0xf06c75 }, "Text 
 M.define("diagnostic_warning", { underline = "wavy", ul_color = 0xe6b450 }, "Text a language server warns about.")
 M.define("diagnostic_info", { underline = "wavy", ul_color = 0x61afef }, "Text a language server has information about.")
 M.define("diagnostic_hint", { underline = true, ul_color = 0x56b6c2 }, "Text a language server has a hint about.")
+M.define("diagnostic_error_text", { fg = 0xb45a62 }, "An error's message at the end of its line.")
+M.define("diagnostic_warning_text", { fg = 0xa8864a }, "A warning's message at the end of its line.")
+M.define("diagnostic_info_text", { fg = 0x4f86b4 }, "An information's message at the end of its line.")
+M.define("diagnostic_hint_text", { fg = 0x478a94 }, "A hint's message at the end of its line.")
 
 return M
