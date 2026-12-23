@@ -10,7 +10,9 @@
 --   * rows follow each other and cover the visible text exactly once, none lower
 --     than the base line height unless all its text is in smaller or other-family faces;
 --   * C-l leaves point's row fully visible;
---   * C-n followed by C-p returns to the same position.
+--   * C-n followed by C-p returns to the same position;
+--   * the mode line's %p and the scrollbar agree with the rows on screen;
+--   * C-u N C-v and C-u N M-v move N pages of visual rows.
 --
 -- By hand: CUB_FUZZ_SEEDS=1-2000 CUB_FUZZ_STEPS=30 ./build/cub --batch test/lua/test_fonts_fuzz.lua
 -- CUB_FUZZ_KEEP=1 continues past failures; CUB_FUZZ_TRACE=1 prints every step.
@@ -122,6 +124,11 @@ local function dump_views(ids)
       if cur.rows[#cur.rows].fold_end then
         cur.rows[#cur.rows].fold_end = cur.rows[#cur.rows].fold_end - 1
       end
+    elseif line:match("^  mode_line ") then
+      cur.percent = line:match('right="Ln %d+, Col %d+%s+(%S+)')
+    elseif line:match("^  scrollbar ") then
+      local ty, th, y, h = line:match("track=(%d+)%+(%d+) thumb=(%d+)%+(%d+)")
+      cur.bar = { ty = tonumber(ty), th = tonumber(th), y = tonumber(y), h = tonumber(h), text = line }
     elseif line:match("^  cursor ") then
       local x, y, h = line:match(" x=(%-?%d+) y=(%-?%d+) h=(%d+)$")
       cur.cursor = { x = tonumber(x), y = tonumber(y), h = tonumber(h), text = line }
@@ -277,6 +284,43 @@ local function check_coverage(v, d)
   end
 end
 
+-- %p and the scrollbar against the rows, which check_coverage has validated.
+local function check_position(v, d)
+  local buf, rows = v.buf, d.rows
+  local lines, len = buf:line_count(), buf:len()
+  local at_top = rows[1].s == 0 and rows[1].y >= d.ty
+  local last_line = lines - 1
+  if hidden_line(v, last_line) then last_line = fold.visible_header(v, last_line) end
+  local at_bot = false
+  for i = #rows, 1, -1 do
+    local r = rows[i]
+    if r.y + r.h <= d.ty1 then
+      local _, le = buf:line_bounds(r.line)
+      at_bot = r.line > last_line or (r.line == last_line and r.e == le)
+      break
+    end
+  end
+  local want
+  if at_top or at_bot then
+    want = not at_top and "Bot" or (at_bot and "All" or "Top")
+  elseif len == 0 then
+    want = "All"
+  else
+    want = math.max(1, math.min(99, math.ceil(rows[1].s * 100 / len))) .. "%"
+  end
+  if d.percent ~= want then fail("mode line says %s, rows say %s", tostring(d.percent), want) end
+
+  local bar = d.bar
+  if (bar ~= nil) == (at_top and at_bot) then
+    fail("scrollbar %s although %%p is %s", bar and "shown" or "missing", want)
+  end
+  if not bar then return end
+  if bar.y < bar.ty or bar.y + bar.h > bar.ty + bar.th then fail("thumb outside its track: %s", bar.text) end
+  if at_top and bar.y ~= bar.ty then fail("at the top, but %s", bar.text) end
+  if at_bot and bar.y + bar.h ~= bar.ty + bar.th then fail("at the bottom, but %s", bar.text) end
+  if lines > 1 and bar.th > 20 and bar.h >= bar.th then fail("thumb fills its track: %s", bar.text) end
+end
+
 local function check_point_visible(v, d, what)
   local c = d.cursor
   if not c or not c.y then
@@ -329,6 +373,7 @@ local function check_views(win)
       end
     end
     check_coverage(v, d)
+    check_position(v, d)
 
     -- point_x and pos_at at sampled positions of sampled rows.
     local saved = v._point.pos
@@ -568,6 +613,29 @@ local STEPS = {
     local k = pick({ "C-n", "C-n", "C-p", "C-p", "C-e", "C-a", "C-f", "C-b" })
     log("key %s", k)
     S.keys(k)
+  end },
+  { 2, function(v)
+    local n, dir = between(1, 3), rand(2) == 0 and 1 or -1
+    local p = v:point()
+    log("C-u %d %s from %d", n, dir > 0 and "C-v" or "M-v", p)
+    local function row_of(q)
+      v:push()
+      return (core.ui.visual_line_bounds(v.id, q))
+    end
+    local function press(count, key)
+      v:set_point(p)
+      redraw()
+      local rows = v:page_rows(dir)
+      S.keys("C-u")
+      S.type(tostring(count))
+      S.keys(key)
+      return row_of(v:point()), rows
+    end
+    local paged, rows = press(n, dir > 0 and "C-v" or "M-v")
+    local stepped = press(n * rows, dir > 0 and "C-n" or "C-p")
+    if paged ~= stepped then
+      fail("C-u %d page from %d went to the row at %d, %d rows go to %d", n, p, paged, n * rows, stepped)
+    end
   end },
   { 2, function()
     for i = 1, between(1, 3) do

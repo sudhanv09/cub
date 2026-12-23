@@ -194,26 +194,12 @@ local function visual_page(dir)
   local goal = v.goal_x
   v:push()
   local moved, out_x = core.ui.visual_move(v.id, pt, delta_rows, goal or -1)
-  local a = core.ui.scroll_by_rows(v.id, delta_rows)
-  v:set_anchor(a)
-  v.follow = false
-  v:push()
-  local vr = core.ui.visible_range(v.id)
+  -- The screen scrolls along with point; where rows of other heights leave point's row
+  -- outside, the next sync scrolls the rest of the way.
+  v:set_anchor(core.ui.scroll_by_rows(v.id, delta_rows))
   local lo, hi = narrow_bounds(buf)
-  local dst = moved
-  if vr.row_count > 0 then
-    if dst < vr.first_byte then
-      dst = vr.first_byte
-    elseif dst > vr.last_byte then
-      dst = vr.last_byte
-    end
-  end
-  dst = math.max(lo, math.min(dst, hi))
-  v:set_point(dst, { extend = keymap.shift_held(), keep_goal = true })
+  v:set_point(math.max(lo, math.min(moved, hi)), { extend = keymap.shift_held(), keep_goal = true })
   v.goal_x = goal or out_x
-  v:set_anchor(a)
-  v.follow = false
-  v:push()
 end
 
 commands.define("next_visual_line", function()
