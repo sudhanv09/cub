@@ -238,21 +238,25 @@ commands.define("just_one_space", function()
   apply_just_one_space(commands.numeric_prefix(1))
 end, "Replace surrounding whitespace with one space")
 
-commands.define("delete_horizontal_space", function()
-  local buf, v = buffer.current(), view.current()
+local function delete_ws(buf, v, include_newlines, backward_only)
   local pos = v:point()
-  local backward_only = commands.prefix_arg ~= nil
-  local start = scan_ws_back(buf, pos, false)
-  local finish = backward_only and pos or scan_ws_forward(buf, pos, false)
+  local start = scan_ws_back(buf, pos, include_newlines)
+  local finish = backward_only and pos or scan_ws_forward(buf, pos, include_newlines)
   if finish > start then edit.delete(buf, start, finish) end
   v:set_point(start)
+end
+
+commands.define("delete_horizontal_space", function()
+  local buf, v = buffer.current(), view.current()
+  delete_ws(buf, v, false, commands.prefix_arg ~= nil)
 end, "Delete spaces and tabs around point")
 
 local cycle_ctx = nil
 
 local function restore_cycle_ws(buf, v, ctx)
-  local start = scan_ws_back(buf, v:point(), true)
-  local finish = scan_ws_forward(buf, v:point(), true)
+  local pos = v:point()
+  local start = scan_ws_back(buf, pos, true)
+  local finish = scan_ws_forward(buf, pos, true)
   replace_preserving(buf, v, start, finish, ctx.ws)
   v:set_point(math.min(ctx.orig_pos, buf:len()))
 end
@@ -284,12 +288,7 @@ commands.define("cycle_spacing", function()
   if action == "just_one_space" then
     apply_just_one_space(cycle_ctx.n)
   elseif action == "delete_all_space" then
-    local include_newlines = cycle_ctx.n < 0
-    local at = v:point()
-    local start = scan_ws_back(buf, at, include_newlines)
-    local finish = scan_ws_forward(buf, at, include_newlines)
-    if finish > start then edit.delete(buf, start, finish) end
-    v:set_point(start)
+    delete_ws(buf, v, cycle_ctx.n < 0, false)
   end
   cycle_ctx.last_action = action
   cycle_ctx.gen = buf.gen
