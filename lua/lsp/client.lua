@@ -60,6 +60,7 @@ local M = {}
 
 local MAX_HEADER = 4096
 local MAX_BODY = 256 * 1024 * 1024
+local MAX_QUEUE = 8 * 1024 * 1024
 local MAX_LOG_LINES, MAX_LOG_BYTES, MAX_LOG_ENTRY = 2000, 512 * 1024, 4000
 local INITIALIZE_MS = 60000
 local STOP_MS = 2000
@@ -274,6 +275,7 @@ function Client:reset()
   self.progress = {}  -- token -> { title, message, percentage }
   self.progress_order = {}
   self.stderr = ""
+  self.overloaded = false
 end
 
 local function call(c, what, fn, ...)
@@ -289,10 +291,20 @@ local function changed(c)
 end
 
 function Client:send(msg)
+  if self.overloaded then return end
   local body = json.encode(msg)
   local p = self.process
   if not p then return end
-  p:write(("Content-Length: %d\r\n\r\n"):format(#body))
+  local header = ("Content-Length: %d\r\n\r\n"):format(#body)
+  if p:pending() + #header + #body > MAX_QUEUE then
+    self.overloaded = true
+    local message = ("stopped reading its input (%d bytes queued)"):format(p:pending())
+    M.log("[" .. self.name .. "] " .. message .. "; stopping it")
+    echo.error(self.name .. ": " .. message .. "; stopping it")
+    self:kill()
+    return
+  end
+  p:write(header)
   p:write(body)
 end
 
@@ -638,7 +650,7 @@ function Client:sync(doc)
   local changes = doc.watch:take()
   doc.gen = buf.gen
   if (changes and #changes == 0) or self.sync_change == 0 then return end
-  if self.sync_change == 1 or not changes then
+  if self.sync_change == 1 or not changes or text.lone_cr(buf) then
     changes = { { text = self:clean(buf:text()) } }
   elseif self.encoding == "utf-8" then
     for i = 1, #changes do changes[i].text = self:clean(changes[i].text) end

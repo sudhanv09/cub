@@ -71,6 +71,7 @@ end
 local function rename(buf, c, pos, old)
   local name = prompt.read("rename to", { initial = old })
   if not name or name == "" or name == old or not buf.alive then return end
+  local known = lsp.open_docs(c)
   ask(buf, c, "textDocument/rename", function(client)
     local params = lsp.position_params(client, buf, pos)
     params.newName = name
@@ -78,7 +79,7 @@ local function rename(buf, c, pos, old)
   end, function(result, err)
     if not result then return failed(err, "Nothing to rename") end
     local count = echo.count
-    lsp.apply_workspace_edit(result, { client = c, done = function(applied)
+    lsp.apply_workspace_edit(result, { client = c, known = known, done = function(applied)
       -- Otherwise the failure, or the files left unsaved, have been reported.
       if applied and echo.count == count then
         local n = files_of(result)
@@ -118,32 +119,40 @@ end, "rename what is at point everywhere")
 -- Code actions
 ---------------------------------------------------------------------------
 
-local function execute(c, command)
+local function execute(c, buf, command)
+  local guard = lsp.command_started(c)
   c:request("workspace/executeCommand", { command = command.command, arguments = command.arguments },
     function(err)
+      lsp.command_ended(c, guard)
       if err then failed(err) end
     end)
 end
 
-local function run_action(c, action)
-  if type(action.command) == "string" then return execute(c, action) end
-  local function perform(a)
+local function run_action(buf, c, action, known)
+  if type(action.command) == "string" then return execute(c, buf, action) end
+  local function perform(a, docs)
     local function command()
-      if a.command then execute(c, a.command) end
+      if a.command then execute(c, buf, a.command) end
     end
     if not a.edit then return command() end
-    lsp.apply_workspace_edit(a.edit, { client = c, done = function(applied)
+    lsp.apply_workspace_edit(a.edit, { client = c, known = docs, done = function(applied)
       if applied then command() end
     end })
   end
-  if action.edit or action.command or not c:supports("codeAction/resolve") then return perform(action) end
+  if action.edit or action.command or not c:supports("codeAction/resolve") then return perform(action, known) end
+  local gen = buf.gen
+  local resolve_known = lsp.open_docs(c)
   c:request("codeAction/resolve", action, function(err, resolved)
     if not resolved then return failed(err, "The server has nothing to do for this action") end
-    perform(resolved)
+    if not buf.alive or buf.gen ~= gen then
+      echo.show("The buffer changed: the action was dropped")
+      return
+    end
+    perform(resolved, resolve_known)
   end)
 end
 
-local function choose(buf, gen, actions)
+local function choose(buf, gen, actions, known)
   local items = {}
   for i, a in ipairs(actions) do
     items[i] = { text = (a.action.title:gsub("%s+", " ")), id = i, note = a.c.name, entry = a }
@@ -166,7 +175,7 @@ local function choose(buf, gen, actions)
     echo.show("The buffer changed: ask for the actions again")
     return
   end
-  run_action(choice.entry.c, choice.entry.action)
+  run_action(buf, choice.entry.c, choice.entry.action, known[choice.entry.c])
 end
 
 commands.define("lsp_code_action", function()
@@ -180,6 +189,8 @@ commands.define("lsp_code_action", function()
     from, to = buf:line_bounds(buf:byte_to_line(pos))
   end
   local gen = buf.gen
+  local known = {}
+  for _, c in ipairs(lsp.clients(buf)) do known[c] = lsp.open_docs(c) end
   local handle = lsp.gather(buf, "textDocument/codeAction", function(c)
     return {
       textDocument = { uri = c.docs[buf].uri },
@@ -194,7 +205,7 @@ commands.define("lsp_code_action", function()
       end
     end
     if #actions == 0 then return failed(err, "No code actions here") end
-    later(function() choose(buf, gen, actions) end)
+    later(function() choose(buf, gen, actions, known) end)
   end, { stale = "point" })
   if not handle then lsp.unavailable(buf) end
 end, "apply a code action of the language server, chosen from a list")

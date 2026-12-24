@@ -680,6 +680,10 @@ local checks = {
     eq(C.cub_proc_write(0, "hi", 2), -1)
     eq(C.cub_proc_write(proc_h, nil, 2), -7)
   end,
+  cub_proc_pending = function()
+    eq(C.cub_proc_pending(0), -1)
+    assert(n(C.cub_proc_pending(proc_h)) >= 0)
+  end,
   cub_proc_close_stdin = function()
     eq(C.cub_proc_close_stdin(proc_h), 0)
     eq(C.cub_proc_close_stdin(0), -1)
@@ -894,7 +898,7 @@ local run_order = {
   "cub_ts_sexp", "cub_ts_verify_fresh", "cub_ts_grammar_status", "cub_ts_status_info",
   "cub_ts_node_info", "cub_ts_node_motion", "cub_ts_node_expand", "cub_ts_fold_ranges",
   "cub_buf_free", "cub_sys_quit",
-  "cub_proc_start", "cub_proc_pid", "cub_proc_write", "cub_proc_close_stdin", "cub_proc_now",
+  "cub_proc_start", "cub_proc_pid", "cub_proc_write", "cub_proc_pending", "cub_proc_close_stdin", "cub_proc_now",
   "cub_proc_wait", "cub_proc_next", "cub_proc_kill",
 }
 eq(#run_order, #order, "run order covers every declared function")

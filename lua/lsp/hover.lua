@@ -1,9 +1,10 @@
 -- lsp.hover: documentation in a popup at point, and the signature of the call being
 -- typed in the echo area.
 --
--- The popup goes under point or above it (lua/popup_place.lua), shows Markdown with
--- the markers taken out (code in the code face), scrolls with C-v / M-v, the page keys
--- and the wheel, and is closed by the next command, a click or escape / C-g.
+-- The popup goes under point or above it (lua/popup_place.lua), shows the diagnostics
+-- at point above the Markdown documentation (markers taken out, code in the code
+-- face), scrolls with C-v / M-v, the page keys and the wheel, and is closed by the
+-- next command, a click or escape / C-g.
 -- Signature help asks only when a trigger character of the server is typed (and on
 -- "," and ")" while one is shown), and never takes over another message.
 --
@@ -19,6 +20,7 @@ local buffer = require "buffer"
 local commands = require "commands"
 local core = require "core"
 local decor = require "decor"
+local diagnostics = require "lsp.diagnostics"
 local echo = require "echo"
 local edit = require "edit"
 local faces = require "faces"
@@ -256,11 +258,10 @@ window.add_panel({
   sync = sync,
 })
 
-local function open(v, pos, markdown)
+local function open(v, pos, source)
   close()
-  local lines = M.render(markdown)
-  if #lines == 0 then return false end
-  popup = { view = v, buf = v.buf, pos = pos, gen = v.buf.gen, point = v:point(), source = lines, top = 1 }
+  if #source == 0 then return false end
+  popup = { view = v, buf = v.buf, pos = pos, gen = v.buf.gen, point = v:point(), source = source, top = 1 }
   keymap.push(map)
   window.panel_changed()
   return true
@@ -302,6 +303,18 @@ local function markdown_of(contents)
   return table.concat(parts, "\n\n")
 end
 
+local function hover_source(buf, pos, markdown)
+  local lines = {}
+  local found = diagnostics.at_point(buf, pos)
+  for _, d in ipairs(found) do
+    lines[#lines + 1] = { text = d.text, spans = { { s = 0, e = #d.text, face = d.face } } }
+  end
+  local docs = M.render(markdown)
+  if #found > 0 and #docs > 0 then lines[#lines + 1] = { text = "", spans = {} } end
+  for _, line in ipairs(docs) do lines[#lines + 1] = line end
+  return lines
+end
+
 commands.define("lsp_hover", function()
   local buf, v = buffer.current(), view.current()
   local pos = v:point()
@@ -315,12 +328,15 @@ commands.define("lsp_hover", function()
       if part:find("%S") then parts[#parts + 1] = part end
     end
     if view.current() ~= v or minibuffer.depth() > 0 then return end
-    if not open(v, pos, table.concat(parts, "\n\n---\n\n")) then
+    if not open(v, pos, hover_source(buf, pos, table.concat(parts, "\n\n---\n\n"))) then
       echo.show(err and ("Language server: " .. tostring(err.message)) or "No documentation here")
     end
   end, { stale = "point" })
-  if not handle then lsp.unavailable(buf) end
-end, "show the documentation of what is at point in a popup")
+  if not handle then
+    local source = hover_source(buf, pos, "")
+    if not open(v, pos, source) then lsp.unavailable(buf) end
+  end
+end, "show the documentation and diagnostics of what is at point in a popup")
 
 ---------------------------------------------------------------------------
 -- Signature help

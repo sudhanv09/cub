@@ -107,6 +107,7 @@ local missing = {} -- server name -> why it cannot be started
 local tracked = {}
 local asking       -- the server's question waiting for lsp_answer
 local exiting = false
+local command_guards = {} -- client -> { { gens = { [buf] = gen } } } for executeCommand
 
 ---------------------------------------------------------------------------
 -- Server requests and notifications
@@ -151,7 +152,7 @@ local REQUESTS = {
   end,
   ["workspace/applyEdit"] = function(c, params, reply)
     M.apply_workspace_edit(params.edit or {}, {
-      client = c,
+      client = c, server_request = true,
       done = function(applied, reason) reply { applied = applied, failureReason = reason } end,
     })
   end,
@@ -163,7 +164,12 @@ local REQUESTS = {
       return reply(nil)
     end
     if asking then asking.reply(nil) end
-    asking = { client = c, params = params, titles = titles, reply = reply }
+    local function choose(title)
+      for i, t in ipairs(titles) do
+        if t == title then return reply(params.actions[i]) end
+      end
+    end
+    asking = { client = c, name = c.name, titles = titles, reply = choose }
     show_message(c, { type = params.type,
       message = ("%s [M-x lsp_answer: %s]"):format(tostring(params.message), table.concat(titles, ", ")) })
   end,
@@ -196,7 +202,12 @@ local function forget(c)
   end
 end
 
+local function clear_asking(c)
+  if asking and asking.client == c then asking = nil end
+end
+
 local function give_up(c, message)
+  clear_asking(c)
   c.failed, c.state = message, "failed"
   M.log(("[%s] %s"):format(c.name, message))
   echo.error(c.name .. ": " .. message)
@@ -208,7 +219,7 @@ local function start(c)
 end
 
 local function on_exit(c, expected)
-  if asking and asking.client == c then asking = nil end
+  clear_asking(c)
   if exiting or clients[c.key] ~= c then return end
   if c.failed then
     c.state = "failed"
@@ -238,6 +249,7 @@ end
 
 -- Ends the process (and a pending restart) of c.
 local function halt(c)
+  clear_asking(c)
   timer.cancel(c.retry)
   c.restart_wanted = false
   if c.process then
@@ -248,6 +260,7 @@ local function halt(c)
 end
 
 local function restart(c)
+  clear_asking(c)
   timer.cancel(c.retry)
   c.user_stopped, c.failed, c.crashes = false, nil, {}
   if c.process then
@@ -572,19 +585,70 @@ local function continuation(s, i)
   return b and b >= 0x80 and b < 0xC0
 end
 
--- Replaces [s, f), which holds `old`, leaving alone what is the same at both ends (never
--- cutting a character).
-local function replace_within(buf, s, f, old, new)
-  local most = math.min(#old, #new)
+-- Length of a valid UTF-8 sequence at s[i], or 0 where a byte is malformed.
+local function utf8_seq_len(s, i)
+  local function cont(b) return b and b >= 0x80 and b <= 0xBF end
+  local b1, b2 = s:byte(i), s:byte(i + 1)
+  if b1 < 0x80 then return 1 end
+  if b1 >= 0xC2 and b1 <= 0xDF then return cont(b2) and 2 or 0 end
+  if b1 >= 0xE0 and b1 <= 0xEF then
+    if not cont(b2) or (b1 == 0xE0 and b2 < 0xA0) or (b1 == 0xED and b2 >= 0xA0) then return 0 end
+    return cont(s:byte(i + 2)) and 3 or 0
+  end
+  if b1 >= 0xF0 and b1 <= 0xF4 then
+    if not cont(b2) or (b1 == 0xF0 and b2 < 0x90) or (b1 == 0xF4 and b2 >= 0x90) then return 0 end
+    return cont(s:byte(i + 2)) and cont(s:byte(i + 3)) and 4 or 0
+  end
+  return 0
+end
+
+-- What a server of this encoding saw for `s`, and where its bytes were in `s` (nil
+-- when one byte maps to one); a utf-16 server sees U+FFFD for each malformed byte.
+local function seen_text(s, encoding)
+  if encoding == "utf-8" then return json.valid_utf8(s, "?"), nil end
+  local seen = json.valid_utf8(s)
+  if seen == s then return seen, nil end
+  local bounds = { [0] = 0 }
+  local ci, oi = 0, 1
+  while oi <= #s do
+    local n = utf8_seq_len(s, oi)
+    if n == 0 then
+      bounds[ci + 3] = oi
+      ci, oi = ci + 3, oi + 1
+    else
+      for k = 1, n do bounds[ci + k] = oi - 1 + k end
+      ci, oi = ci + n, oi + n
+    end
+  end
+  return seen, bounds
+end
+
+local function original_at(bounds, k)
+  if not bounds then return k end
+  return bounds[k]
+end
+
+-- Replaces what differs between the text the server saw and `new`, in `old` at `base`,
+-- leaving alone what is the same and refusing a changed range that holds bad bytes.
+local function within_ops(old, new, encoding, base)
+  local seen, bounds = seen_text(old, encoding)
+  local most = math.min(#seen, #new)
   local head = 0
-  while head < most and old:byte(head + 1) == new:byte(head + 1) do head = head + 1 end
-  while head > 0 and (continuation(old, head + 1) or continuation(new, head + 1)) do head = head - 1 end
-  most = most - head
+  while head < most and seen:byte(head + 1) == new:byte(head + 1) do head = head + 1 end
+  while head > 0 and (continuation(seen, head + 1) or continuation(new, head + 1)) do head = head - 1 end
+  local rest = most - head
   local tail = 0
-  while tail < most and old:byte(#old - tail) == new:byte(#new - tail) do tail = tail + 1 end
-  while tail > 0 and continuation(old, #old - tail + 1) do tail = tail - 1 end
-  s, f, new = s + head, f - tail, new:sub(head + 1, #new - tail)
-  if s ~= f or new ~= "" then edit.replace(buf, s, f, new, EDIT_OPTS) end
+  while tail < rest and seen:byte(#seen - tail) == new:byte(#new - tail) do tail = tail + 1 end
+  while tail > 0 and (continuation(seen, #seen - tail + 1) or continuation(new, #new - tail + 1)) do
+    tail = tail - 1
+  end
+  local a, b = original_at(bounds, head), original_at(bounds, #seen - tail)
+  if not a or not b then return nil, "the edit changes invalid UTF-8" end
+  local changed = old:sub(a + 1, b)
+  if json.valid_utf8(changed) ~= changed then return nil, "the edit changes invalid UTF-8" end
+  local text = new:sub(head + 1, #new - tail)
+  if (a == b and text == "") or changed == text then return {} end
+  return { { s = base + a, f = base + b, text = text } }
 end
 
 -- starts[i]: the byte offset of line i of s; one past the last line, #s.
@@ -598,42 +662,66 @@ local function line_starts(s)
   return starts
 end
 
--- One edit, changing no more than differs, so that point and marks stay where they are:
--- a formatter may send the whole text for a few spaces.
-local function replace(buf, e)
+-- One edit, as the replacements to make from the end, changing no more than differs
+-- from what the server saw, so that point and marks stay where they are: a formatter
+-- may send the whole text for a few spaces.
+local function replace_ops(buf, e, encoding)
   local s, f, new = e.s, e.f, e.text
-  if s == f or new == "" then
-    edit.replace(buf, s, f, new, EDIT_OPTS)
-    return
-  end
   local old = buf:read(s, f - s)
-  if not old:find("\n", 1, true) then return replace_within(buf, s, f, old, new) end
-  local a, b = line_starts(old), line_starts(new)
-  local hunks = diff.lines(old, new)
+  local seen, bounds = seen_text(old, encoding)
+  if not seen:find("\n", 1, true) then
+    local ops, message = within_ops(old, new, encoding, s)
+    if not ops then return nil, message end
+    return ops
+  end
+  local a, b = line_starts(seen), line_starts(new)
+  local hunks = diff.lines(seen, new)
+  local out = {}
   local function part(i, n, j, m)
     local from, to = a[i], a[i + n]
-    replace_within(buf, s + from, s + to, old:sub(from + 1, to), new:sub(b[j] + 1, b[j + m]))
+    local orig_from, orig_to = original_at(bounds, from), original_at(bounds, to)
+    if not orig_from or not orig_to then return nil, "the edit changes invalid UTF-8" end
+    local ops, message = within_ops(old:sub(orig_from + 1, orig_to), new:sub(b[j] + 1, b[j + m]),
+      encoding, s + orig_from)
+    if not ops then return nil, message end
+    for _, op in ipairs(ops) do out[#out + 1] = op end
+    return true
   end
   for i = #hunks, 1, -1 do
     local h = hunks[i]
     if h[2] == h[4] then
       -- As many lines as before: each for itself.
-      for k = h[2] - 1, 0, -1 do part(h[1] + k, 1, h[3] + k, 1) end
+      for k = h[2] - 1, 0, -1 do
+        local ok, message = part(h[1] + k, 1, h[3] + k, 1)
+        if not ok then return nil, message end
+      end
     else
-      part(h[1], h[2], h[3], h[4])
+      local ok, message = part(h[1], h[2], h[3], h[4])
+      if not ok then return nil, message end
     end
   end
+  return out
 end
 
 function M.apply_text_edits(buf, edits, encoding)
   if not buf.alive then return nil, "the buffer is gone" end
   if buf.read_only then return nil, buf.name .. " is read-only" end
-  local list, message = plan(buf, edits, encoding or "utf-16")
+  if text.lone_cr(buf) then
+    return nil, "the buffer has a lone \\r; servers count it as a line end"
+  end
+  encoding = encoding or "utf-16"
+  local list, message = plan(buf, edits, encoding)
   if not list then return nil, message end
+  local all = {}
+  for i = #list, 1, -1 do
+    local ops, why = replace_ops(buf, list[i], encoding)
+    if not ops then return nil, why end
+    for _, op in ipairs(ops) do all[#all + 1] = op end
+  end
   local mark = undo.mark(buf)
   local ok, err = pcall(function()
     -- From the end, so that the positions of the earlier ones stay right.
-    for i = #list, 1, -1 do replace(buf, list[i]) end
+    for _, op in ipairs(all) do edit.replace(buf, op.s, op.f, op.text, EDIT_OPTS) end
   end)
   undo.amalgamate(buf, mark)
   if not ok then return nil, tostring(err) end
@@ -731,9 +819,28 @@ local function do_file_op(op)
   end
 end
 
-local function describe(op)
-  if op.kind == "rename" then return ("rename %s to %s"):format(local_path(op.oldUri), local_path(op.newUri)) end
-  return ("%s %s"):format(op.kind, local_path(op.uri))
+local function describe(op, root)
+  local options = op.options or {}
+  local function named(path)
+    if root and path ~= root and path:sub(1, #root + 1) ~= root .. "/" then
+      return path .. " (outside the project)"
+    end
+    return path
+  end
+  if op.kind == "rename" then
+    local from, to = local_path(op.oldUri), local_path(op.newUri)
+    local why = options.overwrite and exists(to) and " (overwrite)" or ""
+    return ("rename %s to %s%s"):format(named(from), named(to), why)
+  elseif op.kind == "delete" then
+    local path = named(local_path(op.uri))
+    if options.recursive then return "recursively delete " .. path end
+    return "delete " .. path
+  elseif op.kind == "create" then
+    local path = local_path(op.uri)
+    if options.overwrite and exists(path) then return "overwrite " .. named(path) end
+    return "create " .. named(path)
+  end
+  return ("%s %s"):format(op.kind, named(local_path(op.uri)))
 end
 
 -- The buffer a text edit goes to, opening the file without showing it.
@@ -753,6 +860,43 @@ local function edit_target(path, opened)
   return buf
 end
 
+-- A client that sends an edit has to hold the target, or it computes from another text.
+local function adopt(c, buf)
+  if not c or c.docs[buf] then return end
+  if not enabled(buf) or buf:len() > vars.get("lsp_max_file_bytes") then return end
+  local language = buf.major_mode and buf.major_mode:gsub("%-mode$", "") or "plaintext"
+  c:attach(buf, language)
+end
+
+-- Refuses a target the client did not hold when the request was sent if applying the
+-- edit could lose text the server did not see; only then gives it to the servers.
+local function prepare(c, buf, known)
+  if known then
+    local gen = known[buf]
+    if gen then
+      if buf.gen ~= gen then
+        error(buf.name .. " changed since the server computed the edit", 0)
+      end
+    elseif buf:is_dirty() then
+      error(buf.name .. " is modified and the server does not hold it", 0)
+    elseif buf:disk_state() ~= "same" then
+      error(buf.name .. " changed on disk and the server does not hold it", 0)
+    end
+  else
+    local doc = c and c.docs[buf]
+    if not (doc and doc.open) then
+      if buf:is_dirty() then
+        error(buf.name .. " is modified and the server does not hold it", 0)
+      end
+      if buf:disk_state() ~= "same" then
+        error(buf.name .. " changed on disk and the server does not hold it", 0)
+      end
+    end
+  end
+  evaluate(buf)
+  adopt(c, buf)
+end
+
 local function check_version(c, buf, version)
   if not c or type(version) ~= "number" then return end
   local doc = c.docs[buf]
@@ -763,13 +907,20 @@ local function check_version(c, buf, version)
   end
 end
 
-local function run_operations(ops, c, encoding, has_file_ops)
+local function run_operations(ops, c, encoding, has_file_ops, known)
   local opened, marks = {}, {}
+  local checked, before = {}, {}
+  local function check(buf)
+    if checked[buf] then return end
+    prepare(c, buf, known)
+    checked[buf] = true
+  end
   local ok, err = pcall(function()
     -- Without file operations everything is checked before anything is changed.
     if not has_file_ops then
       for _, op in ipairs(ops) do
         local buf = edit_target(local_path(op.uri), opened)
+        check(buf)
         check_version(c, buf, op.version)
         local list, message = plan(buf, op.edits, encoding)
         if not list then error(buf.name .. ": " .. message, 0) end
@@ -781,11 +932,13 @@ local function run_operations(ops, c, encoding, has_file_ops)
         do_file_op(op)
       else
         local buf = edit_target(local_path(op.uri), opened)
+        check(buf)
         -- Our own edits move the version on: only the first of a buffer compares.
         if not versions_checked[buf] then
           check_version(c, buf, op.version)
           versions_checked[buf] = true
         end
+        before[buf] = before[buf] or buf.gen
         marks[buf] = marks[buf] or undo.mark(buf)
         local done, message = M.apply_text_edits(buf, op.edits, encoding)
         if not done then error(message, 0) end
@@ -794,6 +947,16 @@ local function run_operations(ops, c, encoding, has_file_ops)
   end)
   for buf, mark in pairs(marks) do
     if buf.alive then undo.amalgamate(buf, mark) end
+  end
+  if ok and c then
+    for buf, old in pairs(before) do
+      if buf.alive and buf.gen ~= old then
+        for _, guard in ipairs(command_guards[c] or {}) do
+          -- nil: opened by this edit, so it was as on disk until now.
+          if guard[buf] == old or guard[buf] == nil then guard[buf] = buf.gen end
+        end
+      end
+    end
   end
   local unsaved = 0
   for _, buf in ipairs(opened) do
@@ -819,28 +982,94 @@ function M.apply_workspace_edit(workspace_edit, opts)
     return applied, message
   end
   local ops = operations(workspace_edit)
+  local known = opts.known
+  local asked = known ~= nil
+  if opts.server_request and c then
+    local guards = command_guards[c]
+    if guards and #guards > 0 then
+      known = guards[#guards]
+      asked = true
+    elseif not known then
+      known = M.open_docs(c)
+    end
+  end
+  if opts.server_request and c and not asked then
+    for _, op in ipairs(ops) do
+      if not op.kind and type(op.version) ~= "number" then
+        local okp, path = pcall(local_path, op.uri)
+        if okp then
+          local buf = buffer.find_by_path(path)
+          local doc = buf and c.docs[buf]
+          if doc and doc.open and buf.alive and doc.gen ~= buf.gen then
+            local reason = buf.name .. " has changes not sent to the server"
+            echo.show("Edit not applied: " .. reason)
+            return finished(false, reason)
+          end
+        end
+      end
+    end
+  end
+  local root = c and c.root
   local file_ops = {}
   local ok, err = pcall(function()
     for _, op in ipairs(ops) do
-      if op.kind then file_ops[#file_ops + 1] = describe(op) end
+      if op.kind then file_ops[#file_ops + 1] = describe(op, root) end
     end
   end)
   if not ok then return finished(false, err) end
-  if #file_ops == 0 then return finished(run_operations(ops, c, encoding, false)) end
-
-  local function ask()
-    if not prompt.yes_no("Language server wants to " .. table.concat(file_ops, ", ") .. ". Apply") then
-      return finished(false, "refused")
-    end
-    return finished(run_operations(ops, c, encoding, true))
+  if #file_ops == 0 then return finished(run_operations(ops, c, encoding, false, known)) end
+  if asking then
+    local reason = "another question is pending"
+    echo.show("Another question is pending; answer it with M-x lsp_answer")
+    return finished(false, reason)
   end
-  if commands.running() then return ask() end
-  if commands.busy() or prompt.active() then return finished(false, "the editor is busy") end
-  commands.run(ask)
+  known = known or (c and M.open_docs(c))
+  local titles = { "Yes", "No" }
+  local name = c and c.name or "language server"
+  local text = ("%s wants to %s. Apply?"):format(name, table.concat(file_ops, ", "))
+  asking = {
+    client = c, name = name, titles = titles,
+    reply = function(title)
+      if title == "Yes" then
+        return finished(run_operations(ops, c, encoding, true, known))
+      end
+      return finished(false, "refused")
+    end,
+  }
+  M.log("[" .. name .. "] " .. text)
+  echo.show(("%s [M-x lsp_answer: %s]"):format(text, table.concat(titles, ", ")))
   return nil
 end
 
 ---------------------------------------------------------------------------
+function M.open_docs(c)
+  local set = {}
+  for buf, doc in pairs(c.docs) do
+    if doc.open and buf.alive then set[buf] = buf.gen end
+  end
+  return set
+end
+
+function M.command_started(c)
+  local guard = M.open_docs(c)
+  local list = command_guards[c]
+  if not list then
+    list = {}
+    command_guards[c] = list
+  end
+  list[#list + 1] = guard
+  return guard
+end
+
+function M.command_ended(c, guard)
+  local list = command_guards[c]
+  if not list then return end
+  for i = #list, 1, -1 do
+    if list[i] == guard then table.remove(list, i) end
+  end
+  if #list == 0 then command_guards[c] = nil end
+end
+
 -- Commands and leaving
 ---------------------------------------------------------------------------
 
@@ -927,7 +1156,8 @@ commands.define("lsp_answer", function()
     echo.show("No language server is asking anything")
     return
   end
-  local answer = prompt.read(("%s (%s)"):format(question.client.name, table.concat(question.titles, ", ")), {
+  local answer = prompt.read(("%s (%s)"):format(question.name or question.client and question.client.name or "question",
+    table.concat(question.titles, ", ")), {
     complete = function(typed)
       for _, title in ipairs(question.titles) do
         if title:sub(1, #typed) == typed then return title end
@@ -935,10 +1165,10 @@ commands.define("lsp_answer", function()
     end,
   })
   if not answer or asking ~= question then return end
-  for i, title in ipairs(question.titles) do
+  for _, title in ipairs(question.titles) do
     if title == answer then
       asking = nil
-      question.reply(question.params.actions[i])
+      question.reply(title)
       return
     end
   end

@@ -571,6 +571,15 @@ fn int cub_proc_write(long handle, char* data, long len) @export("cub_proc_write
   return CUB_OK;
 }
 
+// Bytes queued for stdin and not written yet; -1 when the handle is unknown.
+fn long cub_proc_pending(long handle) @export("cub_proc_pending")
+{
+  Proc* p = proc_get(handle);
+  if (p == null) return -1;
+  g_proc_mu.lock();
+  defer g_proc_mu.unlock();
+  return (long)p.input_len;
+}
 // Closes stdin once the queued input is written.
 fn int cub_proc_close_stdin(long handle) @export("cub_proc_close_stdin")
 {

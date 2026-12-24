@@ -193,6 +193,8 @@ local function derive_faces(c, p)
   local on_rows = { c.bg, c.match_bg, popup_bg }
   local annotation = readable_on(c.gutter_fg, on_rows, c.fg)
   local prompt_color = readable_on(c.cursor, on_rows, c.fg)
+  -- A severity's color half way back to the background, still read.
+  local function quiet(color) return { fg = readable(mix(color, c.bg, 0.3), c.bg, c.fg) } end
   return {
     mode_line = { fg = c.mode_line_fg, bg = c.mode_line_bg },
     mode_line_inactive = { fg = c.gutter_fg, bg = c.current_line_bg },
@@ -211,6 +213,10 @@ local function derive_faces(c, p)
     diagnostic_warning = { underline = "wavy", ul_color = yellow },
     diagnostic_info = { underline = "wavy", ul_color = blue },
     diagnostic_hint = { underline = true, ul_color = cyan },
+    diagnostic_error_text = quiet(red),
+    diagnostic_warning_text = quiet(yellow),
+    diagnostic_info_text = quiet(blue),
+    diagnostic_hint_text = quiet(cyan),
     emphasis = { italic = true },
     code = { bg = c.current_line_bg, family = "mono" },
     shadow = { fg = dim },

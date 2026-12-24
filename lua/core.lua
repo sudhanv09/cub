@@ -272,6 +272,7 @@ int64_t cub_proc_start(const char* args, int64_t args_len, const char* env, int6
                        const char* cwd, int want_stdin, char* err, int64_t errcap);
 int     cub_proc_pid(int64_t proc);
 int     cub_proc_write(int64_t proc, const char* data, int64_t len);
+int64_t cub_proc_pending(int64_t proc);
 int     cub_proc_close_stdin(int64_t proc);
 int     cub_proc_kill(int64_t proc);
 int     cub_proc_next(CubProcEvent* ev, char* out, int64_t cap);
@@ -721,6 +722,10 @@ end
 function proc.pid(h) return C.cub_proc_pid(h) end
 -- false when stdin is not open.
 function proc.write(h, data) return C.cub_proc_write(h, data, #data) == 0 end
+function proc.pending(h)
+  local n = C.cub_proc_pending(h)
+  return n >= 0 and tonumber(n) or 0
+end
 function proc.close_stdin(h) C.cub_proc_close_stdin(h) end
 function proc.kill(h) C.cub_proc_kill(h) end
 

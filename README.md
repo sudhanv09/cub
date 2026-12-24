@@ -67,7 +67,7 @@ as one character.
 | Buffer start / end | `M-<` / `M->` (or `C-Home` / `C-End`) |
 | Word forward / backward | `M-f` / `M-b` (or `C-Right` / `C-Left`) |
 | Paragraph backward / forward | `M-{` / `M-}` |
-| Jump back (mark ring) / recenter | `M-,` / `C-l` |
+| Jump back (from `M-.` / `M-?`, then the mark ring) / recenter | `M-,` / `C-l` |
 | Jump to matching bracket | `C-]` |
 | Expand / contract selection by syntax node | `C-=` / `C--` |
 | Go to line | `M-g g` or `M-g M-g` |
@@ -468,22 +468,26 @@ A file opened in a window gets the language servers of its major mode, when thei
 | Rust, Go | `rust-analyzer`, `gopls` |
 | JSON, YAML, TOML | `vscode-json-language-server`, `yaml-language-server`, `taplo` |
 
-| Key (Emacs preset) | What it does |
-| :--- | :--- |
-| `M-.` / `M-?` / `M-,` | Definition; references; back again (a jump stack per window) |
-| `C-c l S-d` / `C-c l i` / `C-c l t` | Declaration; implementations; type definition |
-| `M-g n` / `M-g p` | Next / previous diagnostic |
-| `M-g d` | Pick a diagnostic with preview (`C-u`: of the project) |
-| `C-c l e` / `C-c l S-e` | List the diagnostics of the buffer / project in `*Diagnostics*` (`enter` visits) |
-| `C-c l h` | Documentation in a popup (`C-v` / `M-v` or the wheel scroll it; the next command closes it) |
-| `M-g i`, `C-c l s` / `C-c l S-s` | Symbols of the file / workspace, with preview |
-| `C-c l r` / `C-c l a` / `C-c l f` | Rename; code actions; format the region or buffer |
+Every command is under `C-c l` (which-key lists them); the frequent ones have a key of their own too (Emacs preset).
+
+| Command | `C-c l` | Also | |
+| :--- | :--- | :--- | :--- |
+| `lsp_definition` / `lsp_references` | `d` / `x` | `M-.` / `M-?` | `M-,` comes back |
+| `lsp_declaration` / `lsp_implementation` / `lsp_type_definition` | `S-d` / `i` / `t` | | |
+| `lsp_hover` | `h` | | Documentation in a popup; `C-v` / `M-v` or the wheel scroll it, the next command closes it |
+| `lsp_symbols` / `lsp_workspace_symbols` | `s` / `S-s` | `M-g i` / | Symbols of the file / workspace, with preview |
+| `lsp_rename` / `lsp_code_action` / `lsp_format` | `r` / `a` / `f` | | Format: the region or the buffer |
+| `lsp_next_diagnostic` / `lsp_previous_diagnostic` | `n` / `p` | `M-g n` / `M-g p` | |
+| `lsp_search_diagnostics` | `g` | `M-g d` | Pick one with preview (`C-u`: of the project) |
+| `lsp_diagnostics` / `lsp_project_diagnostics` | `e` / `S-e` | | List in `*Diagnostics*`; `enter` visits |
+| `lsp_info` / `lsp_restart` / `lsp_stop` | `S-i` / `S-r` / `q` | | The servers of the buffer |
+| `lsp_answer` | `y` | | Answer a server's question |
 
 The CUA preset has `M-.`, `M-?`, `M-,`, `F12` / `S-F12` (definition / references), `F8` / `S-F8` (diagnostics) and `F2` (rename).
 
-Diagnostics underline the text, are counted in the mode line, and the one on the line of point shows in the echo area after a short rest. While arguments are typed the signature shows there too. One result jumps at once; several open a list with preview. Files a rename or code action changes that were not open are left unsaved (`C-x s`).
+Diagnostics underline the text and are counted in the mode line; the worst message of point's line stands at its end (`lsp_inline_diagnostics = "all"`: of every line), and the whole of it shows in the echo area after a short rest. While arguments are typed the signature shows there too. One result jumps at once; several open a list with preview. Files a rename or code action changes that were not open are left unsaved (`C-x s`). Edits from servers keep bytes that are not valid UTF-8; an edit that changes such a byte is refused. A server's question, including one about creating, renaming or deleting files, waits in the echo area and is answered with `lsp_answer`. A server that stops reading its input is stopped and restarted when 8 MiB are queued. The hover popup shows the diagnostics at point, in their severity color with source and code, above the documentation; with a diagnostic and no documentation it shows just the diagnostic.
 
-`M-x lsp_info` shows the servers of the buffer, `lsp_restart` and `lsp_stop` restart and stop them, `lsp_answer` answers a server's question. cub does not watch files for servers.
+cub does not watch files for servers.
 
 ```lua
 cub.config.lsp = false                       -- off; per buffer with cub.vars.set_local(buf, "lsp", false)
@@ -507,10 +511,11 @@ A server entry is `name`, `cmd`, `root_markers`, `settings`, `init_options`, `fe
 | `lsp_timeout_ms` | `10000` | Time a request may take |
 | `lsp_linger_ms` | `30000` | How long a server outlives its last buffer |
 | `lsp_max_file_bytes` | `4194304` | Larger buffers are not sent to servers |
-| `lsp_diagnostic_delay_ms` | `300` | Rest of point before the line's diagnostic shows (`0`: never) |
+| `lsp_inline_diagnostics` | `"line"` | Messages at line ends: `"all"`, `"line"` (point's) or `false`; buffer-local |
+| `lsp_diagnostic_delay_ms` | `300` | Rest before the echo area shows a line's diagnostic (`0`: never) and before a line just typed on gets its message back |
 | `lsp_signature_help` | `true` | Signature of a call in the echo area while typing it; buffer-local |
 
-The faces are `diagnostic_error`, `diagnostic_warning`, `diagnostic_info` and `diagnostic_hint`.
+The faces are `diagnostic_error`, `diagnostic_warning`, `diagnostic_info` and `diagnostic_hint` (underlines), each with a `_text` one for the message.
 
 ## Window, display scale and drops
 - The window remembers its normal size and maximized or fullscreen state across runs in the state files (`lua/state.lua`); a size larger than the screen is limited to the screen, and `--batch` runs never read or write this state. Wayland does not let clients place windows, so position is not saved.
@@ -526,7 +531,7 @@ The faces are `diagnostic_error`, `diagnostic_warning`, `diagnostic_info` and `d
 - A file you cannot write opens read-only (`C-x C-q` overrides). A file with NUL bytes opens read-only, is never autosaved, and is saved byte for byte.
 - A symlink and its target share one buffer.
 - `M-x write_region` writes the region (or the buffer) to another file without changing what the buffer visits.
-- `.editorconfig` sets `indent_style`, `indent_size`, `tab_width`, `trim_trailing_whitespace`, `insert_final_newline` and `end_of_line` per file. `.dir-locals.lua`, a table such as `{ indent_width = 4 }`, sets buffer-local variables for the files below it; it is read as data and never run.
+- `.editorconfig` sets `indent_style`, `indent_size`, `tab_width`, `trim_trailing_whitespace`, `insert_final_newline` and `end_of_line` per file. `.dir-locals.lua`, a table such as `{ indent_width = 4 }`, sets buffer-local variables for the files below it; it is read as data and never run. It may turn `lsp` off but not on, and cannot name or start a program.
 
 ## Limitations in `0.5`
 No regular expressions (Lua patterns instead) yet.

@@ -64,6 +64,13 @@ local function write_file(path, content)
   f:close()
 end
 
+local function read_file(path)
+  local f = io.open(path, "rb")
+  local s = f and f:read("*a")
+  if f then f:close() end
+  return s
+end
+
 local n = 0
 local function project(files)
   n = n + 1
@@ -223,6 +230,52 @@ test("diagnostics: underlines, counts, echo, edits, outdated, next and previous"
   H.ok(H.echo():match("^Wrapped: warning"), H.echo())
   H.keys("M-g p")
   H.eq(buf:read(H.point(), 4), "INFO")
+  close_all()
+end)
+
+test("messages at line ends: point's line, all, none, and not while typing", function()
+  use()
+  local dir = project { ["a.txt"] = "ok\nWARN then ERR\nHINT\n" }
+  local buf = ready(open(dir .. "/a.txt"))
+  counted(buf, 3)
+  local function messages()
+    dispatch(core.EV.TIMER)
+    local out = {}
+    for _, item in ipairs(require("inline").items(buf, "lsp_diagnostics")) do
+      out[#out + 1] = buf:byte_to_line(item.pos) .. " " .. item.text
+      H.eq(item.kind, "end")
+    end
+    return table.concat(out, ", ")
+  end
+  local text = buf:text()
+  H.eq(messages(), "", "point's line has none")
+  H.keys("down")
+  H.eq(messages(), "1 ERR found by fake", "the worst of the line")
+  H.keys("down")
+  H.eq(messages(), "2 HINT found by fake")
+  H.eq(buf:text(), text)
+
+  H.keys("up")
+  cub.config.lsp_diagnostic_delay_ms = 200
+  H.type("x")
+  H.eq(messages(), "", "away while the line is typed on")
+  H.type("y")
+  H.eq(messages(), "")
+  pump(function() return messages() == "1 ERR found by fake" end, "the message to come back")
+  cub.config.lsp_diagnostic_delay_ms = 30
+
+  cub.config.lsp_inline_diagnostics = "all"
+  H.eq(messages(), "1 ERR found by fake, 2 HINT found by fake")
+  H.type("z")
+  H.eq(messages(), "2 HINT found by fake", "the other lines keep theirs")
+  cub.config.lsp_inline_diagnostics = false
+  H.eq(messages(), "")
+  cub.config.lsp_inline_diagnostics = "line"
+  idle(100)
+  H.eq(messages(), "1 ERR found by fake")
+  commands.run("lsp_stop")
+  counted(buf, 0)
+  H.eq(messages(), "")
   close_all()
 end)
 
@@ -454,6 +507,47 @@ test("markdown of the hover popup", function()
     .. "*no*\n──────── {shadow=────────}")
 end)
 
+test("hover popup shows the diagnostics at point above the documentation", function()
+  use()
+  local dir = project { ["a.txt"] = "an ERR x\n" }
+  local buf = ready(open(dir .. "/a.txt"))
+  counted(buf, 1)
+  at("ERR")
+  H.keys("C-c l h")
+  local s = pump(function()
+    dispatch(core.EV.TIMER)
+    local s = hover.state()
+    return s and s.rect and s
+  end, "the popup")
+  H.eq(s.lines[1].text, "error: ERR found by fake (fake c-err)")
+  local span = s.lines[1].spans[1]
+  H.eq(span.face, "diagnostic_error_text")
+  H.eq(span.s, 0)
+  H.eq(span.e, #s.lines[1].text)
+  H.eq(s.lines[2].text, "")
+  H.eq(s.lines[3].text, "ERR")
+  close_all()
+end)
+
+test("hover popup shows just the diagnostic when there is no documentation", function()
+  use(fake("nodoc", { "--no-ui-doc" }))
+  local dir = project { ["a.txt"] = "an WARN x\n" }
+  local buf = ready(open(dir .. "/a.txt"))
+  counted(buf, 1)
+  at("WARN")
+  H.keys("C-c l h")
+  local s = pump(function()
+    dispatch(core.EV.TIMER)
+    local s = hover.state()
+    return s and s.rect and s
+  end, "the popup")
+  H.eq(#s.lines, 1)
+  H.eq(s.lines[1].text, "warning: WARN found by nodoc (nodoc c-warn)")
+  H.eq(s.lines[1].spans[1].face, "diagnostic_warning_text")
+  H.eq(H.echo(), "", "not No documentation here")
+  close_all()
+end)
+
 test("hover popup at point, scrolled, closed by the next command", function()
   use()
   local dir = project { ["a.txt"] = "word\n" }
@@ -541,6 +635,36 @@ test("rename: across files, one undo step, refused and stale", function()
   close_all()
 end)
 
+test("code actions: a resolved edit for changed text is dropped", function()
+  use(fake("slow", { "--ui-delay", "100" }))
+  local dir = project { ["a.txt"] = "an ERR x\n" }
+  local buf = ready(open(dir .. "/a.txt"))
+  H.view():set_point(0)
+  H.keys("C-c l a")
+  prompt("code action")
+  H.type("Lazy")
+  H.keys("enter")
+  H.type("typed ")
+  pump(function() return H.echo():find("changed", 1, true) end, "the drop", 3000)
+  H.eq(buf:text(), "typed an ERR x\n")
+  close_all()
+end)
+
+test("code actions: a command's edit for changed text is dropped", function()
+  use(fake("slow", { "--command-delay", "150" }))
+  local dir = project { ["a.txt"] = "an ERR x\n" }
+  local buf = ready(open(dir .. "/a.txt"))
+  H.view():set_point(0)
+  H.keys("C-c l a")
+  prompt("code action")
+  H.type("Wrap")
+  H.keys("enter")
+  H.type("typed ")
+  pump(function() return H.echo():find("changed", 1, true) end, "the drop", 3000)
+  H.eq(buf:text(), "typed an ERR x\n")
+  close_all()
+end)
+
 test("code actions: an edit, a command, one to resolve", function()
   use()
   local dir = project { ["a.txt"] = "an ERR x\n" }
@@ -588,6 +712,89 @@ end)
 ---------------------------------------------------------------------------
 -- A real server
 ---------------------------------------------------------------------------
+
+test("lone \\r: diagnostics and navigation show no wrong places", function()
+  use(fake("cr", { "--cr-lines" }))
+  local dir = project {
+    ["a.txt"] = "x = 1\rWARN here\nERR later\n",
+    ["lib.txt"] = "x\rdef foo\ruse foo\n",
+  }
+  local buf = ready(open(dir .. "/a.txt"))
+  pump(function() return H.echo():find("lone", 1, true) end, "the reason")
+  H.eq(#diagnostics.of(buf), 0)
+  H.eq(underlines(buf), "")
+  local lib = ready(open(dir .. "/lib.txt"))
+  local use_pos = assert(lib:find("foo", 10))
+  H.view():set_point(use_pos)
+  dispatch(core.EV.TIMER)
+  H.keys("M-.")
+  pump(function() return H.echo():find("lone", 1, true) end, "the refusal")
+  H.eq(H.point(), use_pos, "no wrong jump")
+  close_all()
+end)
+
+test("ruff: formatting keeps invalid UTF-8 bytes", function()
+  local probe = proc.start { cmd = { "ruff", "--version" } }
+  if not probe then
+    print("SKIP ruff is not installed")
+    return
+  end
+  proc.wait(probe, 10000)
+  local dir = project { ["a.py"] = "x  =  1  # caf\xe9 au lait\n" }
+  cub.config.lsp_servers = { ["python-mode"] = { { name = "ruff", cmd = { "ruff", "server" } } } }
+  local buf = ready(open(dir .. "/a.py"))
+  H.keys("C-c l f")
+  pump(function() return H.echo() == "Formatted" end, "formatting")
+  H.eq(buf:text(), "x = 1  # caf\xe9 au lait\n")
+  close_all()
+end)
+
+test("clangd: two renames in a row over files the first opened", function()
+  local probe = proc.start { cmd = { "clangd", "--version" } }
+  if not probe then
+    print("SKIP clangd is not installed")
+    return
+  end
+  proc.wait(probe, 10000)
+  local dir = project {
+    ["h.h"] = "int foo(int x);\nextern int total;\n",
+    ["a.c"] = "#include \"h.h\"\nint foo(int x) { return x + 1; }\nint total = 0;\n",
+    ["b.c"] = "#include \"h.h\"\nint use(void) {\n  total = foo(1) + foo(2) + total;\n  return total;\n}\n",
+  }
+  write_file(dir .. "/compile_commands.json", ([[
+[
+  {"directory": "%s", "command": "clang -xc a.c", "file": "a.c"},
+  {"directory": "%s", "command": "clang -xc b.c", "file": "b.c"}
+]
+]]):format(dir, dir))
+  cub.config.lsp_servers = { ["c-mode"] = { { name = "clangd", cmd = { "clangd", "--enable-config=false" } } } }
+  local buf = ready(open(dir .. "/a.c"))
+  idle(1000)
+  local function rename(needle, to)
+    at(needle)
+    H.keys("C-c l r")
+    prompt("rename to")
+    H.keys("C-a C-k")
+    H.type(to)
+    H.keys("enter")
+  end
+  rename("foo", "compute_checksum_value")
+  pump(function()
+    local b = buffer.find_by_path(dir .. "/b.c")
+    return b and b:find("compute_checksum_value", 0)
+  end, "the first rename", 20000)
+  rename("total", "sum")
+  local b = assert(buffer.find_by_path(dir .. "/b.c"))
+  local h = assert(buffer.find_by_path(dir .. "/h.h"))
+  pump(function()
+    return b:find("sum = compute_checksum_value(1) + compute_checksum_value(2) + sum;", 0)
+      and h:find("extern int sum;", 0)
+  end, "the second rename", 20000)
+  H.ok(b:find("return sum;", 0), b:text())
+  H.ok(b:is_dirty() and h:is_dirty())
+  H.ok(not read_file(dir .. "/h.h"):find("compute_checksum", 1, true), "disk untouched")
+  close_all()
+end)
 
 test("clangd: diagnostics, definition, hover, symbols, rename", function()
   local probe = proc.start { cmd = { "clangd", "--version" } }

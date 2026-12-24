@@ -27,6 +27,10 @@ INIT_DELAY = float(option("--init-delay", "0")) / 1000
 HOVER_DELAY = float(option("--hover-delay", "0")) / 1000
 IGNORE_SHUTDOWN = "--ignore-shutdown" in sys.argv
 NO_HOVER = "--no-hover" in sys.argv
+CR_LINES = "--cr-lines" in sys.argv
+COMMAND_DELAY = float(option("--command-delay", "0")) / 1000
+STALL_FILE = option("--stall-file")
+NO_DOC = "--no-ui-doc" in sys.argv
 
 docs = {}  # uri -> [text, version]
 errors = []
@@ -68,7 +72,31 @@ def width(ch):
     return 2 if ord(ch) > 0xFFFF else 1
 
 
+def line_bounds(text):
+    starts, ends = [0], []
+    for m in re.finditer(r"\r\n|\r|\n", text):
+        ends.append(m.start())
+        starts.append(m.end())
+    ends.append(len(text))
+    return starts, ends
+
+
 def offset(text, position):
+    if CR_LINES:
+        starts, ends = line_bounds(text)
+        line = position["line"]
+        if line >= len(starts):
+            raise ValueError("position past the last line: %r" % position)
+        start, stop = starts[line], ends[line]
+        units, i = 0, start
+        while units < position["character"]:
+            if i >= stop:
+                raise ValueError("position past the line: %r" % position)
+            units += width(text[i])
+            i += 1
+        if units != position["character"]:
+            raise ValueError("position inside a character: %r" % position)
+        return i
     start = 0
     for _ in range(position["line"]):
         start = text.index("\n", start) + 1
@@ -115,6 +143,15 @@ def ui_capabilities(caps):
 
 
 def position(text, i):
+    if CR_LINES:
+        line, start = 0, 0
+        for m in re.finditer(r"\r\n|\r|\n", text):
+            if m.end() <= i:
+                line += 1
+                start = m.end()
+            else:
+                break
+        return {"line": line, "character": sum(width(ch) for ch in text[start:i])}
     start = text.rfind("\n", 0, i) + 1
     return {"line": text.count("\n", 0, i), "character": sum(width(ch) for ch in text[start:i])}
 
@@ -218,6 +255,8 @@ def ui_answer(rid, method, params):
                     out.append({"name": name, "kind": 12, "location": {"uri": u, "range": where}})
         return out
     if method == "textDocument/hover":
+        if NO_DOC:
+            return None
         more = "".join("line %d\n\n" % i for i in range(1, 30))
         return {"contents": {"kind": "markdown", "value": "# %s\n```c\nint %s;\n```\nThe `%s` of **%s**, see [docs](http://x).\n\n%s" % (word, word, word, NAME, more)}}
     if method == "textDocument/signatureHelp":
@@ -248,6 +287,8 @@ def ui_answer(rid, method, params):
         params["edit"] = {"changes": {params["data"]: [{"range": {"start": start, "end": start}, "newText": "resolved\n"}]}}
         return params
     if method == "workspace/executeCommand":
+        if COMMAND_DELAY:
+            time.sleep(COMMAND_DELAY)
         target = params["arguments"][0]
         content = docs[target][0]
         end = position(content, len(content))
@@ -421,6 +462,10 @@ def notification(method, params):
         docs[d["uri"]] = [d["text"], d["version"]]
         log.append({"method": method, "params": {"uri": d["uri"], "languageId": d["languageId"]}})
         publish(d["uri"])
+        if STALL_FILE and not os.path.exists(STALL_FILE):
+            with open(STALL_FILE, "w") as f:
+                f.write("stalled")
+            time.sleep(100000)
     elif method == "textDocument/didChange":
         change(params["textDocument"]["uri"], params["contentChanges"], params["textDocument"]["version"])
         publish(params["textDocument"]["uri"])

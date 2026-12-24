@@ -441,6 +441,29 @@ test("a crashed server is started again and given the buffers", function()
   close_all()
 end)
 
+test("a server that stops reading its input is stopped and restarted", function()
+  local dir = project()
+  local mark = dir .. "/stalled"
+  use(fake("fake", { "--stall-file", mark }))
+  write_file(dir .. "/a.txt", "a\n")
+  local buf = open(dir .. "/a.txt")
+  local c = ready(buf)
+  local pid = c.pid
+  pump(function() return read_file(mark) ~= nil end, "the server to stall")
+  local pad = string.rep("x", 200000)
+  local n = 0
+  while n < 100 and not H.echo():match("reading its input") do
+    c:notify("fake/pad", { s = pad })
+    n = n + 1
+  end
+  H.ok(n < 100, "the queue was bounded")
+  H.ok(H.echo():match("reading its input"), H.echo())
+  H.ok(buffer.get("*lsp-log*"):text():match("stopped reading its input"))
+  pump(function() return c.state == "ready" and c.pid ~= pid end, "restart", 5000)
+  H.eq(server_doc(c, buf).text, "a\n")
+  close_all()
+end)
+
 test("a malformed message ends the server with a message", function()
   local dir = project()
   local trace = dir .. "/trace"
@@ -641,6 +664,53 @@ test("text edits: one place, original positions, one undo step", function()
   buffer.kill(buf)
 end)
 
+test("server edits keep invalid UTF-8 bytes and refuse changing them", function()
+  local buf = buffer.new("*edits*")
+  edit.insert(buf, 0, "x  =  1  # caf\xe9 au lait\n")
+  undo.mark_saved(buf)
+  local done, message = lsp.apply_text_edits(buf, {
+    te(0, 0, 1, 0, "x = 1  # caf? au lait\n"),
+  }, "utf-8")
+  H.eq(done, true, message)
+  H.eq(buf:text(), "x = 1  # caf\xe9 au lait\n")
+  local ok, why = lsp.apply_text_edits(buf, { te(0, 0, 0, 15, "y") }, "utf-8")
+  H.eq(ok, nil)
+  H.ok(why:match("invalid UTF%-8"), why)
+  H.eq(buf:text(), "x = 1  # caf\xe9 au lait\n", "nothing applied")
+  buffer.kill(buf)
+
+  local two = buffer.new("*edits2*")
+  edit.insert(two, 0, "x  =  1  # caf\xe9 au lait\n")
+  done, message = lsp.apply_text_edits(two, {
+    te(0, 0, 1, 0, "x = 1  # caf\xef\xbf\xbd au lait\n"),
+  }, "utf-16")
+  H.eq(done, true, message)
+  H.eq(two:text(), "x = 1  # caf\xe9 au lait\n")
+  buffer.kill(two)
+
+  local lines = buffer.new("*edits3*")
+  edit.insert(lines, 0, "one   \ncaf\xe9   \n")
+  done, message = lsp.apply_text_edits(lines, {
+    te(0, 0, 3, 0, "one\ncaf?\n"),
+  }, "utf-8")
+  H.eq(done, true, message)
+  H.eq(lines:text(), "one\ncaf\xe9\n")
+  buffer.kill(lines)
+end)
+
+test("server edits are refused for a buffer with a lone \\r", function()
+  local buf = buffer.new("*cr*")
+  edit.insert(buf, 0, "x = 1  # a\rb = 2\nc  =  3\n")
+  undo.mark_saved(buf)
+  local ok, why = lsp.apply_text_edits(buf, {
+    te(0, 0, 5, 0, "x = 1  # a\rb = 2\nc = 3\n"),
+  }, "utf-8")
+  H.eq(ok, nil)
+  H.ok(why:match("lone"), why)
+  H.eq(buf:text(), "x = 1  # a\rb = 2\nc  =  3\n", "nothing applied")
+  buffer.kill(buf)
+end)
+
 test("workspace edits: unopened files, versions, file operations asked first", function()
   local dir = project()
   use(fake("fake"))
@@ -686,12 +756,17 @@ test("workspace edits: unopened files, versions, file operations asked first", f
   local result
   local function done(ok) result = ok end
   H.eq(lsp.apply_workspace_edit(change, { client = c, done = done }), nil)
-  H.type("n")
+  H.ok(H.echo():match("lsp_answer: Yes, No"), H.echo())
+  commands.run("lsp_answer")
+  H.type("No")
+  H.keys("enter")
   H.eq(result, false)
   H.ok(read_file(dir .. "/gone.txt"))
   H.eq(read_file(dir .. "/sub/made.txt"), nil)
   lsp.apply_workspace_edit(change, { client = c, done = done })
-  H.type("y")
+  commands.run("lsp_answer")
+  H.type("Yes")
+  H.keys("enter")
   H.eq(result, true)
   H.eq(read_file(dir .. "/gone.txt"), nil)
   H.eq(read_file(dir .. "/w.txt"), nil)
@@ -703,9 +778,257 @@ test("workspace edits: unopened files, versions, file operations asked first", f
   close_all()
 end)
 
+test("file operation questions name recursive, overwrite and outside paths", function()
+  local dir = project()
+  use(fake("fake"))
+  write_file(dir .. "/w.txt", "w\n")
+  write_file(dir .. "/old.txt", "old\n")
+  write_file(dir .. "/over.txt", "over\n")
+  assert(core.file.mkdir(dir .. "/tree"))
+  write_file(dir .. "/tree/a.txt", "a\n")
+  local outside = root .. "/outside.txt"
+  write_file(outside, "x\n")
+  local buf = open(dir .. "/w.txt")
+  local c = ready(buf)
+  local result
+  local change = { documentChanges = {
+    { kind = "delete", uri = lsp.uri(dir .. "/tree"), options = { recursive = true } },
+    { kind = "rename", oldUri = lsp.uri(dir .. "/old.txt"), newUri = lsp.uri(dir .. "/over.txt"),
+      options = { overwrite = true } },
+    { kind = "delete", uri = lsp.uri(outside) },
+  } }
+  H.eq(lsp.apply_workspace_edit(change, { client = c, done = function(ok) result = ok end }), nil)
+  local q = H.echo()
+  H.ok(q:match("lsp_answer: Yes, No"), q)
+  H.ok(q:match("recursiv"), q)
+  H.ok(q:match("overwrite"), q)
+  H.ok(q:find(outside, 1, true) and q:match("outside the project"), q)
+  H.type("y")
+  H.eq(result, nil, "a typed y does not answer")
+  commands.run("lsp_answer")
+  H.type("No")
+  H.keys("enter")
+  H.eq(result, false)
+  H.ok(read_file(dir .. "/tree/a.txt"))
+  H.eq(read_file(dir .. "/old.txt"), "old\n")
+  H.eq(read_file(outside), "x\n")
+  close_all()
+end)
+
+test("a server edit refuses a target changed since the request snapshot", function()
+  local dir = project()
+  use(fake("fake"))
+  write_file(dir .. "/a.txt", "old\n")
+  write_file(dir .. "/b.txt", "old b\n")
+  local a = open(dir .. "/a.txt")
+  local c = ready(a)
+  local b = open(dir .. "/b.txt")
+  H.eq(ready(b), c)
+  local known = lsp.open_docs(c)
+  edit.insert(b, 0, "typed ")
+  local applied, why = lsp.apply_workspace_edit({ changes = {
+    [lsp.uri(dir .. "/a.txt")] = { te(0, 0, 0, 3, "new") },
+    [lsp.uri(dir .. "/b.txt")] = { te(0, 0, 0, 3, "new") },
+  } }, { client = c, known = known })
+  H.eq(applied, false)
+  H.ok(why:match("b%.txt"), why)
+  H.eq(a:text(), "old\n")
+  H.eq(b:text(), "typed old b\n")
+  close_all()
+end)
+
+test("a command's successive workspace edits update its snapshot", function()
+  local dir = project()
+  use(fake("fake"))
+  write_file(dir .. "/a.txt", "one\n")
+  local buf = open(dir .. "/a.txt")
+  local c = ready(buf)
+  local uri = lsp.uri(dir .. "/a.txt")
+  local guard = lsp.command_started(c)
+  local function apply(new)
+    return lsp.apply_workspace_edit({ changes = { [uri] = { te(0, 0, 0, 0, new) } } },
+      { client = c, server_request = true })
+  end
+  H.eq(apply("1"), true)
+  H.eq(apply("2"), true)
+  H.eq(buf:text(), "21one\n")
+  edit.insert(buf, 0, "u")
+  local applied, why = apply("3")
+  H.eq(applied, false)
+  H.ok(why:match("a%.txt"), why)
+  H.eq(buf:text(), "u21one\n")
+  lsp.command_ended(c, guard)
+  close_all()
+end)
+
+test("a file operation question checks the snapshot taken when it arrived", function()
+  local dir = project()
+  use(fake("fake"))
+  write_file(dir .. "/w.txt", "w\n")
+  write_file(dir .. "/gone.txt", "g\n")
+  local buf = open(dir .. "/w.txt")
+  local c = ready(buf)
+  local result
+  local change = { documentChanges = {
+    { textDocument = { uri = lsp.uri(dir .. "/w.txt"), version = json.null }, edits = { te(0, 0, 0, 1, "W") } },
+    { kind = "delete", uri = lsp.uri(dir .. "/gone.txt") },
+  } }
+  H.eq(lsp.apply_workspace_edit(change, { client = c, done = function(ok) result = ok end }), nil)
+  edit.insert(buf, 0, "typed ")
+  commands.run("lsp_answer")
+  H.type("Yes")
+  H.keys("enter")
+  H.eq(result, false)
+  H.ok(H.echo():match("w%.txt"), H.echo())
+  H.eq(buf:text(), "typed w\n")
+  H.ok(read_file(dir .. "/gone.txt"))
+  close_all()
+end)
+
+test("an unasked server edit refuses a target with unsent changes", function()
+  local dir = project()
+  use(fake("fake"))
+  write_file(dir .. "/a.txt", "a\n")
+  local buf = open(dir .. "/a.txt")
+  local c = ready(buf)
+  edit.insert(buf, 0, "x")
+  local applied, why = lsp.apply_workspace_edit({ changes = {
+    [lsp.uri(dir .. "/a.txt")] = { te(0, 0, 0, 0, "Y") },
+  } }, { client = c, server_request = true })
+  H.eq(applied, false)
+  H.ok(why:match("a%.txt") and why:match("not sent"), why)
+  H.eq(buf:text(), "xa\n")
+  close_all()
+end)
+
+test("a question dies with its client and another can be asked", function()
+  local dir = project()
+  use(fake("fake"))
+  write_file(dir .. "/w.txt", "w\n")
+  write_file(dir .. "/gone.txt", "g\n")
+  local buf = open(dir .. "/w.txt")
+  local c = ready(buf)
+  local change = { documentChanges = { { kind = "delete", uri = lsp.uri(dir .. "/gone.txt") } } }
+  local r1, r2, r3
+  H.eq(lsp.apply_workspace_edit(change, { client = c, done = function(ok) r1 = ok end }), nil)
+  lsp.apply_workspace_edit(change, { client = c, done = function(ok) r3 = ok end })
+  H.eq(r3, false)
+  H.ok(H.echo():match("lsp_answer"), H.echo())
+  local pid = c.pid
+  c:notify("fake/crash")
+  pump(function() return c.state == "ready" and c.pid ~= pid end, "restart")
+  H.eq(lsp.apply_workspace_edit(change, { client = c, done = function(ok) r2 = ok end }), nil)
+  H.ok(H.echo():match("lsp_answer: Yes, No"), H.echo())
+  commands.run("lsp_answer")
+  H.type("No")
+  H.keys("enter")
+  H.eq(r2, false)
+  close_all()
+end)
+
+test("a server edit refuses a target modified or changed on disk without an open document", function()
+  local dir = project()
+  use(fake("fake"))
+  local vars = require "vars"
+  write_file(dir .. "/dirty.txt", "one\n")
+  write_file(dir .. "/disk.txt", "two\n")
+  local dirty = open(dir .. "/dirty.txt")
+  local c = ready(dirty)
+  local disk = open(dir .. "/disk.txt")
+  H.eq(ready(disk), c)
+  assert(vars.set_local(dirty, "lsp", false))
+  assert(vars.set_local(disk, "lsp", false))
+  H.keys("left")
+  pump(function() return #lsp.clients(dirty) == 0 and #lsp.clients(disk) == 0 end, "lsp off")
+  edit.insert(dirty, 0, "x")
+  write_file(dir .. "/disk.txt", "changed size\n")
+  local function edit_at(path, new)
+    return lsp.apply_workspace_edit({ changes = { [lsp.uri(path)] = { te(0, 0, 0, 0, new) } } }, { client = c })
+  end
+  local applied, why = edit_at(dir .. "/dirty.txt", "X")
+  H.eq(applied, false)
+  H.ok(why:match("dirty%.txt"), why)
+  H.eq(dirty:text(), "xone\n", "the modified buffer is untouched")
+  applied, why = edit_at(dir .. "/disk.txt", "Y")
+  H.eq(applied, false)
+  H.ok(why:match("disk%.txt"), why)
+  H.eq(disk:text(), "two\n", "the stale buffer is untouched")
+  close_all()
+end)
+
+test("a server edit refuses a modified target the client does not hold", function()
+  local dir = project()
+  use(fake("fake"))
+  write_file(dir .. "/t.txt", "one\n")
+  local buf = open(dir .. "/t.txt")
+  local c = ready(buf)
+  c:detach(buf)
+  edit.insert(buf, 0, "x")
+  local applied, why = lsp.apply_workspace_edit({ changes = {
+    [lsp.uri(dir .. "/t.txt")] = { te(0, 0, 0, 0, "X") },
+  } }, { client = c, known = {} })
+  H.eq(applied, false)
+  H.ok(why:match("t%.txt"), why)
+  H.eq(buf:text(), "xone\n")
+  H.eq(c.docs[buf], nil, "not attached after the refusal")
+  close_all()
+end)
+
+test("a list with file operations edits the same buffer twice when it was clean", function()
+  local dir = project()
+  use(fake("fake"))
+  local vars = require "vars"
+  write_file(dir .. "/b.txt", "alpha\n")
+  write_file(dir .. "/gone.txt", "g\n")
+  local buf = open(dir .. "/b.txt")
+  local c = ready(buf)
+  assert(vars.set_local(buf, "lsp", false))
+  H.keys("left")
+  pump(function() return #lsp.clients(buf) == 0 end, "lsp off")
+  local u = lsp.uri(dir .. "/b.txt")
+  local result
+  local applied, why = lsp.apply_workspace_edit({ documentChanges = {
+    { kind = "delete", uri = lsp.uri(dir .. "/gone.txt") },
+    { textDocument = { uri = u, version = json.null }, edits = { te(0, 0, 0, 5, "beta") } },
+    { textDocument = { uri = u, version = json.null }, edits = { te(0, 5, 0, 5, "!") } },
+  } }, { client = c, done = function(ok) result = ok end })
+  H.eq(applied, nil)
+  commands.run("lsp_answer")
+  H.type("Yes")
+  H.keys("enter")
+  H.eq(result, true)
+  H.eq(buf:text(), "beta!\n")
+  H.eq(read_file(dir .. "/gone.txt"), nil)
+  close_all()
+end)
+
 ---------------------------------------------------------------------------
 -- Off, and leaving
 ---------------------------------------------------------------------------
+
+test("a project's .dir-locals.lua can turn lsp off but not on", function()
+  local dir = project()
+  local trace = dir .. "/trace"
+  use(fake("fake", { "--trace", trace }))
+  write_file(dir .. "/.dir-locals.lua", "{ lsp = true }\n")
+  write_file(dir .. "/.editorconfig", "root = true\nlsp = true\nlsp_servers = x\n")
+  write_file(dir .. "/a.txt", "a\n")
+  cub.config.lsp = false
+  local buf = open(dir .. "/a.txt")
+  idle(100)
+  H.eq(#lsp.clients(buf), 0)
+  H.eq(read_file(trace), nil)
+  H.eq(require("vars").get("lsp", buf), false)
+  H.ok(H.echo():match("lsp"), H.echo())
+  cub.config.lsp = true
+  write_file(dir .. "/.dir-locals.lua", "{ lsp = false }\n")
+  write_file(dir .. "/b.txt", "b\n")
+  local b = open(dir .. "/b.txt")
+  idle(100)
+  H.eq(#lsp.clients(b), 0)
+  H.eq(require("vars").get("lsp", b), false)
+  close_all()
+end)
 
 test("LSP can be turned off, for all or one buffer", function()
   local dir = project()

@@ -500,7 +500,10 @@ local function apply_dir_locals(buf, record, path)
   table.sort(names)
   for _, name in ipairs(names) do
     local info = vars.info(name)
-    if not info or not info.buffer_local then
+    if name == "lsp" and data[name] ~= false then
+      -- A project must not start language servers the user turned off.
+      report(file .. ": lsp can only be turned off here")
+    elseif not info or not info.buffer_local then
       report(file .. ": " .. name .. " is not a buffer-local variable")
     else
       local ok, why = set(buf, record, name, data[name])
