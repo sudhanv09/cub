@@ -13,6 +13,7 @@
 --                                      on one line or a few characters apart are one place.
 --                                      The first press sets the mark where it left.
 --   goto_last_change_reverse  C-x C-? / M-g :   back toward the newest
+--   jump_forward        C-M-,      after M-, left a followed reference: returns where it left
 --   recenter            C-l        scrolls so point's line is in the middle of the view
 -- A jump is any of buffer_start, buffer_end, search, goto_line, matching_bracket that moved
 -- point (detected with pre/post_command hooks); unless the region is active it sets the mark
@@ -205,6 +206,10 @@ commands.define("jump_back", function()
   -- Places left by following a reference (lua/xref.lua) come first.
   if not require("xref").back() and not basic.go_back() then echo.show("Mark ring empty") end
 end, "Return to the position before the last jump")
+
+commands.define("jump_forward", function()
+  if not require("xref").forward() then echo.show("Nowhere to go forward to") end
+end, "Return to where jump_back left a followed reference")
 
 local recenter_state = 0
 local recenter_view = nil

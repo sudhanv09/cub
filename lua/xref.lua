@@ -6,6 +6,8 @@
 -- API
 --   xref.push()                 remembers point on the selected window's jump stack
 --   xref.back() -> bool         returns to the newest place on it (M-,, before the mark ring)
+--   xref.forward() -> bool      after back(): returns to where that left from (C-M-,), until a
+--                               new jump
 --   xref.jump(place) -> bool    push, then shows the place in the selected window with point
 --                               there. Only inside a command (the file may be large)
 --   xref.pick(label, places, opts?)
@@ -32,14 +34,17 @@ local window = require "window"
 local M = {}
 
 local MAX_STACK = 100
-local stacks = setmetatable({}, { __mode = "k" }) -- window -> { { buf, path, mark } }
+-- window -> { { buf, path, mark } }: the places left, and those gone back from.
+local stacks = setmetatable({}, { __mode = "k" })
+local ahead = setmetatable({}, { __mode = "k" })
 
-local function stack()
+local function stack(of)
+  of = of or stacks
   local win = window.current()
-  local s = stacks[win]
+  local s = of[win]
   if not s then
     s = {}
-    stacks[win] = s
+    of[win] = s
   end
   return s
 end
@@ -62,32 +67,44 @@ local function goto_pos(v, pos)
   end
 end
 
-function M.push()
+local function remember(s)
   local v = view.current()
-  local s = stack()
   s[#s + 1] = { buf = v.buf, path = v.buf.path, mark = edit.marker(v.buf, v:point()) }
   if #s > MAX_STACK then edit.release(table.remove(s, 1).mark) end
 end
 
-function M.back()
-  local s = stack()
-  while s[1] do
-    local at = table.remove(s)
+function M.push()
+  remember(stack())
+  local s = stack(ahead)
+  while s[1] do edit.release(table.remove(s).mark) end
+end
+
+-- Goes to the newest place of `from` that still exists, remembering point on `onto`.
+local function travel(from, onto)
+  while from[1] do
+    local at = table.remove(from)
+    local pos = at.mark.pos
     edit.release(at.mark)
     if at.buf.alive then
-      goto_pos(show(at.buf), at.mark.pos)
+      remember(onto)
+      goto_pos(show(at.buf), pos)
       return true
     end
     if at.path and core.file.stat(at.path) then
+      remember(onto)
       local buf = require("cmd.files").visit(at.path)
       if buf then
-        goto_pos(view.current(), math.min(at.mark.pos, buf:len()))
+        goto_pos(view.current(), math.min(pos, buf:len()))
         return true
       end
+      edit.release(table.remove(onto).mark)
     end
   end
   return false
 end
+
+function M.back() return travel(stack(), stack(ahead)) end
+function M.forward() return travel(stack(ahead), stack()) end
 
 -- place -> the range [pos, finish) of it in buf.
 local function range(place, buf)

@@ -85,6 +85,7 @@ as one character.
 | Word forward / backward | `M-f` / `M-b` (or `C-Right` / `C-Left`) |
 | Paragraph backward / forward | `M-{` / `M-}` |
 | Jump back (from `M-.` / `M-?`, then the mark ring) / recenter | `M-,` / `C-l` |
+| Forward again after jumping back from a reference | `C-M-,` |
 | Jump to matching bracket | `C-]` |
 | Expand / contract selection by syntax node | `C-=` / `C--` |
 | Go to line | `M-g g` or `M-g M-g` |
