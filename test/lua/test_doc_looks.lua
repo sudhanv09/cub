@@ -2,6 +2,7 @@
 -- it is, tables and code left alone, edits, moving over hidden text, turning it off.
 local H = dofile("test/lua/helpers.lua")
 local commands = require "commands"
+local core = require "core"
 local edit = require "edit"
 local inline = require "inline"
 local modes = require "modes"
@@ -102,3 +103,47 @@ commands.run("doc_toggle_markers")
 H.eq(seen(), "a\nb\n", "on")
 modes.set_major(buf, "fundamental-mode")
 H.eq(seen(), "*a*\n*b*\n", "not in other modes")
+
+-- Pictures: loaded in the background, shown below the line, also of point; the web, missing
+-- and broken files keep their link.
+local pictures = require "pictures"
+local timer = require "timer"
+local root = os.getenv("PWD") .. "/test/data/"
+local function settle()
+  for _ = 1, 300 do
+    view.current():sync()
+    if timer.pending() == 0 then return end
+    os.execute("sleep 0.01")
+    timer.fire(core.sys.now())
+  end
+  error("a picture never finished loading")
+end
+local function image_lines()
+  local lines = {}
+  for _, item in ipairs(inline.items(view.current(), "doc-looks")) do
+    if item.kind == "image" then lines[#lines + 1] = buf:byte_to_line(item.pos) end
+  end
+  return table.concat(lines, " ")
+end
+modes.set_major(buf, ORG)
+H.set_text("\n[[file:" .. root .. "small.png]] x\n[[file:" .. root .. "small.png][named]]\n[[file:" .. root
+  .. "none.png]]\n[[https://a.b/c.png]]\n[[file:" .. root .. "turned.jpg]]\n[[file:" .. root .. "GraphemeBreakTest.png]]\n", 0)
+settle()
+H.eq(image_lines(), "1 5", "only links that are files, without a description")
+view.current():set_point(3)
+H.eq((settle() or image_lines()), "1 5", "also on the line of point")
+local loaded = 0
+local function get() return pictures.get(root .. "turned.jpg", 400, 80, function() loaded = loaded + 1 end) end
+H.eq(get(), nil, "another size has to load")
+settle()
+H.eq(loaded, 1, "and says when it has")
+H.eq(table.concat({ core.ui.image_size(get()) }, "x"), "52x80", "upright, and shrunk to fit")
+commands.run("doc_toggle_pictures")
+H.eq((settle() or image_lines()), "", "off")
+commands.run("doc_toggle_pictures")
+H.eq((settle() or image_lines()), "1 5", "on")
+
+modes.set_major(buf, MD)
+H.set_text("\n![a *b*](" .. root .. "small.png) x\n![gone](" .. root .. "none.png)\n", 0)
+settle()
+H.eq(seen(), "\na b x\n![gone](" .. root .. "none.png)\n", "the description stands for the link")

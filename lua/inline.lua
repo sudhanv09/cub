@@ -16,6 +16,11 @@
 --            { pos, finish, kind = "hide" } hides the bytes [pos, finish) of one line; an
 --            "at" item inside shows in their place. Only for views: its owner sets the
 --            group again after every edit.
+--            { pos, image, kind = "image" } shows a picture (a handle of the module
+--            pictures) below pos's line. Only for views, too.
+--   inline.set_sorted(view, ns, items)     the same for a view, without copying or checking:
+--     items sorted by pos, as inline.set would store them: face an id, "at" and "end" with
+--     .width, texts and hidden ranges not empty. For groups that are set on every keystroke
 --   inline.clear(target, ns)               removes the group
 --   inline.namespaces(target) -> names     in creation order
 --   inline.items(target, ns) -> array      copies { pos, text, face, kind, finish } sorted by pos
@@ -55,7 +60,10 @@ local function bump()
   return last_gen
 end
 
-local KINDS = { at = core.ui.INLINE_AT, ["end"] = core.ui.INLINE_END, hide = core.ui.INLINE_HIDE }
+local KINDS = {
+  at = core.ui.INLINE_AT, ["end"] = core.ui.INLINE_END,
+  hide = core.ui.INLINE_HIDE, image = core.ui.INLINE_IMAGE,
+}
 
 -- The text as core shows it, for its width.
 local function shown(text)
@@ -101,7 +109,11 @@ function M.set(target, ns, items)
       error("inline: item position out of range: " .. tostring(pos), 2)
     end
     if KINDS[kind] == nil then error("inline: unknown kind " .. tostring(kind), 2) end
-    if kind == "hide" then
+    if kind == "image" then
+      if not target.buf then error("inline: only a view can show a picture", 2) end
+      if type(src.image) ~= "number" then error("inline: image must be a handle", 2) end
+      list[#list + 1] = { pos = pos, image = src.image, kind = kind, seq = i }
+    elseif kind == "hide" then
       local finish = src.finish
       if not target.buf then error("inline: only a view can hide text", 2) end
       if type(finish) ~= "number" or finish % 1 ~= 0 or finish < pos or finish > len then
@@ -117,6 +129,10 @@ function M.set(target, ns, items)
     end
   end
   table.sort(list, by_pos)
+  M.set_sorted(target, ns, list)
+end
+
+function M.set_sorted(target, ns, list)
   local st = states[target]
   if st == nil then
     st = { names = {}, by_name = {} }
@@ -151,7 +167,7 @@ function M.items(target, ns)
   if list == nil then return out end
   for i = 1, #list do
     local s = list[i]
-    out[i] = { pos = s.pos, text = s.text, face = s.face, kind = s.kind, finish = s.finish }
+    out[i] = { pos = s.pos, text = s.text, face = s.face, kind = s.kind, finish = s.finish, image = s.image }
   end
   return out
 end
@@ -206,28 +222,37 @@ end)
 
 -- The items of the view's buffer and view groups with lo <= pos <= hi, in showing order.
 local function collect(view, lo, hi)
-  local out, rank = {}, {}
+  local out, rank = {}, nil
   local groups = 0
   local function add(st)
     if st == nil then return end
     for _, name in ipairs(st.names) do
       local list = st.by_name[name]
-      groups = groups + 1
-      for i = first_from(list, lo), #list do
-        local s = list[i]
-        if s.pos > hi then break end
-        out[#out + 1] = s
-        rank[s] = groups
+      local from = first_from(list, lo)
+      if list[from] and list[from].pos <= hi then
+        groups = groups + 1
+        if groups == 2 then
+          rank = {}
+          for i = 1, #out do rank[out[i]] = i end
+        end
+        for i = from, #list do
+          local s = list[i]
+          if s.pos > hi then break end
+          out[#out + 1] = s
+          if rank then rank[s] = #out end
+        end
       end
     end
   end
   add(states[view.buf])
   add(states[view])
-  table.sort(out, function(a, b)
-    if a.pos ~= b.pos then return a.pos < b.pos end
-    if rank[a] ~= rank[b] then return rank[a] < rank[b] end
-    return a.seq < b.seq
-  end)
+  -- One group is in order already.
+  if rank then
+    table.sort(out, function(a, b)
+      if a.pos ~= b.pos then return a.pos < b.pos end
+      return rank[a] < rank[b]
+    end)
+  end
   return out
 end
 
@@ -262,6 +287,8 @@ function M.push(view)
     local s, c = items[i], arr[i - 1]
     if s.kind == "hide" then
       c.pos, c.len, c.kind = s.pos, math.min(s.finish, len) - s.pos, KINDS.hide
+    elseif s.kind == "image" then
+      c.pos, c.face, c.kind = s.pos, s.image, KINDS.image
     else
       c.pos, c.text, c.len, c.face, c.kind = s.pos, s.text, #s.text, s.face, KINDS[s.kind]
     end
@@ -281,7 +308,7 @@ function M.line_items(view, ls, le)
   if states[view.buf] == nil and states[view] == nil then return nil end
   local out = {}
   for _, s in ipairs(collect(view, ls, le)) do
-    if s.kind ~= "end" then out[#out + 1] = s end
+    if s.kind == "at" or s.kind == "hide" then out[#out + 1] = s end
   end
   return out[1] and out or nil
 end

@@ -330,6 +330,9 @@ int     cub_view_visual_line_bounds(int64_t view, int64_t pos, int64_t* start_ou
 int     cub_view_visible_range(int64_t view, CubVisibleRange* out);
 int     cub_view_set_layout_spans(int64_t view, const CubSpan* spans, int count);
 int     cub_view_set_inline(int64_t view, const CubInline* items, int count);
+int     cub_image_load(const char* path, int64_t len, int max_w, int max_h);
+int     cub_image_info(int id, int* out_w, int* out_h);
+int     cub_image_free(int id);
 int     cub_view_set_marks(int64_t view, const CubLineMark* marks, int count);
 int     cub_view_page_rows(int64_t view, int dir);
 
@@ -1052,8 +1055,26 @@ function ui.set_layout_spans(view, spans, n)
 end
 
 -- Kinds of CubInline: before the character at pos, after the last one of pos's line, or the
--- len bytes from pos not shown.
-ui.INLINE_AT, ui.INLINE_END, ui.INLINE_HIDE = 0, 1, 2
+-- len bytes from pos not shown, or the picture `face` below pos's line.
+ui.INLINE_AT, ui.INLINE_END, ui.INLINE_HIDE, ui.INLINE_IMAGE = 0, 1, 2, 3
+
+local image_w, image_h = ffi.new("int[1]"), ffi.new("int[1]")
+
+-- Starts loading a picture shrunk to fit; a handle, or nil when it cannot.
+function ui.image_load(path, max_w, max_h)
+  local id = tonumber(C.cub_image_load(path, #path, max_w, max_h))
+  return id > 0 and id or nil
+end
+
+-- width, height when it is loaded; nil while it is not; false when it cannot be shown.
+function ui.image_size(id)
+  local rc = tonumber(C.cub_image_info(id, image_w, image_h))
+  if rc == 0 then return nil end
+  if rc < 0 then return false end
+  return image_w[0], image_h[0]
+end
+
+function ui.image_free(id) C.cub_image_free(id) end
 
 -- items: CubInline[?] cdata sorted by pos, n: count. Core copies the texts.
 function ui.set_inline(view, items, n)

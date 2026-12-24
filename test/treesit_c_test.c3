@@ -153,7 +153,7 @@ fn bool ts_test_capture_allowed(String name, bool markdown)
     if (base == a) return true;
   }
   if (!markdown) return false;
-  return base == "heading" || base == "emphasis" || base == "strong" || base == "code";
+  return base == "heading" || base == "emphasis" || base == "strong" || base == "code" || base == "link";
 }
 
 fn bool ts_test_predicate_allowed(String name)

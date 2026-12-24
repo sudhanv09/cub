@@ -2938,5 +2938,7 @@ if md_spec then
 end
 
 M.follow_file_link = follow_file
+-- file_target(buf, target) -> path, search: the file a link's target names, seen from buf's folder.
+M.file_target = split_file_target
 
 return M

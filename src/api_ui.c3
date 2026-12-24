@@ -171,6 +171,7 @@ fn void ui_open_headless()
 
 fn void ui_close()
 {
+  images_free();
   for (sz i = 0; i < MAX_VIEWS; i++)
   {
     if (g_ui.views[i].used) g_view_gens[i] += 1;
@@ -288,6 +289,7 @@ struct RowCursor
   bool has_newline;
   sz fold_end_line;
   int height;
+  int below;
   int baseline;
 }
 
@@ -302,6 +304,7 @@ fn RowCursor make_row_cursor(UiState* u, UiView* v, TextBuf* text, NarrowBounds*
   UiConfig vcfg = view_cfg(u, v);
   int ascent, height;
   u.r.row_height(text, row_start, row_end, &vcfg, &ascent, &height);
+  int below = is_last && fend < 0 && vcfg.inl != null ? vcfg.inl.below(ls, le) : 0;
   return {
     .line = line,
     .row_start = row_start,
@@ -311,7 +314,8 @@ fn RowCursor make_row_cursor(UiState* u, UiView* v, TextBuf* text, NarrowBounds*
     .is_folded = fend >= 0,
     .has_newline = is_last && vis_line_has_nl(nb, line),
     .fold_end_line = fend >= 0 ? (sz)fend : 0,
-    .height = height,
+    .height = height + below,
+    .below = below,
     .baseline = ascent,
   };
 }
@@ -522,12 +526,15 @@ fn void ensure_rows(UiState* u, UiView* v, TextBuf* text, CubViewRect* rect, UiL
         {
           u.r.row_height(text, line_start, line_end, &vcfg, &baseline, &height);
         }
+        int below = fend < 0 && vcfg.inl != null ? vcfg.inl.below(line_start, line_end) : 0;
+        height += below;
         v.push_row({
           .line = line,
           .byte_start = line_start,
           .byte_end = line_end,
           .y_top = y_top,
           .height = height,
+          .below = below,
           .baseline = baseline,
           .is_first = true,
           .is_last = true,
@@ -559,6 +566,7 @@ fn void ensure_rows(UiState* u, UiView* v, TextBuf* text, CubViewRect* rect, UiL
           .byte_end = cur.row_end,
           .y_top = y_top,
           .height = cur.height,
+          .below = cur.below,
           .baseline = cur.baseline,
           .is_first = cur.is_first,
           .is_last = cur.is_last,
@@ -1038,7 +1046,7 @@ fn int cub_view_pos_rect(long view, long pos, CubPointRect* out) @export("cub_vi
     x = u.r.point_x_in_row(text, row.byte_start, (sz)pos, &vcfg);
   }
   int scroll_x = v.state.wrap != 0 || v.state.scroll_x < 0 ? 0 : v.state.scroll_x;
-  *out = { .x = f.layout.text_x - scroll_x + x, .y = row.y_top, .h = row.height };
+  *out = { .x = f.layout.text_x - scroll_x + x, .y = row.y_top, .h = row.height - row.below };
   return 1;
 }
 

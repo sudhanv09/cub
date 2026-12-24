@@ -1490,7 +1490,8 @@ struct VisualRow
   sz byte_start;
   sz byte_end;      // exclusive of '\n' on last row; wrap split byte on non-last row
   int y_top;        // window pixel y (may be < layout.text_y when scroll_y_px > 0)
-  int height;
+  int height;       // with `below`
+  int below;        // of it, the pictures under the text
   int baseline;
   bool is_first;
   bool is_last;
@@ -2568,7 +2569,7 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
   foreach (&row : rows)
   {
     int y_top = row.y_top;
-    int row_h = row.height;
+    int row_h = row.height - row.below;
     int row_baseline = y_top + row.baseline;
 
     while (mark_i < marks.len && marks[mark_i].line < row.line) mark_i++;
@@ -2580,14 +2581,14 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
       int bx = layout.text_x - bw - scale_px(1, g_display_scale);
       if (bx < layout.clip_line.x0) bx = layout.clip_line.x0;
       if (bx + bw > layout.clip_line.x1) bw = layout.clip_line.x1 - bx;
-      if (bw > 0) self.draw_rect(bx, y_top, bw, row_h, col, layout.clip_line);
+      if (bw > 0) self.draw_rect(bx, y_top, bw, row.height, col, layout.clip_line);
     }
 
     // Current-line highlight covers every visual row of cur_line.
     if (layout.highlight_line && row.line == cur_line)
     {
       int hx = layout.x0 + layout.gutter_w;
-      self.draw_rect(hx, y_top, clamp_int((long)layout.text_max_x - (long)hx), row_h, cfg.current_line_bg, layout.clip_line);
+      self.draw_rect(hx, y_top, clamp_int((long)layout.text_max_x - (long)hx), row.height, cfg.current_line_bg, layout.clip_line);
     }
     // Gutter line number only on the first visual row of a logical line.
     if (row.is_first)
@@ -2853,6 +2854,18 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
         sz line_start = text.line_to_byte(row.line);
         if (line_start < nb.start_byte) line_start = nb.start_byte;
         self.walk_end_items(cfg, layout, line_start, row_end, eol_x, -1, true, y_top, row_h, row_baseline);
+      }
+      if (row.below > 0)
+      {
+        int image_y = y_top + row_h;
+        sz line_start = text.line_to_byte(row.line);
+        foreach (&item : cfg.inl.images)
+        {
+          Image* image = item.pos < line_start || item.pos > row_end ? null : image_ready(item.id);
+          if (image == null) continue;
+          self.draw_image(image, line_origin, image_y + image_gap(), layout.clip_text);
+          image_y += image.h + 2 * image_gap();
+        }
       }
     }
   }

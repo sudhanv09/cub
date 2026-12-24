@@ -211,10 +211,22 @@ import std;
 //           cluster) and counts for the line's width; the cursor at pos is after it.
 //           CUB_INLINE_END draws after the last character of pos's line. CUB_INLINE_HIDE
 //           (0.7.5) hides the len bytes from pos, except line breaks; text and face are
-//           ignored, ranges may overlap, and an AT item inside shows in their place. Empty
+//           ignored, ranges may overlap, and an AT item inside shows in their place.
+//           CUB_INLINE_IMAGE (0.7.5) shows the picture `face`, a loaded cub_image_load
+//           handle, below pos's line; text and len are ignored. Nothing shows for one that is
+//           not ready or freed. Empty
 //           items are dropped; line breaks and control characters are drawn as a space. Switching the
 //           view to another buffer drops the items. CUB_E_RANGE for pos outside the text,
 //           CUB_E_INVALID for unsorted items or a bad face, kind or text.
+//
+// Pictures (0.7.5) [src/image.c3]
+//   int     cub_image_load(const char* path, int64_t len, int max_w, int max_h);
+//           starts reading a PNG, JPEG, GIF (first frame) or BMP file on a thread, shrunk to
+//           fit; returns a handle > 0. CUB_E_INVALID when 128 are loaded.
+//   int     cub_image_info(int id, int* out_w, int* out_h);
+//           1 when it is loaded, 0 while it is not, CUB_E_IO when it cannot be shown
+//   int     cub_image_free(int id);
+//           waits for its thread; items that still name it show nothing
 //
 // Handles (0.3): buffer and view ids are generational, (gen << 16) | (slot + 1) with gen >= 1
 // bumped when a slot is freed, so a freed id never aliases a later allocation.
@@ -530,6 +542,7 @@ struct CubSpan
 const int CUB_INLINE_AT  = 0; // before the character at pos
 const int CUB_INLINE_END = 1; // after the last character of pos's line
 const int CUB_INLINE_HIDE = 2; // the bytes [pos, pos + len) are not shown
+const int CUB_INLINE_IMAGE = 3; // the picture `face` below pos's line
 
 // A bar left of the text on one logical line (as wide as its first visual row).
 struct CubLineMark
