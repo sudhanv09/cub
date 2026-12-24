@@ -170,6 +170,82 @@ local ok_run, err_run = pcall(function()
   H.eq(prompt.active(), false, "search closed")
   window.set_buffer(window.current(), saved)
 
+  -- Renaming: file name and title together, or neither.
+  do
+    local function open(name, content)
+      if content then write_file(notesdir .. "/" .. name, content) end
+      return require("cmd.files").visit(notesdir .. "/" .. name)
+    end
+    local function rename(title)
+      H.keys("C-c n r C-a C-k"); H.type(title); H.keys("enter")
+    end
+    local function on_disk(name)
+      local f = io.open(notesdir .. "/" .. name, "rb")
+      if not f then return nil end
+      local s = f:read("*a"); f:close()
+      return s
+    end
+    local id = "20250101T10000"
+    local n = open(id .. "0--old__a_b.org", "#+TITLE:  Old\n#+identifier: x\n\nbody\n")
+    rename("New: Title")
+    H.eq(on_disk(id .. "0--new-title__a_b.org"), "#+TITLE:  New: Title\n#+identifier: x\n\nbody\n", "org renamed")
+    H.eq(on_disk(id .. "0--old__a_b.org"), nil, "old name gone")
+    H.ok(n.path:find("new-title__a_b.org", 1, true) and not n:is_dirty(), "buffer follows, saved")
+
+    -- Unsaved changes: declined leaves everything, accepted saves them.
+    edit.insert(n, n:len(), "more\n")
+    rename("Third"); H.keys("n")
+    H.ok(on_disk(id .. "0--new-title__a_b.org") and n:is_dirty(), "declined")
+    rename("Third"); H.keys("y")
+    H.eq(on_disk(id .. "0--third__a_b.org"), "#+TITLE:  Third\n#+identifier: x\n\nbody\nmore\n", "accepted")
+
+    -- Another note already has the name.
+    write_file(notesdir .. "/" .. id .. "0--taken__a_b.org", "other")
+    rename("Taken")
+    H.eq(on_disk(id .. "0--taken__a_b.org"), "other", "existing file kept")
+    H.ok(on_disk(id .. "0--third__a_b.org"):find("Third", 1, true), "note unchanged")
+
+    -- A failing save takes the new name back.
+    local real_save = n.save
+    n.save = function() return nil, "no_space" end
+    rename("Fails")
+    n.save = real_save
+    H.eq(on_disk(id .. "0--fails__a_b.org"), nil, "name taken back")
+    H.ok(on_disk(id .. "0--third__a_b.org"):find("Third", 1, true), "file as before")
+    H.ok(n.path:find("--third__", 1, true) and n:text():find("Third", 1, true), "buffer as before")
+    H.ok(H.echo():find("no_space", 1, true), "failure shown")
+
+    -- Changed on disk by another program.
+    H.keys("C-x C-s")
+    write_file(n.path, "changed elsewhere, longer than before\n")
+    rename("Clash")
+    H.eq(on_disk(id .. "0--clash__a_b.org"), nil, "changed file not renamed")
+
+    -- Markdown: quoted title, extension kept; a title over several lines is refused.
+    open(id .. "1--old.markdown", '---\ntitle: Old\ntags: ["a"]\n---\n\ntext\n')
+    rename('Say "hi"')
+    H.eq(on_disk(id .. "1--say-hi.markdown"), '---\ntitle: "Say \\"hi\\""\ntags: ["a"]\n---\n\ntext\n', "markdown renamed")
+    open(id .. "2--old.md", "---\ntitle: >\n  Old\n  title\n---\n")
+    rename("New")
+    H.ok(on_disk(id .. "2--old.md") and not on_disk(id .. "2--new.md"), "several lines refused")
+    H.ok(H.echo():find("several lines", 1, true), "and says why")
+
+    -- No title line: only the name changes. Not a note: refused.
+    open(id .. "3--old.org", "just text\ntitle: no\n")
+    rename("Plain")
+    H.eq(on_disk(id .. "3--plain.org"), "just text\ntitle: no\n", "text untouched")
+    open("ordinary.org", "x\n")
+    H.keys("C-c n r")
+    H.ok(not prompt.active(), "ordinary file is not a note")
+
+    -- A new note that was never saved gets the name without touching the disk.
+    H.keys("C-c n n"); H.type("Draft"); H.keys("enter"); H.type(""); H.keys("enter")
+    rename("Better")
+    local d = buffer.current()
+    H.ok(d.path:find("--better.org", 1, true) and d:text():find("#%+title:%s+Better\n"), "draft renamed")
+    H.ok(not fileops.exists(d.path), "draft still unsaved")
+  end
+
   -- 6. notes_find with 10,000 note files: open time and per-letter time.
   for i = 1, 10000 do
     local name = string.format("202601%02dT%02d%02d%02d--note-%d__tag%d.org", (i % 28) + 1, i % 24, i % 60, i % 60, i, i)

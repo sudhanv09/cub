@@ -165,7 +165,7 @@ Each language needs its grammar, a library named `libtree-sitter-<language>.so`.
 | `C-c C-l` / `C-c C-o` | Insert or edit a link / follow the link at point |
 | `C-c C-x C-f` | Follow with `*`, `/`, `_`, `=`, `~` or `+` to wrap or unwrap the selection |
 | `C-c C-j`, `M-g i` | Pick a heading with preview |
-| `C-c C-t` | Cycle a heading between no state, `TODO` and `DONE`; update parent `[2/5]` / `[40%]` cookies (refuses `DONE` while a scheduled/deadline repeater is present: repeating dates are not supported yet) |
+| `C-c C-t` | Cycle a heading between no state, `TODO` and `DONE`; update parent `[2/5]` / `[40%]` cookies. `DONE` records the time as `CLOSED` (`org_log_done`). A heading with a repeating date stays open and its dates move on instead: `+1w` by one week, `++1w` to the next one in the future, `.+1w` to a week from today |
 | `C-c ,` | Set the priority `[#A]`-`[#C]`, or remove it with `Space` |
 | `C-c C-q` | Edit the heading tags, with completion from the file and `#+TAGS` |
 | `C-c C-s` / `C-c C-d` | Set or edit `SCHEDULED` / `DEADLINE`; the prompt takes `2027-01-05`, `5`, `jan 5`, `fri`, `+3d`, `+2w`, `+1m`, `tomorrow` and an optional `14:30` |
@@ -186,6 +186,7 @@ Denote-style notes in `notes_directory` (default `~/notes`), named
 | `C-c n f` | Find a note over titles, tags and dates from the file names, newest first, with preview. |
 | `C-c n s` | Search note contents with `rg`, using the same search UI as `search_files`. |
 | `C-c n l` | Insert a link to a note at point: `[[denote:ID][title]]` in Org, `[title](denote:ID)` in Markdown. |
+| `C-c n r` | Rename the current note: the file name and the title inside change together and the note is saved. If either cannot change, neither does. Links to it keep working; their text stays as written. |
 | `C-c C-o` | Follow a `denote:` link at point (also with `::*Heading` or `::#custom_id`); the identifier is looked up in the note names, so links survive renaming. |
 
 ### Typing aids
@@ -494,6 +495,7 @@ cub.hook("after_save", function(buf) cub.echo.show("wrote " .. buf.path) end)
 | `fold_provider` | `nil` | How folds are found: `"marker"`, `"delimiter"`, `"indent"`, `"doc"` or `"treesit"` (`nil`: try providers by priority) |
 | `org_link_opener` | `nil` | Program that opens web links (`nil`: `xdg-open`) |
 | `org_tags_column` | `-77` | Column Org tags are aligned to (negative: right edge) |
+| `org_log_done` | `true` | Record `CLOSED: [time]` when an Org heading is marked done; opening it again removes it |
 | `ui.pad_x` / `ui.pad_y` | `16` / `12` | Text padding in pixels |
 | `ui.tab_width` | `2` | Columns per tab stop |
 | `ui.line_numbers`, `ui.cursor_style` | `"relative"`, `"bar"` | Gutter and cursor |

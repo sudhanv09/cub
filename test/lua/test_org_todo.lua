@@ -11,6 +11,7 @@ local echo = require "echo"
 local faces = require "faces"
 local decor = require "decor"
 local org_date = require "org_date"
+local vars = require "vars"
 
 local buf = H.buf()
 buf.name = "test.org"
@@ -30,6 +31,9 @@ local function undo_restores(before, msg)
   H.keys("C-/")
   H.eq(H.text(), before, (msg or "undo") .. ": undo restores exactly")
 end
+
+-- The tests of states and cookies leave out the done time; it has its own below.
+vars.set("org_log_done", false)
 
 -- TODO cycle: none -> TODO -> DONE -> none, with other words untouched.
 reset("* A\n", 0)
@@ -76,12 +80,90 @@ reset("* P [0/2]\n** DONE A\n** B\n", 1)
 H.keys("C-c C-t")
 H.eq(H.text(), "* P [0/0]\n** A\n** B\n", "done -> none removes from total")
 
--- Repeaters on a heading: marking DONE is refused, scheduling edits keep them.
-reset("* TODO A\nSCHEDULED: <2027-01-05 Tue +1w -3d>\n", 0)
+-- Moving a stamp by its repeater, at a fixed time.
+do
+  local now = { year = 2026, month = 12, day = 24, hour = 13, min = 45 }
+  local function moved(stamp, want)
+    local got, err = org_date.repeat_stamp(stamp, now)
+    H.eq(got or err, want, "repeat " .. stamp)
+  end
+  moved("<2026-12-01 Tue +1w>", "<2026-12-08 Tue +1w>")
+  moved("<2026-12-01 Tue ++1w>", "<2026-12-29 Tue ++1w>")
+  moved("<2026-12-24 Thu ++1d>", "<2026-12-25 Fri ++1d>")
+  moved("<2027-02-01 Mon ++1d>", "<2027-02-02 Tue ++1d>")
+  moved("<2026-12-01 Tue .+1w>", "<2026-12-31 Thu .+1w>")
+  moved("<2026-12-01 .+1w>", "<2026-12-31 Thu .+1w>")
+  moved("<2027-01-31 Sun +1m>", "<2027-03-03 Wed +1m>")
+  moved("<2028-02-29 Tue +1y>", "<2029-03-01 Thu +1y>")
+  moved("<2026-12-31 Thu 23:30-23:50 +1h>", "<2027-01-01 Fri 00:30-00:50 +1h>")
+  moved("<2026-12-24 Thu 13:45 ++1h>", "<2026-12-24 Thu 14:45 ++1h>")
+  moved("<2026-12-01 Tue 09:00 .+2h>", "<2026-12-24 Thu 15:45 .+2h>")
+  moved("<2026-12-01 Tue 09:00 +1w -3d>", "<2026-12-08 Tue 09:00 +1w -3d>")
+  moved("<2026-12-01 Tue +1w --3d>", "<2026-12-08 Tue +1w>")
+  moved("<2026-12-01 Tue +1h>", "Cannot repeat by hours without a time: <2026-12-01 Tue +1h>")
+  moved("<2026-02-31 Tue +1d>", "Invalid date in <2026-02-31 Tue +1d>")
+end
+
+-- Marking a repeating heading done moves its dates and leaves it open, in one undo step.
+reset("* P [0/1]\n** TODO A  :x:\nSCHEDULED: <2027-01-05 Tue +1w -3d>\nMeet <2027-01-06 Wed +1m>\n"
+  .. "# <2027-01-06 Wed +1m>\n** B\n", 3, 2)
 before = H.text()
 H.keys("C-c C-t")
-H.eq(H.text(), before, "repeater refusal changes nothing")
-H.ok(H.echo():lower():find("repeat", 1, true), "repeater refusal explains why")
+H.eq(H.text(), "* P [0/1]\n** TODO A" .. string.rep(" ", 65) .. ":x:\nSCHEDULED: <2027-01-12 Tue +1w -3d>\n"
+  .. "Meet <2027-02-06 Sat +1m>\n# <2027-01-06 Wed +1m>\n** B\n", "repeating heading moves on")
+H.eq(buf:byte_to_line(view.current():point()), 3, "point stays on its line")
+H.ok(H.echo():find("<2027-01-12 Tue +1w -3d>", 1, true), "echo names the next date")
+undo_restores(before, "repeat")
+reset("* TODO A\nSCHEDULED: <2027-01-05 Tue +1w>\nMeet <2027-01-06 Wed +1h>\n", 0)
+before = H.text()
+H.keys("C-c C-t")
+H.eq(H.text(), before, "one date that cannot move stops the whole change")
+H.ok(H.echo():find("without a time", 1, true), "and says why")
+reset("* TODO A\nDEADLINE: <2027-01-05 Tue +1w> SCHEDULED: <2027-01-02 Sat>\n", 0)
+H.keys("C-c C-t")
+H.eq(H.text(), "* TODO A\nDEADLINE: <2027-01-12 Tue +1w>\n", "a plain scheduled date ends with the repetition")
+
+reset("* TODO A\nSCHEDULED: <2027-01-05 Tue +0d>\nMeet <2027-01-06 Wed +1w>\n", 0)
+H.keys("C-c C-t")
+H.eq(H.text(), "* DONE A\nSCHEDULED: <2027-01-05 Tue +0d>\nMeet <2027-01-06 Wed +1w>\n", "+0d first: done for good")
+
+-- CLOSED: written when done, removed when opened again.
+do
+  vars.set("org_log_done", true)
+  local real_date = os.date
+  os.date = function(fmt, t) return real_date(fmt, t or os.time({ year = 2026, month = 12, day = 24, hour = 9, min = 5 })) end
+  local ok, err = pcall(function()
+    reset("* TODO A\nbody\n", 1, 2)
+    before = H.text()
+    H.keys("C-c C-t")
+    H.eq(H.text(), "* DONE A\nCLOSED: [2026-12-24 Thu 09:05]\nbody\n", "done time on a new line")
+    H.eq(buf:byte_to_line(view.current():point()), 2, "point moves with its line")
+    undo_restores(before, "done time")
+    view.current():set_point(buf:line_to_byte(1))
+    H.keys("C-c C-t C-c C-t")
+    H.eq(H.text(), "* A\nbody\n", "opening again removes the line")
+    H.eq(buf:byte_to_line(view.current():point()), 1, "point back on its line")
+    reset("* TODO A\n  DEADLINE: <2027-01-05 Tue> CLOSED: [2020-01-01 Wed 10:00]\n", 0)
+    H.keys("C-c C-t")
+    H.eq(H.text(), "* DONE A\n  CLOSED: [2026-12-24 Thu 09:05] DEADLINE: <2027-01-05 Tue>\n", "beside a deadline")
+    H.keys("C-c C-t")
+    H.eq(H.text(), "* A\n  DEADLINE: <2027-01-05 Tue>\n", "only the done time goes")
+    reset("* TODO A\n  CLOSED: [2020-01-01 Wed 10:00]\n", 0)
+    H.keys("C-c C-t")
+    H.eq(H.text(), "* DONE A\n  CLOSED: [2026-12-24 Thu 09:05]\n", "replaced alone, indentation kept")
+    reset("* TODO A", 0)
+    H.keys("C-c C-t")
+    H.eq(H.text(), "* DONE A\nCLOSED: [2026-12-24 Thu 09:05]", "without a final newline")
+    reset("* TODO A\nSCHEDULED: <2027-01-05 Tue +1w>\n", 0)
+    H.keys("C-c C-t")
+    H.eq(H.text(), "* TODO A\nSCHEDULED: <2027-01-12 Tue +1w>\n", "a repeating heading gets no done time")
+  end)
+  os.date = real_date
+  vars.set("org_log_done", false)
+  if not ok then error(err, 0) end
+end
+
+-- Editing a date keeps its repeater.
 reset("* A\nSCHEDULED: <2027-01-05 Tue +1w -3d>\n", 0)
 H.keys("C-c C-s C-a C-k")
 H.type("2027-02-03")

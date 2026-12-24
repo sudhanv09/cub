@@ -1,7 +1,8 @@
 -- cmd.org_todo: Org TODO states, statistics cookies, priorities, tags and planning dates.
 --
 -- Commands (Org-mode keys)
---   org_todo       C-c C-t  none -> TODO -> DONE -> none; refuses DONE on a repeater
+--   org_todo       C-c C-t  none -> TODO -> DONE -> none; DONE on a heading with a repeating
+--                           date moves the date and leaves the heading open
 --   org_priority   C-c ,    set [#A]-[#C] or remove with SPC
 --   org_set_tags   C-c C-q  edit tags with completion and align them
 --   org_schedule   C-c C-s  set or edit SCHEDULED
@@ -9,6 +10,7 @@
 --
 -- Variables
 --   org_tags_column  column tags are aligned to (negative: right edge); default -77
+--   org_log_done     write CLOSED: [time] when a heading is marked done; default true
 local core = require "core"
 local buffer = require "buffer"
 local view = require "view"
@@ -30,6 +32,13 @@ vars.define("org_tags_column", {
   type = "integer",
   buffer_local = true,
   doc = "Column Org tags are aligned to; negative aligns their right edge at its absolute value.",
+})
+
+vars.define("org_log_done", {
+  default = true,
+  type = "boolean",
+  buffer_local = true,
+  doc = "Whether marking an Org heading done records the time as CLOSED; opening it again removes it.",
 })
 
 local function tree_of(buf)
@@ -191,13 +200,6 @@ local function planning_at(buf, tree, sec, sl)
   if not info then return nil end
   info.line, info.ls, info.le, info.text = line, ls, le, text
   return info
-end
-
-local function has_repeater(body)
-  for tok in body:gmatch("%S+") do
-    if tok:match("^%.?%+%+?%d*[hdwmy]") then return true end
-  end
-  return false
 end
 
 local function body_suffix(body)
@@ -381,6 +383,73 @@ local function rewrite_todo(core_line, next_state)
   return prefix .. body, state, target
 end
 
+-- Active timestamps with a repeater in the heading's own section, where Org looks for them:
+-- planning lines, properties and inline text, not comments or code. Offsets are relative to
+-- the section. None when the first one is a "+0d", which as in Org turns repeating off.
+local function repeating_stamps(tree, h, sec)
+  local found, seen = {}, {}
+  local function scan(s, f)
+    for a, stamp in sec.text:sub(s + 1, f):gmatch("()(<%d%d%d%d%-%d%d%-%d%d [^>\n]*>)") do
+      local n = stamp:match("%+(%d+)[hdwmy]")
+      local at = s + a - 1
+      if n and not seen[at] then
+        seen[at] = true
+        found[#found + 1] = { start = at, finish = at + #stamp, text = stamp, n = tonumber(n) }
+      end
+    end
+  end
+  local function walk(node)
+    for _, child in ipairs(node and node.children or {}) do
+      if child.kind == "timestamp" then scan(child.start, child.finish) else walk(child) end
+    end
+  end
+  walk(doc.inline(tree, h))
+  for _, b in ipairs(tree:blocks_sync(sec)) do
+    if b.kind == "planning" or b.kind == "property" then scan(b.start, b.finish)
+    elseif b.kind ~= "keyword" then walk(doc.inline(tree, b)) end
+  end
+  table.sort(found, function(a, b) return a.start < b.start end)
+  if #found == 0 or found[1].n == 0 then return {} end
+  local moving = {}
+  for _, s in ipairs(found) do
+    if s.n > 0 then moving[#moving + 1] = s end
+  end
+  return moving
+end
+
+-- `text`, which starts at offset `from` of the section, with the stamps inside it moved.
+local function with_moved(text, from, stamps)
+  local out, pos = {}, 0
+  for _, s in ipairs(stamps) do
+    if s.start >= from and s.finish <= from + #text then
+      out[#out + 1] = text:sub(pos + 1, s.start - from) .. s.moved
+      pos = s.finish - from
+    end
+  end
+  out[#out + 1] = text:sub(pos + 1)
+  return table.concat(out)
+end
+
+-- Bounds and text of the line below the heading when it starts with a planning keyword,
+-- whatever follows it.
+local function planning_line(buf, sl)
+  if sl + 1 >= buf:line_count() then return nil end
+  local ls, le = buf:line_bounds(sl + 1)
+  local text = buf:read(ls, le - ls)
+  for _, k in ipairs(PLANNING_KEYS) do
+    if text:find("^[ \t]*" .. k .. ":") then return { ls = ls, le = le, text = text } end
+  end
+end
+
+-- `text` without the first match of pattern; a line left empty keeps its indentation.
+local function without(text, pattern)
+  local out, n = text:gsub(pattern, "", 1)
+  return n > 0 and out:gsub("(%S)[ \t]+$", "%1") or text
+end
+
+local CLOSED = "%f[%w]CLOSED: *%[[^%]]+%][ \t]*"
+local SCHEDULED = "%f[%w]SCHEDULED: +<[^>]+>[ \t]*"
+
 commands.define("org_todo", function()
   local buf, v = buffer.current(), view.current()
   if not org_buffer(buf) then return end
@@ -391,16 +460,17 @@ commands.define("org_todo", function()
   local body, tagstr = split_tags(line_text, h)
   local new_body, old_state, new_state = rewrite_todo(body)
   if not new_body then echo.error("Not on a heading") return end
-  if new_state == "DONE" then
-    local pinfo = planning_at(buf, tree, sec, sl)
-    if pinfo then
-      for _, e in ipairs(pinfo.entries) do
-        if (e.name == "SCHEDULED" or e.name == "DEADLINE") and has_repeater(e.body) then
-          echo.error("Repeating dates are not supported yet")
-          return
-        end
-      end
-    end
+  local now = os.date("*t")
+  local stamps = new_state == "DONE" and repeating_stamps(tree, h, sec) or {}
+  local repeats = #stamps > 0
+  for _, s in ipairs(stamps) do
+    local err
+    s.moved, err = org_date.repeat_stamp(s.text, now)
+    if not s.moved then echo.error(err) return end
+  end
+  if repeats then
+    new_state = "TODO"
+    new_body = with_moved(body, 0, stamps)
   end
   local new_line = new_body
   if tagstr then
@@ -408,6 +478,40 @@ commands.define("org_todo", function()
   end
   local edits = {}
   if new_line ~= line_text then edits[#edits + 1] = { ls, le, new_line } end
+  local log = vars.get("org_log_done", buf)
+  local closed = new_state == "DONE" and log and string.format("CLOSED: [%s %s %02d:%02d]",
+    org_date.format_iso(now), org_date.day_name(now.year, now.month, now.day), now.hour, now.min)
+  local plan = planning_line(buf, sl)
+  local line_delta = 0
+  if plan then
+    local text = plan.text
+    if repeats then
+      text = with_moved(text, plan.ls - ls, stamps)
+      -- As in Org, a scheduled date that does not repeat is over with this repetition.
+      local scheduled = text:match(SCHEDULED)
+      if scheduled and not scheduled:find("%+%d+[hdwmy]") then text = without(text, SCHEDULED) end
+    end
+    if repeats or log then text = without(text, CLOSED) end
+    if closed then
+      local indent, rest = text:match("^([ \t]*)(.*)$")
+      text = indent .. closed .. (rest ~= "" and " " .. rest or "")
+    end
+    if text:find("^[ \t]*$") then
+      edits[#edits + 1] = { le, plan.le, "" }
+      line_delta = -1
+    elseif text ~= plan.text then
+      edits[#edits + 1] = { plan.ls, plan.le, text }
+    end
+  elseif closed then
+    edits[#edits + 1] = { le, le, "\n" .. closed }
+    line_delta = 1
+  end
+  local own_end = plan and plan.le or le
+  for _, s in ipairs(stamps) do
+    if ls + s.start >= own_end then
+      edits[#edits + 1] = { ls + s.start, ls + s.finish, s.moved }
+    end
+  end
   -- Update the direct parent heading's statistics cookie in the same undo step.
   local parent = tree:parent(h)
   if parent and parent._section then
@@ -437,9 +541,10 @@ commands.define("org_todo", function()
   if #edits == 0 then return end
   local old_line, old_col = point_line_col(v, buf)
   if not apply_edits(buf, edits) then return end
-  set_point_line_col(v, buf, old_line, old_col)
-  echo.show(new_state and ("TODO state changed to " .. new_state) or "TODO state removed")
-end, "Cycle the heading TODO state (none, TODO, DONE) and update parent cookies")
+  set_point_line_col(v, buf, old_line > sl and old_line + line_delta or old_line, old_col)
+  if repeats then echo.show("Done; repeats on " .. stamps[1].moved)
+  else echo.show(new_state and ("TODO state changed to " .. new_state) or "TODO state removed") end
+end, "Cycle the heading TODO state (none, TODO, DONE); a repeating date moves on instead")
 
 ---------------------------------------------------------------------------
 -- Priority

@@ -8,8 +8,8 @@
 --     Lower case, punctuation/spaces/hyphens/underscores removed inside each tag,
 --     empty tags dropped, duplicates removed.
 --   notes.build_name(fields) -> filename
---     fields = { id, title, tags, format = "org" | "markdown" }. Name is
---     ID--title__tag1_tag2.org (or .md); the title is cut at a UTF-8 character
+--     fields = { id, title, tags, format = "org" | "markdown", ext? }. Name is
+--     ID--title__tag1_tag2.org (or .md, or ext); the title is cut at a UTF-8 character
 --     boundary when the name would exceed 255 bytes.
 --   notes.parse_name(filename) -> entry | nil
 --     entry = { id, title, slug, tags, format, ext, year, month, day, hour, min, sec,
@@ -21,6 +21,10 @@
 --     tags, identifier); ends with a blank line.
 --   notes.parse_front_matter(text, format) -> fields | nil
 --     fields = { title, date, tags, identifier, format }
+--   notes.retitle(text, title, format) -> start, finish, line | nil, reason
+--     The edit that puts title into the front matter: its title line [start, finish) and
+--     the new one. nil alone when there is no title line; with a reason when the title
+--     spans several lines.
 --   notes.format_link(id, title, format) -> text
 --     [[denote:ID][title]] in Org, [title](denote:ID) in Markdown.
 --   notes.format_for_path(path) -> "org" | "markdown"
@@ -191,7 +195,7 @@ local MAX_NAME_BYTES = 255
 function M.build_name(fields)
   fields = fields or {}
   local id = tostring(fields.id or "")
-  local ext = format_ext(fields.format)
+  local ext = fields.ext or format_ext(fields.format)
   if not ext then error("notes.build_name: unknown format " .. tostring(fields.format), 2) end
   local slug = M.slugify_title(fields.title or "")
   local tags = M.normalize_tags(fields.tags or {})
@@ -536,6 +540,34 @@ function M.parse_front_matter(text, format)
   local lines = split_lines(text)
   if format == "markdown" or format == "md" then return parse_markdown_front(lines) end
   return parse_org_front(lines)
+end
+
+function M.retitle(text, title, format)
+  local markdown = format == "markdown"
+  local pos = text:sub(1, 3) == "\239\187\191" and 4 or 1
+  if markdown then
+    if text:sub(pos, pos + 3) ~= "---\n" then return nil end
+    pos = pos + 4
+  end
+  local start, finish, head, several
+  local closed = not markdown
+  while pos <= #text do
+    local nl = text:find("\n", pos, true) or #text + 1
+    local line = text:sub(pos, nl - 1)
+    if markdown and (line == "---" or line == "...") then closed = true break end
+    if not markdown and not line:find("^#%+[%w_%-]+:") then break end
+    local key = line:match(markdown and "^([%w_%-]+:%s*)" or "^#%+([%w_%-]+:%s*)")
+    if key and key:lower():find("^title:") then
+      start, finish = pos - 1, nl - 1
+      head = markdown and key or "#+" .. key
+      several = markdown and text:find("^[ \t]+[^ \t\n]", nl + 1) ~= nil
+    end
+    pos = nl + 1
+  end
+  if not start or not closed then return nil end
+  if several then return nil, "The title spans several lines; change it by hand" end
+  if not head:find("%s$") then head = head .. " " end
+  return start, finish, head .. (markdown and yaml_quote(title) or single_line(title))
 end
 
 function M.format_for_path(path)

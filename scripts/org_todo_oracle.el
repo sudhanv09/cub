@@ -1,7 +1,17 @@
 ;; org_todo_oracle.el: apply Org todo/planning/tag operations for org_todo_compare.lua.
 ;; Usage: emacs --batch -Q -l scripts/org_todo_oracle.el -- MANIFEST OUT
 ;; MANIFEST lines: PATH<TAB>OP<TAB>LINE<TAB>ARG
+;; NOW in the environment is the time of day to work at, in seconds since the epoch.
 (require 'org)
+(defconst oracle-now (seconds-to-time (string-to-number (getenv "NOW"))))
+(advice-add 'org-current-effective-time :override (lambda (&rest _) oracle-now))
+(advice-add 'org-today :override (lambda (&rest _) (time-to-days oracle-now)))
+(advice-add 'float-time :filter-args (lambda (args) (if (car args) args (list oracle-now))))
+(advice-add 'time-less-p :filter-args
+            (lambda (args) (list (or (car args) oracle-now) (or (cadr args) oracle-now))))
+(setq org-log-done 'time)
+(setq org-log-repeat nil)
+(advice-add 'y-or-n-p :override (lambda (&rest _) t))
 (setq org-adapt-indentation nil)
 (setq org-tags-column -77)
 (let* ((args (if (string= (car command-line-args-left) "--")

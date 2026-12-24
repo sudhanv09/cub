@@ -16,11 +16,19 @@ local DATE_ORACLE = os.getenv("DATE_ORACLE") or "scripts/org_todo_oracle_dates.e
 
 local seed = SEED
 local function rnd(m)
-  seed = (seed * 1103515245 + 12345) % 2147483648
+  seed = seed * 48271 % 2147483647 -- stays exact in a double; seed must not be 0
   return seed % m
 end
 
 local function q(s) return string.format("%q", s) end
+
+-- Both sides work at the same moment, in UTC.
+local NOW = os.time()
+local real_date = os.date
+os.date = function(fmt, t)
+  if fmt == "*t" then fmt = "!*t" end
+  return real_date(fmt, t or NOW)
+end
 
 local buf = H.buf()
 buf.name = "cmp.org"
@@ -30,6 +38,48 @@ local TITLES = { "A", "Task", "Write paper", "WAIT next", "é 日本", "" }
 local TAGS = { "", "a", "a:b", "x:y:z", "é:日本" }
 local DATES_POOL = { "2027-01-05", "2027-02-28", "2028-02-29", "2027-12-31",
   "2026-12-25", "2027-06-15", "2027-01-05 14:30", "2026-03-08" }
+
+local TODAY = os.date("*t")
+local REPEATERS = { "+1d", "+3d", "+1w", "+2w", "+1m", "+1y", "++1d", "++2w", "++1m", "++5m", "++1y",
+  ".+1d", ".+2w", ".+1m", ".+1y", "+1w -3d", "++1w --2d", ".+2d/4d", "+0d", "+1h", "++7h", ".+5h" }
+
+-- An active timestamp up to 200 days from now, mostly with a repeater.
+local function random_stamp()
+  local d = org_date.add_days(TODAY, rnd(400) - 200)
+  if rnd(5) == 0 then d = { year = 2024 + rnd(3), month = 1 + 2 * rnd(4), day = 31 } end
+  local s = org_date.format_iso(d) .. " " .. org_date.day_name(d.year, d.month, d.day)
+  local rep = rnd(4) > 0 and REPEATERS[rnd(#REPEATERS) + 1] or nil
+  local hours = rep and rep:find("h", 1, true)
+  if hours or rnd(3) == 0 then
+    s = s .. string.format(" %02d:%02d", rnd(24), rnd(60))
+    -- Emacs writes a broken end time when ".+5h" moves a range by minutes.
+    if rnd(3) == 0 and rep ~= ".+5h" then s = s .. string.format("-%02d:%02d", rnd(24), rnd(60)) end
+  end
+  return "<" .. s .. (rep and " " .. rep or "") .. ">"
+end
+
+local function repeat_doc()
+  local head = "** " .. (rnd(4) == 0 and "" or "TODO ") .. "Task"
+  -- Emacs aligns the tags before it drops "--2d", so they end up in the wrong column.
+  if rnd(4) == 0 then head = head .. " " .. random_stamp():gsub(" %-%-2d", "") end
+  if rnd(3) == 0 then head = head .. "  :x:" end
+  local parts = { "* P [0/2]\n", head, "\n" }
+  local plan = {}
+  if rnd(3) > 0 then plan[#plan + 1] = "SCHEDULED: " .. random_stamp() end
+  if rnd(3) == 0 then plan[#plan + 1] = "DEADLINE: " .. random_stamp() end
+  if rnd(4) == 0 then plan[#plan + 1] = "CLOSED: [2026-01-02 Fri 10:00]" end
+  if rnd(2) == 0 then plan[1], plan[#plan] = plan[#plan], plan[1] end
+  if #plan > 0 then parts[#parts + 1] = (rnd(4) == 0 and "  " or "") .. table.concat(plan, " ") .. "\n" end
+  if rnd(5) == 0 then parts[#parts + 1] = ":PROPERTIES:\n:WHEN: " .. random_stamp() .. "\n:END:\n" end
+  if rnd(4) == 0 then parts[#parts + 1] = "Meet " .. random_stamp() .. " and *" .. random_stamp() .. "*\n" end
+  if rnd(4) == 0 then parts[#parts + 1] = "- item " .. random_stamp() .. "\n" end
+  if rnd(4) == 0 then parts[#parts + 1] = "\n| a | " .. random_stamp() .. " |\n" end
+  if rnd(4) == 0 then parts[#parts + 1] = "\n# " .. random_stamp() .. "\n" end
+  if rnd(4) == 0 then parts[#parts + 1] = "\n#+begin_src c\n" .. random_stamp() .. "\n#+end_src\n" end
+  if rnd(4) == 0 then parts[#parts + 1] = "\n=" .. random_stamp() .. "= text\n" end
+  parts[#parts + 1] = "** DONE Other " .. random_stamp() .. "\n"
+  return table.concat(parts)
+end
 
 local function make_doc()
   local parts = {}
@@ -81,6 +131,7 @@ end
 local OPS = { "todo", "priority", "tags", "schedule", "deadline" }
 local function make_case()
   local text, heads, info
+  if rnd(2) == 0 then return { text = repeat_doc(), op = "todo", line = 2, arg = "" } end
   -- Ensure at least one heading and, sometimes, a parent with a cookie and children.
   if rnd(2) == 0 then
     local ck = rnd(2) == 0 and "[0/2]" or "[0%]"
@@ -149,8 +200,8 @@ for i, c in ipairs(cases) do
 end
 mf:close()
 local out = tmp .. "/ora_out.txt"
-local cmd = string.format("TZ=UTC emacs --batch -Q -l '%s' -- '%s' '%s' >/dev/null 2>'%s/err.txt'",
-  ORACLE, tmp .. "/manifest.tsv", out, tmp)
+local cmd = string.format("NOW=%d TZ=UTC emacs --batch -Q -l '%s' -- '%s' '%s' >/dev/null 2>'%s/err.txt'",
+  NOW, ORACLE, tmp .. "/manifest.tsv", out, tmp)
 os.execute(cmd)
 local mismatches = {}
 for i, c in ipairs(cases) do

@@ -1,4 +1,4 @@
--- cmd.notes: Denote-style notes: new, journal, find, search, insert and follow links.
+-- cmd.notes: Denote-style notes: new, journal, find, search, rename, insert and follow links.
 --
 -- Commands
 --   notes_new         C-c n n   ask title and tags, then open a new unsaved note buffer (C-u
@@ -10,6 +10,8 @@
 --                               first, with preview
 --   notes_search      C-c n s   search note contents with rg (the existing search_files UI)
 --   notes_insert_link C-c n l   pick a note and insert a denote: link at point
+--   notes_rename      C-c n r   change the title in the file name and in the front matter, and
+--                               save; on any failure neither changes
 --   C-c C-o in Org and Markdown follows denote: links (cmd.doc_edit calls follow_link).
 --
 -- Variables
@@ -481,6 +483,96 @@ commands.define("notes_insert_link", function()
   edit.insert(buf, pos, text)
   v:set_point(pos + #text)
 end, "Insert a link to a note at point")
+
+commands.define("notes_rename", function()
+  local buf = buffer.current()
+  local old_name = buf and basename(buf.path)
+  local entry = old_name and notes.parse_name(old_name)
+  if not entry then
+    echo.error("Not a note")
+    return
+  end
+  if buf.read_only then
+    echo.error("Buffer is read-only")
+    return
+  end
+  local fm = notes.parse_front_matter(buf:text(), entry.format)
+  local title = prompt.read("Rename note", { initial = fm and fm.title or entry.title })
+  title = title and title:match("^%s*(.-)%s*$")
+  if title == nil or title == "" then
+    echo.show("Rename cancelled")
+    return
+  end
+
+  local from = buf.path
+  local on_disk = core.file.lstat(from) ~= nil
+  if buf:disk_state() ~= "same" then
+    echo.error("Rename refused: the note changed on disk; save or revert it first")
+    return
+  end
+  if on_disk and not core.file.writable(from) then
+    echo.error("Rename refused: " .. from .. " is write-protected")
+    return
+  end
+  local name = notes.build_name({
+    id = entry.id, title = title, tags = entry.tags, format = entry.format,
+    ext = old_name:match("%.[^.]+$"),
+  })
+  local to = from:sub(1, #from - #old_name) .. name
+  if name ~= old_name and (core.file.lstat(to) or buffer.find_by_path(to)) then
+    echo.error("Rename refused: " .. name .. " exists")
+    return
+  end
+  local has_title, reason = notes.retitle(buf:text(), title, entry.format)
+  if not has_title and reason then
+    echo.error("Rename refused: " .. reason)
+    return
+  end
+  if on_disk and buf:is_dirty() then
+    if not prompt.yes_no("Renaming saves the note with its unsaved changes; continue?") then
+      echo.show("Rename cancelled")
+      return
+    end
+    local ok, err = buf:save()
+    if not ok then
+      echo.error("Rename failed: " .. tostring(err))
+      return
+    end
+  end
+
+  if name ~= old_name then
+    if on_disk then
+      local ok, err = fileops.move(from, to)
+      if not ok then
+        echo.error("Rename failed: " .. tostring(err))
+        return
+      end
+    else
+      buf:set_path(to)
+    end
+  end
+  local text = buf:text()
+  local s, e, line = notes.retitle(text, title, entry.format)
+  local old_line = s and text:sub(s + 1, e)
+  if s and line ~= old_line then
+    undo.boundary(buf)
+    edit.replace(buf, s, e, line, { allow_outside_narrow = true })
+    undo.boundary(buf)
+    if on_disk then
+      local ok, err = buf:save()
+      if not ok then
+        edit.replace(buf, s, s + #line, old_line, { allow_outside_narrow = true })
+        if name ~= old_name then
+          local back, berr = fileops.move(to, from)
+          if not back then err = tostring(err) .. "; the file is still named " .. name .. ": " .. tostring(berr) end
+        end
+        echo.error("Rename failed: " .. tostring(err))
+        return
+      end
+    end
+  end
+  echo.show(s and "Renamed to " .. name or "Renamed to " .. name .. "; the note has no title line")
+end, "Rename the current note: file name and title together")
 
 commands.define("notes_search", function()
   local dir = notes_dir()

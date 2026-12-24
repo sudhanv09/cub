@@ -19,6 +19,10 @@
 --       an optional trailing time "HH:MM" (also alone).  `default_date`
 --       (the timestamp being edited) supplies the date for a time alone
 --       and the base of a weekday, as Emacs' date prompt does.
+--   org_date.repeat_stamp(stamp, now) -> stamp | nil, error
+--       Moves an active timestamp by its repeater, as Org does when a heading is marked
+--       done: "+1w" once, "++1w" until it lies in the future, ".+1w" counted from now.
+--       A "--3d" delay, meant for the first date only, is dropped.
 
 local M = {}
 
@@ -121,6 +125,68 @@ function M.add_months(t, n)
     d = d + M.days_in_month(y, m)
   end
   return { year = y, month = m, day = d }
+end
+
+-- Moves t by n units; t.min (minutes into the day) is only needed for hours.
+local function shift(t, n, unit)
+  if unit == "h" then
+    local total = t.min + 60 * n
+    local d = M.add_days(t, floor(total / 1440))
+    d.min = total % 1440
+    return d
+  end
+  local d
+  if unit == "d" then d = M.add_days(t, n)
+  elseif unit == "w" then d = M.add_days(t, 7 * n)
+  elseif unit == "m" then d = M.add_months(t, n)
+  else d = M.add_months(t, 12 * n) end
+  d.min = t.min
+  return d
+end
+
+function M.repeat_stamp(stamp, now)
+  local y, mo, d, rest = stamp:match("^<(%d%d%d%d)%-(%d%d)%-(%d%d)([^>\n]*)>$")
+  if not y then return nil, "Not a timestamp: " .. stamp end
+  local kind, n, unit = rest:match("([.+]?)%+(%d+)([hdwmy])")
+  n = tonumber(n)
+  if not n or n == 0 then return nil, "No repeater in " .. stamp end
+  local t = { year = tonumber(y), month = tonumber(mo), day = tonumber(d) }
+  if not M.valid_date(t.year, t.month, t.day) then return nil, "Invalid date in " .. stamp end
+  rest = rest:gsub("^ +[^%]+0-9>\r\n .%-][^%]+0-9>\r\n %-]*", "", 1) -- the day's name
+  local hh, mm, tail = rest:match("^ +(%d%d?):(%d%d)(.*)$")
+  if hh then
+    t.min, rest = tonumber(hh) * 60 + tonumber(mm), tail
+  elseif unit == "h" then
+    return nil, "Cannot repeat by hours without a time: " .. stamp
+  end
+  local first_day, first_min = days_from_civil(t.year, t.month, t.day), t.min
+  local today, minute = days_from_civil(now.year, now.month, now.day), now.hour * 60 + now.min
+  if kind == "+" then
+    local day
+    repeat
+      t = shift(t, n, unit)
+      day = days_from_civil(t.year, t.month, t.day)
+    until day > today or (unit == "h" and day == today and t.min > minute)
+  else
+    if kind == "." then
+      t = { year = now.year, month = now.month, day = now.day,
+        min = unit == "h" and minute or t.min }
+    end
+    t = shift(t, n, unit)
+  end
+  if not M.valid_date(t.year, t.month, t.day) then return nil, "Date out of range: " .. stamp end
+  rest = rest:gsub(" %-%-%d+[hdwmy]", "")
+  if unit == "h" then
+    -- The end of a time range moves along.
+    local moved = (days_from_civil(t.year, t.month, t.day) - first_day) * 1440 + t.min - first_min
+    rest = rest:gsub("^%-(%d%d):(%d%d)", function(eh, em)
+      local e = (tonumber(eh) * 60 + tonumber(em) + moved) % 1440
+      return string.format("-%02d:%02d", floor(e / 60), e % 60)
+    end)
+  end
+  local time = t.min and string.format(" %02d:%02d", floor(t.min / 60), t.min % 60) or ""
+  return string.format("<%04d-%02d-%02d %s%s%s>", t.year, t.month, t.day,
+    M.day_name(t.year, t.month, t.day), time, rest)
 end
 
 function M.format_iso(t)
@@ -241,16 +307,7 @@ function M.parse(text, now, default_date)
     local n = tonumber(digits)
     if digits == "" then n = 1 end
     if sign == "-" then n = -n end
-    local d = date_only(now)
-    if unit == "d" then
-      d = M.add_days(d, n)
-    elseif unit == "w" then
-      d = M.add_days(d, 7 * n)
-    elseif unit == "m" then
-      d = M.add_months(d, n)
-    elseif unit == "y" then
-      d = M.add_months(d, 12 * n)
-    end
+    local d = shift(date_only(now), n, unit)
     if not M.valid_date(d.year, d.month, d.day) then
       return nil, "resulting date is out of range"
     end
