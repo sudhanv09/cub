@@ -415,7 +415,9 @@ local function org_inline(p, cs, ce, radio, inside_link)
           local finish = pos + 2
           if ch(finish) == "\r" and ch(finish + 1) == "\n" then finish = finish + 2
           elseif ch(finish) == "\n" then finish = finish + 1 end
-          finish = math.min(ce, finish)
+          local limit = ce
+          if string.sub(text, ce + 1, ce + 1) == "\n" then limit = ce + 1 end
+          finish = math.min(limit, finish)
           push { kind = "line_break", start = pos, finish = finish }
           consumed = finish
         end
@@ -442,7 +444,18 @@ local function org_inline(p, cs, ce, radio, inside_link)
           consumed = finish
         elseif name then
           local finish = pos + 1 + #name
-          if sub(finish, finish + 2) == "{}" then finish = finish + 2 end
+          if ch(finish) == "{" then
+            local depth, j = 1, finish + 1
+            while j < ce do
+              local x = ch(j)
+              if x == "{" then depth = depth + 1
+              elseif x == "}" then
+                depth = depth - 1
+                if depth == 0 then finish = j + 1 break end
+              end
+              j = j + 1
+            end
+          elseif sub(finish, finish + 2) == "{}" then finish = finish + 2 end
           if finish > ce then finish = ce end
           text_node(pos, pos)
           push { kind = "math", start = pos, finish = finish, value = sub(pos, finish) }
@@ -461,7 +474,7 @@ local function org_inline(p, cs, ce, radio, inside_link)
       end
     end
     if not consumed and c == "[" then
-      if sub(pos, pos + 2) == "[[" then
+      if sub(pos, pos + 2) == "[[" and ch(pos + 2) ~= "[" then
         local target_start = pos + 2
         local target_close = scan_bracket(text, target_start, ce)
         if target_close then
@@ -516,7 +529,7 @@ local function org_inline(p, cs, ce, radio, inside_link)
             push { kind = "footnote_ref", start = pos, finish = close0 + 1, label = label,
               definition = def, definition_start = def_start, definition_finish = close0 }
             consumed = close0 + 1
-          elseif body:match("^%d+%%$") or body:match("^%d+/%d+$") or body == "/" or body == "%%" then
+          elseif body:match("^%d+%%$") or body:match("^%d+/%d+$") or body == "/" or body == "%" then
             text_node(pos, pos)
             local n = { kind = "stat_cookie", start = pos, finish = close0 + 1, value = "[" .. body .. "]" }
             if body:match("^%d+%%$") then n.percent = tonumber(body:match("^(%d+)%%$"))
@@ -575,6 +588,8 @@ local function org_inline(p, cs, ce, radio, inside_link)
       if pre_ok(pos - 1) then
         local marker = c
         local i = pos + 1
+        local first = next_char_at(i)
+        if first ~= "" and not is_org_ws(first) then
         while i < ce do
           local x = ch(i)
           if x == marker and i > pos + 1 and not is_org_ws(prev_char_at(i)) and post_ok(i + 1) then
@@ -585,6 +600,7 @@ local function org_inline(p, cs, ce, radio, inside_link)
           end
           i = i + 1
         end
+        end
       end
     end
     if not consumed and (c == "_" or c == "^") then
@@ -592,19 +608,26 @@ local function org_inline(p, cs, ce, radio, inside_link)
       if prev ~= "" and not prev:match("%s") and prev ~= "_" and prev ~= "^" then
         local finish, val
         if ch(pos + 1) == "{" then
-          local close = string.find(text, "}", pos + 2, true)
+          local depth, j, close = 1, pos + 2, nil
+          while j < ce do
+            local x = ch(j)
+            if x == "{" then depth = depth + 1
+            elseif x == "}" then
+              depth = depth - 1
+              if depth == 0 then close = j break end
+            elseif x == "\n" then break end
+            j = j + 1
+          end
           if close then
-            local close0 = close - 1
-            local inner = sub(pos + 2, close0)
-            if inner ~= "" and not inner:find("\n") then
-              finish, val = close0 + 1, inner
-            end
+            local inner = sub(pos + 2, close)
+            if inner ~= "" then finish, val = close + 1, inner end
           end
         else
           local j = pos + 1
           if ch(j) == "+" or ch(j) == "-" then j = j + 1 end
           local start_arg = j
-          while j < ce and string.match(text, "^[%w]", j + 1) do j = j + 1 end
+          while j < ce and string.match(text, "^[%w.,\\]", j + 1) do j = j + 1 end
+          while j > start_arg and not string.match(text, "^%w", j) do j = j - 1 end
           if j > start_arg then finish, val = j, sub(pos + 1, j) end
         end
         if finish then
@@ -649,9 +672,13 @@ local function org_inline(p, cs, ce, radio, inside_link)
       local found = string.find(text, "}}}", pos + 4, true)
       if found then
         local close0 = found - 1
-        text_node(pos, pos)
-        push { kind = "macro", start = pos, finish = close0 + 3, value = sub(pos, close0 + 3) }
-        consumed = close0 + 3
+        local inner = sub(pos + 4, close0)
+        if inner:match("^[A-Za-z][A-Za-z0-9_-]*$")
+            or inner:match("^[A-Za-z][A-Za-z0-9_-]*%(.*%)$") then
+          text_node(pos, pos)
+          push { kind = "macro", start = pos, finish = close0 + 3, value = sub(pos, close0 + 3) }
+          consumed = close0 + 3
+        end
       end
     end
     if not consumed and c == "@" and sub(pos, pos + 2) == "@@" then
@@ -701,11 +728,17 @@ local function org_inline(p, cs, ce, radio, inside_link)
       local next_special = pos + 1
       while next_special < ce do
         local x = ch(next_special)
-        if x == "\\" or x == "<" or x == "[" or x == "~" or x == "=" or x == "*" or x == "/"
-            or x == "_" or x == "^" or x == "+" or x == "$" or x == "h" or x == "f" or x == "m"
+        local brk = false
+        if x == "h" or x == "f" or x == "m" then
+          local rest = sub(next_special, next_special + 12)
+          if rest:match("^https?://") or rest:match("^ftp://")
+              or rest:match("^mailto:") or rest:match("^file:") then brk = true end
+        elseif x == "\\" or x == "<" or x == "[" or x == "~" or x == "=" or x == "*" or x == "/"
+            or x == "_" or x == "^" or x == "+" or x == "$"
             or x == "{" or x == "@" then
-          break
+          brk = true
         end
+        if brk then break end
         next_special = next_special + 1
       end
       text_node(pos, next_special)
@@ -754,6 +787,9 @@ local function parse_table(p, i, parent, stop_line)
     end
     rows[#rows + 1] = row
     i = i + 1
+  end
+  while i <= stop_line do
+    if p.lines[i].text:match("^[ \t]*#%+[Tt][Bb][Ll][Ff][Mm]:") then i = i + 1 else break end
   end
   local last = i - 1
   table_node.finish = p.lines[last].finish
@@ -907,7 +943,10 @@ local function parse_list(p, i, parent, stop_line)
     end
     -- description tag: text up to " :: "
     local rest_line = p.text:sub(cpos + 1, line.eol)
-    local tag_text, after_tag = rest_line:match("^(.-)[ \t]+::[ \t]*(.*)$")
+    local tag_text, after_tag
+    if not m.ordered then
+      tag_text, after_tag = rest_line:match("^(.-)[ \t]+::[ \t]*(.*)$")
+    end
     if tag_text and tag_text ~= "" then
       item.tag = tag_text
       item.tag_start = cpos
@@ -956,7 +995,7 @@ local function parse_list(p, i, parent, stop_line)
     end
     item.finish = p.lines[it_last].finish
     item.end_line = it_last
-    if empty_item then
+    if empty_item or (item.tag and #item.children == 0) then
       item.finish = item.start
       item.end_line = item.line
     end
@@ -1111,16 +1150,36 @@ parse_one = function(p, i, stop_line, parent, opts)
       local raw = sp:sub(node.content_start + 1, node.content_end)
       node.raw_value = raw
       if kind == "code_block" or kind == "example" or kind == "export" or kind == "comment_block" then
-        local val = raw:gsub("^([ \t]*),([*])", "%1%2"):gsub("\n([ \t]*),([*])", "\n%1%2")
-        val = val:gsub("^([ \t]*),#%+", "%1#+"):gsub("\n([ \t]*),#%+", "\n%1#+")
-        if #raw > 0 then val = val .. "\n" end
+        local val = raw
+        if #raw > 0 then
+          local lines = {}
+          for line in (raw .. "\n"):gmatch("(.-)\n") do
+            lines[#lines + 1] = line:gsub("^([ \t]*),(.)(.*)$", function(ws, c, rest)
+              if c == "*" or c == "," then return ws .. c .. rest end
+              if c == "#" and rest:sub(1, 1) == "+" then return ws .. "#" .. rest end
+              return ws .. "," .. c .. rest
+            end)
+          end
+          val = table.concat(lines, "\n") .. "\n"
+        end
         node.value = val
       elseif kind == "verse" then
         node.value = raw
       end
       if kind == "quote" or kind == "block" then
         if endline > i + 1 then
-          node.children = parse_elements(p, i + 1, endline - 1, node, opts)
+          if is_blank(p.lines[i + 1].text) then
+            local bpos = p.lines[i + 1].start
+            local z = { kind = "paragraph", start = bpos, finish = bpos,
+              line = i, end_line = i + 1, parent = node, children = {},
+              content_start = bpos, content_end = bpos }
+            p.blocks[#p.blocks + 1] = z
+            node.children = { z }
+            local kids = parse_elements(p, i + 1, endline - 1, node, opts)
+            for k = 1, #kids do node.children[#node.children + 1] = kids[k] end
+          else
+            node.children = parse_elements(p, i + 1, endline - 1, node, opts)
+          end
         else
           node.children = {}
         end
@@ -1216,10 +1275,42 @@ parse_one = function(p, i, stop_line, parent, opts)
     table.remove(p.blocks)
   end
 
+  -- Dynamic block #+BEGIN: spec ... #+END
+  local dyn_spec = t:match("^[ \t]*#%+[Bb][Ee][Gg][Ii][Nn]:[ \t]*(.*)$")
+  if dyn_spec then
+    local endline
+    for j = i + 1, p.n do
+      if p.tick and j % 128 == 0 then p.tick() end
+      local tt = p.lines[j].text
+      if tt:match("^%*+[ \t]") then break end
+      if tt:match("^[ \t]*#%+[Ee][Nn][Dd]:?[ \t]*$") then endline = j break end
+    end
+    if endline then
+      local name, params = dyn_spec:match("^(%S+)[ \t]*(.*)$")
+      local node = add_node(p, "dynamic-block", i, endline,
+        { name = name, parameters = params, spec = dyn_spec }, parent)
+      node.children = {}
+      if endline > i + 1 then
+        if is_blank(p.lines[i + 1].text) then
+          local bpos = p.lines[i + 1].start
+          local z = { kind = "paragraph", start = bpos, finish = bpos,
+            line = i, end_line = i + 1, parent = node, children = {},
+            content_start = bpos, content_end = bpos }
+          p.blocks[#p.blocks + 1] = z
+          node.children[1] = z
+        end
+        local kids = parse_elements(p, i + 1, endline - 1, node, opts)
+        for k = 1, #kids do node.children[#node.children + 1] = kids[k] end
+      end
+      return node, endline
+    end
+  end
+
   -- Keyword #+KEY: value
   local key, val = t:match("^[ \t]*#%+([A-Za-z0-9_-]+):[ \t]*(.*)$")
   if key then
     local vs = line.start + #t - #val
+    val = val:gsub("[ \t]+$", "")
     local node = add_node(p, "keyword", i, i,
       { key = key:upper(), value = val, value_start = vs, value_end = vs + #val,
         content_start = line.start, content_end = line.eol }, parent)
@@ -1529,6 +1620,15 @@ local function collect_radio(nodes, seen, list)
   end
 end
 
+local function append_values(values, seen, list)
+  for _, t in ipairs(values) do
+    if not seen[t] then
+      seen[t] = true
+      list[#list + 1] = t
+    end
+  end
+end
+
 local function section_radio_targets(tree, sec)
   if sec._radio_list then return sec._radio_list end
   local list = {}
@@ -1569,7 +1669,7 @@ function M.radio_targets(tree)
   if tree._radio_targets then return tree._radio_targets end
   local seen, list = {}, {}
   for _, sec in ipairs(tree.sections or {}) do
-    collect_radio(section_radio_targets(tree, sec), seen, list)
+    append_values(section_radio_targets(tree, sec), seen, list)
   end
   table.sort(list, function(a, b) return #a > #b end)
   tree._radio_targets = list
@@ -1600,7 +1700,7 @@ function M.sections_changed(tree, removed, added)
     if changed then
       local seen, list = {}, {}
       for _, sec in ipairs(tree.sections or {}) do
-        collect_radio(section_radio_targets(tree, sec), seen, list)
+        append_values(section_radio_targets(tree, sec), seen, list)
       end
       table.sort(list, function(a, b) return #a > #b end)
       tree._radio_targets = list
