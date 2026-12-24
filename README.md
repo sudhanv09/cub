@@ -280,6 +280,7 @@ Denote-style notes in `notes_directory` (default `~/notes`), named
 On by default; turn one off with `M-x electric_pair_mode`, or in `init.lua` with `cub.modes.disable_minor(nil, "electric_pair_mode")`.
 
 - `electric_pair_mode`: typing `(` inserts `()`, typing `)` steps over it, and an opener wraps the active region.
+- `hl_todo_mode` (off until `M-x hl_todo_mode`, or `require("modes").enable_minor(nil, "hl_todo_mode")` in init.lua): TODO, FIXME, HACK, NOTE and XXX stand out, in comments where a grammar knows them, elsewhere as whole words. Words and faces: `hl_todo_words`, faces `hl_todo`, `hl_fixme`, `hl_note`.
 - `electric_indent_mode`: `Enter` indents after an opener or a block keyword, and closers return to their opener's level.
 - `show_paren_mode`: highlights the bracket matching the one at point.
 - which-key: pausing after a prefix such as `C-x` lists the keys that can follow (`which_key_delay`, `false` turns it off).

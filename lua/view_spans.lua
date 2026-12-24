@@ -9,6 +9,7 @@
 --   layer:set(buf, data)      shows the layer in buf; call it again when data changed
 --   layer:get(buf) -> data | nil
 --   layer:remove(buf)
+--   layer:clear()             from every buffer
 --
 -- After every event a layer is redrawn only where the text, the lines in view or the data
 -- changed; a buffer in no window has no spans.
@@ -97,6 +98,12 @@ function Layer:remove(buf)
   if self.states[buf] then
     self.states[buf] = nil
     decor.clear(buf, self.ns)
+  end
+end
+
+function Layer:clear()
+  for buf in pairs(self.states) do
+    if buf.alive then self:remove(buf) end
   end
 end
 
