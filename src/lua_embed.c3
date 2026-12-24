@@ -68,6 +68,7 @@ const LuaModule[*] LUA_MODULES = {
   { "completion_rank", $embed("../lua/completion_rank.lua") },
   { "completion_words", $embed("../lua/completion_words.lua") },
   { "popup_place", $embed("../lua/popup_place.lua") },
+  { "popup", $embed("../lua/popup.lua") },
   { "completion_sources", $embed("../lua/completion_sources.lua") },
   { "orderless", $embed("../lua/orderless.lua") },
   { "marginalia", $embed("../lua/marginalia.lua") },

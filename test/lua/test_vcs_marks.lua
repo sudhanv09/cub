@@ -10,6 +10,8 @@ local vars = require "vars"
 local timer = require "timer"
 local echo = require "echo"
 local inline = require "inline"
+local popup = require "popup"
+local edit = require "edit"
 local commands = require "commands"
 local marks = require "cmd.vcs_marks"
 local diff = require "diff"
@@ -225,9 +227,12 @@ expect(buf, { [1] = "changed", [3] = "changed" }, "before show")
 H.view():set_point(buf:line_to_byte(1))
 commands.run("vcs_show_change")
 settle()
-local shown = inline.items(buf, "vcs_change")
-H.eq(#shown, 1, "old text shown inline")
-H.ok(shown[1].text:find("a2", 1, true), "old line in inline")
+window.sync_all()
+local shown = popup.state()
+H.ok(shown, "old text shown in a popup")
+local joined = {}
+for _, l in ipairs(shown.lines) do joined[#joined + 1] = l.text end
+H.ok(table.concat(joined, "\n"):find("a2", 1, true), "old line in popup")
 commands.run("vcs_revert_change")
 settle()
 H.ok(buf:text():find("a1\na2\na3\nNEW\na5\n", 1, true), "changed line reverted")
@@ -272,6 +277,79 @@ H.set_text("a1\nX2\na3\na4\na5\n", 0)
 settle()
 expect(buf, {}, "after buffer matches committed")
 
+-- revert refuses while the comparison is stale, then is one undoable edit
+local rv = new_repo("revert")
+write(rv .. "/f", "l1\nl2\nl3\nl4\nl5\n")
+commit_all(rv, "base")
+buf = open(rv .. "/f")
+local function fresh_text(text)
+  H.set_text(text, 0)
+  settle()
+end
+for _, where in ipairs { "above", "inside", "below" } do
+  fresh_text("l1\nl2\nX3\nl4\nl5\n")
+  if where == "above" then
+    H.view():set_point(0)
+  elseif where == "inside" then
+    H.view():set_point(buf:line_to_byte(2) + 1)
+  else
+    H.view():set_point(buf:len())
+  end
+  H.type("Q")
+  local typed = buf:text()
+  H.view():set_point(buf:line_to_byte(2))
+  commands.run("vcs_revert_change")
+  H.ok(H.echo():find("compared", 1, true), H.echo())
+  H.eq(buf:text(), typed, "stale revert changes nothing (" .. where .. ")")
+  settle()
+end
+H.set_text("l1\nl2\nX3\nl4\nl5\n", 0)
+settle()
+H.view():set_point(0)
+H.type("Y")
+settle()
+local before, dirty_before = buf:text(), buf:is_dirty()
+H.view():set_point(buf:line_to_byte(2))
+commands.run("vcs_revert_change")
+settle()
+H.ok(buf:text():find("l1\nl2\nl3\nl4\nl5\n", 1, true), "failed line reverted")
+H.ok(buf:is_dirty(), "revert dirties")
+H.keys("C-/")
+settle()
+H.eq(buf:text(), before, "undo restores exact text")
+H.eq(buf:is_dirty(), dirty_before, "undo restores modified state")
+
+-- end without final newline, added end, removed lines at start and end
+write(rv .. "/nonl", "a\nb")
+write(rv .. "/rem", "a\nb\nc\n")
+commit_all(rv, "more")
+buf = open(rv .. "/nonl")
+H.set_text("a\nB", 0)
+settle()
+H.view():set_point(buf:line_to_byte(1))
+commands.run("vcs_revert_change")
+settle()
+H.eq(buf:text(), "a\nb", "changed last line without newline")
+buf = open(rv .. "/rem")
+H.set_text("a\nb", 0)
+settle()
+H.view():set_point(buf:line_to_byte(1))
+commands.run("vcs_revert_change")
+settle()
+H.eq(buf:text(), "a\nb\nc\n", "added line at end without final newline")
+H.set_text("b\nc\n", 0)
+settle()
+H.view():set_point(0)
+commands.run("vcs_revert_change")
+settle()
+H.eq(buf:text(), "a\nb\nc\n", "removed lines at start")
+H.set_text("a\nb\n", 0)
+settle()
+H.view():set_point(buf:line_to_byte(2))
+commands.run("vcs_revert_change")
+settle()
+H.eq(buf:text(), "a\nb\nc\n", "removed lines at end")
+
 -- jj
 if have_jj then
   local d = tmp .. "/jjr"
@@ -285,7 +363,11 @@ if have_jj then
   write(d .. "/newfile", "n\n")
   buf = open(d .. "/newfile")
   settle()
-  expect(buf, { [0] = "added" }, "jj new file")
+  expect(buf, {}, "jj untracked file")
+  jj(d, "status")
+  focus()
+  settle()
+  expect(buf, { [0] = "added" }, "jj file tracked in @")
   write(d .. "/.gitignore", "*.log\n")
   write(d .. "/x.log", "x\n")
   buf = open(d .. "/x.log")

@@ -29,6 +29,7 @@ local window = require "window"
 local inline = require "inline"
 local view = require "view"
 local commands = require "commands"
+local popup = require "popup"
 
 local M = {}
 
@@ -47,6 +48,21 @@ local SLICE_MS = 1
 
 local states = setmetatable({}, { __mode = "k" }) -- buf -> state
 local any_marks = false
+local gc_stopped = 0
+
+local function stop_gc(st)
+  if st.gc_stopped then return end
+  st.gc_stopped = true
+  if gc_stopped == 0 then collectgarbage("stop") end
+  gc_stopped = gc_stopped + 1
+end
+
+local function allow_gc(st)
+  if not st.gc_stopped then return end
+  st.gc_stopped = nil
+  gc_stopped = gc_stopped - 1
+  if gc_stopped == 0 then collectgarbage("restart") end
+end
 
 local arr_cap = 0
 local arr -- CubLineMark[?]
@@ -197,6 +213,7 @@ local function normalize_eol(s)
 end
 
 local function cancel_diff(st)
+  allow_gc(st)
   if st.edit_timer then
     timer.cancel(st.edit_timer)
     st.edit_timer = nil
@@ -267,6 +284,7 @@ local function start_diff(buf, st, seq)
     end)
   end)
   st.co = co
+  stop_gc(st)
   local function step()
     st.slice_timer = nil
     if states[buf] ~= st or st.seq ~= seq or not buf.alive then return end
@@ -274,11 +292,13 @@ local function start_diff(buf, st, seq)
     local ok, result = coroutine.resume(co)
     if not ok then
       st.co = nil
+      allow_gc(st)
       echo.error("vcs marks: " .. tostring(result))
       return
     end
     if coroutine.status(co) == "dead" then
       st.co = nil
+      allow_gc(st)
       if states[buf] == st and st.seq == seq then
         set_ranges(buf, st, ranges_from_hunks(buf, result or {}))
       end
@@ -634,12 +654,17 @@ commands.define("vcs_show_change", function()
     echo.show("The lines are new: there is no old text")
     return
   end
-  local shown = old:gsub("\n", "⏎")
-  inline.set(buf, "vcs_change", { {
-    pos = buf:line_to_byte(math.min(r.h[3] - 1, buf:line_count() - 1)),
-    text = shown, face = "diff_removed", kind = "at",
-  } })
-end, "Show the old text of the change at point inline")
+  local source = {}
+  local body = old:sub(-1) == "\n" and old:sub(1, -2) or old
+  for line in (body .. "\n"):gmatch("([^\n]*)\n") do
+    source[#source + 1] = { text = line, spans = { { s = 0, e = #line, face = "diff_removed" } } }
+  end
+  local pos = buf:line_to_byte(math.min(r.h[3] - 1, buf:line_count() - 1))
+  popup.open {
+    view = view.current(), pos = pos, source = source, ns = "vcs_change",
+    keep = function(name) return name == "vcs_show_change" end,
+  }
+end, "Show the old text of the change at point in a popup")
 
 commands.define("vcs_revert_change", function()
   local buf = buffer.current()

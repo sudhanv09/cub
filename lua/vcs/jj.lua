@@ -5,6 +5,7 @@
 -- colocated repository git does.
 local core = require "core"
 local vcs = require "vcs"
+local timer = require "timer"
 
 local M = {}
 
@@ -257,21 +258,21 @@ local function text_lines(s)
   return s:sub(-1) == "\n" and n or n + 1
 end
 
--- In a colocated repository Git knows the ignore rules; jj has no read-only query for them.
-local function git_ignored(job, path, cb)
-  if not core.file.stat(job.repo.root .. "/.git") then return cb(false) end
-  job:run({ "git", "--no-pager", "--no-optional-locks", "check-ignore",
-    "-q", "--no-index", "--", path }, {}, function(r) cb(r.code == 0) end)
-end
-
 function M.base(job, path, cb)
   job:run(read("file", "show", "-r", "@-", "--", path), { parse = true }, function(r)
     if r.code == 0 then return cb(r.out) end
     local message = failure(r)
     if r.code == 127 or not message:find("No such path", 1, true) then return cb(nil, message) end
-    git_ignored(job, path, function(ignored)
-      if ignored then cb(nil) else cb("") end
-    end)
+    -- Not in the parent: a file jj tracks in @ is all new, one it does not list has no marks.
+    job:run(read("file", "list", "-r", "@", "-T", [[self.path() ++ "\0"]], "--", path),
+      { parse = true }, function(l)
+        if l.code == 0 then
+          for record in l.out:gmatch("([^%z]*)%z") do
+            if record == path then return cb("") end
+          end
+        end
+        cb(nil)
+      end)
   end)
 end
 
@@ -290,13 +291,7 @@ local function blame_all_uncommitted(content, handlers)
   handlers.done(true)
 end
 
-local function intervals_of(rev_text, content)
-  local rt, ct = norm_eol(rev_text), norm_eol(content)
-  local R, M = text_lines(rt), text_lines(ct)
-  if rt == ct then
-    return R > 0 and { { b = 0, r = 0, count = R } } or {}, M
-  end
-  local hunks = require("diff").lines(rt, ct)
+local function intervals_from_hunks(hunks, R)
   local out = {}
   local a_pos, b_pos = 1, 1
   for i = 1, #hunks do
@@ -306,7 +301,7 @@ local function intervals_of(rev_text, content)
     a_pos, b_pos = h[1] + h[2], h[3] + h[4]
   end
   if a_pos <= R then out[#out + 1] = { b = b_pos - 1, r = a_pos - 1, count = R - a_pos + 1 } end
-  return out, M
+  return out
 end
 
 function M.blame(job, path, content, rev, handlers)
@@ -325,90 +320,119 @@ function M.blame(job, path, content, rev, handlers)
       if handlers.flush then handlers.flush() end
       return handlers.done(false, message)
     end
-    local intervals, M = intervals_of(shown.out, content)
-    if M > 0 then
-      local covered = 0
-      for i = 1, #intervals do
-        local iv = intervals[i]
-        if iv.b > covered then
-          if handlers.commit then handlers.commit(UNCOMMITTED) end
-          handlers.group(covered, iv.b - covered, UNCOMMITTED)
+
+    local function proceed(intervals, M)
+      if M > 0 then
+        local covered = 0
+        for i = 1, #intervals do
+          local iv = intervals[i]
+          if iv.b > covered then
+            if handlers.commit then handlers.commit(UNCOMMITTED) end
+            handlers.group(covered, iv.b - covered, UNCOMMITTED)
+          end
+          covered = iv.b + iv.count
         end
-        covered = iv.b + iv.count
+        if covered < M then
+          if handlers.commit then handlers.commit(UNCOMMITTED) end
+          handlers.group(covered, M - covered, UNCOMMITTED)
+        end
       end
-      if covered < M then
-        if handlers.commit then handlers.commit(UNCOMMITTED) end
-        handlers.group(covered, M - covered, UNCOMMITTED)
-      end
-    end
 
-    if #intervals == 0 then
-      if handlers.flush then handlers.flush() end
-      return handlers.done(true)
-    end
+      if #intervals == 0 then
+        if handlers.flush then handlers.flush() end
+        return handlers.done(true)
+      end
 
-    local argv = read("file", "annotate", "-r", revset, "-T", BLAME, "--", path)
-    local fields = {}
-    local feed
-    local metas, line_index = {}, 0
-    local iv_i = 1
-    local pending
-    local function flush_pending()
-      if pending then
-        handlers.group(pending.first, pending.count, pending.meta)
-        pending = nil
+      local argv = read("file", "annotate", "-r", revset, "-T", BLAME, "--", path)
+      local fields = {}
+      local feed
+      local metas, line_index = {}, 0
+      local iv_i = 1
+      local pending
+      local function flush_pending()
+        if pending then
+          handlers.group(pending.first, pending.count, pending.meta)
+          pending = nil
+        end
       end
-    end
-    local function take_line()
-      local change_id, commit_id, author, epoch, parents = fields[1], fields[2], fields[3], fields[4], fields[5]
-      fields = {}
-      local key = change_id .. "\0" .. commit_id
-      local meta = metas[key]
-      if not meta then
-        meta = {
-          id = change_id, commit_id = commit_id, author = author, time = tonumber(epoch),
-          has_parent = tonumber(parents) > 0, boundary = tonumber(parents) == 0,
-        }
-        metas[key] = meta
-        if handlers.commit then handlers.commit(meta) end
-      end
-      local r = line_index
-      line_index = line_index + 1
-      while intervals[iv_i] and intervals[iv_i].r + intervals[iv_i].count <= r do iv_i = iv_i + 1 end
-      local iv = intervals[iv_i]
-      local b
-      if iv and r >= iv.r then b = iv.b + (r - iv.r) end
-      if b then
-        if pending and pending.meta == meta and pending.first + pending.count == b then
-          pending.count = pending.count + 1
+      local function take_line()
+        local change_id, commit_id, author, epoch, parents = fields[1], fields[2], fields[3], fields[4], fields[5]
+        fields = {}
+        local key = change_id .. "\0" .. commit_id
+        local meta = metas[key]
+        if not meta then
+          meta = {
+            id = change_id, commit_id = commit_id, author = author, time = tonumber(epoch),
+            has_parent = tonumber(parents) > 0, boundary = tonumber(parents) == 0,
+          }
+          metas[key] = meta
+          if handlers.commit then handlers.commit(meta) end
+        end
+        local r = line_index
+        line_index = line_index + 1
+        while intervals[iv_i] and intervals[iv_i].r + intervals[iv_i].count <= r do iv_i = iv_i + 1 end
+        local iv = intervals[iv_i]
+        local b
+        if iv and r >= iv.r then b = iv.b + (r - iv.r) end
+        if b then
+          if pending and pending.meta == meta and pending.first + pending.count == b then
+            pending.count = pending.count + 1
+          else
+            flush_pending()
+            pending = { first = b, count = 1, meta = meta }
+          end
         else
           flush_pending()
-          pending = { first = b, count = 1, meta = meta }
         end
-      else
+      end
+      job:run(argv, { parse = true, on_stdout = function(chunk)
+        if not feed then
+          feed = vcs.records(function(data, from, to)
+            fields[#fields + 1] = data:sub(from, to)
+            if #fields == 5 then take_line() end
+          end)
+        end
+        feed(chunk)
         flush_pending()
-      end
-    end
-    job:run(argv, { parse = true, on_stdout = function(chunk)
-      if not feed then
-        feed = vcs.records(function(data, from, to)
-          fields[#fields + 1] = data:sub(from, to)
-          if #fields == 5 then take_line() end
-        end)
-      end
-      feed(chunk)
-      flush_pending()
-      if handlers.flush then handlers.flush() end
-    end }, function(r)
-      flush_pending()
-      if r.code ~= 0 then
-        local message = failure(r)
         if handlers.flush then handlers.flush() end
-        return handlers.done(false, message)
-      end
-      if handlers.flush then handlers.flush() end
-      handlers.done(true)
+      end }, function(r)
+        flush_pending()
+        if r.code ~= 0 then
+          local message = failure(r)
+          if handlers.flush then handlers.flush() end
+          return handlers.done(false, message)
+        end
+        if handlers.flush then handlers.flush() end
+        handlers.done(true)
+      end)
+    end
+
+    local rt, ct = norm_eol(shown.out), norm_eol(content)
+    local R, M = text_lines(rt), text_lines(ct)
+    if rt == ct then
+      local intervals = R > 0 and { { b = 0, r = 0, count = R } } or {}
+      return proceed(intervals, M)
+    end
+    local deadline = 0
+    local co = coroutine.create(function()
+      return require("diff").lines_steps(rt, ct, function()
+        if core.sys.now() >= deadline then coroutine.yield() end
+      end)
     end)
+    local function step()
+      if job.cancelled or job.finished then return end
+      deadline = core.sys.now() + 2
+      local ok, hunks = coroutine.resume(co)
+      if not ok then
+        if handlers.flush then handlers.flush() end
+        return handlers.done(false, "diff: " .. tostring(hunks))
+      end
+      if coroutine.status(co) == "dead" then
+        return proceed(intervals_from_hunks(hunks, R), M)
+      end
+      timer.after(1, step)
+    end
+    step()
   end)
 end
 

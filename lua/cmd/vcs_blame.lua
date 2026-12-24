@@ -26,6 +26,7 @@ local inline = require "inline"
 local modes = require "modes"
 local keymap = require "keymap"
 local commands = require "commands"
+local popup = require "popup"
 
 local M = {}
 
@@ -277,13 +278,25 @@ commands.define("vcs_blame_message", function()
     return
   end
   if st.aux_job then st.aux_job:kill(); st.aux_job = nil end
+  local line = buf:byte_to_line(view.current():point())
   local job = vcs.job(st.repo)
   st.aux_job = job
   st.repo.backend.commit_message(job, meta.id, function(text, message)
     if states[buf] ~= st or st.aux_job ~= job then return end
     st.aux_job = nil
     if not buf.alive then return end
-    if not text then echo.error(message or "No commit message") else echo.show(text) end
+    if not text then
+      echo.error(message or "No commit message")
+      return
+    end
+    local source = {}
+    for l in (text .. "\n"):gmatch("([^\n]*)\n") do
+      source[#source + 1] = { text = l, spans = {} }
+    end
+    popup.open {
+      view = view.current(), pos = buf:line_to_byte(line), source = source, ns = "vcs_blame",
+      keep = function(name) return name == "vcs_blame_message" end,
+    }
   end)
 end, "Show the whole commit message of the line at point")
 

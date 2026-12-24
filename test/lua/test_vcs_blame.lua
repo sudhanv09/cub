@@ -12,6 +12,7 @@ local echo = require "echo"
 local inline = require "inline"
 local view = require "view"
 local commands = require "commands"
+local popup = require "popup"
 local blame = require "cmd.vcs_blame"
 
 ffi.cdef "int setenv(const char *name, const char *value, int overwrite); int unsetenv(const char *name);"
@@ -128,14 +129,30 @@ has(lines[1], "Test")
 H.ok(lines[2]:match("^%s+$"), "same commit on line 2 is blank")
 
 -- whole message and opening the commit
+local function popup_text()
+  window.sync_all()
+  local s = popup.state()
+  if not s then return nil end
+  local out = {}
+  for i, l in ipairs(s.lines) do out[i] = l.text end
+  return table.concat(out, "\n")
+end
 H.view():set_point(buf:line_to_byte(0))
 commands.run("vcs_blame_message")
 H.ok(proc.wait(nil, 10000), "message program")
-H.eq(H.echo(), "second message")
+H.eq(popup_text(), "second message")
 H.view():set_point(buf:line_to_byte(1))
 commands.run("vcs_blame_message")
 H.ok(proc.wait(nil, 10000), "message program")
-H.eq(H.echo(), "first message")
+H.eq(popup_text(), "first message")
+commands.run("vcs_blame_message")
+H.ok(proc.wait(nil, 10000), "message program")
+H.eq(popup_text(), "first message")
+H.keys("C-v")
+H.eq(popup_text(), "first message", "popup scroll key keeps it open")
+H.keys("right")
+H.eq(popup.state(), nil, "next command closes the popup")
+H.view():set_point(buf:line_to_byte(1))
 H.keys("enter")
 H.eq(H.echo(), first, "RET opens the commit id")
 H.keys("enter") -- still in blame mode, no newline inserted
