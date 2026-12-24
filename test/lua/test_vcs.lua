@@ -986,7 +986,9 @@ else
   press("tab")
   has(H.text(), "\n-q\n+r")
   press("s")
-  has(H.echo(), "no staging area")
+  has(head(), "chosen")
+  press("u")
+  lacks(head(), "chosen")
 
   -- focus does not snapshot, g does
   write(dir .. "/unseen", "u\n")

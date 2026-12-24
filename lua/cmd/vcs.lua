@@ -38,6 +38,7 @@ local faces = require "faces"
 local vars = require "vars"
 local header_line = require "header_line"
 local vcs = require "vcs"
+local patch = require "vcs.patch"
 
 local M = {}
 
@@ -45,11 +46,63 @@ local MAX_DIFF_LINES = 5000
 local MAX_LOG_LINES = 2000
 
 faces.define("vcs_section", { fg = 0xdcd2b4, bold = true }, "Group titles in the version control status.")
+faces.define("vcs_chosen", { inherit = "diff_added", bold = true, underline = true },
+  "Parts chosen for the next jj commit.")
 
 local DIFF_FACES = { added = "diff_added", removed = "diff_removed", hunk = "diff_hunk" }
 
 local views = {} -- repository root -> status buffer
 local logs = {}  -- repository root -> log buffer
+local choices = {} -- repository root -> parts chosen for the next jj commit
+
+local function choice_of(repo)
+  local c = choices[repo.root]
+  if c and c.files and next(c.files) then return c end
+end
+
+local function choice_count(repo)
+  local c = choice_of(repo)
+  if not c then return 0 end
+  local n = 0
+  for _, cf in pairs(c.files) do
+    if cf.whole then
+      n = n + 1
+    else
+      for _ in pairs(cf.lines or {}) do n = n + 1 end
+      for raw in pairs(cf.excluded or {}) do
+        if cf.lines and cf.lines[raw] then n = n - 1 end
+      end
+    end
+  end
+  return n
+end
+
+local function update_choice(repo)
+  local c = choice_of(repo)
+  repo.choice = c
+end
+
+local function file_abs(repo, path) return repo.root .. "/" .. path end
+
+local function fingerprint(path)
+  local st = core.file.lstat(path)
+  if not st then return { type = "absent" } end
+  if st.type == "symlink" then
+    return { type = "symlink", target = core.file.readlink(path) or "" }
+  end
+  if st.type == "file" then
+    return { type = "file", mode = tostring(st.mode), hash = tostring(core.file.hash(path)) }
+  end
+  return { type = st.type, mode = tostring(st.mode) }
+end
+
+local function same_fingerprint(a, b)
+  if not a or not b or a.type ~= b.type then return false end
+  if a.type == "absent" then return true end
+  if a.type == "symlink" then return a.target == b.target end
+  if a.type == "file" then return a.mode == b.mode and a.hash == b.hash end
+  return a.mode == b.mode
+end
 
 local function fresh_name(kind, name)
   local full, n = "*" .. kind .. ": " .. name .. "*", 2
@@ -96,6 +149,7 @@ local function layout(s)
   local lines = {}
   local function add(line) lines[#lines + 1] = line end
   local model = s.model
+  local choice = s.repo.kind == "jj" and choice_of(s.repo) or nil
   if not model then
     add { key = "loading", text = "Loading..." }
   elseif model.error then
@@ -114,14 +168,43 @@ local function layout(s)
         for n = 1, shown do
           local e = vcs.entry(group, n)
           local key = file_key(group.name, e.path)
-          add { key = key, kind = "file", group = group, entry = e, text = entry_text(e) }
+          local cf = choice and choice.files[e.path]
+          local file_chosen = cf and (cf.whole or (cf.lines and next(cf.lines) ~= nil))
+          add {
+            key = key, kind = "file", group = group, entry = e, text = entry_text(e),
+            face = file_chosen and "vcs_chosen" or nil,
+          }
           local diff = s.diffs[key]
           if diff then
             for i = 1, #diff do
               local d = diff[i]
+              local chosen = false
+              if cf and d.raw then
+                if d.kind == "added" or d.kind == "removed" then
+                  if cf.whole then
+                    chosen = not (cf.excluded and cf.excluded[d.raw])
+                  elseif cf.lines then
+                    chosen = cf.lines[d.raw] == true
+                  end
+                elseif d.kind == "hunk" and d.hunk then
+                  local total, got = 0, 0
+                  for _, hl in ipairs(d.hunk.lines) do
+                    if hl.op == "+" or hl.op == "-" then
+                      total = total + 1
+                      if cf.whole and not (cf.excluded and cf.excluded[hl.raw]) then
+                        got = got + 1
+                      elseif not cf.whole and cf.lines and cf.lines[hl.raw] then
+                        got = got + 1
+                      end
+                    end
+                  end
+                  chosen = total > 0 and got == total
+                end
+              end
               add {
                 key = key .. "\0" .. i, file = key, kind = "diff", group = group, entry = e,
-                text = d.text, face = DIFF_FACES[d.kind], line = d.line,
+                text = d.text, face = chosen and "vcs_chosen" or DIFF_FACES[d.kind],
+                line = d.line, raw = d.raw, op = d.op, hunk = d.hunk,
               }
             end
           end
@@ -182,7 +265,10 @@ local function render(buf)
   local text = table.concat(texts, "\n")
   local old = s.lines
   s.lines = lines
-  if text == buf:text() then return end
+  if text == buf:text() then
+    decor.set(buf, "vcs", spans)
+    return
+  end
 
   local function place(pos)
     local line = buf:byte_to_line(pos)
@@ -211,13 +297,27 @@ local function render(buf)
   end
 end
 
+local function store_diff(s, key, entry, text, message, diffs, patches, hashes)
+  if text then
+    local parsed = patch.parse(text, MAX_DIFF_LINES)
+    diffs[key] = parsed.lines
+    patches[key] = parsed
+    hashes[key] = {
+      path = fingerprint(file_abs(s.repo, entry.path)),
+      orig = entry.orig and fingerprint(file_abs(s.repo, entry.orig)) or nil,
+    }
+  else
+    diffs[key] = { { text = message, line = 1 } }
+  end
+end
+
 -- Reads the diffs of the unfolded files of s.model, then calls done().
 local function load_diffs(job, s, done)
-  local diffs, unfolded, pending = {}, {}, 1
+  local diffs, patches, hashes, unfolded, pending = {}, {}, {}, {}, 1
   local function one_less()
     pending = pending - 1
     if pending == 0 then
-      s.diffs, s.unfolded = diffs, unfolded
+      s.diffs, s.patches, s.workhash, s.unfolded = diffs, patches, hashes, unfolded
       done()
     end
   end
@@ -231,7 +331,7 @@ local function load_diffs(job, s, done)
         unfolded[key] = true
         pending = pending + 1
         job.repo.backend.diff(job, group.name, e, function(text, message)
-          diffs[key] = text and vcs.parse_diff(text, MAX_DIFF_LINES) or { { text = message, line = 1 } }
+          store_diff(s, key, e, text, message, diffs, patches, hashes)
           one_less()
         end)
       end
@@ -271,6 +371,30 @@ local function select_file(buf, s)
   end
 end
 
+local function move_to_line(buf, index)
+  local pos = buf:line_to_byte(index)
+  buf.saved_point = pos
+  for _, w in ipairs(windows_showing(buf)) do
+    w.view:set_point(pos)
+    w.view:ensure_visible()
+  end
+end
+
+local function pending_position(buf, s)
+  local p = s.pending
+  if not p then return end
+  s.pending = nil
+  for i, line in ipairs(s.lines) do
+    if line.kind == "hunk" and line.file == p.file and line.hunk then
+      local start = p.side == "new" and line.hunk.new_start or line.hunk.old_start
+      if start >= p.start then
+        move_to_line(buf, i - 1)
+        return
+      end
+    end
+  end
+end
+
 local function refresh(buf, snapshot)
   local s = buf.vcs
   if not buf.alive then return end
@@ -286,6 +410,7 @@ local function refresh(buf, snapshot)
       s.head = model.head
       render(buf)
       if s.select then select_file(buf, s) end
+      if s.pending then pending_position(buf, s) end
     end)
   end)
 end
@@ -309,7 +434,10 @@ local function status_buffer(repo)
   if buf and buf.vcs.repo == repo then return buf end
   buf = buffer.new(fresh_name("vcs", repo.name), { special = true, read_only = true })
   buf.vcs_repo = repo
-  buf.vcs = { repo = repo, unfolded = {}, diffs = {}, shown = {}, lines = {}, head = repo.root, serial = 0 }
+  buf.vcs = {
+    repo = repo, unfolded = {}, diffs = {}, patches = {}, workhash = {},
+    shown = {}, lines = {}, head = repo.root, serial = 0,
+  }
   views[repo.root] = buf
   modes.set_major(buf, "vcs-mode")
   render(buf)
@@ -440,13 +568,13 @@ status_command("vcs_toggle_diff", function(buf, s)
   local line = file_at(buf, s)
   local key = file_key(line.group.name, line.entry.path)
   if s.unfolded[key] then
-    s.unfolded[key], s.diffs[key] = nil, nil
+    s.unfolded[key], s.diffs[key], s.patches[key], s.workhash[key] = nil, nil, nil, nil
     return render(buf)
   end
   s.unfolded[key] = true
   s.repo.backend.diff(vcs.job(s.repo), line.group.name, line.entry, function(text, message)
     if not (buf.alive and s.unfolded[key]) then return end
-    s.diffs[key] = text and vcs.parse_diff(text, MAX_DIFF_LINES) or { { text = message, line = 1 } }
+    store_diff(s, key, line.entry, text, message, s.diffs, s.patches, s.workhash)
     render(buf)
   end)
 end, "Show or hide the diff of the file at point")
@@ -587,6 +715,355 @@ local function unstage_all(s)
   action(s.repo, "git reset", function(job, done) backend.unstage_all(job, conflicts, done) end)
 end
 
+local function selected_lines(buf, s, from, to)
+  local out = {}
+  for i = buf:byte_to_line(from), buf:byte_to_line(to - 1) do
+    local line = s.lines[i + 1]
+    if line then out[#out + 1] = line end
+  end
+  return out
+end
+
+-- A selection or cursor inside one file's diff: the selected display lines, or
+-- the diff line at point.
+local function diff_target(buf, s)
+  local v = view.current()
+  local from, to = v:selection()
+  if from and to > from then
+    local picked = selected_lines(buf, s, from, to)
+    local key, group, entry
+    for i = 1, #picked do
+      local line = picked[i]
+      if line.kind ~= "diff" or not line.file then return nil end
+      if key and line.file ~= key then return nil end
+      key, group, entry = line.file, line.group, line.entry
+    end
+    if not key then return nil end
+    return { kind = "region", file = key, group = group, entry = entry, lines = picked }
+  end
+  local line = line_at(buf, s)
+  if line and line.kind == "diff" and line.file then
+    return { kind = "point", file = line.file, group = line.group, entry = line.entry, line = line }
+  end
+end
+
+local function target_selection(target, parsed)
+  local selected, changed = {}, 0
+  local function take(d)
+    if (d.op == "+" or d.op == "-") and d.raw then
+      selected[d.raw] = true
+      changed = changed + 1
+    end
+  end
+  if target.kind == "region" then
+    if parsed.binary then error("Binary files cannot be staged by parts", 0) end
+    if parsed.combined then error("Combined diffs (conflicts) cannot be staged by parts", 0) end
+    for i = 1, #target.lines do take(target.lines[i]) end
+  else
+    if parsed.binary then error("Binary files cannot be staged by parts", 0) end
+    if parsed.combined then error("Combined diffs (conflicts) cannot be staged by parts", 0) end
+    local line = target.line
+    if line.hunk then
+      if not line.hunk.complete then
+        error("The diff is cut: the hunk is not fully shown", 0)
+      end
+      for _, hl in ipairs(line.hunk.lines) do
+        if hl.op == "+" or hl.op == "-" then
+          selected[hl.raw] = true
+          changed = changed + 1
+        end
+      end
+    else
+      if parsed.truncated then error("The diff is cut: the hunk is not fully shown", 0) end
+      error("No hunk at point", 0)
+    end
+  end
+  if changed == 0 then error("No changed lines selected", 0) end
+  for _, h in ipairs(parsed.hunks) do
+    local any = false
+    for _, hl in ipairs(h.lines) do
+      if (hl.op == "+" or hl.op == "-") and selected[hl.raw] then any = true break end
+    end
+    if any and not h.complete then
+      error("The diff is cut: the selected hunk is not fully shown", 0)
+    end
+  end
+  return selected
+end
+
+local function change_count(parsed, selected)
+  local n = 0
+  for _, h in ipairs(parsed.hunks) do
+    for _, hl in ipairs(h.lines) do
+      if (hl.op == "+" or hl.op == "-") and selected[hl.raw] then n = n + 1 end
+    end
+  end
+  return n
+end
+
+local function patch_header(parsed, selected, direction, entry)
+  if direction == "stage" then
+    if entry.word == "deleted" then
+      local all, any = true, false
+      for _, h in ipairs(parsed.hunks) do
+        for _, hl in ipairs(h.lines) do
+          if hl.op == "+" then all = false end
+          if hl.op == "-" then
+            any = true
+            if not selected[hl.raw] then all = false end
+          end
+        end
+      end
+      if any and all then return "deleted" end
+    end
+    return "plain"
+  end
+  if entry.word == "deleted" then return "deleted" end
+  if entry.word == "new file" then
+    local all, any = true, false
+    for _, h in ipairs(parsed.hunks) do
+      for _, hl in ipairs(h.lines) do
+        if hl.op == "-" then all = false end
+        if hl.op == "+" then
+          any = true
+          if not selected[hl.raw] then all = false end
+        end
+      end
+    end
+    if any and all then return "new" end
+  end
+  return "plain"
+end
+
+local function first_selected_hunk(parsed, selected)
+  for _, h in ipairs(parsed.hunks) do
+    for _, hl in ipairs(h.lines) do
+      if (hl.op == "+" or hl.op == "-") and selected[hl.raw] then return h end
+    end
+  end
+end
+
+local function git_patch_action(buf, s, target, direction)
+  local group = target.group
+  if group.name == "conflicts" then error("Resolve the conflicts first", 0) end
+  if direction == "stage" then
+    if group.name == "staged" then error("Nothing to stage here", 0) end
+    if group.name == "untracked" then
+      error("A part of an untracked file cannot be staged; press s on its file line", 0)
+    end
+    if group.name ~= "unstaged" then error("Nothing to stage here", 0) end
+  else
+    if group.name ~= "staged" then error("Nothing to unstage here", 0) end
+  end
+  local parsed = s.patches[target.file]
+  if not parsed then error("The diff is not available", 0) end
+  if parsed.binary then error("Binary files cannot be staged by parts", 0) end
+  if parsed.combined then error("Combined diffs (conflicts) cannot be staged by parts", 0) end
+  if parsed.mode == "160000" then error("Submodules cannot be staged by parts", 0) end
+  local selected = target_selection(target, parsed)
+  local header = patch_header(parsed, selected, direction, target.entry)
+  local mode = (header == "new" and parsed.new_mode) or (header == "deleted" and parsed.deleted_mode)
+    or nil
+  local text, problem = patch.build(parsed, selected, direction,
+    { path = target.entry.path, header = header, mode = mode })
+  if not text then error(problem, 0) end
+
+  local repo, entry, key = s.repo, target.entry, target.file
+  local stored = s.workhash[key]
+  if not stored then error("The diff is not available", 0) end
+  local h = first_selected_hunk(parsed, selected)
+  local pending = {
+    file = key, side = direction == "stage" and "new" or "old",
+    start = direction == "stage" and h.new_start or h.old_start,
+  }
+  local reverse = direction == "unstage"
+  local function worktree_same()
+    if not same_fingerprint(fingerprint(file_abs(repo, entry.path)), stored.path) then return false end
+    if entry.orig and not same_fingerprint(fingerprint(file_abs(repo, entry.orig)), stored.orig) then
+      return false
+    end
+    return true
+  end
+  vcs.enqueue(repo, "git apply", function(job)
+    local function finish()
+      job:done()
+      vcs.invalidate(repo, true)
+    end
+    if not worktree_same() then
+      echo.error("The file changed since the diff was shown; nothing was staged")
+      return finish()
+    end
+    repo.backend.check_diff(job, group.name, entry, parsed, function(ok, message)
+      if not ok then
+        echo.error(message)
+        return finish()
+      end
+      repo.backend.apply_patch(job, text, reverse, function(r)
+        if r.code ~= 0 then
+          failed(repo, "git apply", r)
+        else
+          s.pending = pending
+        end
+        finish()
+      end)
+    end)
+  end)
+end
+
+local function jj_file_kind(s, key, entry)
+  local h = s.workhash[key]
+  return h and h.path or fingerprint(file_abs(s.repo, entry.path))
+end
+
+local function jj_ops(buf, s)
+  local target = diff_target(buf, s)
+  if target then
+    local parsed = s.patches[target.file]
+    local shown = jj_file_kind(s, target.file, target.entry)
+    if target.kind == "region" then
+      if shown.type == "dir" or shown.type == "other" then
+        error("Submodules and directories cannot be chosen by parts", 0)
+      end
+      if shown.type ~= "file" then error("Only regular files can be chosen by parts", 0) end
+      if target.entry.orig then error("Renamed files can only be chosen whole", 0) end
+      if not parsed then error("The diff is not available", 0) end
+      if parsed.binary then error("Binary files can only be chosen whole", 0) end
+      if parsed.combined then error("Combined diffs cannot be chosen by parts", 0) end
+      local raws, set = {}, {}
+      for _, d in ipairs(target.lines) do
+        if (d.op == "+" or d.op == "-") and d.raw then
+          raws[#raws + 1] = d.raw
+          set[d.raw] = true
+        end
+      end
+      if #raws == 0 then error("No changed lines selected", 0) end
+      for _, h in ipairs(parsed.hunks) do
+        local any = false
+        for _, hl in ipairs(h.lines) do
+          if (hl.op == "+" or hl.op == "-") and set[hl.raw] then any = true break end
+        end
+        if any and not h.complete then
+          error("The diff is cut: the selected hunk is not fully shown", 0)
+        end
+      end
+      return { { entry = target.entry, file = target.file, parsed = parsed, raws = raws } }
+    end
+    local line = target.line
+    if parsed and not parsed.binary and not parsed.combined and line.hunk then
+      if shown.type == "dir" or shown.type == "other" then
+        error("Submodules and directories cannot be chosen by parts", 0)
+      end
+      if shown.type ~= "file" then error("Only regular files can be chosen by parts", 0) end
+      if target.entry.orig then error("Renamed files can only be chosen whole", 0) end
+      if not line.hunk.complete then
+        error("The diff is cut: the hunk is not fully shown", 0)
+      end
+      local raws = {}
+      for _, hl in ipairs(line.hunk.lines) do
+        if hl.op == "+" or hl.op == "-" then raws[#raws + 1] = hl.raw end
+      end
+      if #raws == 0 then error("No changed lines in this hunk", 0) end
+      return { { entry = target.entry, file = target.file, parsed = parsed, raws = raws } }
+    end
+    if shown.type == "dir" or shown.type == "other" then
+      error("Submodules and directories cannot be chosen here", 0)
+    end
+    return { { entry = target.entry, file = target.file, whole = true } }
+  end
+  local files = chosen(buf, s)
+  if #files == 0 then error("No file on this line", 0) end
+  local ops = {}
+  for i = 1, #files do
+    if files[i].group == "conflicts" then error("Resolve the conflicts first", 0) end
+    local fp = fingerprint(file_abs(s.repo, files[i].entry.path))
+    if fp.type == "dir" or fp.type == "other" then
+      error("Submodules and directories cannot be chosen here", 0)
+    end
+    ops[#ops + 1] = { entry = files[i].entry, whole = true }
+  end
+  return ops
+end
+
+local function jj_toggle(buf, s, mark)
+  local ops = jj_ops(buf, s)
+  local repo = s.repo
+  local c = choices[repo.root]
+  if mark then
+    if c and c.files and next(c.files) and c.state ~= s.model.state then
+      error("The working copy changed since the choice was made; clear the choice first", 0)
+    end
+    if not (c and c.files and next(c.files)) then
+      c = { state = s.model.state, files = {} }
+      choices[repo.root] = c
+    end
+    for i = 1, #ops do
+      local op = ops[i]
+      local cf = c.files[op.entry.path]
+      if not cf then
+        cf = { whole = false, lines = {}, excluded = {} }
+        c.files[op.entry.path] = cf
+      end
+      if op.whole then
+        cf.whole, cf.lines, cf.excluded, cf.parsed = true, {}, {}, nil
+        cf.shown = fingerprint(file_abs(repo, op.entry.path))
+        cf.orig = op.entry.orig
+        cf.orig_shown = op.entry.orig
+          and fingerprint(file_abs(repo, op.entry.orig)) or nil
+      else
+        if not cf.shown then
+          cf.shown = (s.workhash[op.file] and s.workhash[op.file].path)
+            or fingerprint(file_abs(repo, op.entry.path))
+        end
+        if cf.whole then
+          cf.parsed = op.parsed
+          cf.excluded = cf.excluded or {}
+          for j = 1, #op.raws do cf.excluded[op.raws[j]] = nil end
+        else
+          cf.parsed = op.parsed
+          cf.lines = cf.lines or {}
+          for j = 1, #op.raws do cf.lines[op.raws[j]] = true end
+        end
+      end
+    end
+  else
+    if not (c and c.files and next(c.files)) then error("Nothing chosen here", 0) end
+    local touched = false
+    for i = 1, #ops do
+      local op = ops[i]
+      local cf = c.files[op.entry.path]
+      if cf then
+        if op.whole then
+          c.files[op.entry.path] = nil
+          touched = true
+        elseif cf.whole then
+          cf.parsed = op.parsed
+          cf.excluded = cf.excluded or {}
+          for j = 1, #op.raws do cf.excluded[op.raws[j]] = true end
+          touched = true
+          if cf.parsed and not cf.parsed.truncated and not cf.parsed.combined and not cf.parsed.binary then
+            local all, any = patch.changed_lines(cf.parsed), false
+            for j = 1, #all do
+              if not cf.excluded[all[j]] then any = true break end
+            end
+            if not any then c.files[op.entry.path] = nil end
+          end
+        else
+          if cf.lines then
+            for j = 1, #op.raws do cf.lines[op.raws[j]] = nil end
+          end
+          if not next(cf.lines or {}) then c.files[op.entry.path] = nil end
+          touched = true
+        end
+      end
+    end
+    if not touched then error("Nothing chosen here", 0) end
+    if not next(c.files) then choices[repo.root] = nil end
+  end
+  update_choice(repo)
+  render(buf)
+  header_line.refresh(buf)
+end
+
 -- The title of a group on the cursor line (conflicts are resolved file by file).
 local function title_at(buf, s)
   local from = view.current():selection()
@@ -596,20 +1073,54 @@ local function title_at(buf, s)
 end
 
 status_command("vcs_stage", function(buf, s)
+  if s.repo.kind == "jj" then
+    jj_toggle(buf, s, true)
+    view.current():deactivate_mark()
+    return
+  end
   index_of(s.repo)
+  local target = diff_target(buf, s)
+  if target then
+    local parsed = s.patches[target.file]
+    local whole_file = target.kind == "point" and (not parsed
+      or (not parsed.binary and not parsed.combined and not parsed.truncated
+        and #parsed.hunks == 0))
+    if not whole_file then
+      git_patch_action(buf, s, target, "stage")
+      view.current():deactivate_mark()
+      return
+    end
+  end
   local group = title_at(buf, s)
   if group == "staged" then error("Nothing to stage here", 0) end
   if group then stage_groups(s, { [group] = true }) else stage(s, chosen(buf, s)) end
   view.current():deactivate_mark()
-end, "Stage the file at point, the files of the region or the group")
+end, "Stage the file at point, the files of the region, the group or the hunk/lines of a diff")
 
 status_command("vcs_unstage", function(buf, s)
+  if s.repo.kind == "jj" then
+    jj_toggle(buf, s, false)
+    view.current():deactivate_mark()
+    return
+  end
   index_of(s.repo)
+  local target = diff_target(buf, s)
+  if target then
+    local parsed = s.patches[target.file]
+    local whole_file = target.kind == "point" and (not parsed
+      or (not parsed.binary and not parsed.combined and not parsed.truncated
+        and #parsed.hunks == 0))
+    if not whole_file then
+      git_patch_action(buf, s, target, "unstage")
+      view.current():deactivate_mark()
+      return
+    end
+  end
   local group = title_at(buf, s)
   if group and group ~= "staged" then error("Nothing to unstage here", 0) end
   if group then unstage_all(s) else unstage(s, chosen(buf, s)) end
   view.current():deactivate_mark()
-end, "Unstage the file at point, the files of the region or the group")
+end, "Unstage the file at point, the files of the region, the group or the hunk/lines of a diff")
 
 status_command("vcs_stage_all", function(_, s)
   stage_groups(s, { unstaged = true, untracked = true })
@@ -739,6 +1250,7 @@ end
 status_command("vcs_commit", function(_, s)
   local repo = s.repo
   if commits[repo.root] then return open_commit(repo) end
+  repo.choice = choice_of(repo)
   vcs.enqueue(repo, nil, function(job)
     repo.backend.commit_info(job, function(info, message)
       job:done()
@@ -787,6 +1299,7 @@ commands.define("vcs_commit_finish", function()
     modes.update_mode_line()
   end
   c.committing, msg.read_only = true, true
+  repo.choice = choice_of(repo)
   local job = action(repo, label, function(job, done)
     repo.backend.commit_info(job, function(info, problem)
       if info and info.state == c.info.state then
@@ -801,6 +1314,10 @@ commands.define("vcs_commit_finish", function()
       vcs.invalidate(repo, true)
     end)
   end, function(r)
+    if repo.kind == "jj" then
+      choices[repo.root] = nil
+      repo.choice = nil
+    end
     close_commit(c, buffer.current() == msg)
     echo.show(r.out:match("[^\n]+") or r.err:match("[^\n]+") or "Committed")
     check_files()
@@ -837,7 +1354,12 @@ modes.define_major("vcs-mode", {
   label = "VCS",
   keymap = M.map,
   init = function(buf)
-    header_line.set(buf, function(b) return printable(b.vcs.head) end)
+    header_line.set(buf, function(b)
+      local text = printable(b.vcs.head)
+      local n = choice_count(b.vcs.repo)
+      if n > 0 then text = text .. "  " .. n .. " chosen" end
+      return text
+    end)
   end,
   doc = "Git or jj status: TAB shows a diff, RET visits, s/u stage, c commits, F pulls, P pushes, g reads again, q quits.",
 })

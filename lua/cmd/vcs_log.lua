@@ -576,13 +576,17 @@ history_command("vcs_history_next", function(buf, st) move_commit(buf, st, 1) en
 history_command("vcs_history_previous", function(buf, st) move_commit(buf, st, -1) end,
   "Move to the previous commit")
 
+function M.open_commit(repo, id)
+  local target = commit_buffer(repo)
+  window.display_buffer(target, { select = true })
+  load_commit(target, id)
+end
+
 history_command("vcs_history_visit_commit", function(buf, st)
   local line = history_line(buf, st)
   local c = commit_at_line(line)
   if not c then error("No commit on this line", 0) end
-  local target = commit_buffer(st.repo)
-  window.display_buffer(target, { select = true })
-  load_commit(target, c.id)
+  M.open_commit(st.repo, c.id)
 end, "Open the commit at point")
 
 history_command("vcs_history_refresh", function(buf, st)

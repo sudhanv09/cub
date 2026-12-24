@@ -254,12 +254,6 @@ end
 
 function M.state(buf) return states[buf] end
 
--- One small function for opening a commit from blame; until the commit view is
--- merged it shows the id in the echo area.
-function M.open_commit(repo, id, meta)
-  echo.show(id)
-end
-
 commands.define("vcs_blame", function()
   local buf = buffer.current()
   if states[buf] then
@@ -304,7 +298,7 @@ commands.define("vcs_blame_open_commit", function()
   local buf = buffer.current()
   local st, meta = meta_at_point(buf)
   if meta.uncommitted then error("Not committed", 0) end
-  M.open_commit(st.repo, meta.id, meta)
+  require("cmd.vcs_log").open_commit(st.repo, meta.id)
 end, "Open the commit of the line at point")
 
 commands.define("vcs_blame_before_commit", function()
