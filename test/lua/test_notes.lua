@@ -322,6 +322,103 @@ local ok_run, err_run = pcall(function()
     H.ok(not fileops.exists(d.path), "draft still unsaved")
   end
 
+  -- After editing the title and tags inside a note: the name follows once confirmed.
+  do
+    local function file(name) return core.file.lstat(notesdir .. "/" .. name) ~= nil end
+    local id = "20250201T100000"
+    H.eq(notes.retag_name(id .. "--a__x_y.org", { "New Tag" }), id .. "--a__newtag.org")
+    H.eq(notes.retag_name(id .. "--a.md", { "t" }), id .. "--a__t.md")
+    H.eq(notes.retag_name(id .. "--a__x.org", {}), id .. "--a.org")
+    H.eq(notes.retag_name(id .. "--a.org", { string.rep("x", 250) }), nil, "too long")
+
+    local path = notesdir .. "/" .. id .. "--one__a.org"
+    write_file(path, "#+title: Two words\n#+filetags: :b:c:\n\ntext\n")
+    local n = require("cmd.files").visit(path)
+    H.keys("C-c n u")
+    H.ok(H.echo():find("--two-words__b_c.org", 1, true) or prompt.active(), "the new name is shown")
+    H.keys("n")
+    H.ok(file(id .. "--one__a.org"), "declined")
+    edit.insert(n, n:len(), "more\n")
+    H.keys("C-c n u y")
+    H.ok(file(id .. "--two-words__b_c.org") and not file(id .. "--one__a.org") and not n:is_dirty(), "renamed and saved")
+    H.eq(n:text(), "#+title: Two words\n#+filetags: :b:c:\n\ntext\nmore\n", "the text is not touched")
+    H.keys("C-c n u")
+    H.eq(prompt.active(), false, "nothing to do")
+    write_file(notesdir .. "/" .. id .. "--three__b_c.org", "x")
+    edit.replace(n, 9, 18, "Three")
+    H.keys("C-c n u y")
+    H.ok(file(id .. "--two-words__b_c.org"), "an existing name is refused")
+  end
+
+  -- Capture: into the note tagged inbox, from any buffer.
+  do
+    local function capture(text) H.keys("C-c n c"); H.type(text); H.keys("enter") end
+    local function inbox()
+      local found
+      for _, name in ipairs(core.file.list(notesdir)) do
+        if name:find("__inbox.org", 1, true) then found = notesdir .. "/" .. name end
+      end
+      if not found then return nil end
+      local f = assert(io.open(found, "rb")); local s = f:read("*a"); f:close()
+      return s, found
+    end
+    local before, count = buffer.current(), #buffer.list()
+    capture("")
+    H.eq(inbox(), nil, "nothing for nothing")
+    capture("TODO Buy milk")
+    local text, path = inbox()
+    H.ok(text and text:find("#%+title:%s+Inbox\n") and text:find("\n\n%* TODO Buy milk\n%[%d%d%d%d%-%d%d%-%d%d %a%a%a %d%d:%d%d%]\n$"), tostring(text))
+    H.eq(buffer.current(), before, "the same buffer on screen")
+    H.eq(#buffer.list(), count, "no buffer left behind")
+    capture("Second")
+    H.ok(inbox():find("Buy milk\n%[.-%]\n%* Second\n"), "appended")
+
+    local open = require("cmd.files").visit(path)
+    capture("Third")
+    H.ok(inbox():find("* Third\n", 1, true) and not open:is_dirty(), "into the open note, saved")
+    edit.insert(open, open:len(), "half a thou")
+    capture("Fourth")
+    H.ok(open:text():find("half a thou\n* Fourth\n", 1, true), "after the user's own changes")
+    H.eq(inbox():find("half a thou", 1, true), nil, "which are not saved for them")
+    H.keys("C-x C-s")
+    write_file(path, "other program\n")
+    capture("Fifth")
+    H.eq(inbox(), "other program\n", "a file changed by another program is kept")
+    H.ok(H.echo():find("Not captured", 1, true), H.echo())
+    os.remove(path)
+    buffer.kill(open)
+  end
+
+  -- Notes that link here.
+  do
+    local id = "20250301T100000"
+    write_file(notesdir .. "/" .. id .. "--target.org", "#+title: Target\n")
+    write_file(notesdir .. "/20250301T100001--from.org", "see [[denote:" .. id .. "][Target]]\n")
+    require("cmd.files").visit(notesdir .. "/" .. id .. "--target.org")
+    H.keys("C-c n b")
+    H.eq(buffer.current():text(), "denote:" .. id, "searches for its identifier")
+    H.keys("C-g")
+  end
+
+  -- Dired: the parts of a note's name have their own faces; other files none.
+  do
+    local dir = tmp .. "/colours"
+    assert(core.file.mkdir(dir, 448))
+    write_file(dir .. "/20250101T100000--my-title__tag1_tag2.org", "")
+    write_file(dir .. "/plain.txt", "")
+    local listing = require("dired").open(dir)
+    local win = window.current()
+    window.set_buffer(win, listing)
+    view.current():sync()
+    local parts = {}
+    for _, s in ipairs(require("decor").spans(view.current(), "notes-names")) do
+      parts[#parts + 1] = (type(s.face) == "string" and s.face or require("faces").get_by_id(s.face).name) .. "=" .. listing:read(s.start, s.finish - s.start)
+    end
+    table.sort(parts)
+    H.eq(table.concat(parts, "|"),
+      "notes_id=20250101T100000--my-title__tag1_tag2.org|notes_tags=tag1_tag2|notes_title=my-title")
+  end
+
   -- 6. notes_find with 10,000 note files: open time and per-letter time.
   for i = 1, 10000 do
     local name = string.format("202601%02dT%02d%02d%02d--note-%d__tag%d.org", (i % 28) + 1, i % 24, i % 60, i % 60, i, i)

@@ -18,6 +18,8 @@
 --               date = "YYYY-MM-DD", time = "HH:MM", datetime = "YYYY-MM-DD HH:MM" }
 --   notes.id_for_time(timestamp?) -> id    YYYYMMDDTHHMMSS (local time)
 --   notes.unique_id(id, exists) -> id      next free second; exists is a function or set
+--   notes.retag_name(name, tags) -> filename | nil
+--     The name with these tags; nil when it would exceed 255 bytes.
 --   notes.front_matter(fields, format) -> text
 --     Denote's Org and Markdown YAML front matter (fields: title, date or timestamp,
 --     tags, identifier); ends with a blank line.
@@ -228,6 +230,14 @@ function M.retitle_name(name, title)
   local tail = rest:match("__.*$") or rest:match("%.[^.]+$")
   local slug = utf8_cut(M.slugify_title(title), MAX_NAME_BYTES - #id - 2 - #tail):gsub("%-+$", "")
   return id .. (slug ~= "" and "--" .. slug or "") .. tail
+end
+
+function M.retag_name(name, tags)
+  local ext = name:match("%.[^.]+$") or ""
+  local head = name:sub(1, #name - #ext):gsub("__.*$", "")
+  local list = table.concat(M.normalize_tags(tags), "_")
+  local out = head .. (list ~= "" and "__" .. list or "") .. ext
+  return #out <= MAX_NAME_BYTES and out or nil
 end
 
 local function parse_id_fields(id)

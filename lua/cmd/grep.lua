@@ -727,7 +727,7 @@ local function prompt_directory(dir)
   return path
 end
 
-local function search_in_dir(dir)
+local function search_in_dir(dir, initial)
   local src = grep_source(dir)
   local p = preview.start()
   local exported
@@ -758,6 +758,7 @@ local function search_in_dir(dir)
   end
   local answer = prompt.read("search files", {
     source = src,
+    initial = initial,
     remember_input = true,
     keys = {
       ["M-o"] = function(st)

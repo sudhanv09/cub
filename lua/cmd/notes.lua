@@ -12,21 +12,33 @@
 --   notes_insert_link C-c n l   pick a note and insert a denote: link at point
 --   notes_rename      C-c n r   change the title in the file name and in the front matter, and
 --                               save; on any failure neither changes
+--   notes_update_name C-c n u   after editing the title or tags inside the note: show the file
+--                               name they give and rename to it when confirmed
+--   notes_capture     C-c n c   ask for a line and add it to the inbox note, saved, without
+--                               leaving what is on screen
+--   notes_backlinks   C-c n b   list the lines that link to this note, with preview
 --   C-c C-o in Org and Markdown follows denote: links (cmd.doc_edit calls follow_link).
 --
 -- Variables
 --   notes_directory      directory of the notes (default "~/notes")
 --   notes_format         "org" or "markdown" (default "org")
 --   notes_journal_title  title of a new journal note (default "Journal")
+--   notes_inbox_title    title of a new inbox note (default "Inbox"); it is found by its tag
+--
+-- Dired colours the parts of a note's name.
 local buffer = require "buffer"
 local commands = require "commands"
 local core = require "core"
+local decor = require "decor"
+local dired = require "dired"
 local echo = require "echo"
 local edit = require "edit"
+local faces = require "faces"
 local fileops = require "fileops"
 local hooks = require "hooks"
 local modes = require "modes"
 local notes = require "notes"
+local org_date = require "org_date"
 local preview = require "preview"
 local prompt = require "prompt"
 local undo = require "undo"
@@ -61,6 +73,12 @@ vars.define("notes_journal_title", {
 ---------------------------------------------------------------------------
 -- Directory and note listing
 ---------------------------------------------------------------------------
+
+vars.define("notes_inbox_title", {
+  default = "Inbox",
+  type = "string",
+  doc = "Title of the note notes_capture creates; an existing one is found by its tag inbox.",
+})
 
 local function notes_dir()
   local raw = vars.get("notes_directory")
@@ -484,33 +502,28 @@ commands.define("notes_insert_link", function()
   v:set_point(pos + #text)
 end, "Insert a link to a note at point")
 
-commands.define("notes_rename", function()
+-- The current buffer when it is a note that can be renamed, its file name and the name's parts.
+local function current_note()
   local buf = buffer.current()
-  local old_name = buf and basename(buf.path)
-  local entry = old_name and notes.parse_name(old_name)
+  local name = buf and basename(buf.path)
+  local entry = name and notes.parse_name(name)
   if not entry then
     echo.error("Not a note")
-    return
+    return nil
   end
   if buf.read_only then
     echo.error("Buffer is read-only")
-    return
+    return nil
   end
-  local fm = notes.parse_front_matter(buf:text(), entry.format)
-  local title = prompt.read("Rename note", { initial = fm and fm.title or entry.title })
-  title = title and title:match("^%s*(.-)%s*$")
-  if title == nil or title == "" then
-    echo.show("Rename cancelled")
-    return
-  end
+  return buf, name, entry
+end
 
+-- Gives the note's file this name and saves the note; with s, `line` replaces [s, e) of the
+-- text first. On a failure neither changes.
+local function rename_note(buf, name, s, e, line)
   local from = buf.path
+  local old_name = basename(from)
   local on_disk = core.file.lstat(from) ~= nil
-  if on_disk and buf:is_dirty()
-      and not prompt.yes_no("Renaming saves the note with its unsaved changes; continue?") then
-    echo.show("Rename cancelled")
-    return
-  end
   -- No more questions from here on: what is checked now still holds when the file is written.
   if buf:disk_state() ~= "same" then
     echo.error("Rename refused: the note changed on disk; save or revert it first")
@@ -520,16 +533,9 @@ commands.define("notes_rename", function()
     echo.error("Rename refused: " .. from .. " is write-protected")
     return
   end
-  local name = notes.retitle_name(old_name, title)
   local to = from:sub(1, #from - #old_name) .. name
   if name ~= old_name and (core.file.lstat(to) or buffer.find_by_path(to)) then
     echo.error("Rename refused: " .. name .. " exists")
-    return
-  end
-  local text = buf:text()
-  local s, e, line = notes.retitle(text, title, entry.format)
-  if not s and e then
-    echo.error("Rename refused: " .. e)
     return
   end
 
@@ -547,7 +553,7 @@ commands.define("notes_rename", function()
   elseif moved then
     buf:set_path(to)
   end
-  local old_line = s and text:sub(s + 1, e)
+  local old_line = s and buf:read(s, e - s)
   local first, last -- the new title line, wherever hooks run by the save move it
   local called, ok, err = pcall(function()
     if s and line ~= old_line then
@@ -578,8 +584,58 @@ commands.define("notes_rename", function()
     return
   end
   if moved and on_disk and not keep_autosave then files.remove_autosave(from) end
-  echo.show("Renamed to " .. name .. (s and "" or "; the note has no title line"))
+  local titled = s or notes.parse_front_matter(buf:text(), notes.parse_name(name).format)
+  echo.show("Renamed to " .. name .. (titled and "" or "; the note has no title line"))
+end
+
+commands.define("notes_rename", function()
+  local buf, old_name, entry = current_note()
+  if not buf then return end
+  local fm = notes.parse_front_matter(buf:text(), entry.format)
+  local title = prompt.read("Rename note", { initial = fm and fm.title or entry.title })
+  title = title and title:match("^%s*(.-)%s*$")
+  if title == nil or title == "" then
+    echo.show("Rename cancelled")
+    return
+  end
+
+  if core.file.lstat(buf.path) and buf:is_dirty()
+      and not prompt.yes_no("Renaming saves the note with its unsaved changes; continue?") then
+    echo.show("Rename cancelled")
+    return
+  end
+  local s, e, line = notes.retitle(buf:text(), title, entry.format)
+  if not s and e then
+    echo.error("Rename refused: " .. e)
+    return
+  end
+  rename_note(buf, notes.retitle_name(old_name, title), s, e, line)
 end, "Rename the current note: file name and title together")
+
+commands.define("notes_update_name", function()
+  local buf, old_name, entry = current_note()
+  if not buf then return end
+  local fm = notes.parse_front_matter(buf:text(), entry.format)
+  if not fm or not fm.title or fm.title == "" then
+    echo.error("The note has no title line")
+    return
+  end
+  local name = notes.retag_name(notes.retitle_name(old_name, fm.title), fm.tags or entry.tags)
+  if not name then
+    echo.error("Rename refused: the name would be too long")
+    return
+  end
+  if name == old_name then
+    echo.show("The file name already matches the note")
+    return
+  end
+  local saves = core.file.lstat(buf.path) and buf:is_dirty() and " and save the note" or ""
+  if not prompt.yes_no("Rename " .. old_name .. " to " .. name .. saves .. "?") then
+    echo.show("Rename cancelled")
+    return
+  end
+  rename_note(buf, name)
+end, "Rename the current note after its title and tags")
 
 commands.define("notes_search", function()
   local dir = notes_dir()
@@ -590,6 +646,139 @@ commands.define("notes_search", function()
   end
   require("cmd.grep").search(dir)
 end, "Search note contents with rg")
+
+commands.define("notes_backlinks", function()
+  local buf = buffer.current()
+  local entry = buf and buf.path and notes.parse_name(basename(buf.path))
+  if not entry then
+    echo.error("Not a note")
+    return
+  end
+  local dir = notes_dir()
+  if dir and dir_exists(dir) then require("cmd.grep").search(dir, "denote:" .. entry.id) end
+end, "List the notes that link to this one")
+
+---------------------------------------------------------------------------
+-- Capture
+---------------------------------------------------------------------------
+
+-- The newest note tagged inbox: its path.
+local function find_inbox(dir)
+  for _, e in ipairs(note_entries(dir)) do
+    if has_tag(e.tags, "inbox") then return e.path end
+  end
+end
+
+commands.define("notes_capture", function()
+  local dir = notes_dir()
+  if not dir then return end
+  local text = prompt.read("Capture")
+  text = text and text:match("^%s*(.-)%s*$")
+  if not text or text == "" then
+    echo.show("Nothing captured")
+    return
+  end
+  if not ensure_dir(dir) then return end
+
+  local now = os.time()
+  local path = find_inbox(dir)
+  local buf = path and buffer.find_by_path(path)
+  local shown = buf ~= nil
+  if not buf then
+    local format = path and notes.format_for_path(path) or vars.get("notes_format") or "org"
+    if path then
+      buf = buffer.new(basename(path))
+      local ok, err = buf:load(path)
+      if not ok then
+        buffer.kill(buf)
+        echo.error("Not captured: " .. tostring(err))
+        return
+      end
+    else
+      local title = vars.get("notes_inbox_title")
+      local id = notes.unique_id(notes.id_for_time(now), all_ids(dir))
+      local name = notes.build_name({ id = id, title = title, tags = { "inbox" }, format = format })
+      buf = buffer.new(name)
+      buf:visit_new(join(dir, name))
+      edit.insert(buf, 0, notes.front_matter({
+        title = title, tags = { "inbox" }, identifier = id, timestamp = now,
+      }, format), { undo = false })
+    end
+  end
+
+  -- A note that is open with changes of its own is left for its user to save.
+  local other_changes = shown and buf:is_dirty()
+  local ok, err = true, nil
+  if buf.read_only then
+    ok, err = false, "the inbox is read-only"
+  elseif shown and not other_changes and buf:disk_state() ~= "same" then
+    ok, err = false, "the inbox changed on disk; revert it first"
+  else
+    local t = os.date("*t", now)
+    local stamp = ("%04d-%02d-%02d %s %02d:%02d"):format(t.year, t.month, t.day,
+      org_date.day_name(t.year, t.month, t.day), t.hour, t.min)
+    local entry = notes.format_for_path(buf.path) == "markdown" and "# " .. text .. "\n" .. stamp .. "\n"
+      or "* " .. text .. "\n[" .. stamp .. "]\n"
+    local len = buf:len()
+    if len > 0 and buf:read(len - 1, 1) ~= "\n" then entry = "\n" .. entry end
+    undo.boundary(buf)
+    edit.insert(buf, len, entry, { allow_outside_narrow = true })
+    undo.boundary(buf)
+    if not other_changes then ok, err = buf:save() end
+  end
+  local name = basename(buf.path)
+  if not shown then buffer.kill(buf) end
+  if not ok then
+    echo.error("Not captured: " .. tostring(err) .. ". The text is in the prompt's history (M-p)")
+  elseif other_changes then
+    echo.show("Added to " .. name .. ", which has unsaved changes")
+  else
+    echo.show("Captured in " .. name)
+  end
+end, "Add a line to the inbox note without leaving this buffer")
+
+---------------------------------------------------------------------------
+-- Names in Dired
+---------------------------------------------------------------------------
+
+faces.define("notes_id", { inherit = "shadow" }, "The identifier and the separators of a note's file name in Dired.")
+faces.define("notes_title", { inherit = "syntax_string" }, "The title in a note's file name in Dired.")
+faces.define("notes_tags", { inherit = "syntax_constant" }, "The tags in a note's file name in Dired.")
+
+local NAMES = "notes-names"
+local painted = setmetatable({}, { __mode = "k" }) -- view -> { buf, gen, first, last }
+
+hooks.add("view_before_decor", function(v)
+  local buf, last = v.buf, painted[v]
+  if not buf.dired then
+    if last then
+      painted[v] = nil
+      decor.clear(v, NAMES)
+    end
+    return
+  end
+  local vr = core.ui.visible_range(v.id)
+  if last and last.buf == buf and last.gen == buf.gen and last.first == vr.first_line and last.last == vr.last_line then
+    return
+  end
+  painted[v] = { buf = buf, gen = buf.gen, first = vr.first_line, last = vr.last_line }
+  local spans = {}
+  for line = vr.first_line, vr.last_line do
+    local s, e = dired.name_range(buf, line)
+    local name = s and buf:read(s, e - s)
+    if name and notes.parse_name(name) then
+      local dot = s + #name:match("^(.*)%.")
+      local tags = name:find("__", 1, true)
+      local title = name:find("--", 1, true)
+      if tags and title and title > tags then title = nil end
+      local tags_at = tags and s + tags - 1 or dot
+      spans[#spans + 1] = { start = s, finish = e, face = "notes_id", priority = -10 }
+      if title then spans[#spans + 1] = { start = s + title + 1, finish = tags_at, face = "notes_title", priority = -9 } end
+      if tags then spans[#spans + 1] = { start = tags_at + 2, finish = dot, face = "notes_tags", priority = -9 } end
+    end
+  end
+  decor.set(v, NAMES, spans)
+end)
 
 -- Used by doc_open_link (C-c C-o) when the target starts with "denote:".
 function M.follow_link(buf, v, rest)
