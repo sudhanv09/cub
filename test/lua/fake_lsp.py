@@ -29,6 +29,7 @@ IGNORE_SHUTDOWN = "--ignore-shutdown" in sys.argv
 NO_HOVER = "--no-hover" in sys.argv
 CR_LINES = "--cr-lines" in sys.argv
 COMMAND_DELAY = float(option("--command-delay", "0")) / 1000
+STALL_FILE = option("--stall-file")
 
 docs = {}  # uri -> [text, version]
 errors = []
@@ -458,6 +459,10 @@ def notification(method, params):
         docs[d["uri"]] = [d["text"], d["version"]]
         log.append({"method": method, "params": {"uri": d["uri"], "languageId": d["languageId"]}})
         publish(d["uri"])
+        if STALL_FILE and not os.path.exists(STALL_FILE):
+            with open(STALL_FILE, "w") as f:
+                f.write("stalled")
+            time.sleep(100000)
     elif method == "textDocument/didChange":
         change(params["textDocument"]["uri"], params["contentChanges"], params["textDocument"]["version"])
         publish(params["textDocument"]["uri"])

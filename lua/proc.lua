@@ -16,6 +16,7 @@
 --     The message names the program (or directory) and the system's reason.
 --     Errors in callbacks are shown on the echo line.
 --   p:write(data) -> true | nil, message     queued, never blocks
+--   p.pending() -> bytes                      queued for stdin and not written yet
 --   p:close_stdin()                          after what is queued
 --   p:kill()          TERM to the process group, KILL after 2 s; no output
 --                     callback runs afterwards, on_exit does
@@ -62,6 +63,10 @@ function Process:write(data)
   if type(data) ~= "string" then error("process:write expects a string", 2) end
   if self.running and C.write(self.handle, data) then return true end
   return nil, "stdin is closed"
+end
+
+function Process:pending()
+  return self.running and C.pending(self.handle) or 0
 end
 
 function Process:close_stdin()

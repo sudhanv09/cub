@@ -192,6 +192,7 @@ import std;
 //           CUB_E_IO with the reason in err
 //   int     cub_proc_pid(int64_t proc);
 //   int     cub_proc_write(int64_t proc, const char* data, int64_t len);   queued, never blocks
+//   int64_t cub_proc_pending(int64_t proc);     bytes queued for stdin and not written yet (-1: bad handle)
 //   int     cub_proc_close_stdin(int64_t proc);                           after the queue is written
 //   int     cub_proc_kill(int64_t proc);        TERM to the group, KILL 2 s later; drops output
 //   int     cub_proc_next(CubProcEvent* ev, char* out, int64_t cap);

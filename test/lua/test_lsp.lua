@@ -441,6 +441,29 @@ test("a crashed server is started again and given the buffers", function()
   close_all()
 end)
 
+test("a server that stops reading its input is stopped and restarted", function()
+  local dir = project()
+  local mark = dir .. "/stalled"
+  use(fake("fake", { "--stall-file", mark }))
+  write_file(dir .. "/a.txt", "a\n")
+  local buf = open(dir .. "/a.txt")
+  local c = ready(buf)
+  local pid = c.pid
+  pump(function() return read_file(mark) ~= nil end, "the server to stall")
+  local pad = string.rep("x", 200000)
+  local n = 0
+  while n < 100 and not H.echo():match("reading its input") do
+    c:notify("fake/pad", { s = pad })
+    n = n + 1
+  end
+  H.ok(n < 100, "the queue was bounded")
+  H.ok(H.echo():match("reading its input"), H.echo())
+  H.ok(buffer.get("*lsp-log*"):text():match("stopped reading its input"))
+  pump(function() return c.state == "ready" and c.pid ~= pid end, "restart", 5000)
+  H.eq(server_doc(c, buf).text, "a\n")
+  close_all()
+end)
+
 test("a malformed message ends the server with a message", function()
   local dir = project()
   local trace = dir .. "/trace"
