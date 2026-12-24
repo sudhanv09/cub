@@ -2,9 +2,11 @@ module cub;
 import std;
 import libc;
 
-// Runs every test/lua/test_*.lua headless through the runtime.
+// Runs every test/lua/test_*.lua headless through the runtime. scripts/test.sh sets
+// CUB_TEST_QUICK and runs them itself, side by side.
 fn void test_lua_scripts() @test
 {
+  if (libc::getenv("CUB_TEST_QUICK") != null) return;
   @pool()
   {
     Path dir = path::new(tmem, "test/lua")!!;

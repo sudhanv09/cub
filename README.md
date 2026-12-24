@@ -26,8 +26,9 @@ Requires the C3 compiler (`c3c`), a C compiler, `make`, and Wayland/X11 client d
 scripts/build_luajit.sh                       # once: builds vendor/luajit/src/libluajit.a
 scripts/build_grammars.sh                     # optional: builds c3, markdown, markdown-inline grammars
 c3c build                                     # -> build/cub
-c3c test                                      # C3 unit, oracle, grapheme, span, UI, golden, Lua and stress tests
-for f in test/lua/test_*.lua; do ./build/cub --batch "$f" || echo "FAIL $f"; done
+scripts/test.sh                               # quick tests: C3, and the Lua files side by side
+scripts/test.sh vcs org                       # only the Lua files with "vcs" or "org" in their name
+c3c test                                      # everything one after another, with leak checks: before a release
 ```
 
 ```sh

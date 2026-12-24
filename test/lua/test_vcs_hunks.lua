@@ -1077,7 +1077,7 @@ if have_jj then
     H.eq(read(dir .. "/g"), "g1\n")
     H.keys("q")
   end
-  -- Randomized: 60 real jj commits with random files and part choices.
+  -- Randomized: 60 real jj commits (15 in scripts/test.sh) with random files and part choices.
   do
     math.randomseed(424242)
     local dir = tmp .. "/jjrandom"
@@ -1152,7 +1152,7 @@ if have_jj then
       if #cand == 0 then return nil end
       return cand[math.random(#cand)]
     end
-    for iter = 1, 60 do
+    for iter = 1, os.getenv("CUB_TEST_QUICK") and 15 or 60 do
       local W = copy_map(P)
       local used = {}
       local items = {}
