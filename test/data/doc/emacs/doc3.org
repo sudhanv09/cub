@@ -1,0 +1,31 @@
+#+BEGIN: clocktable :maxlevel 2
+
+#+END:
+
+* Blocks and objects
+#+begin_example
+,* not heading
+,,* literal comma
+,#+ not keyword
+#+end_example
+
+#+begin_export html
+<b>hi</b>
+#+end_export
+
+#+begin_center
+centered
+#+end_center
+
+* Inline
+:FOO:
+:KEY: value
+:END:
+Entities \copy \nbsp and math \foo{bar} and \(x^2\).
+Timestamps <2026-01-01 Thu>--<2026-01-02 Fri> and [2026-01-03 Sat .+2d].
+Footnotes[fn:1] and radio <<t>> target <<<t>>>.
+# Local Variables:
+[fn:1] note here
+
+* COMMENT commented
+text

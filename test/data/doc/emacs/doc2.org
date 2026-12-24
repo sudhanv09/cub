@@ -1,0 +1,7 @@
+* Radio
+The /<<<alpha target>>> of things/ and <<<beta>>> here.
+
+* Uses
+alpha target and beta appear here; gamma does not.
+#+LINK: gh https://example.org/%s
+[[gh:repo][repo]]

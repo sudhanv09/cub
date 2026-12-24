@@ -1,0 +1,38 @@
+#+TITLE: Stored corpus 1
+#+OPTIONS: toc:nil
+
+* Heading one :a:b:
+SCHEDULED: <2026-12-24 Thu 10:00-12:00 +1w -3d>
+:PROPERTIES:
+:ID: one
+:END:
+
+Some *bold* /italic/ _under_ +strike+ ~code~ =verb= text with
+[[https://example.org][desc]], https://example.org/plain, [fn:1] [50%]
+and <2026-12-24 Thu> and \alpha and $x+y$ and a_b a^{bc}.
+
+** Sub
+- item :: description
+- [X] done item
+  - nested
+1. ordered
+2. second
+
+| a | b |
+|---+---|
+| 1 | 2 |
+#+TBLFM: $2=$1
+
+#+begin_src lua :tangle yes
+,,* escaped
+#+end_src
+
+#+begin_quote
+
+quoted paragraph
+#+end_quote
+
+: fixed width
+: line two
+
+[fn:1] Footnote body.

@@ -1,0 +1,133 @@
+keyword	0	16		key=TITLE	value=Sample
+keyword	16	51		key=TODO	value=TODO NEXT | DONE CANCELLED
+heading	52	612		level=1	priority=A	tags=tag,two	title=Heading	todo=NEXT
+planning	82	151	heading	deadline=<2024-01-05 Fri 10:00>|active||2024,1,5,10,0|2024,1,5,10,0|,,|,,	scheduled=<2024-01-01 Mon +1w -3d>|active||2024,1,1,,|2024,1,1,,|cumulate,1,week|all,3,day
+properties	151	179	heading	name=PROPERTIES
+property	164	173	properties	key=ID	value=abc
+paragraph	180	390	heading
+bold	197	203	paragraph
+italic	205	213	paragraph
+underline	215	226	paragraph
+strike	228	236	paragraph
+code	238	244	paragraph	value=code
+verbatim	246	256	paragraph	value=verbatim
+link	260	289	paragraph	format=bracket	path=//example.org	type=https
+url	299	320	paragraph	format=plain	path=//example.org/x	type=https
+timestamp	322	338	paragraph	ts=<2024-01-01 Mon>|active||2024,1,1,,|2024,1,1,,|,,|,,
+footnote_ref	342	348	paragraph	label=1
+stat_cookie	353	358	paragraph	value=[50%]
+tag_target	359	369	paragraph	radio=false	value=target
+tag_target	370	381	paragraph	radio=true	value=radio
+entity	382	388	paragraph	name=alpha
+list	391	469	heading	type=unordered
+item	391	417	list	bullet=-
+paragraph	393	417	item
+item	417	433	list	bullet=-	checkbox=off
+paragraph	423	433	item
+item	433	458	list	bullet=-	checkbox=on
+paragraph	439	447	item
+list	447	458	item	type=unordered
+item	447	458	list	bullet=+
+paragraph	451	458	item
+item	458	469	list	bullet=1.
+paragraph	461	469	item
+table	470	500	heading
+table_row	470	480	table	type=standard
+table_cell	471	475	table_row
+table_cell	475	479	table_row
+table_row	480	490	table	type=rule
+table_row	490	500	table	type=standard
+table_cell	491	495	table_row
+table_cell	495	499	table_row
+code_block	501	559	heading	language=lua	parameters=:tangle yes	value=print(1)\n* escaped\n
+quote	560	593	heading
+paragraph	574	581	quote
+comment	594	606	heading	value=a comment
+rule	606	612	heading
+keyword	0	25		key=TITLE	value=Stored corpus 1
+keyword	25	44		key=OPTIONS	value=toc:nil
+heading	45	602		level=1	tags=a,b	title=Heading one
+planning	65	113	heading	scheduled=<2026-12-24 Thu 10:00-12:00 +1w -3d>|active-range|timerange|2026,12,24,10,0|2026,12,24,12,0|cumulate,1,week|all,3,day
+properties	113	141	heading	name=PROPERTIES
+property	126	135	properties	key=ID	value=one
+paragraph	142	333	heading
+bold	147	153	paragraph
+italic	154	162	paragraph
+underline	163	170	paragraph
+strike	171	179	paragraph
+code	180	186	paragraph	value=code
+verbatim	187	193	paragraph	value=verb
+link	204	233	paragraph	format=bracket	path=//example.org	type=https
+url	235	260	paragraph	format=plain	path=//example.org/plain	type=https
+footnote_ref	262	268	paragraph	label=1
+stat_cookie	269	274	paragraph	value=[50%]
+timestamp	279	295	paragraph	ts=<2026-12-24 Thu>|active||2026,12,24,,|2026,12,24,,|,,|,,
+entity	300	306	paragraph	name=alpha
+math	311	316	paragraph	value=$x+y$
+subscript	322	324	paragraph
+superscript	326	331	paragraph
+heading	334	602	heading	level=2	title=Sub
+list	341	411	heading	type=descriptive
+item	341	363	list	bullet=-
+paragraph	351	363	item
+item	363	390	list	bullet=-	checkbox=on
+paragraph	369	379	item
+list	379	390	item	type=unordered
+item	379	390	list	bullet=-
+paragraph	383	390	item
+item	390	401	list	bullet=1.
+paragraph	393	401	item
+item	401	411	list	bullet=2.
+paragraph	404	411	item
+table	412	457	heading
+table_row	412	422	table	type=standard
+table_cell	413	417	table_row
+table_cell	417	421	table_row
+table_row	422	432	table	type=rule
+table_row	432	442	table	type=standard
+table_cell	433	437	table_row
+table_cell	437	441	table_row
+code_block	458	508	heading	language=lua	parameters=:tangle yes	value=,* escaped\n
+quote	509	553	heading
+paragraph	523	523	quote
+paragraph	524	541	quote
+fixed_width	554	579	heading	value=fixed width\nline two
+footnote_definition	580	602	heading	label=1
+paragraph	587	602	footnote_definition
+heading	0	65		level=1	title=Radio
+paragraph	8	64	heading
+italic	12	42	paragraph
+tag_target	13	31	italic	radio=true	value=alpha target
+tag_target	47	57	paragraph	radio=true	value=beta
+heading	65	175		level=1	title=Uses
+paragraph	72	123	heading
+url	72	84	paragraph	format=plain	path=alpha target	type=radio
+url	89	93	paragraph	format=plain	path=beta	type=radio
+keyword	123	157	heading	key=LINK	value=gh https://example.org/%s
+paragraph	157	175	heading
+link	157	174	paragraph	format=bracket	path=//example.org/repo	type=https
+dynamic-block	0	40	
+paragraph	32	32	dynamic-block
+heading	41	224		level=1	title=Blocks and objects
+example	62	141	heading	value=* not heading\n,* literal comma\n#+ not keyword\n
+export	142	185	heading	type=HTML	value=<b>hi</b>\n
+block	186	223	heading	type=center
+paragraph	201	210	block
+heading	224	468		level=1	title=Inline
+drawer	233	257	heading	name=FOO
+paragraph	239	251	drawer
+paragraph	257	431	heading
+entity	266	271	paragraph	name=copy
+entity	272	277	paragraph	name=nbsp
+math	287	296	paragraph	value=\\foo{bar}
+math	301	308	paragraph	value=\\(x^2\\)
+timestamp	321	355	paragraph	ts=<2026-01-01 Thu>--<2026-01-02 Fri>|active-range|daterange|2026,1,1,,|2026,1,2,,|,,|,,
+timestamp	360	381	paragraph	ts=[2026-01-03 Sat .+2d]|inactive||2026,1,3,,|2026,1,3,,|restart,2,day|,,
+footnote_ref	392	398	paragraph	label=1
+tag_target	409	414	paragraph	radio=false	value=t
+tag_target	422	429	paragraph	radio=true	value=t
+comment	431	450	heading	value=Local Variables:
+footnote_definition	450	467	heading	label=1
+paragraph	457	467	footnote_definition
+heading	468	493		level=1	title=commented
+paragraph	488	493	heading
