@@ -53,10 +53,59 @@ vars.define("org_link_opener", {
   doc = "Program that opens web links (nil: xdg-open).",
 })
 
--- Format-specific syntax: inline faces and foldable blocks.
+-- Format-specific syntax.  Everything a second format (Markdown) changes about the
+-- text syntax lives here; the structural commands below operate on the shared document
+-- model and this table.
 local ORG = {
-  checkbox_off = "[ ]",
+  auto_mode = { "%.org$" },
+  heading = {
+    prefix = function(level) return string.rep("*", level) .. " " end,
+    -- Returns the edit { start, finish, text } promoting/demoting a heading line, or nil.
+    edit = function(line_start, line_text, delta)
+      if delta < 0 then
+        local stars = line_text:match("^%*+")
+        if not stars or #stars <= 1 then return nil end
+        return { line_start, line_start + 1, "" }
+      end
+      return { line_start, line_start, "*" }
+    end,
+    strip_pattern = "^%*+[ \t]*",
+  },
+  list = {
+    bullet_chars = "-+*",
+    star_at_column_zero_is_heading = true,
+    ordered_delims = ".)",
+    number_pattern = "^([ \t]*)(%d+)[.)]",
+    line_prefix_pattern = "^[ \t]*%d+[.)]",
+    counter_pattern = "^[ \t]*%d+[.)][ \t]*%[@(%d+)%]",
+  },
+  checkbox = { off = "[ ]", on = "[X]", trans = "[-]" },
   todo_keyword = "TODO",
+  cookies = {
+    find_count = "%[%d+/%d+%]",
+    find_percent = "%[%d+%%%]",
+    match_count = "%[(%d+)/(%d+)%]",
+    match_percent = "%[(%d+)%%%]",
+    format_count = "[%d/%d]",
+    format_percent = "[%d%%]",
+  },
+  link = {
+    format = function(url, desc)
+      if desc ~= "" then return "[[" .. url .. "][" .. desc .. "]]" end
+      return "[[" .. url .. "]]"
+    end,
+    file_prefix = "file:",
+    file_uri_prefix = "file://",
+    search_delimiter = "::",
+    heading_prefix = "*",
+    custom_id_prefix = "#",
+    custom_id_key = "CUSTOM_ID",
+    web_prefixes = { "^https?://", "^ftp://", "^mailto:" },
+    forbidden_prefixes = { "^shell:", "^elisp:" },
+  },
+  emphasis_markers = {
+    ["*"] = true, ["/"] = true, ["_"] = true, ["="] = true, ["~"] = true, ["+"] = true,
+  },
   foldable_blocks = {
     code_block = true, example = true, export = true, block = true,
     quote = true, verse = true, comment_block = true,
@@ -656,7 +705,7 @@ commands.define("org_meta_return", function()
   local level = sec and sec.heading.level or 1
   local pos = line_after(buf, line)
   if not in_narrow(buf, pos, pos) then echo.error("Outside narrowed region"); return end
-  local text = string.rep("*", level) .. " "
+  local text = ORG.heading.prefix(level)
   local start = insert_line_after(buf, line, text)
   v:set_point(start + #text)
   v:deactivate_mark()
@@ -675,7 +724,7 @@ commands.define("org_ctrl_return", function()
   local _, last = tree:subtree(sec)
   local pos = line_after(buf, last)
   if not in_narrow(buf, pos, pos) then echo.error("Outside narrowed region"); return end
-  local text = string.rep("*", sec.heading.level) .. " "
+  local text = ORG.heading.prefix(sec.heading.level)
   local start = insert_line_after(buf, last, text)
   v:set_point(start + #text)
   v:deactivate_mark()
@@ -689,7 +738,7 @@ commands.define("org_meta_return_checked", function()
   local item = item_ctx_at(tree, line)
   if item then
     local p = parse_bullet(buf:line_text(item.first))
-    local check = ORG.checkbox_off .. " "
+    local check = ORG.checkbox.off .. " "
     local text
     if p and p.ordered then
       text = p.indent .. tostring((item.item.counter or 1) + 1) .. p.delim .. " " .. check
@@ -721,7 +770,7 @@ commands.define("org_meta_return_checked", function()
   local level = sec and sec.heading.level or 1
   local pos = line_after(buf, line)
   if not in_narrow(buf, pos, pos) then echo.error("Outside narrowed region"); return end
-  local text = string.rep("*", level) .. " " .. ORG.todo_keyword .. " "
+  local text = ORG.heading.prefix(level) .. ORG.todo_keyword .. " "
   local start = insert_line_after(buf, line, text)
   v:set_point(start + #text)
   v:deactivate_mark()
@@ -739,13 +788,12 @@ end
 
 local function change_heading_line(buf, line, delta)
   local ls = buf:line_to_byte(line)
-  local txt = buf:line_text(line)
-  if delta < 0 then
-    local stars = txt:match("^%*+")
-    if not stars or #stars <= 1 then return false end
-    edit.delete(buf, ls, ls + 1)
+  local e = ORG.heading.edit(ls, buf:line_text(line), delta)
+  if not e then return false end
+  if e[2] > e[1] then
+    edit.delete(buf, e[1], e[2])
   else
-    edit.insert(buf, ls, "*")
+    edit.insert(buf, e[1], e[3])
   end
   return true
 end
@@ -846,11 +894,8 @@ local function subtree_shift(v, line, delta)
         echo.error("Outside narrowed region")
         return
       end
-      if delta < 0 then
-        edits[#edits + 1] = { ls, ls + 1, "" }
-      else
-        edits[#edits + 1] = { ls, ls, "*" }
-      end
+      local e = ORG.heading.edit(ls, buf:line_text(sl), delta)
+      if e then edits[#edits + 1] = e end
     end
   end
   local saved = sorted_folds(v)
@@ -939,24 +984,26 @@ end
 
 parse_bullet = function(text)
   local indent, rest = text:match("^([ \t]*)(.*)$")
-  local marker, sep, after = rest:match("^([-+])([ \t]+)(.*)$")
+  local chars = ORG.list.bullet_chars
+  local delims = ORG.list.ordered_delims
+  local marker, sep, after = rest:match("^([" .. chars .. "])([ \t]+)(.*)$")
   if marker then
-    return { indent = indent, marker = marker, sep = sep, rest = after, ordered = false }
+    local heading_like = marker == "*" and #indent == 0
+      and ORG.list.star_at_column_zero_is_heading
+    if not heading_like then
+      return { indent = indent, marker = marker, sep = sep, rest = after, ordered = false }
+    end
   end
-  marker, sep, after = rest:match("^(%*)([ \t]+)(.*)$")
-  if marker and #indent > 0 then
-    return { indent = indent, marker = marker, sep = sep, rest = after, ordered = false }
-  end
-  local num, delim, sp, rest2 = rest:match("^(%d+)([.)])([ \t]+)(.*)$")
+  local num, delim, sp, rest2 = rest:match("^(%d+)([" .. delims .. "])([ \t]+)(.*)$")
   if num then
     return { indent = indent, num = tonumber(num), digits = num, delim = delim,
       sep = sp, rest = rest2, ordered = true }
   end
-  marker = rest:match("^([-+])$")
+  marker = rest:match("^([" .. chars .. "])$")
   if marker then
     return { indent = indent, marker = marker, sep = "", rest = "", ordered = false }
   end
-  num, delim = rest:match("^(%d+)([.)])$")
+  num, delim = rest:match("^(%d+)([" .. delims .. "])$")
   if num then
     return { indent = indent, num = tonumber(num), digits = num, delim = delim,
       sep = "", rest = "", ordered = true }
@@ -1005,9 +1052,9 @@ renumber_lists = function(buf, tree, sec)
           local ln = sec_line + it.line
           local ls = buf:line_to_byte(ln)
           local txt = buf:line_text(ln)
-          local pre, digits = txt:match("^([ \t]*)(%d+)[.)]")
+          local pre, digits = txt:match(ORG.list.number_pattern)
           if digits then
-            local cookie = tonumber(txt:match("^[ \t]*%d+[.)][ \t]*%[@(%d+)%]"))
+            local cookie = tonumber(txt:match(ORG.list.counter_pattern))
             local n
             if cookie then n = cookie
             elseif prev then n = prev + 1
@@ -1113,7 +1160,7 @@ local function move_item(v, line, delta)
   local saved = sorted_folds(v)
   local old_line, old_col = point_line_col(v, buf)
   local was_on_item_first = old_line == ctx.first
-  local old_prefix = buf:line_text(ctx.first):match("^[ \t]*%d+[.)]")
+  local old_prefix = buf:line_text(ctx.first):match(ORG.list.line_prefix_pattern)
   local map, rstart, rend = swap_blocks(buf, as, ae, bs, be)
   restore_folds_swapped(v, saved, map, rstart, rend)
   local new_line = map(old_line) or old_line
@@ -1121,7 +1168,7 @@ local function move_item(v, line, delta)
   local tree2 = tree_of(buf)
   local sec2 = tree2:section_at_line(new_line)
   if sec2 then renumber_lists(buf, tree2, sec2) end
-  local new_prefix = buf:line_text(item_line):match("^[ \t]*%d+[.)]")
+  local new_prefix = buf:line_text(item_line):match(ORG.list.line_prefix_pattern)
   local col = old_col
   if was_on_item_first and old_prefix and new_prefix and old_col >= #old_prefix then
     col = old_col + (#new_prefix - #old_prefix)
@@ -1158,8 +1205,8 @@ end, "Move the current heading subtree or list item down past its sibling")
 ---------------------------------------------------------------------------
 
 local function next_cookie(text, from)
-  local a = text:find("%[%d+/%d+%]", from)
-  local b = text:find("%[%d+%%%]", from)
+  local a = text:find(ORG.cookies.find_count, from)
+  local b = text:find(ORG.cookies.find_percent, from)
   if a and b then return a < b and a or b end
   return a or b
 end
@@ -1175,12 +1222,12 @@ local function cookie_edits_on_line(buf, line, done, total, edits)
     if not e then break end
     local sub = text:sub(s, e)
     local repl
-    local a, b = sub:match("%[(%d+)/(%d+)%]")
+    local a, b = sub:match(ORG.cookies.match_count)
     if a then
-      repl = string.format("[%d/%d]", done, total)
+      repl = string.format(ORG.cookies.format_count, done, total)
     else
-      local p = sub:match("%[(%d+)%%%]")
-      if p then repl = string.format("[%d%%]", math.floor(done * 100 / total)) end
+      local p = sub:match(ORG.cookies.match_percent)
+      if p then repl = string.format(ORG.cookies.format_percent, math.floor(done * 100 / total)) end
     end
     if repl and repl ~= sub then
       edits[#edits + 1] = { ls + s - 1, ls + e, repl }
@@ -1230,7 +1277,8 @@ collect_parent_updates = function(buf, tree, sec, item, edits)
     local done, total = count_children(sec, ancestor)
     if total > 0 then
       if ancestor.checkbox then
-        local want = done == total and "[X]" or (done == 0 and "[ ]" or "[-]")
+        local c = ORG.checkbox
+        local want = done == total and c.on or (done == 0 and c.off or c.trans)
         local as = sec_start + ancestor.checkbox_start
         local ae = sec_start + ancestor.checkbox_finish
         if buf:read(as, ae - as) ~= want then
@@ -1270,7 +1318,7 @@ commands.define("org_toggle_checkbox", function()
   end
   local old_line, old_col = point_line_col(v, buf)
   local cur = buf:read(cb_s, cb_e - cb_s)
-  local new = cur == ORG.checkbox_off and "[X]" or ORG.checkbox_off
+  local new = cur == ORG.checkbox.off and ORG.checkbox.on or ORG.checkbox.off
   edit.replace(buf, cb_s, cb_e, new)
 
   local tree2 = tree_of(buf)
@@ -1354,7 +1402,7 @@ commands.define("org_insert_link", function()
     if url == "" then echo.show("Empty link"); return end
     local desc = prompt_line("Description: ", link.node.description or "")
     if desc == nil then return end
-    local text = desc ~= "" and ("[[" .. url .. "][" .. desc .. "]]") or ("[[" .. url .. "]]")
+    local text = ORG.link.format(url, desc)
     if not in_narrow(buf, link.abs_start, link.abs_finish) then
       echo.error("Outside narrowed region")
       return
@@ -1371,7 +1419,7 @@ commands.define("org_insert_link", function()
   if url == "" then echo.show("Empty link"); return end
   local desc = prompt_line("Description: ", default_desc)
   if desc == nil then return end
-  local text = desc ~= "" and ("[[" .. url .. "][" .. desc .. "]]") or ("[[" .. url .. "]]")
+  local text = ORG.link.format(url, desc)
   if s then
     if not in_narrow(buf, s, e) then echo.error("Outside narrowed region"); return end
     edit.replace(buf, s, e, text)
@@ -1403,15 +1451,18 @@ end
 
 local function split_file_target(buf, target)
   local p = target
-  if p:match("^file://") then
-    p = p:sub(8)
-  elseif p:match("^file:") then
-    p = p:sub(6)
+  local uri = ORG.link.file_uri_prefix
+  local prefix = ORG.link.file_prefix
+  if p:sub(1, #uri) == uri then
+    p = p:sub(#uri + 1)
+  elseif p:sub(1, #prefix) == prefix then
+    p = p:sub(#prefix + 1)
   end
-  local idx = p:find("::", 1, true)
+  local delim = ORG.link.search_delimiter
+  local idx = p:find(delim, 1, true)
   local path, search
   if idx then
-    path, search = p:sub(1, idx - 1), p:sub(idx + 2)
+    path, search = p:sub(1, idx - 1), p:sub(idx + #delim)
   else
     path = p
   end
@@ -1436,7 +1487,7 @@ local function find_custom_id(tree, id)
     local blocks = tree:blocks_sync(sec)
     local sec_start = tree:start_of(sec)
     for _, b in ipairs(blocks or {}) do
-      if (b.kind == "property" or b.kind == "keyword") and b.key == "CUSTOM_ID"
+      if (b.kind == "property" or b.kind == "keyword") and b.key == ORG.link.custom_id_key
           and b.value == id then
         if sec.heading then return sec_start end
         return sec_start + b.start
@@ -1506,7 +1557,7 @@ local function follow_file(buf, path, search)
       local line = math.max(0, tonumber(search) - 1)
       if line >= tb:line_count() then line = tb:line_count() - 1 end
       pos = tb:line_to_byte(line)
-    elseif search:sub(1, 1) == "*" then
+    elseif search:sub(1, 1) == ORG.link.heading_prefix then
       local tree = tree_of(tb)
       local sec = find_heading_by_title(tree, search:sub(2))
       if sec then
@@ -1514,7 +1565,7 @@ local function follow_file(buf, path, search)
       else
         echo.show("Heading not found: " .. search:sub(2))
       end
-    elseif search:sub(1, 1) == "#" then
+    elseif search:sub(1, 1) == ORG.link.custom_id_prefix then
       local tree = tree_of(tb)
       pos = find_custom_id(tree, search:sub(2)) or 0
     else
@@ -1548,27 +1599,34 @@ commands.define("org_open_link", function()
     return
   end
   local low = target:lower()
-  if low:match("^shell:") or low:match("^elisp:") then
-    echo.error("Refusing to run link: " .. target)
-    return
+  for _, pat in ipairs(ORG.link.forbidden_prefixes) do
+    if low:match(pat) then
+      echo.error("Refusing to run link: " .. target)
+      return
+    end
   end
-  if low:match("^https?://") or low:match("^ftp://") or low:match("^mailto:") then
-    follow_web(buf, target)
-    return
+  for _, pat in ipairs(ORG.link.web_prefixes) do
+    if low:match(pat) then
+      follow_web(buf, target)
+      return
+    end
   end
-  if target:sub(1, 1) == "*" then
-    local sec = find_heading_by_title(tree, target:sub(2))
-    if not sec then echo.error("Heading not found: " .. target:sub(2)); return end
+  if target:sub(1, 1) == ORG.link.heading_prefix then
+    local title = target:sub(#ORG.link.heading_prefix + 1)
+    local sec = find_heading_by_title(tree, title)
+    if not sec then echo.error("Heading not found: " .. title); return end
     jump_same_buffer(v, tree:start_of(sec))
     return
   end
-  if target:sub(1, 1) == "#" then
-    local pos = find_custom_id(tree, target:sub(2)) or find_target(tree, target:sub(2))
+  if target:sub(1, 1) == ORG.link.custom_id_prefix then
+    local id = target:sub(#ORG.link.custom_id_prefix + 1)
+    local pos = find_custom_id(tree, id) or find_target(tree, target)
     if not pos then echo.error("Target not found: " .. target); return end
     jump_same_buffer(v, pos)
     return
   end
-  if low:match("^file:") then
+  local fprefix = ORG.link.file_prefix
+  if low:sub(1, #fprefix) == fprefix then
     local path, search = split_file_target(buf, target)
     follow_file(buf, path, search)
     return
@@ -1601,8 +1659,6 @@ end, "Follow the Org link at point")
 -- Emphasis
 ---------------------------------------------------------------------------
 
-local EMPH_MARKERS = { ["*"] = true, ["/"] = true, ["_"] = true, ["="] = true, ["~"] = true, ["+"] = true }
-
 local function word_bounds(buf, pos)
   local len = buf:len()
   local s, e = pos, pos
@@ -1628,7 +1684,7 @@ commands.define("org_emphasize", function()
   local key = keymap.read_key()
   if not key then return end
   echo.clear()
-  if not EMPH_MARKERS[key] then
+  if not ORG.emphasis_markers[key] then
     echo.error("Not an emphasis marker: " .. tostring(key))
     return
   end
@@ -1677,7 +1733,7 @@ commands.define("org_headings", function()
       local line = tree:line_start_of(sec)
       local ls, le = buf:line_bounds(line)
       local title = h.title
-      if title == "" then title = (buf:line_text(line):gsub("^%*+[ \t]*", "")) end
+      if title == "" then title = (buf:line_text(line):gsub(ORG.heading.strip_pattern, "")) end
       places[#places + 1] = {
         buf = buf, pos = ls, finish = le,
         text = string.rep(" ", (h.level - 1) * 2) .. title,
@@ -1718,7 +1774,7 @@ keymap.bind(org_map, "M-g i", "org_headings")
 modes.define_major("org-mode", {
   label = "Org",
   keymap = org_map,
-  auto_mode = { "%.org$" },
+  auto_mode = ORG.auto_mode,
   pairs = { ["("] = ")", ["["] = "]", ["{"] = "}", ['"'] = '"', ["`"] = "`" },
   indent_open = {},
   indent_close = {},
