@@ -45,6 +45,7 @@ local orderless = require "orderless"
 local preview = require "preview"
 local proc = require "proc"
 local project = require "project"
+local places = require "places"
 local prompt = require "prompt"
 local sources = require "completion_sources"
 local timer = require "timer"
@@ -519,6 +520,8 @@ local function fill_grep(gbuf, dir, input, items)
   decor.set(gbuf, "grep", spans)
   gbuf._grep_entries = entries
   gbuf._grep_state = { dir = dir, input = input }
+  places.used(gbuf)
+  gbuf.place_line = nil
   return #parts
 end
 
@@ -553,56 +556,6 @@ hooks.add("buffer_killed", function(b)
     b._grep_job = nil
   end
 end)
-
-local function grep_context()
-  local gbuf, v = buffer.current(), view.current()
-  if not gbuf or gbuf.major_mode ~= "grep-mode" or not v or v.buf ~= gbuf then return nil end
-  local line = gbuf:byte_to_line(math.min(v:point(), gbuf:len()))
-  local entry = gbuf._grep_entries and gbuf._grep_entries[line]
-  return gbuf, v, line, entry
-end
-
-local function visit_entry(e)
-  local target = buffer.find_by_path(e.abs)
-  local target_win
-  if target then
-    for _, w in ipairs(window.list()) do
-      if w.view.buf == target then target_win = w; break end
-    end
-    if not target_win then
-      target_win = window.display_buffer(target, { select = false })
-    end
-  else
-    local files = require "cmd.files"
-    target = files.visit(e.abs, true)
-    if not target then return end
-    target_win = window.current()
-  end
-  if not target_win or not target_win.view then return end
-  local buf = target_win.view.buf
-  target_win.view:set_point(entry_position(buf, e.line, e.col))
-  target_win.view:ensure_visible()
-  window.select(target_win)
-end
-
-local function move_grep_entry(dir)
-  local gbuf, v, line = grep_context()
-  if not gbuf then return end
-  local entries = gbuf._grep_entries
-  if not entries then return end
-  local n = gbuf:line_count()
-  local target
-  local i = line
-  for _ = 1, n do
-    i = i + dir
-    if i < 0 then i = n - 1 elseif i >= n then i = 0 end
-    if entries[i] then target = i; break end
-  end
-  if target then
-    v:set_point(gbuf:line_to_byte(target))
-    v:ensure_visible()
-  end
-end
 
 local function rerun_grep(gbuf)
   local state = gbuf._grep_state
@@ -654,58 +607,24 @@ local function rerun_grep(gbuf)
   if not job.finished then gbuf._grep_job = job end
 end
 
-local grep_map = keymap.new()
-keymap.bind(grep_map, "enter", "grep_visit")
-keymap.bind(grep_map, "n", "grep_next")
-keymap.bind(grep_map, "p", "grep_prev")
-keymap.bind(grep_map, "g", "grep_rerun")
-keymap.bind(grep_map, "q", "grep_quit")
+local grep_map = places.list("grep", {
+  mode = "grep-mode",
+  title = "*Grep*",
+  article = "a",
+  entries = function(gbuf) return gbuf._grep_entries end,
+  locate = function(gbuf, line)
+    local e = gbuf._grep_entries[line]
+    return { path = e.abs, pos = function(buf) return entry_position(buf, e.line, e.col) end }
+  end,
+  rerun = rerun_grep,
+})
 
 modes.define_major("grep-mode", {
   label = "Grep",
   keymap = grep_map,
-  doc = "Major mode for *Grep* results. RET visits the match in another window, n / p move between entries, g reruns the search, q closes the window.",
+  doc = "Major mode for *Grep* results. RET visits the match in another window, C-o shows it "
+    .. "and stays, n / p move between entries, g reruns the search, q closes the window.",
 })
-
-commands.define("grep_visit", function()
-  local _, _, _, entry = grep_context()
-  if not entry then
-    echo.show("No grep entry on this line")
-    return
-  end
-  visit_entry(entry)
-end, "Jump to the match of the current *Grep* entry in its file")
-
-commands.define("grep_next", function() move_grep_entry(1) end, "Move to the next *Grep* entry")
-commands.define("grep_prev", function() move_grep_entry(-1) end, "Move to the previous *Grep* entry")
-
-commands.define("grep_rerun", function()
-  local gbuf = grep_context()
-  if gbuf then rerun_grep(gbuf) end
-end, "Rerun *Grep* with the same query")
-
-commands.define("grep_quit", function()
-  local gbuf = buffer.current()
-  if not gbuf or gbuf.major_mode ~= "grep-mode" then
-    echo.show("Not in a *Grep* buffer")
-    return
-  end
-  window.quit_window()
-end, "Close the *Grep* window")
-
-M.grep_visit = function()
-  local _, _, _, entry = grep_context()
-  if entry then visit_entry(entry) end
-end
-M.grep_next = function() move_grep_entry(1) end
-M.grep_prev = function() move_grep_entry(-1) end
-M.grep_rerun = function()
-  local gbuf = grep_context()
-  if gbuf then rerun_grep(gbuf) end
-end
-M.grep_quit = function()
-  if buffer.current() and buffer.current().major_mode == "grep-mode" then window.quit_window() end
-end
 
 ---------------------------------------------------------------------------
 -- Directories and commands

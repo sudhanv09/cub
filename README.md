@@ -130,6 +130,7 @@ as one character.
 | Undo / redo a change of the window layout | `C-c Left` / `C-c Right` |
 | Next command in another window / kill buffer and window | `C-x 4 4` / `C-x 4 0` |
 | Highlight symbol (again: off) / text / remove | `M-s h .` / `M-s h r` / `M-s h u` |
+| Next / previous place of the last *Grep* / *Occur* / *Compile* list | `M-g M-n` or ``C-x ` `` / `M-g M-p` |
 | Merge conflicts: next / previous; keep ours / theirs / both / base | `C-c ^ n` / `C-c ^ p`; `C-c ^ m` / `o` / `a` / `b` (in files with markers) |
 | Next / previous occurrence of the symbol at point | `M-s h n` / `M-s h p` |
 | Edit the lines of `*Occur*`: start / apply / discard | `e` / `C-c C-c` / `C-c C-k` |
@@ -627,7 +628,7 @@ Every command is under `C-c l` (which-key lists them); the frequent ones have a 
 | `lsp_info` / `lsp_restart` / `lsp_stop` | `S-i` / `S-r` / `q` | | The servers of the buffer |
 | `lsp_answer` | `y` | | Answer a server's question |
 
-The CUA preset has `M-.`, `M-?`, `M-,`, `F12` / `S-F12` (definition / references), `F8` / `S-F8` (diagnostics) and `F2` (rename).
+The CUA preset has `M-.`, `M-?`, `M-,`, `F4` / `S-F4` (next / previous error), `F12` / `S-F12` (definition / references), `F8` / `S-F8` (diagnostics) and `F2` (rename).
 
 Without a language server for the buffer, `M-.` searches the project for the symbol at point with `rg`: lines that look like its definition come first, and a single one is gone to.
 

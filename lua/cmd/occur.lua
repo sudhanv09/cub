@@ -43,6 +43,7 @@ local edit = require "edit"
 local undo = require "undo"
 local decor = require "decor"
 local echo = require "echo"
+local places = require "places"
 local prompt = require "prompt"
 local window = require "window"
 local search = require "cmd.search"
@@ -50,16 +51,6 @@ local search = require "cmd.search"
 local M = {}
 
 local OCCUR_BUF_NAME = "*Occur*"
-
--- *Grep* (cmd.grep) shares the next-error-like commands of *Occur*.
-local function grep_mode_fn(name)
-  local buf = buffer.current()
-  if buf and buf.major_mode == "grep-mode" then
-    local ok, mod = pcall(require, "cmd.grep")
-    if ok and mod[name] then return mod[name] end
-  end
-  return nil
-end
 
 -- buf -> editable *Occur* session { orig_text, orig_spans, orig_point, line_count }.
 local edit_sessions = setmetatable({}, { __mode = "k" })
@@ -144,6 +135,8 @@ local function fill_occur(occur_buf, source, query, pattern_mode)
   undo.reset(occur_buf)
   decor.set(occur_buf, "occur", spans)
   occur_buf._occur_entries = entries
+  places.used(occur_buf)
+  occur_buf.place_line = nil
   return #parts
 end
 
@@ -207,24 +200,19 @@ commands.define("occur", function(query_arg, pattern_arg)
   echo.show(probe .. (probe == 1 and " match" or " matches"))
 end, "Show lines matching a query (C-u: Lua pattern) in *Occur*")
 
-commands.define("occur_visit", function()
-  local grep = grep_mode_fn("grep_visit")
-  if grep then return grep() end
-  local obuf, v = buffer.current(), view.current()
-  if not obuf or obuf.major_mode ~= "occur-mode" or not v or v.buf ~= obuf then return end
+-- The match of the entry on `line` at or after `column` of the list's line.
+local function locate(obuf, line, column)
   local src = obuf._occur_source
   if not src or not src.alive then
     echo.show("Source buffer is gone")
     return
   end
-  local line = obuf:byte_to_line(v:point())
-  local entry = obuf._occur_entries and obuf._occur_entries[line]
-  if not entry or #entry.matches == 0 then
+  local entry = obuf._occur_entries[line]
+  if #entry.matches == 0 then
     echo.show("No occurrence on this line")
     return
   end
-  local offset = v:point() - obuf:line_to_byte(line) - entry.prefix_len
-  if offset < 0 then offset = 0 end
+  local offset = math.max(0, column - entry.prefix_len)
   local chosen
   for _, mt in ipairs(entry.matches) do
     if offset >= mt.rel and offset < mt.rel + math.max(mt.len, 1) then
@@ -239,61 +227,21 @@ commands.define("occur_visit", function()
   end
   chosen = chosen or entry.matches[#entry.matches]
   local pos = math.min(chosen.marker.pos, src:len())
-  local target_win
-  for _, w in ipairs(window.list()) do
-    if w.view.buf == src then target_win = w; break end
-  end
-  if not target_win then
-    target_win = window.display_buffer(src, { select = false })
-  end
-  target_win.view:set_point(pos)
-  target_win.view:ensure_visible()
-  window.select(target_win)
-  local narrow = package.loaded.narrow
-  if narrow and narrow.active and narrow.active(src) then
-    local lo, hi = narrow.bounds(src)
-    if pos < lo or pos > hi then
-      echo.show("Position is outside the narrowed part")
-    end
-  end
-end, "Jump to the match of the current *Occur* entry in its source buffer")
-
-local function move_entry(dir)
-  local obuf, v = buffer.current(), view.current()
-  if not obuf or obuf.major_mode ~= "occur-mode" or not v or v.buf ~= obuf then return end
-  local entries = obuf._occur_entries
-  if not entries then return end
-  local line = obuf:byte_to_line(v:point())
-  local n = obuf:line_count()
-  local target
-  local i = line
-  for _ = 1, n do
-    i = i + dir
-    if i < 0 then i = n - 1 elseif i >= n then i = 0 end
-    if entries[i] then target = i; break end
-  end
-  if target then
-    v:set_point(obuf:line_to_byte(target))
-    v:ensure_visible()
-  end
+  return {
+    buf = src,
+    pos = function() return pos end,
+    shown = function()
+      local narrow = package.loaded.narrow
+      if narrow and narrow.active and narrow.active(src) then
+        local lo, hi = narrow.bounds(src)
+        if pos < lo or pos > hi then echo.show("Position is outside the narrowed part") end
+      end
+    end,
+  }
 end
 
-commands.define("occur_next", function()
-  local grep = grep_mode_fn("grep_next")
-  if grep then return grep() end
-  move_entry(1)
-end, "Move to the next *Occur* entry")
-commands.define("occur_prev", function()
-  local grep = grep_mode_fn("grep_prev")
-  if grep then return grep() end
-  move_entry(-1)
-end, "Move to the previous *Occur* entry")
-
-commands.define("occur_rerun", function()
-  local grep = grep_mode_fn("grep_rerun")
-  if grep then return grep() end
-  local obuf, v = buffer.current(), view.current()
-  if not obuf or obuf.major_mode ~= "occur-mode" or not v or v.buf ~= obuf then return end
+local function rerun(obuf)
+  local v = view.current()
   local src = obuf._occur_source
   if not src or not src.alive then
     echo.show("Source buffer is gone")
@@ -311,18 +259,17 @@ commands.define("occur_rerun", function()
   else
     echo.show(count .. (count == 1 and " match" or " matches"))
   end
-end, "Rerun *Occur* with the same query and mode")
+end
 
-commands.define("occur_quit", function()
-  local grep = grep_mode_fn("grep_quit")
-  if grep then return grep() end
-  local buf = buffer.current()
-  if not buf or buf.major_mode ~= "occur-mode" then
-    echo.show("Not in an *Occur* buffer")
-    return
-  end
-  window.quit_window()
-end, "Close the *Occur* window")
+local occur_map = places.list("occur", {
+  mode = "occur-mode",
+  title = "*Occur*",
+  article = "an",
+  none = "No occurrence on this line",
+  entries = function(obuf) return obuf._occur_entries end,
+  locate = locate,
+  rerun = rerun,
+})
 
 local function source_line_of_entry(source, entry)
   local marker = entry.matches[1] and entry.matches[1].marker
@@ -492,12 +439,6 @@ commands.define("occur_abort_edits", function()
   echo.show("Discarded *Occur* edits")
 end, "Discard edits in *Occur* and return to occur-mode")
 
-local occur_map = keymap.new()
-keymap.bind(occur_map, "enter", "occur_visit")
-keymap.bind(occur_map, "n", "occur_next")
-keymap.bind(occur_map, "p", "occur_prev")
-keymap.bind(occur_map, "g", "occur_rerun")
-keymap.bind(occur_map, "q", "occur_quit")
 keymap.bind(occur_map, "e", "occur_edit_text")
 
 modes.define_major("occur-mode", {
