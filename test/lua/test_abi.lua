@@ -572,10 +572,38 @@ local checks = {
     eq(C.cub_view_set_inline(view, a, 2), -7)
     a[0].pos, a[1].pos = 0, 100000
     eq(C.cub_view_set_inline(view, a, 2), -2)
-    a[1].pos, a[1].kind = 3, 2
+    a[1].pos, a[1].kind = 3, 4
     eq(C.cub_view_set_inline(view, a, 2), -7)
+    a[1].text, a[1].len, a[1].kind = nil, 1, core.ui.INLINE_HIDE
+    eq(C.cub_view_set_inline(view, a, 2), 0)
+    a[1].face, a[1].kind = 12345, core.ui.INLINE_IMAGE
+    eq(C.cub_view_set_inline(view, a, 2), 0, "a freed picture shows nothing")
     eq(C.cub_view_set_inline(99999, a, 1), -1)
     eq(C.cub_view_set_inline(view, nil, 0), 0)
+  end,
+  cub_image_load = function()
+    eq(C.cub_image_load(nil, 1, 10, 10), -7)
+    eq(C.cub_image_load("x", 1, 0, 10), -7)
+  end,
+  cub_image_info = function()
+    local path = "test/data/small.png"
+    local id = C.cub_image_load(path, #path, 100, 2)
+    assert(id > 0)
+    local w, h = ffi.new("int[1]"), ffi.new("int[1]")
+    local rc
+    repeat rc = C.cub_image_info(id, w, h) until rc ~= 0
+    eq(rc, 1)
+    eq(w[0] .. "x" .. h[0], "3x2", "shrunk to fit")
+    eq(C.cub_image_free(id), 0)
+    eq(C.cub_image_info(id, w, h), -1)
+    id = C.cub_image_load("/no/such.png", 12, 10, 10)
+    repeat rc = C.cub_image_info(id, nil, nil) until rc ~= 0
+    eq(rc, -3)
+    eq(C.cub_image_free(id), 0)
+  end,
+  cub_image_free = function()
+    eq(C.cub_image_free(0), -1)
+    eq(C.cub_image_free(12345), -1)
   end,
   cub_view_set_marks = function()
     local m = ffi.new("CubLineMark[2]", { { 1, 3, 0 }, { 4, 3, 0 } })
@@ -899,6 +927,7 @@ local run_order = {
   "cub_view_scroll_by_rows", "cub_view_ensure_visible", "cub_view_recenter_anchor",
   "cub_view_visual_move", "cub_view_visual_line_bounds", "cub_view_visible_range",
   "cub_view_set_layout_spans", "cub_view_set_inline", "cub_view_page_rows",
+  "cub_image_load", "cub_image_info", "cub_image_free",
   "cub_view_free",
   "cub_buf_delete", "cub_buf_crlf", "cub_buf_set_crlf", "cub_file_write", "cub_file_load", "cub_file_stat", "cub_dir_list",
   "cub_file_writable", "cub_file_realpath", "cub_file_hash",
