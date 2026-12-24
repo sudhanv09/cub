@@ -111,6 +111,7 @@ local function word_end(buf, pos, wc, reach)
   return pos
 end
 
+M.MAX_BYTES = MAX_BYTES -- longer words are no candidates
 function M.word_start(buf, pos) return word_start(buf, pos, custom_word_char(buf), REACH) end
 function M.word_end(buf, pos) return word_end(buf, pos, custom_word_char(buf), REACH) end
 

@@ -115,7 +115,7 @@ vars.define("completion_popup_min_length", {
 local sources = {} -- by priority, highest first
 local by_name = {}
 local ran = nil -- the command of this event, when it decides what happens to the popup
--- { buf, view, win, gen, point, low, finish, manual, anchor, near,
+-- { buf, view, win, gen, point, low, finish, manual, anchor,
 --   states = { [name] = { name, priority, source, start, field, items, request,
 --                         all, asked, incomplete, offered } },
 --   sorted = the first candidates in order, count, index, first, rows, rect, visible, dirty,
@@ -234,13 +234,22 @@ end
 -- Matching and order
 ---------------------------------------------------------------------------
 
+-- The words around the one being typed, read once for it when the first candidate matches.
+local near_buf, near_low, near_words
+local function near_of(buf, low)
+  if near_buf ~= buf or near_low ~= low then
+    near_buf, near_low, near_words = buf, low, words.near(buf, low)
+  end
+  return near_words
+end
+
 -- Appends to `out` (which may be `items`) the candidates of state `st` that match its field.
 local function filter(s, st, items, out)
   local field = st.field
   local matcher = rank.compile(field)
   local n = #out
   if out == items then n = 0 end
-  local near = s.near
+  local near
   for i = 1, #items do
     local c = items[i]
     local text = c.match or c.text
@@ -255,6 +264,7 @@ local function filter(s, st, items, out)
       if c.from and c.from < st.start then m = rank.compile(s.buf:read(c.from, st.start - c.from) .. field) end
       local tier = m:tier(text, folded)
       if tier then
+        near = near or near_of(s.buf, s.low)
         c.tier, c.state = tier, st
         c.recent, c.dist = recent[text] or 0, near[text] or math.huge
         n = n + 1
@@ -512,11 +522,9 @@ local function update(open, manual)
     dismissed = nil
   end
 
-  local same = old ~= nil and old.low == low
   local s = {
     buf = buf, view = v, win = window.current(), gen = buf.gen, point = point,
     low = low, finish = words.word_end(buf, point), manual = manual,
-    near = same and old.near or words.near(buf, low),
     states = {}, sorted = {}, count = 0, index = 0, first = 1, dirty = true,
     visible = {},
   }
@@ -536,6 +544,7 @@ hooks.add("post_command", function(name)
     ran = name
   elseif name:sub(1, 17) ~= "completion_popup_" then
     forget_listing()
+    near_buf, near_words = nil, nil
   end
 end)
 
@@ -681,7 +690,7 @@ end, "Complete the word before point in a popup at the cursor")
 M.register("words", {
   range = function(buf, pos)
     local start = words.word_start(buf, pos)
-    if start == pos then return nil end
+    if start == pos or pos - start > words.MAX_BYTES then return nil end
     local first = buf:read(start, 1):byte()
     if first >= 48 and first <= 57 then return nil end
     return start
