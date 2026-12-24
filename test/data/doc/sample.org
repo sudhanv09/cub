@@ -3,6 +3,10 @@
 
 * NEXT [#A] Heading :tag:two:
 SCHEDULED: <2024-01-01 Mon +1w -3d> DEADLINE: <2024-01-05 Fri 10:00>
+:PROPERTIES:
+:ID: abc
+:END:
+
 A paragraph with *bold*, /italic/, _underline_, +strike+, ~code~, =verbatim=,
 a [[https://example.org][link]], a plain https://example.org/x, <2024-01-01 Mon>,
 a [fn:1] and [50%] <<target>> <<<radio>>> \alpha.
@@ -22,10 +26,6 @@ a [fn:1] and [50%] <<target>> <<<radio>>> \alpha.
 print(1)
 ,* escaped
 #+end_src
-
-:PROPERTIES:
-:ID: abc
-:END:
 
 #+begin_quote
 quoted

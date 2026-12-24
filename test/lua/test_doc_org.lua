@@ -26,7 +26,9 @@ for _, b in ipairs(blocks) do seen[b.kind] = true end
 for _, k in ipairs { "paragraph", "list", "item", "table", "code_block", "properties", "quote", "comment", "rule" } do
   H.ok(seen[k], "node kind present: " .. k)
 end
-local root = doc.inline(tree, blocks[1])
+local first_para
+for _, b in ipairs(blocks) do if b.kind == "paragraph" then first_para = b break end end
+local root = doc.inline(tree, first_para)
 local ik = {}
 local function walk(ns)
   for _, n in ipairs(ns) do ik[n.kind] = true; if n.children then walk(n.children) end end
