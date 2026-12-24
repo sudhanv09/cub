@@ -36,7 +36,6 @@ fn void rows_set_state(long view, long buf, long point,
     .fill_column = fill_column,
     .show_whitespace = show_whitespace,
     .tab_width = tab_width,
-    .reserved = 0,
   };
   assert(cub_view_set(view, &st) == CUB_OK);
 }

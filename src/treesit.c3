@@ -2192,7 +2192,7 @@ fn void ts_update_view_syntax(UiView* v, TextBuf* text, List{TsByteRange}* range
     .span_gen = st.span_gen,
     .folds_gen = v.folds_gen,
     .narrow_gen = v.narrow_gen,
-    .wrap = v.state.wrap,
+    .wrap = v.wrap_key(),
     .scroll_x = v.state.scroll_x,
     .inj_gen = tb.inj_gen,
     .range_count = (uint)ranges.len(),

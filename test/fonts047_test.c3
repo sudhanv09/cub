@@ -14,7 +14,7 @@ fn void fonts047_set_state(long view, long buf, long point, int family = 0,
     .buf = buf, .point = point, .mark = 0, .mark_active = 0,
     .scroll_line = scroll_line, .scroll_row_byte = 0, .scroll_y_px = 0,
     .scroll_x = scroll_x, .wrap = wrap, .fill_column = 0,
-    .show_whitespace = 0, .tab_width = 2, .family = family, .reserved = 0,
+    .show_whitespace = 0, .tab_width = 2, .family = family,
   };
   assert(cub_view_set(view, &st) == CUB_OK);
 }

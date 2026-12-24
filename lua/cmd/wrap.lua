@@ -5,6 +5,7 @@
 --
 -- Commands
 --   visual_line_mode      toggles visual-line-mode on the current buffer
+--   toggle_wrap_at_fill_column  rows end at fill_column or at the window's edge, in this buffer
 --   next_visual_line      remaps next_line keys     moves down one visual row (keeps goal_x)
 --   previous_visual_line  remaps previous_line keys moves up one visual row (keeps goal_x)
 --   visual_line_start     remaps line_start keys    moves to the start of the visual row
@@ -21,10 +22,18 @@ local keymap = require "keymap"
 local modes = require "modes"
 local hooks = require "hooks"
 local echo = require "echo"
+local vars = require "vars"
 local kill = require "cmd.kill"
 
 local MODE_NAME = "visual-line-mode"
 local M = {}
+
+vars.define("wrap_at_fill_column", {
+  default = false,
+  type = "boolean",
+  buffer_local = true,
+  doc = "Whether visual_line_mode wraps at fill_column in windows that are wider.",
+})
 
 local VISUAL_REMAP = {
   next_line = "next_visual_line",
@@ -116,6 +125,11 @@ local function sync_view_wrap(v)
     else
       v.scroll_row_byte = 0
     end
+    v:invalidate()
+  end
+  local column = want and vars.get("wrap_at_fill_column", v.buf) and vars.get("fill_column", v.buf) or 0
+  if v.wrap_column ~= column then
+    v.wrap_column = column
     v:invalidate()
   end
 end
@@ -336,6 +350,18 @@ commands.define("visual_line_mode", function()
   end
   echo.show(enabled and "Visual-Line mode enabled" or "Visual-Line mode disabled")
 end, "Toggle visual-line-mode soft wrapping on the current buffer")
+
+commands.define("toggle_wrap_at_fill_column", function()
+  local buf = buffer.current()
+  local on = not (vars.get("wrap_at_fill_column", buf) and modes.is_minor_enabled(buf, MODE_NAME))
+  vars.set_local(buf, "wrap_at_fill_column", on)
+  if on and not modes.is_minor_enabled(buf, MODE_NAME) then
+    buf._visual_line_explicit = true
+    modes.enable_minor(buf, MODE_NAME)
+  end
+  invalidate_buf_views(buf)
+  echo.show(on and "Lines wrap at column " .. vars.get("fill_column", buf) or "Lines wrap at the window's edge")
+end, "Wrap long lines at fill_column, or at the window's edge again")
 
 hooks.add("buffer_opened", maybe_auto_enable)
 hooks.add("help-mode_hook", maybe_auto_enable)

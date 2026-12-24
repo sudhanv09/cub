@@ -88,6 +88,7 @@ function M.new(buf)
     scroll_x = 0,
     wrap = false,
     fill_column = 0,
+    wrap_column = 0,
     show_whitespace = 0,
     family = 0, -- 0 = default (mono); a proportional family id for prose views
     follow = true,
@@ -335,6 +336,7 @@ function View:push()
     scroll_x = self.scroll_x,
     wrap = self.wrap,
     fill_column = self.fill_column,
+    wrap_column = self.wrap_column,
     show_whitespace = self.show_whitespace,
     tab_width = vars.get("tab_width", self.buf) or 0,
     family = self:resolve_family(),
@@ -405,7 +407,7 @@ local function same_as_last(self, dirty)
     and s.mark_active == self.mark_active and s.scroll_line == self.scroll_line
     and s.scroll_row_byte == self.scroll_row_byte and s.scroll_y_px == self.scroll_y_px
     and s.scroll_x == self.scroll_x and s.wrap == self.wrap
-    and s.fill_column == self.fill_column and s.show_whitespace == self.show_whitespace
+    and s.fill_column == self.fill_column and s.wrap_column == self.wrap_column and s.show_whitespace == self.show_whitespace
     and s.tab_width == effective_tab_width(buf)
     and s.follow == self.follow and s.name == buf.name
     and s.dirty == dirty and s.read_only == buf.read_only and s.mode_gen == modes.gen
@@ -457,6 +459,7 @@ function View:sync()
   s.gen, s.point, s.mark, s.mark_active = buf.gen, pos, self._mark.pos, self.mark_active
   s.scroll_line, s.scroll_row_byte, s.scroll_y_px = self.scroll_line, self.scroll_row_byte, self.scroll_y_px
   s.scroll_x, s.wrap, s.fill_column, s.show_whitespace = self.scroll_x, self.wrap, self.fill_column, self.show_whitespace
+  s.wrap_column = self.wrap_column
   s.tab_width = effective_tab_width(buf)
   s.follow = self.follow
   s.name, s.dirty, s.read_only, s.mode_gen = buf.name, dirty, buf.read_only, mode_gen

@@ -35,7 +35,7 @@ typedef struct {
   unsigned int show_whitespace;
   int tab_width;
   int family;
-  int reserved;
+  int wrap_column;
 } CubViewState;
 
 typedef struct {
@@ -844,7 +844,7 @@ function ui.view_new(b) return check(C.cub_view_new(b), "ui.view_new") end
 
 local state_out = ffi.new("CubViewState")
 -- st: { buf, point, mark, mark_active, scroll_line, scroll_row_byte, scroll_y_px,
---       scroll_x, wrap, fill_column, show_whitespace, tab_width, family }
+--       scroll_x, wrap, fill_column, show_whitespace, tab_width, family, wrap_column }
 function ui.view_set(view, st)
   state_out.buf = st.buf
   state_out.point = st.point
@@ -856,10 +856,10 @@ function ui.view_set(view, st)
   state_out.scroll_x = st.scroll_x or 0
   state_out.wrap = st.wrap and 1 or 0
   state_out.fill_column = st.fill_column or 0
+  state_out.wrap_column = st.wrap_column or 0
   state_out.show_whitespace = st.show_whitespace or 0
   state_out.tab_width = st.tab_width or 0
   state_out.family = st.family or 0
-  state_out.reserved = 0
   check(C.cub_view_set(view, state_out), "ui.view_set")
 end
 

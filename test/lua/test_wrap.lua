@@ -3,6 +3,7 @@ local core = require "core"
 local buffer = require "buffer"
 local view = require "view"
 local modes = require "modes"
+local vars = require "vars"
 local hooks = require "hooks"
 local commands = require "commands"
 local decor = require "decor"
@@ -461,3 +462,55 @@ check_visual_row_motion()
 check_auto_enable()
 check_decor_visible_range()
 check_visual_paging_and_m6()
+
+-- wrap_at_fill_column: rows of at most fill_column cells in wide windows, the window's width
+-- in narrow ones; drawing, bounds and moving agree and the text stays.
+do
+  local buf, v = H.buf(), view.current()
+  local word = "abcd "
+  local text = word:rep(60) .. "\nnext\n"
+  H.set_text(text, 0)
+  vars.set_local(buf, "fill_column", 20)
+  local function rows()
+    v:sync()
+    local ends, pos = {}, 0
+    while pos < 300 do
+      local s, e = core.ui.visual_line_bounds(v.id, pos)
+      H.eq(s, pos, "rows follow each other")
+      H.ok(e > s, "a row is never empty")
+      ends[#ends + 1] = e - s
+      pos = e + 1 -- the space a row breaks at is not part of its bounds
+    end
+    return ends
+  end
+  if modes.is_minor_enabled(buf, "visual-line-mode") then modes.disable_minor(buf, "visual-line-mode") end
+  mx("toggle_wrap_at_fill_column")
+  H.ok(modes.is_minor_enabled(buf, "visual-line-mode"), "turns wrapping on")
+  H.eq(#rows(), 15, "four words of five cells on each row")
+  H.keys("C-n")
+  H.eq(v:point(), 20, "down one row")
+  H.keys("C-e C-n")
+  H.eq(buf:byte_to_line(v:point()), 0, "still in the line")
+  vars.set_local(buf, "fill_column", 40)
+  H.eq(#rows(), 8, "follows fill_column")
+  vars.set_local(buf, "fill_column", 100000)
+  local wide = #rows()
+  mx("toggle_wrap_at_fill_column")
+  H.eq(#rows(), wide, "a column outside of the window: its edge")
+  H.eq(v.wrap_column, 0)
+  H.ok(modes.is_minor_enabled(buf, "visual-line-mode"), "still wrapped, at the edge")
+  -- A word longer than the column is split; a wide character is not.
+  vars.set_local(buf, "fill_column", 5)
+  vars.set_local(buf, "wrap_at_fill_column", true)
+  H.set_text("abcdefghijkl 日本語", 0)
+  v:sync()
+  local starts = {}
+  for _, pos in ipairs { 0, 4, 5, 10, 13, 16, 19 } do
+    starts[#starts + 1] = (core.ui.visual_line_bounds(v.id, pos))
+  end
+  H.eq(table.concat(starts, " "), "0 0 5 10 13 13 19", "two wide characters fit, the third does not")
+  H.eq(buf:text(), "abcdefghijkl 日本語")
+  modes.disable_minor(buf, "visual-line-mode")
+  v:sync()
+  H.eq(v.wrap_column, 0, "nothing without wrapping")
+end

@@ -74,6 +74,17 @@ struct UiView
   RowCacheKey row_key;
 }
 
+// What the view's rows depend on: 0 without wrapping, else its column + 1.
+fn int UiView.wrap_key(&self) => self.state.wrap != 0 ? self.state.wrap_column + 1 : 0;
+
+// Width of a wrapped row: the text area, or wrap_column columns when that is less.
+fn int UiState.view_wrap_width(&self, UiView* v, UiLayout* layout)
+{
+  int width = self.r.wrap_width(layout);
+  long column = (long)v.state.wrap_column * (long)max(self.r.cell_adv_px, 1);
+  return column > 0 && column < width ? (int)column : width;
+}
+
 fn void UiView.release(&self)
 {
   self.spans.free();
@@ -251,7 +262,7 @@ fn void view_inline_cfg(UiState* u, UiView* v, UiConfig* cfg)
   CubViewRect rect = ui_view_rect(u, v);
   NarrowBounds nb = compute_narrow_bounds(text, v.narrowed, v.narrow_start, v.narrow_end);
   UiLayout layout = u.r.view_layout(cfg, &rect, nb.line_count, v.prompt);
-  int room = u.r.wrap_width(&layout) - 2 * u.r.space_adv_px;
+  int room = u.view_wrap_width(v, &layout) - 2 * u.r.space_adv_px;
   cfg.inline_max = room > 0 ? room : 0;
 }
 
@@ -269,7 +280,7 @@ fn ViewFrame view_frame(UiState* u, UiView* v, TextBuf* text)
   CubViewRect rect = ui_view_rect(u, v);
   NarrowBounds nb = compute_narrow_bounds(text, v.narrowed, v.narrow_start, v.narrow_end);
   UiLayout layout = u.r.view_layout(&vcfg, &rect, nb.line_count, v.prompt);
-  return { .rect = rect, .nb = nb, .layout = layout, .wrap_w = u.r.wrap_width(&layout) };
+  return { .rect = rect, .nb = nb, .layout = layout, .wrap_w = u.view_wrap_width(v, &layout) };
 }
 
 fn UiLayout ui_view_layout(UiState* u, UiView* v, TextBuf* text)
@@ -458,7 +469,7 @@ fn RowCacheKey make_row_key(UiState* u, UiView* v, TextBuf* text, CubViewRect* r
     .scroll_row_byte = v.state.scroll_row_byte,
     .scroll_y_px = v.state.scroll_y_px,
     .scroll_x = v.state.scroll_x,
-    .wrap = v.state.wrap,
+    .wrap = v.wrap_key(),
     .rect = *rect,
     .fb_w = u.r.fb_w,
     .fb_h = u.r.fb_h,
@@ -496,7 +507,7 @@ fn void ensure_rows(UiState* u, UiView* v, TextBuf* text, CubViewRect* rect, UiL
 
   v.rows_len = 0;
 
-  int wrap_w = u.r.wrap_width(layout);
+  int wrap_w = u.view_wrap_width(v, layout);
   int y_px;
   RowCursor cur = normalize_anchor(u, v, text, nb, wrap_w, v.state.scroll_line, v.state.scroll_row_byte, v.state.scroll_y_px, &y_px);
   int y_top = layout.text_y - y_px;
@@ -923,6 +934,7 @@ fn int cub_view_set(long view, CubViewState* state) @export("cub_view_set")
   if (state.mark_active != 0 && (state.mark < 0 || state.mark > len)) return CUB_E_RANGE;
   if (state.scroll_line < 0 || state.scroll_row_byte < 0 || state.scroll_y_px < 0 || state.scroll_x < 0) return CUB_E_RANGE;
   if (state.wrap < 0 || state.wrap > 1 || state.fill_column < 0 || state.tab_width < 0) return CUB_E_INVALID;
+  if (state.wrap_column < 0) return CUB_E_INVALID;
   if (state.family < 0 || state.family >= MAX_FAMILIES) return CUB_E_INVALID;
 
   if (v.state.buf != state.buf || v.state.family != state.family)
@@ -991,7 +1003,7 @@ fn int cub_view_point_x(long view) @export("cub_view_point_x")
     VisualRow* row;
     int x = u.r.point_x_in_rows(v.rows[:v.rows_len], text, point, &vcfg, 0, false, &row);
     if (row != null) return x;
-    int wrap_w = u.r.wrap_width(&layout);
+    int wrap_w = u.view_wrap_width(v, &layout);
     RowCursor rc = row_cursor_for_pos(u, v, text, &nb, wrap_w, (long)point);
     return u.r.point_x_in_row(text, rc.row_start, point, &vcfg);
   }
