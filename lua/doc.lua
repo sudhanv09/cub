@@ -40,7 +40,8 @@
 --   Markdown uses the same section model and tree methods as Org.  Sections
 --   start at top-level ATX/Setext headings outside fenced code, HTML blocks,
 --   quotes and lists; a section stores the scanner context state at its start
---   (fence, HTML block, quote/list, front matter).  Block and inline ranges are
+--   (fence, HTML block, quote/list, front matter).  An empty document has one
+--   empty preamble section in both formats.  Block and inline ranges are
 --   section-relative.  `tree:apply_edit` re-scans from a settled section with
 --   a resumable line scanner and splices only the changed sections.  If a
 --   scan cannot settle within the first slice it continues in timer slices.

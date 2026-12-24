@@ -174,6 +174,7 @@ print(string.format("CommonMark 0.31.2 examples: %d/%d pass", pass, total))
 if os.getenv("FAILS") then local ff=io.open("/tmp/cfails.txt","w"); ff:write(table.concat(fails," ")); ff:close() end
 H.ok(pass >= 645, "CommonMark pass count regressed")
 -- Incremental Markdown edits: sections, fences, setext headings and link
+-- reference definitions compared with a fresh parse, blocks and inline objects.-- Incremental Markdown edits: sections, fences, setext headings and link
 -- reference definitions compared with a fresh parse, blocks and inline objects.
 local function md_flat(v)
   return (tostring(v):gsub("\n", "\\n"):gsub("\r", "\\r"))
@@ -220,6 +221,40 @@ local function md_shape(tree)
   end
   return table.concat(out, "\n")
 end
+-- Empty document convention and heading-at-EOF boundary edits.  These catch
+-- starting from an empty tree (no sections) and edits at the end of a heading
+-- line without a trailing newline, which the earlier random test never made.
+H.eq(#doc.parse("", "markdown").sections, 1, "empty markdown has one preamble section")
+H.eq(#doc.parse("", "org").sections, 1, "empty org has one preamble section")
+do
+  local edit = require "edit"
+  local buffer = require "buffer"
+  local function check_case(name, init, s, f, ins)
+    local b = buffer.new("case-" .. name .. ".md")
+    H.view():set_buffer(b)
+    buffer.set_current(b)
+    edit.replace(b, 0, 0, init)
+    local d = doc.for_buffer(b, { format = "markdown" })
+    local t0 = d:tree()
+    edit.replace(b, s, f, ins)
+    local t = d:tree()
+    if t.finish_pending then t:finish_pending() end
+    local fresh = doc.parse(b:text(), "markdown")
+    H.eq(doc.rebuild(t), b:text(), "markdown case rebuild " .. name)
+    local a, bsh = md_shape(t), md_shape(fresh)
+    H.eq(a, bsh, "markdown case shape " .. name)
+    H.eq(#t.sections, #fresh.sections, "markdown case sections " .. name)
+    buffer.kill(b, { force = true })
+  end
+  check_case("from-empty", "", 0, 0, "# A\n\ntext\n")
+  check_case("to-empty", "# A\n", 0, 4, "")
+  check_case("replace-all", "# A\n# B\n", 0, 8, "x\n")
+  check_case("append-heading", "# A\n", 4, 4, "# B\n")
+  check_case("prepend", "# A\n", 0, 0, "\n")
+  check_case("heading-eof-append", "# X\n# A", 7, 7, "!")
+  check_case("heading-eof-replace-all", "# A\n# B\n", 0, 8, "x\n")
+end
+
 local md_base = table.concat {
   "# Top\n\n",
   "Intro [ref] and [other] here with *em*.\n\n",
@@ -350,6 +385,27 @@ end
 H.ok(md_slice_check(md_base, 101, 400) > 10, "sliced markdown LF")
 H.ok(md_slice_check((md_base:gsub("\n", "\r\n")):sub(1, -3), 102, 400) > 10, "sliced markdown CRLF no final newline")
 H.ok(md_slice_check("# H\n\nbad byte \255 and [ref]\n\n[ref]: /x", 103, 300) > 10, "sliced markdown invalid UTF-8 no final newline")
+
+-- Several edits while a scan is pending; finish_pending gives the exact tree.
+do
+  local text = md_base
+  local kept = doc.parse(text, "markdown")
+  kept._scan_budget_ms = 0.000001
+  local saw_pending = false
+  local edits = { {0, 0, "```\n"}, {2, 2, "x"}, {5, 0, "# P\n"}, {0, 1, ""}, {10, 11, "y\n"} }
+  for _, e in ipairs(edits) do
+    local start, old_len, ins = e[1], e[2], e[3]
+    if start > #text then start = #text end
+    if start + old_len > #text then old_len = #text - start end
+    text = text:sub(1, start) .. ins .. text:sub(start + old_len + 1)
+    kept:apply_edit(start, start + #ins, old_len, function(s, n) return text:sub(s + 1, s + n) end)
+    if kept.pending_resplit then saw_pending = true end
+  end
+  H.ok(saw_pending, "edits while pending observed")
+  kept:finish_pending()
+  H.eq(doc.rebuild(kept), text, "pending finish rebuild")
+  H.eq(md_shape(kept), md_shape(doc.parse(text, "markdown")), "pending finish shape")
+end
 
 H.eq(doc.rebuild(doc.parse("", "markdown")), "", "empty markdown")
 H.eq(doc.rebuild(doc.parse("a\r\nb", "markdown")), "a\r\nb", "CRLF no final newline")

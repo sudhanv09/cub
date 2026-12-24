@@ -1365,7 +1365,6 @@ end
 local function builder_section(b)
   local sec = {
     text = table.concat(b.lines), length = b.length, lines = #b.lines,
-    doc_start = b.start_pos, doc_line = b.start_line,
     state = b.state,
     has_heading = b.heading_kind ~= nil, heading_kind = b.heading_kind,
     heading_lines = b.heading_lines, heading_line = b.heading_line,
@@ -1380,9 +1379,9 @@ local function builder_section(b)
   return sec
 end
 
-local function finalize_builder(scanner)
+local function finalize_builder(scanner, force)
   local b = scanner.builder
-  if b and #b.lines > 0 then
+  if b and (#b.lines > 0 or force) then
     scanner.sections[#scanner.sections + 1] = builder_section(b)
   end
 end
@@ -1696,7 +1695,7 @@ local function split_sections(text, tick)
     scan_line(sc, raw, textl, finish_pos - #raw, finish_pos, li)
     li = li + 1
   end
-  finalize_builder(sc)
+  finalize_builder(sc, true)
   if tick then tick() end
   return sc.sections
 end
@@ -1803,7 +1802,7 @@ function MarkdownTree:parse_section_body(section, tick)
     if tick and i % 64 == 0 then tick() end
     views[i] = line_view(p, i)
   end
-  parse_blocks(p, views, nil, { no_front = section.doc_start ~= 0 })
+  parse_blocks(p, views, nil, { no_front = self.sections[1] ~= section })
   local heading
   if section.has_heading then
     for i = 1, #p.blocks do
@@ -1862,7 +1861,7 @@ local CHUNK = 8192
 local function job_new(tree, read, k1, scan_start, delta, new_total, min_boundary, shift_from)
   local old = tree.sections
   local base_state = old[k1] and old[k1].state or new_state()
-  local base_line = old[k1] and old[k1].doc_line or 0
+  local base_line = scan_start == 0 and 0 or 1
   local job = {
     tree = tree, read = read, old = old, n = #old, k1 = k1,
     scan_start = scan_start, delta = delta, new_total = new_total,
@@ -1922,8 +1921,8 @@ end
 function job_next_line(job)
   if job.done then return false end
   if not job_fill(job) then
-    if job.scanner.builder and #job.scanner.builder.lines > 0 then
-      finalize_builder(job.scanner)
+    if job.scanner.builder and (#job.scanner.builder.lines > 0 or (job.k1 == 1 and job.scan_start == 0)) then
+      finalize_builder(job.scanner, job.k1 == 1 and job.scan_start == 0 and #job.scanner.sections == 0)
     end
     job.done = true
     return false
@@ -2071,7 +2070,7 @@ function MarkdownTree:apply_edit(start, new_finish, old_len, read)
       -- Editing the heading line (or a section without a heading) may move
       -- or remove its boundary, so start one section earlier.  An edit in
       -- the body starts at this section's own clean stored state.
-      if (not sec.has_heading) or start < sstart + sec.heading_bytes then
+      if (not sec.has_heading) or start <= sstart + sec.heading_bytes then
         k1 = sidx - 1
       end
     end

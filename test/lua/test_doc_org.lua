@@ -184,7 +184,33 @@ local function same_doc(kept, fresh)
   return true
 end
 
-local seed = 987654321
+-- Empty document edits: Org uses one empty preamble section; edits from and to
+-- the empty document must match a fresh parse (same convention as Markdown).
+do
+  local cases = {
+    { "", 0, 0, "* A\n\ntext\n" },
+    { "* A\n", 0, 4, "" },
+    { "* A\n* B\n", 0, 8, "x\n" },
+    { "* A\n", 4, 4, "* B\n" },
+    { "", 0, 0, "" },
+  }
+  for ci, c in ipairs(cases) do
+    local text = c[1]
+    local kept = doc.parse(text, "org")
+    if text == "" then H.eq(#kept.sections, 1, "empty org single section " .. ci) end
+    local s, f, ins = c[2], c[3], c[4]
+    text = text:sub(1, s) .. ins .. text:sub(f + 1)
+    kept:apply_edit(s, s + #ins, f - s, function(st, n) return text:sub(st + 1, st + n) end)
+    local fresh = doc.parse(text, "org")
+    H.eq(#kept.sections, #fresh.sections, "empty edit sections " .. ci)
+    H.eq(doc.rebuild(kept), text, "empty edit rebuild " .. ci)
+    H.ok(same_doc(kept, fresh), "empty edit tree " .. ci)
+  end
+end
+
+-- ---------------------------------------------------------------------------
+-- 20,000 random edits: kept document equals a fresh parse, untouched section
+-- tables stay identicallocal seed = 987654321
 local function rnd(m)
   seed = (seed * 1103515245 + 12345) % 2147483648
   return seed % m
