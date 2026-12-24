@@ -506,6 +506,12 @@ commands.define("notes_rename", function()
 
   local from = buf.path
   local on_disk = core.file.lstat(from) ~= nil
+  if on_disk and buf:is_dirty()
+      and not prompt.yes_no("Renaming saves the note with its unsaved changes; continue?") then
+    echo.show("Rename cancelled")
+    return
+  end
+  -- No more questions from here on: what is checked now still holds when the file is written.
   if buf:disk_state() ~= "same" then
     echo.error("Rename refused: the note changed on disk; save or revert it first")
     return
@@ -514,64 +520,53 @@ commands.define("notes_rename", function()
     echo.error("Rename refused: " .. from .. " is write-protected")
     return
   end
-  local name = notes.build_name({
-    id = entry.id, title = title, tags = entry.tags, format = entry.format,
-    ext = old_name:match("%.[^.]+$"),
-  })
+  local name = notes.retitle_name(old_name, title)
   local to = from:sub(1, #from - #old_name) .. name
   if name ~= old_name and (core.file.lstat(to) or buffer.find_by_path(to)) then
     echo.error("Rename refused: " .. name .. " exists")
     return
   end
-  local has_title, reason = notes.retitle(buf:text(), title, entry.format)
-  if not has_title and reason then
-    echo.error("Rename refused: " .. reason)
+  local text = buf:text()
+  local s, e, line = notes.retitle(text, title, entry.format)
+  if not s and e then
+    echo.error("Rename refused: " .. e)
     return
   end
-  if on_disk and buf:is_dirty() then
-    if not prompt.yes_no("Renaming saves the note with its unsaved changes; continue?") then
-      echo.show("Rename cancelled")
-      return
-    end
-    local ok, err = buf:save()
+
+  -- The title in the buffer, the file name, then one save; a failure takes back what came
+  -- before it.
+  local old_line = s and text:sub(s + 1, e)
+  local function set_title(from_byte, to_byte, new)
+    undo.boundary(buf)
+    edit.replace(buf, from_byte, to_byte, new, { allow_outside_narrow = true })
+    undo.boundary(buf)
+  end
+  if s and line ~= old_line then set_title(s, e, line) end
+  if on_disk then
+    local ok, err = true, nil
+    if name ~= old_name then ok, err = fileops.move(from, to) end
+    local moved = ok and name ~= old_name
+    if ok and buf:is_dirty() then ok, err = buf:save() end
     if not ok then
+      if s then
+        -- Hooks run by the save may have moved the line.
+        local now_s, now_e = notes.retitle(buf:text(), title, entry.format)
+        if now_s then set_title(now_s, now_e, old_line) end
+      end
+      if moved then
+        local back, berr = fileops.move(to, from)
+        if not back then
+          err = tostring(err) .. "; the file is still named " .. name .. ": " .. tostring(berr)
+        end
+      end
       echo.error("Rename failed: " .. tostring(err))
       return
     end
+    if moved then require("cmd.files").remove_autosave(from) end
+  elseif name ~= old_name then
+    buf:set_path(to)
   end
-
-  if name ~= old_name then
-    if on_disk then
-      local ok, err = fileops.move(from, to)
-      if not ok then
-        echo.error("Rename failed: " .. tostring(err))
-        return
-      end
-    else
-      buf:set_path(to)
-    end
-  end
-  local text = buf:text()
-  local s, e, line = notes.retitle(text, title, entry.format)
-  local old_line = s and text:sub(s + 1, e)
-  if s and line ~= old_line then
-    undo.boundary(buf)
-    edit.replace(buf, s, e, line, { allow_outside_narrow = true })
-    undo.boundary(buf)
-    if on_disk then
-      local ok, err = buf:save()
-      if not ok then
-        edit.replace(buf, s, s + #line, old_line, { allow_outside_narrow = true })
-        if name ~= old_name then
-          local back, berr = fileops.move(to, from)
-          if not back then err = tostring(err) .. "; the file is still named " .. name .. ": " .. tostring(berr) end
-        end
-        echo.error("Rename failed: " .. tostring(err))
-        return
-      end
-    end
-  end
-  echo.show(s and "Renamed to " .. name or "Renamed to " .. name .. "; the note has no title line")
+  echo.show("Renamed to " .. name .. (s and "" or "; the note has no title line"))
 end, "Rename the current note: file name and title together")
 
 commands.define("notes_search", function()

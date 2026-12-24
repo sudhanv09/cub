@@ -842,7 +842,7 @@ local function compute_spans(buf, tree, first_line, last_line)
               add(bs, bf, "org_drawer", 0)
             elseif kind == "planning" then
               local ptext = buf:read(bs, bf - bs)
-              for _, pattern in ipairs({ "SCHEDULED:%s*<[^>]*>", "DEADLINE:%s*<[^>]*>" }) do
+              for _, pattern in ipairs({ "SCHEDULED:%s*<[^>]*>", "DEADLINE:%s*<[^>]*>", "CLOSED:%s*%[[^%]]*%]" }) do
                 local ps, pe = ptext:find(pattern)
                 if ps then add(bs + ps - 1, bs + pe, "org_scheduled", 0) end
               end

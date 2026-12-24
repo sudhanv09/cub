@@ -8,9 +8,11 @@
 --     Lower case, punctuation/spaces/hyphens/underscores removed inside each tag,
 --     empty tags dropped, duplicates removed.
 --   notes.build_name(fields) -> filename
---     fields = { id, title, tags, format = "org" | "markdown", ext? }. Name is
---     ID--title__tag1_tag2.org (or .md, or ext); the title is cut at a UTF-8 character
+--     fields = { id, title, tags, format = "org" | "markdown" }. Name is
+--     ID--title__tag1_tag2.org (or .md); the title is cut at a UTF-8 character
 --     boundary when the name would exceed 255 bytes.
+--   notes.retitle_name(name, title) -> filename
+--     A note's name with another title; tags and extension stay as they are.
 --   notes.parse_name(filename) -> entry | nil
 --     entry = { id, title, slug, tags, format, ext, year, month, day, hour, min, sec,
 --               date = "YYYY-MM-DD", time = "HH:MM", datetime = "YYYY-MM-DD HH:MM" }
@@ -24,7 +26,7 @@
 --   notes.retitle(text, title, format) -> start, finish, line | nil, reason
 --     The edit that puts title into the front matter: its title line [start, finish) and
 --     the new one. nil alone when there is no title line; with a reason when the title
---     spans several lines.
+--     takes more than one line.
 --   notes.format_link(id, title, format) -> text
 --     [[denote:ID][title]] in Org, [title](denote:ID) in Markdown.
 --   notes.format_for_path(path) -> "org" | "markdown"
@@ -195,7 +197,7 @@ local MAX_NAME_BYTES = 255
 function M.build_name(fields)
   fields = fields or {}
   local id = tostring(fields.id or "")
-  local ext = fields.ext or format_ext(fields.format)
+  local ext = format_ext(fields.format)
   if not ext then error("notes.build_name: unknown format " .. tostring(fields.format), 2) end
   local slug = M.slugify_title(fields.title or "")
   local tags = M.normalize_tags(fields.tags or {})
@@ -219,6 +221,13 @@ function M.build_name(fields)
   if slug ~= "" then out = out .. "--" .. slug end
   if tagstr ~= "" then out = out .. "__" .. tagstr end
   return out .. ext
+end
+
+function M.retitle_name(name, title)
+  local id, rest = name:sub(1, 15), name:sub(16)
+  local tail = rest:match("__.*$") or rest:match("%.[^.]+$")
+  local slug = utf8_cut(M.slugify_title(title), MAX_NAME_BYTES - #id - 2 - #tail):gsub("%-+$", "")
+  return id .. (slug ~= "" and "--" .. slug or "") .. tail
 end
 
 local function parse_id_fields(id)
@@ -440,14 +449,20 @@ local function split_lines(text)
   return out
 end
 
+-- Lines that may stand between the keywords at the top of an Org file: blank lines,
+-- comments and property drawers.
+local function between_keywords(line)
+  return line:find("^%s*$") or line:find("^#%s") or line == "#" or line:find("^%s*:[^%s:]+:")
+end
+
 local function parse_org_front(lines)
   local fields = { tags = {} }
   local any = false
   local i = 1
   while i <= #lines do
     local key, value = lines[i]:match("^#%+([%w_%-]+):%s*(.-)%s*$")
-    if not key then break end
-    key = key:lower()
+    if not key and not between_keywords(lines[i]) then break end
+    key = key and key:lower()
     if key == "title" then fields.title = value; any = true
     elseif key == "date" then fields.date = value; any = true
     elseif key == "filetags" then
@@ -511,16 +526,16 @@ local function parse_tags_yaml(value)
 end
 
 local function parse_markdown_front(lines)
-  if not lines[1] or lines[1] ~= "---" then return nil end
+  if not lines[1] or not lines[1]:find("^%-%-%-[ \t]*$") then return nil end
   local endi
   for i = 2, #lines do
-    if lines[i] == "---" or lines[i] == "..." then endi = i; break end
+    if lines[i]:find("^%-%-%-[ \t]*$") or lines[i]:find("^%.%.%.[ \t]*$") then endi = i; break end
   end
   if not endi then return nil end
   local fields = { tags = {} }
   local any = false
   for i = 2, endi - 1 do
-    local key, value = lines[i]:match("^([%w_%-]+):%s*(.-)%s*$")
+    local key, value = lines[i]:match("^([%w_%-]+)[ \t]*:%s*(.-)%s*$")
     if key then
       key = key:lower()
       if key == "title" then fields.title = yaml_unquote(value); any = true
@@ -546,26 +561,30 @@ function M.retitle(text, title, format)
   local markdown = format == "markdown"
   local pos = text:sub(1, 3) == "\239\187\191" and 4 or 1
   if markdown then
-    if text:sub(pos, pos + 3) ~= "---\n" then return nil end
-    pos = pos + 4
+    pos = text:match("^%-%-%-[ \t]*\r?\n()", pos)
+    if not pos then return nil end
   end
   local start, finish, head, several
   local closed = not markdown
   while pos <= #text do
     local nl = text:find("\n", pos, true) or #text + 1
-    local line = text:sub(pos, nl - 1)
-    if markdown and (line == "---" or line == "...") then closed = true break end
-    if not markdown and not line:find("^#%+[%w_%-]+:") then break end
-    local key = line:match(markdown and "^([%w_%-]+:%s*)" or "^#%+([%w_%-]+:%s*)")
-    if key and key:lower():find("^title:") then
-      start, finish = pos - 1, nl - 1
-      head = markdown and key or "#+" .. key
-      several = markdown and text:find("^[ \t]+[^ \t\n]", nl + 1) ~= nil
+    local line = text:sub(pos, nl - 1):gsub("\r$", "")
+    if markdown then
+      closed = line:find("^%-%-%-[ \t]*$") or line:find("^%.%.%.[ \t]*$")
+      if closed then break end
+    elseif not line:find("^#%+[%w_%-]+:") and not between_keywords(line) then
+      break
+    end
+    local key = line:match(markdown and "^[%w_%-]+[ \t]*:%s*" or "^#%+[%w_%-]+:%s*")
+    if key and key:lower():find("^#?%+?title[ \t]*:") then
+      -- A second title line, or in YAML an indented line after the first.
+      several = start ~= nil or markdown and text:find("^[ \t\r\n]*[ \t][^ \t\r\n]", nl + 1) ~= nil
+      start, finish, head = pos - 1, pos - 1 + #line, key
     end
     pos = nl + 1
   end
   if not start or not closed then return nil end
-  if several then return nil, "The title spans several lines; change it by hand" end
+  if several then return nil, "The title takes several lines; change it by hand" end
   if not head:find("%s$") then head = head .. " " end
   return start, finish, head .. (markdown and yaml_quote(title) or single_line(title))
 end

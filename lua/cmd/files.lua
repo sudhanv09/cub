@@ -181,6 +181,7 @@ end
 local function remove_autosave(path)
   for _, p in ipairs(autosave_paths(path)) do core.file.remove(p) end
 end
+M.remove_autosave = remove_autosave
 
 ---------------------------------------------------------------------------
 -- Window title

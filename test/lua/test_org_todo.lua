@@ -95,6 +95,13 @@ reset("* P [0/1]  :é:\n** TODO A\n", 1)
 H.keys("C-c C-t")
 H.eq(H.text(), "* P [1/1]" .. string.rep(" ", 65) .. ":é:\n** DONE A\n", "tags of the parent aligned again")
 
+reset("* TODO 会議 東京:大阪:\n", 0)
+H.keys("C-c C-t")
+H.eq(H.text(), "* DONE 会議 東京:大阪:\n", "tags need a space before them")
+reset("* TODO A\n[[https://x.y][<2027-01-05 Tue +1w>]]\n", 0)
+H.keys("C-c C-t")
+H.eq(H.text(), "* DONE A\n[[https://x.y][<2027-01-05 Tue +1w>]]\n", "a date in a link does not repeat")
+
 -- Moving a stamp by its repeater, at a fixed time.
 do
   local now = { year = 2026, month = 12, day = 24, hour = 13, min = 45 }
@@ -112,6 +119,7 @@ do
   moved("<2028-02-29 Tue +1y>", "<2029-03-01 Thu +1y>")
   moved("<2026-12-31 Thu 23:30-23:50 +1h>", "<2027-01-01 Fri 00:30-00:50 +1h>")
   moved("<2026-12-24 Thu 13:45 ++1h>", "<2026-12-24 Thu 14:45 ++1h>")
+  moved("<2026-12-24 Thu 9:00-9:30 +1h>", "<2026-12-24 Thu 10:00-10:30 +1h>")
   moved("<2026-12-01 Tue 09:00 .+2h>", "<2026-12-24 Thu 15:45 .+2h>")
   moved("<2026-12-01 Tue 09:00 +1w -3d>", "<2026-12-08 Tue 09:00 +1w -3d>")
   moved("<2026-12-01 Tue +1w --3d>", "<2026-12-08 Tue +1w>")

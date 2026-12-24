@@ -179,7 +179,7 @@ function M.repeat_stamp(stamp, now)
   if unit == "h" then
     -- The end of a time range moves along.
     local moved = (days_from_civil(t.year, t.month, t.day) - first_day) * 1440 + t.min - first_min
-    rest = rest:gsub("^%-(%d%d):(%d%d)", function(eh, em)
+    rest = rest:gsub("^%-(%d%d?):(%d%d)", function(eh, em)
       local e = (tonumber(eh) * 60 + tonumber(em) + moved) % 1440
       return string.format("-%02d:%02d", floor(e / 60), e % 60)
     end)

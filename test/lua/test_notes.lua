@@ -217,9 +217,53 @@ local ok_run, err_run = pcall(function()
 
     -- Changed on disk by another program.
     H.keys("C-x C-s")
-    write_file(n.path, "changed elsewhere, longer than before\n")
+    edit.insert(n, n:len(), "mine\n")
     rename("Clash")
+    H.ok(prompt.active(), "asks about unsaved changes")
+    write_file(n.path, "changed elsewhere, longer than before, while the question was open\n")
+    H.keys("y")
     H.eq(on_disk(id .. "0--clash__a_b.org"), nil, "changed file not renamed")
+    H.ok(on_disk(id .. "0--third__a_b.org"):find("elsewhere", 1, true), "the other program's text is kept")
+    H.ok(n:text():find("mine\n", 1, true) and n:text():find("Third", 1, true), "and so is mine")
+
+    -- A hook changes the text in a save that then fails: the title comes back in its place.
+    do
+      local hooks = require "hooks"
+      local h = open(id .. "4--old.org", "#+date: x   \n#+title: Old\n\nImportant text\n")
+      local save = h.save
+      h.save = function(b)
+        edit.replace(b, 0, 12, "#+date: x")
+        return nil, "io"
+      end
+      rename("New")
+      h.save = save
+      H.eq(h:text(), "#+date: x\n#+title: Old\n\nImportant text\n", "only the title is taken back")
+      H.ok(on_disk(id .. "4--old.org"), "file name taken back")
+
+      -- A hook that writes the file after every save.
+      write_file(notesdir .. "/" .. id .. "5--old.org", "#+title: Old\n")
+      local k = open(id .. "5--old.org")
+      edit.insert(k, k:len(), "more\n")
+      local function format(b) if b == k then write_file(b.path, b:text() .. "formatted\n") end end
+      hooks.add("after_save", format)
+      rename("New"); H.keys("y")
+      hooks.remove("after_save", format)
+      H.eq(on_disk(id .. "5--new.org"), "#+title: New\nmore\nformatted\n", "both changed")
+      H.eq(on_disk(id .. "5--old.org"), nil, "old name gone")
+    end
+
+    -- Title lines after a drawer or comment; tags in the name stay as written.
+    open(id .. "6--old__Work_foo-bar.org", ":PROPERTIES:\n:ID: 1\n:END:\n# note\n\n#+title: Old\n")
+    rename("New")
+    H.eq(on_disk(id .. "6--new__Work_foo-bar.org"), ":PROPERTIES:\n:ID: 1\n:END:\n# note\n\n#+title: New\n", "after a drawer")
+    open(id .. "7--old.md", "--- \r\ntitle : Old\r\n---\r\nbody\nx\r\n")
+    rename("New")
+    H.eq(on_disk(id .. "7--new.md"), '--- \r\ntitle : "New"\r\n---\r\nbody\nx\r\n', "mixed line endings")
+    for i, text in ipairs { "---\ntitle: >\n\n  Old\n---\n", "---\ntitle: a\ntitle: b\n---\n" } do
+      open(id .. "8--old" .. i .. ".md", text)
+      rename("New")
+      H.eq(on_disk(id .. "8--old" .. i .. ".md"), text, "a title of several lines is refused")
+    end
 
     -- Markdown: quoted title, extension kept; a title over several lines is refused.
     open(id .. "1--old.markdown", '---\ntitle: Old\ntags: ["a"]\n---\n\ntext\n')

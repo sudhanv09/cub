@@ -112,11 +112,14 @@ local function current_heading(buf, tree)
 end
 
 -- Splits a heading line into the text before its tags and the tag group itself. The spaces
--- between them go, except after bare stars: without one it is no heading.
+-- between them go, except after bare stars: without one it is no heading. The document model
+-- follows Org's parser, which reads "at foo:bar:" as tagged; Org's commands need a space
+-- before the tags, and leave such text alone.
 local function split_tags(line_text, h)
   local ranges = h.tag_ranges
   if #ranges == 0 then return line_text, nil end
   local gs = ranges[1].start - 1
+  if not line_text:find("^[ \t]", gs) then return line_text, nil end
   local body = line_text:sub(1, gs)
   if not body:find("^%*+[ \t]*$") then body = body:gsub("[ \t]+$", "") end
   return body, line_text:sub(gs + 1, ranges[#ranges].finish + 1)
@@ -377,7 +380,7 @@ local function rewrite_todo(core_line, next_state)
 end
 
 -- Active timestamps with a repeater in the heading's own section, where Org looks for them:
--- planning lines, properties and inline text, not comments or code. Offsets are relative to
+-- planning lines, properties and inline text, not comments, code or links. Offsets are relative to
 -- the section. None when the first one is a "+0d", which as in Org turns repeating off.
 local function repeating_stamps(tree, h, sec)
   local found, seen = {}, {}
@@ -393,7 +396,8 @@ local function repeating_stamps(tree, h, sec)
   end
   local function walk(node)
     for _, child in ipairs(node and node.children or {}) do
-      if child.kind == "timestamp" then scan(child.start, child.finish) else walk(child) end
+      if child.kind == "timestamp" then scan(child.start, child.finish)
+      elseif child.kind ~= "link" then walk(child) end
     end
   end
   walk(doc.inline(tree, h))
