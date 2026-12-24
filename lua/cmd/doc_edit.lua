@@ -226,6 +226,189 @@ local function tree_of(buf)
   return tree
 end
 
+---------------------------------------------------------------------------
+-- Markdown heading-structure guard
+--
+-- Structure commands build their edits first.  Before any edit is applied, the candidate
+-- text of a window around the edit (from a clean section start before it through one full
+-- clean section after it) is parsed with the document model and its headings compared with
+-- what the command intends.  A clean section start is a top-level context with no open
+-- fence, HTML block, quote, list or front matter, so parsing that window starts with the
+-- same state as the full document.  The window is a few sections, not the whole document,
+-- so the cost stays small on a 1 MB file.  Refusing before applying any edit also leaves no
+-- undo step behind and keeps markers/folds untouched.
+---------------------------------------------------------------------------
+
+local function md_clean_state(sec)
+  local st = sec and sec.state
+  if not st then return true end
+  return not st.fence_char and not st.html and not st.quote and not st.list_indent and not st.front
+end
+
+local function headings_in_sections(tree, first_idx, last_idx)
+  local out = {}
+  for i = first_idx, last_idx do
+    local sec = tree.sections[i]
+    if sec and sec.has_heading and not sec.heading then tree:blocks_sync(sec) end
+    local h = sec and sec.heading
+    if sec and not h and sec.has_heading then
+      -- A leading-space ATX heading: the section knows it has a heading but the block
+      -- parser keeps the block (start after the spaces) instead of promoting it.
+      for _, b in ipairs(sec.blocks or {}) do
+        if b.kind == "heading" and b.parent == nil then h = b; break end
+      end
+    end
+    if h then
+      out[#out + 1] = {
+        level = h.level,
+        title = h.title or "",
+        line = tree:line_start_of(sec) + (h.line or 0),
+      }
+    end
+  end
+  return out
+end
+
+local function headings_of_tree(tree)
+  return headings_in_sections(tree, 1, #tree.sections)
+end
+
+local function headings_same(a, b)
+  if #a ~= #b then return false end
+  for i = 1, #a do
+    if a[i].level ~= b[i].level or a[i].title ~= b[i].title then return false end
+  end
+  return true
+end
+
+local function heading_counts(heads)
+  local counts, order = {}, {}
+  for _, h in ipairs(heads) do
+    local k = tostring(h.level) .. "\0" .. h.title
+    if not counts[k] then order[#order + 1] = k; counts[k] = 0 end
+    counts[k] = counts[k] + 1
+  end
+  return counts, order
+end
+
+local function headings_multiset_same(a, b)
+  local ca = heading_counts(a)
+  local cb = heading_counts(b)
+  for k, n in pairs(ca) do if cb[k] ~= n then return false end end
+  for k in pairs(cb) do if ca[k] == nil then return false end end
+  return true
+end
+
+local function md_heading_mismatch(expected, actual)
+  if #actual < #expected then
+    return "the section has an unclosed code block or container and would swallow a heading"
+  elseif #actual > #expected then
+    return "a fence or container would end early and expose a heading"
+  end
+  for i = 1, math.min(#expected, #actual) do
+    local e, a = expected[i], actual[i]
+    if e.title ~= a.title then return "a heading title would change" end
+    if e.level ~= a.level then return "a heading level would change" end
+    return "the heading order would change"
+  end
+  return "the heading structure would change"
+end
+
+-- Verify that `edits` ({start, finish, text} in old coordinates) leave the Markdown heading
+-- structure as `expect` describes.  expect.kind:
+--   "same"     exact sequence of (level, title) unchanged
+--   "multiset" the same headings exist; order may change (moving a heading subtree)
+--   "levels"   same sequence; headings starting on from_line..to_line get level + delta
+--   "insert"   the same sequence plus one heading inserted after old line `after_line`
+local function md_guard_edits(buf, tree, fmt, edits, expect, action)
+  if fmt ~= MD or #edits == 0 then return true end
+  local secs = tree.sections
+  if #secs == 0 then return true end
+
+  -- Old byte range touched by the edits.
+  local emin, emax = edits[1][1], edits[1][2]
+  for i = 2, #edits do
+    if edits[i][1] < emin then emin = edits[i][1] end
+    if edits[i][2] > emax then emax = edits[i][2] end
+  end
+  local sec0 = tree:section_at(emin)
+  local sidx = sec0 and tree:ord(sec0) or 1
+  if sidx > 1 then sidx = sidx - 1 end
+  while sidx > 1 and not md_clean_state(secs[sidx]) do sidx = sidx - 1 end
+
+  local probe = emax > emin and emax - 1 or emin
+  local sec1 = tree:section_at(probe)
+  local eidx = sec1 and tree:ord(sec1) or #secs
+  if eidx < 1 then eidx = 1 end
+  local last_idx = math.min(#secs, eidx + 1)
+
+  local ws = tree:start_of(secs[sidx])
+  local old_we
+  if last_idx < #secs then old_we = tree:start_of(secs[last_idx + 1]) else old_we = buf:len() end
+
+  -- Build the candidate text of the window in old coordinates.
+  local sorted = {}
+  for i = 1, #edits do sorted[i] = { edits[i][1], edits[i][2], edits[i][3] or "" } end
+  table.sort(sorted, function(a, b)
+    if a[1] ~= b[1] then return a[1] < b[1] end
+    return a[2] < b[2]
+  end)
+  local parts, cur = {}, ws
+  for i = 1, #sorted do
+    local e = sorted[i]
+    if e[1] < ws or e[2] > old_we then return true end
+    if e[1] > cur then parts[#parts + 1] = buf:read(cur, e[1] - cur) end
+    parts[#parts + 1] = e[3]
+    cur = e[2]
+  end
+  if old_we > cur then parts[#parts + 1] = buf:read(cur, old_we - cur) end
+  local candidate = table.concat(parts)
+
+  local ctree = doc.parse(candidate, "markdown")
+  local actual = headings_of_tree(ctree)
+  local old_window = headings_in_sections(tree, sidx, last_idx)
+  local expected = {}
+  for i = 1, #old_window do
+    local h = old_window[i]
+    expected[i] = { level = h.level, title = h.title, line = h.line }
+  end
+
+  local ok
+  if expect.kind == "multiset" then
+    ok = headings_multiset_same(expected, actual)
+    if not ok then
+      if #actual < #expected then
+        echo.error(action .. ": the section has an unclosed code block or container and would swallow a heading")
+      elseif #actual > #expected then
+        echo.error(action .. ": a fence or container would end early and expose a heading")
+      else
+        echo.error(action .. ": a heading title would change")
+      end
+      return false
+    end
+    return true
+  elseif expect.kind == "levels" then
+    for _, h in ipairs(expected) do
+      if h.line >= expect.from_line and h.line <= expect.to_line then
+        h.level = h.level + expect.delta
+      end
+    end
+  elseif expect.kind == "insert" then
+    local at = #expected + 1
+    for i = 1, #expected do
+      if expected[i].line > expect.after_line then at = i; break end
+    end
+    table.insert(expected, at, { level = expect.level, title = expect.title or "" })
+  end
+
+  if not headings_same(expected, actual) then
+    echo.error(action .. ": " .. md_heading_mismatch(expected, actual))
+    return false
+  end
+  return true
+end
+
+
 local function read_only(buf)
   if buf.read_only then
     echo.error("Buffer is read-only")
@@ -250,6 +433,13 @@ end
 local function line_after(buf, line)
   if line + 1 < buf:line_count() then return buf:line_to_byte(line + 1) end
   return buf:len()
+end
+
+local function line_insert_edit(buf, ins_line, text)
+  local ends_nl = ins_line + 1 < buf:line_count()
+  local pos = line_after(buf, ins_line)
+  local inserted = ends_nl and (text .. "\n") or ("\n" .. text)
+  return pos, inserted, ends_nl
 end
 
 local function point_line_col(v, buf)
@@ -290,14 +480,84 @@ end
 -- Inserts a new line `text` after `line`, returning the new line's start byte and number.
 -- A file without a final newline stays without one.
 local function insert_line_after(buf, line, text)
-  local ends_nl = line + 1 < buf:line_count()
-  local pos = line_after(buf, line)
-  if ends_nl then
-    edit.insert(buf, pos, text .. "\n")
-    return pos, line + 1
-  end
-  edit.insert(buf, pos, "\n" .. text)
+  local pos, inserted, ends_nl = line_insert_edit(buf, line, text)
+  edit.insert(buf, pos, inserted)
+  if ends_nl then return pos, line + 1 end
   return pos + 1, line + 1
+end
+
+local function guard_line_insert(buf, tree, fmt, ins_line, text, expect, action)
+  local pos, inserted = line_insert_edit(buf, ins_line, text)
+  return md_guard_edits(buf, tree, fmt, { { pos, pos, inserted } }, expect, action)
+end
+
+-- When point is inside a closed Markdown fenced code block, inserting a heading right
+-- after the current line would put it inside the fence.  The closing fence line is the
+-- safe place to insert after; nil means the fence is unclosed (no safe place).
+local function md_closed_fence_end(buf, tree, sec, line)
+  if not sec or tree.format ~= "markdown" then return nil end
+  local sl = tree:line_start_of(sec)
+  local rel = line - sl
+  for _, b in ipairs(tree:blocks_sync(sec) or {}) do
+    if b.kind == "front_matter" and rel >= b.line and rel < b.end_line then
+      local last = sl + b.end_line - 1
+      if last >= sl and last < buf:line_count() then
+        local close = buf:line_text(last)
+        if close == "---" or close == "..." then return last end
+      end
+      return nil
+    elseif b.kind == "code_block" and b.fenced and rel >= b.line and rel < b.end_line then
+      local last = sl + b.end_line - 1
+      if last >= sl and last < buf:line_count() then
+        local open = buf:line_text(sl + b.line)
+        local nind = #open:match("^ *")
+        local rest = open:sub(nind + 1)
+        local ch = rest:sub(1, 1)
+        local run = (ch == "`" or ch == "~") and rest:match(ch == "`" and "^`+" or "^~+") or nil
+        if run and #run >= 3 then
+          local close = buf:line_text(last)
+          local cind = #close:match("^ *")
+          local cres = close:sub(cind + 1)
+          local crun = (cind <= 3) and cres:match(ch == "`" and "^([`]+)%s*$" or "^([~]+)%s*$") or nil
+          if crun and #crun >= #run then return last end
+        end
+      end
+      return nil
+    end
+  end
+  return nil
+end
+
+-- Candidate edits for the indent command's fallback on TAB (an insert at point without a
+-- selection, or one indent unit at the start of each selected non-empty line).
+local function md_indent_unit(buf, pos)
+  if config.indent_with_tabs then return "\t" end
+  local width = math.max(1, config.indent_width)
+  local tw = vars.get("tab_width") or config.ui.tab_width
+  local col = buf:column(pos, tw)
+  return string.rep(" ", width - col % width)
+end
+
+local function guard_indent_fallback(buf, tree, fmt)
+  if fmt ~= MD then return true end
+  local v = view.current()
+  local s, e = v:selection()
+  local edits = {}
+  if not s then
+    local pos = v:point()
+    edits[1] = { pos, pos, md_indent_unit(buf, pos) }
+  else
+    local first, last = buf:byte_to_line(s), buf:byte_to_line(e)
+    if last > first and e == buf:line_to_byte(last) then last = last - 1 end
+    local lo, hi = narrow.bounds(buf)
+    for line = last, first, -1 do
+      local ls, le = buf:line_bounds(line)
+      if le > ls and ls >= lo and ls <= hi then
+        edits[#edits + 1] = { ls, ls, md_indent_unit(buf, ls) }
+      end
+    end
+  end
+  return md_guard_edits(buf, tree, fmt, edits, { kind = "same" }, "Not indented")
 end
 
 local function heading_line_count(tree, sec, fmt)
@@ -351,7 +611,7 @@ end
 
 -- Markdown block swap: preserves lines, inserts blank lines where adjacency would turn a
 -- setext heading / thematic break into something else, and returns a full line map.
-local function swap_blocks_md(buf, as, ae, bs, be, tree)
+local function swap_blocks_md(buf, as, ae, bs, be, tree, expect, action)
   local setext, heading_lines = {}, {}
   for _, sec in ipairs(tree.sections) do
     if sec.heading then
@@ -416,6 +676,9 @@ local function swap_blocks_md(buf, as, ae, bs, be, tree)
   local texts = {}
   for i, r in ipairs(recs) do texts[i] = r.text end
   local new_text = table.concat(texts, "\n") .. (had_nl and "\n" or "")
+  if not md_guard_edits(buf, tree, MD, { { startA, endB, new_text } }, expect, action) then
+    return nil
+  end
   edit.replace(buf, startA, endB, new_text)
   local old_count = be - as + 1
   local delta = #recs - old_count
@@ -894,6 +1157,7 @@ commands.define("doc_cycle", function()
   local buf = v.buf
   local line = buf:byte_to_line(v:point())
   local tree = tree_of(buf)
+  local fmt = format_for_tree(tree)
   local sec = tree:section_at_line(line)
   if sec then
     if heading_section(tree, line) then
@@ -920,6 +1184,7 @@ commands.define("doc_cycle", function()
       end
     end
   end
+  if not guard_indent_fallback(buf, tree, fmt) then return end
   commands.run("indent")
 end, "Cycle an Org fold at point, or indent")
 
@@ -1048,6 +1313,7 @@ commands.define("doc_meta_return", function()
     end
     local pos = line_after(buf, item.last)
     if not in_narrow(buf, pos, pos) then echo.error("Outside narrowed region"); return end
+    if not guard_line_insert(buf, tree, fmt, item.last, text, { kind = "same" }, "Not inserted") then return end
     local _, newline = insert_line_after(buf, item.last, text)
     local tree2 = tree_of(buf)
     local sec2 = tree2:section_at_line(newline)
@@ -1063,10 +1329,14 @@ commands.define("doc_meta_return", function()
   local hsec = heading_section(tree, line)
   if hsec then
     ins_line = tree:line_start_of(hsec) + fmt.heading.line_count(hsec) - 1
+  else
+    ins_line = md_closed_fence_end(buf, tree, sec or tree:section_at_line(line), line) or ins_line
   end
   local pos = line_after(buf, ins_line)
   if not in_narrow(buf, pos, pos) then echo.error("Outside narrowed region"); return end
   local text = heading_new_text(fmt, level, false)
+  if not guard_line_insert(buf, tree, fmt, ins_line, text,
+      { kind = "insert", after_line = ins_line, level = level, title = "" }, "Not inserted") then return end
   local start = insert_line_after(buf, ins_line, text)
   v:set_point(start + #text)
   v:deactivate_mark()
@@ -1087,6 +1357,8 @@ commands.define("doc_ctrl_return", function()
   local pos = line_after(buf, last)
   if not in_narrow(buf, pos, pos) then echo.error("Outside narrowed region"); return end
   local text = heading_new_text(fmt, sec.heading.level, false)
+  if not guard_line_insert(buf, tree, fmt, last, text,
+      { kind = "insert", after_line = last, level = sec.heading.level, title = "" }, "Not inserted") then return end
   local start = insert_line_after(buf, last, text)
   v:set_point(start + #text)
   v:deactivate_mark()
@@ -1112,6 +1384,7 @@ commands.define("doc_meta_return_checked", function()
     end
     local pos = line_after(buf, item.last)
     if not in_narrow(buf, pos, pos) then echo.error("Outside narrowed region"); return end
+    if not guard_line_insert(buf, tree, fmt, item.last, text, { kind = "same" }, "Not inserted") then return end
     local _, newline = insert_line_after(buf, item.last, text)
     local tree2 = tree_of(buf)
     local sec2 = tree2:section_at_line(newline)
@@ -1137,10 +1410,14 @@ commands.define("doc_meta_return_checked", function()
   local hsec = heading_section(tree, line)
   if hsec then
     ins_line = tree:line_start_of(hsec) + fmt.heading.line_count(hsec) - 1
+  else
+    ins_line = md_closed_fence_end(buf, tree, sec or tree:section_at_line(line), line) or ins_line
   end
   local pos = line_after(buf, ins_line)
   if not in_narrow(buf, pos, pos) then echo.error("Outside narrowed region"); return end
   local text = heading_new_text(fmt, level, true)
+  if not guard_line_insert(buf, tree, fmt, ins_line, text,
+      { kind = "insert", after_line = ins_line, level = level, title = "" }, "Not inserted") then return end
   local start = insert_line_after(buf, ins_line, text)
   v:set_point(start + #text)
   v:deactivate_mark()
@@ -1170,8 +1447,14 @@ local function shift_heading(v, tree, fmt, sec, delta)
       return false
     end
   end
-  local saved = sorted_folds(v)
   local old_start = tree:line_start_of(sec)
+  local old_last_hline = old_start + fmt.heading.line_count(sec) - 1
+  if not md_guard_edits(buf, tree, fmt, edits,
+      { kind = "levels", from_line = old_start, to_line = old_last_hline, delta = delta },
+      delta < 0 and "Not promoted" or "Not demoted") then
+    return false
+  end
+  local saved = sorted_folds(v)
   local old_title_abs = tree:start_of(sec) + sec.heading.title_start
   local old_point = v:point()
   if not apply_edits(buf, edits) then return false end
@@ -1297,8 +1580,13 @@ local function subtree_shift(v, line, delta)
     end
     return out
   end
-  local saved = sorted_folds(v)
   local old_start = tree:line_start_of(sec)
+  if not md_guard_edits(buf, tree, fmt, edits,
+      { kind = "levels", from_line = old_start, to_line = last_line, delta = delta },
+      delta < 0 and "Not promoted" or "Not demoted") then
+    return
+  end
+  local saved = sorted_folds(v)
   local old_title_abs = tree:start_of(sec) + sec.heading.title_start
   local old_point = v:point()
   local old_point_line = buf:byte_to_line(old_point)
@@ -1377,7 +1665,9 @@ local function move_heading(v, line, delta)
   local old_line, old_col = point_line_col(v, buf)
   local map, rstart, rend, delta
   if fmt == MD then
-    map, rstart, rend, delta = swap_blocks_md(buf, as, ae, bs, be, tree)
+    map, rstart, rend, delta = swap_blocks_md(buf, as, ae, bs, be, tree,
+      { kind = "multiset" }, "Not moved")
+    if not map then return end
   else
     map, rstart, rend = swap_blocks(buf, as, ae, bs, be)
   end
@@ -1640,6 +1930,10 @@ change_item_indent = function(buf, tree, ctx, delta, fmt)
         return false
       end
     end
+    if not md_guard_edits(buf, tree, fmt, edits, { kind = "same" },
+        delta > 0 and "Not indented" or "Not outdented") then
+      return false
+    end
     return apply_edits(buf, edits)
   end
   local unit = config.indent_with_tabs and "\t" or string.rep(" ", math.max(1, config.indent_width))
@@ -1677,6 +1971,10 @@ change_item_indent = function(buf, tree, ctx, delta, fmt)
       echo.error("Outside narrowed region")
       return false
     end
+  end
+  if not md_guard_edits(buf, tree, fmt, edits, { kind = "same" },
+      delta > 0 and "Not indented" or "Not outdented") then
+    return false
   end
   return apply_edits(buf, edits)
 end
@@ -1728,7 +2026,9 @@ local function move_item(v, line, delta)
   local old_prefix = buf:line_text(ctx.first):match(fmt.list.line_prefix_pattern)
   local map, rstart, rend, delta
   if fmt == MD then
-    map, rstart, rend, delta = swap_blocks_md(buf, as, ae, bs, be, tree)
+    map, rstart, rend, delta = swap_blocks_md(buf, as, ae, bs, be, tree,
+      { kind = "same" }, "Not moved")
+    if not map then return end
   else
     map, rstart, rend = swap_blocks(buf, as, ae, bs, be)
   end
@@ -1891,6 +2191,9 @@ commands.define("doc_toggle_checkbox", function()
   local old_line, old_col = point_line_col(v, buf)
   local cur = buf:read(cb_s, cb_e - cb_s)
   local new = cur == fmt.checkbox.off and fmt.checkbox.on or fmt.checkbox.off
+  if not md_guard_edits(buf, tree, fmt, { { cb_s, cb_e, new } }, { kind = "same" }, "Not toggled") then
+    return
+  end
   edit.replace(buf, cb_s, cb_e, new)
 
   if fmt.cookies then

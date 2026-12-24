@@ -726,11 +726,42 @@ local function norm_lines(text)
   return table.concat(out, "\n")
 end
 
+local function org_heading_list(text)
+  local t = require("doc").parse(text, "org")
+  local out = {}
+  for _, sec in ipairs(t.sections) do
+    if sec.has_heading and not sec.heading then t:blocks_sync(sec) end
+    if sec.heading then out[#out + 1] = sec.heading.title or "" end
+  end
+  table.sort(out)
+  return out
+end
+
+local function headings_compatible(before, after)
+  if #after == #before then
+    for i = 1, #before do if before[i] ~= after[i] then return false end end
+    return true
+  end
+  if #after ~= #before + 1 then return false end
+  local bi, added_empty = 1, false
+  for i = 1, #after do
+    if bi <= #before and after[i] == before[bi] then
+      bi = bi + 1
+    elseif after[i] == "" and not added_empty then
+      added_empty = true
+    else
+      return false
+    end
+  end
+  return added_empty and bi > #before
+end
+
 local CMDS = {
   "M-left", "M-right", "M-S-left", "M-S-right", "M-up", "M-down",
   "M-enter", "C-enter", "tab", "C-c C-c",
 }
 local total = 0
+local headings_compared = 0
 local pair_checks = 0
 for doc_i = 1, 30 do
   local src = random_doc()
@@ -746,10 +777,16 @@ for doc_i = 1, 30 do
     H.view():set_point(ls + col)
     local before_text = H.text()
     local before_norm = norm_lines(before_text)
+    local before_heads = org_heading_list(before_text)
+    headings_compared = headings_compared + #before_heads
     H.keys(keys)
     total = total + 1
     H.eq(norm_lines(H.text()), before_norm,
       "no line lost after " .. keys .. " (command " .. total .. ")")
+    local after_heads = org_heading_list(H.text())
+    H.ok(headings_compatible(before_heads, after_heads),
+      "Org headings keep titles/count (plus an intended empty insertion) after " .. keys
+      .. " (#" .. total .. ")")
     if H.text() ~= before_text and step % 13 == 0 then
       H.keys("C-/")
       H.eq(H.text(), before_text, "one undo restores after " .. keys)
@@ -794,5 +831,7 @@ for doc_i = 1, 30 do
 end
 H.ok(total >= 3000, "at least 3000 random structure commands: " .. total)
 H.ok(pair_checks > 0, "inverse pair checks ran: " .. pair_checks)
+H.ok(headings_compared > 1000, "more than 1000 real Org headings compared: " .. headings_compared)
 
-print("org editing tests: ok (" .. total .. " random structure commands)")
+print("org editing tests: ok (" .. total .. " random structure commands, "
+  .. headings_compared .. " headings compared)")

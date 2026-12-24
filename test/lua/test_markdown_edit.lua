@@ -1,7 +1,5 @@
 -- Markdown editing: same command set as Org plus Markdown specifics (setext headings,
 -- closing # sequences, marker-width continuation indent, emphasis keys, links/anchors).
--- Tests create fresh buffers and set their text in one step (the document model's
--- empty-document and full-replace faults are being fixed separately).
 jit.off()
 local H = dofile("test/lua/helpers.lua")
 local core = require "core"
@@ -36,23 +34,28 @@ local function slurp(path)
   return text
 end
 
-local seq = 0
-local buf
+local buf = buffer.new("mdtest.md")
+view.current():set_buffer(buf)
+buffer.set_current(buf)
+modes.set_major(buf, "markdown-mode")
+if buf.treesit_lang then treesit.detach(buf) end
+
 local function fresh(src, line, col)
-  seq = seq + 1
-  local b = buffer.new("mdtest" .. seq .. ".md")
-  view.current():set_buffer(b)
-  buffer.set_current(b)
-  modes.set_major(b, "markdown-mode")
-  H.set_text(src, 0)
+  local v = view.current()
+  local b = buf
+  if v.buf ~= b then
+    v:set_buffer(b)
+    buffer.set_current(b)
+  end
+  if b.major_mode ~= "markdown-mode" then modes.set_major(b, "markdown-mode") end
   if b.treesit_lang then treesit.detach(b) end
-  fold.open_all(view.current())
+  H.set_text(src, 0)
+  fold.open_all(v)
   if line then
     local ls = b:line_to_byte(line)
     local le = select(2, b:line_bounds(line))
-    view.current():set_point(math.min(ls + (col or 0), le))
+    v:set_point(math.min(ls + (col or 0), le))
   end
-  buf = b
   return b
 end
 
@@ -91,8 +94,14 @@ local function heading_list(text)
   local t = doc.parse(text, "markdown")
   local out = {}
   for _, sec in ipairs(t.sections) do
-    t:blocks_sync(sec)
-    if sec.heading then out[#out + 1] = sec.heading.title end
+    local blocks = t:blocks_sync(sec)
+    local h = sec.heading
+    if not h and sec.has_heading then
+      for _, b in ipairs(blocks or {}) do
+        if b.kind == "heading" and b.parent == nil then h = b; break end
+      end
+    end
+    if h then out[#out + 1] = h.title or "" end
   end
   table.sort(out)
   return out
@@ -710,6 +719,7 @@ local CMDS = {
   "M-enter", "C-enter", "M-S-enter", "tab", "S-tab", "C-c C-c",
 }
 local total = 0
+local headings_compared = 0
 for _doc = 1, 30 do
   local src = random_doc()
   fresh(src, 0)
@@ -725,19 +735,14 @@ for _doc = 1, 30 do
     local before_text = H.text()
     local before_content = content_lines(before_text)
     local before_heads = heading_list(before_text)
+    headings_compared = headings_compared + #before_heads
     H.keys(keys)
     total = total + 1
     local after_text = H.text()
     H.eq(content_lines(after_text), before_content,
       "no non-blank line content disappears after " .. keys .. " (#" .. total .. ")")
-    local t = doc.parse(after_text, "markdown")
-    local after_heads = {}
-    for _, sec in ipairs(t.sections) do
-      t:blocks_sync(sec)
-      if sec.heading then after_heads[#after_heads + 1] = sec.heading.title end
-    end
+    local after_heads = heading_list(after_text)
     table.sort(before_heads)
-    table.sort(after_heads)
     local same = #before_heads == #after_heads
     if same then
       for i = 1, #before_heads do
@@ -773,5 +778,46 @@ for _doc = 1, 30 do
   end
 end
 H.ok(total >= 3000, "at least 3000 random structure commands: " .. total)
+H.ok(headings_compared > 1000, "more than 1000 real headings compared: " .. headings_compared)
 
-print("markdown editing tests: ok (" .. total .. " random structure commands)")
+-- Guard refusals: preflight sees the candidate would lose the new heading, applies
+-- nothing, leaves cursor/folds alone, and leaves no undo step behind.
+fresh("# A\npara\n```lua\n", 0, 0)
+H.keys("M-enter")
+H.eq(H.text(), "# A\n# \npara\n```lua\n", "first heading insertion succeeds")
+local before_refusal = H.text()
+view.current():set_point(buf:line_to_byte(3))
+local cursor_before = H.point()
+H.keys("M-enter")
+H.eq(H.text(), before_refusal, "guard refuses a heading swallowed by an unclosed fence")
+H.eq(H.point(), cursor_before, "refusal keeps cursor")
+H.ok(H.echo():find("^Not inserted:") ~= nil, "refusal explains action: " .. H.echo())
+H.ok(H.echo():find("unclosed code block", 1, true) ~= nil
+  or H.echo():find("swallow", 1, true) ~= nil, "refusal gives the reason: " .. H.echo())
+H.keys("C-/")
+H.eq(H.text(), "# A\npara\n```lua\n", "no undo step left by refusal (next undo reverts the prior command)")
+
+-- TAB fallback indent breaking front matter is refused; a heading inside a closed fence
+-- is placed after the fence.
+fresh("---\n=====\n  # A\n    - n\n", 0, 0)
+local before_tab = H.text()
+H.keys("tab")
+H.eq(H.text(), before_tab, "guard refuses indent that exposes a heading from front matter")
+H.ok(H.echo():find("^Not indented:") ~= nil, "indent refusal explains action: " .. H.echo())
+fresh("# H\n```lua\ncode\n```\nbody\n", 2, 0)
+H.keys("M-enter")
+H.eq(H.text(), "# H\n```lua\ncode\n```\n# \nbody\n",
+  "M-RET inside a closed fence inserts the heading after the fence")
+
+-- Guard refusal on a move: the moved lines contain a fence that would swallow a heading.
+fresh("| a | b |\n- [ ] t\n<div>\n- a\npara two\n> # in quote\n\n[x][r]\n- \n[x][r]\né世 text\n-----\n```lua\n| a | b |\n> quote\n-----\n", 7, 0)
+local before_move = H.text()
+local before_folds = folds()
+H.keys("M-down")
+H.eq(H.text(), before_move, "refusal leaves text byte-identical")
+H.eq(folds(), before_folds, "refusal leaves folds unchanged")
+H.ok(H.echo():find("^Not moved:") ~= nil, "move refusal explains action: " .. H.echo())
+H.ok(H.echo():find("swallow", 1, true) ~= nil, "move refusal gives the reason: " .. H.echo())
+
+print("markdown editing tests: ok (" .. total .. " random structure commands, "
+  .. headings_compared .. " headings compared)")
