@@ -62,9 +62,9 @@ local ORG = {
   },
   inline_face = {
     bold = "org_strong",
-    italic = "org_emphasis",
-    underline = "org_emphasis",
-    strike = "org_emphasis",
+    italic = "org_italic",
+    underline = "org_underline",
+    strike = "org_strike",
     code = "org_code",
     verbatim = "org_code",
     link = "org_link",

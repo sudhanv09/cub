@@ -91,7 +91,7 @@ end
 local org_src = table.concat({
   "* Heading 1",
   "** Heading two",
-  "Text with *bold*, /italic/, _under_, ~code~, =verbatim=, [[https://example.org][link]] and <https://e.org>.",
+  "Text with *bold*, /italic/, _under_, +strike+, ~code~, =verbatim=, [[https://example.org][link]] and <https://e.org>.",
   "#+KEYWORD: value",
   "# comment line",
   ":PROPERTIES:",
@@ -122,11 +122,18 @@ modes.set_major(buf, "org-mode")
 H.view():sync()
 local names = face_names()
 for _, name in ipairs {
-  "org_heading_1", "org_heading_2", "org_strong", "org_emphasis", "org_code",
-  "org_link", "org_keyword", "org_comment", "org_drawer", "org_block", "org_checkbox",
+  "org_heading_1", "org_heading_2", "org_strong", "org_italic", "org_underline",
+  "org_strike", "org_code", "org_link", "org_keyword", "org_comment", "org_drawer",
+  "org_block", "org_checkbox",
 } do
   H.ok(names[name], "highlighted face present: " .. name)
 end
+local ri = faces.resolve("org_italic")
+H.eq(ri.italic, true, "italic marker gets the italic style")
+local ru = faces.resolve("org_underline")
+H.eq(ru.underline, true, "underline marker gets an underline")
+local rs = faces.resolve("org_strike")
+H.eq(rs.fg, faces.resolve("shadow").fg, "strike marker uses the muted colour")
 
 -- Visible range only: a far-away heading is not decorated until scrolled into view.
 local parts = { "* Top\n" }

@@ -341,7 +341,10 @@ M.define("org_heading_3", { inherit = "syntax_type", bold = true }, "Org heading
 M.define("org_heading_4", { inherit = "syntax_string", bold = true }, "Org heading level 4.")
 M.define("org_heading_5", { inherit = "syntax_constant", bold = true }, "Org heading level 5.")
 M.define("org_heading_6", { inherit = "syntax_variable", bold = true }, "Org heading level 6.")
-M.define("org_emphasis", { inherit = "emphasis" }, "Org emphasised text.")
+M.define("org_italic", { inherit = "emphasis", italic = true }, "Org italic (/text/).")
+M.define("org_underline", { underline = true }, "Org underlined (_text_).")
+-- The renderer has no strike-through attribute; a muted colour marks +strike+ instead.
+M.define("org_strike", { inherit = "shadow" }, "Org struck-through (+text+), muted.")
 M.define("org_strong", { inherit = "strong" }, "Org strongly emphasised text.")
 M.define("org_code", { inherit = "code" }, "Org verbatim and code text.")
 M.define("org_link", { inherit = "link" }, "Org links.")
