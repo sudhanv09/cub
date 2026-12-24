@@ -23,6 +23,8 @@
 --                                      zero swaps with the mark)
 --   transpose_lines          C-x C-t   transpose lines around point (prefix count; negative back;
 --                                      zero swaps with the mark)
+--   transpose_sexps          C-M-t     transpose the expressions around point (prefix count;
+--                                      negative back; zero swaps with the mark)
 --   zap_to_char              M-z       kill through the next occurrence of a typed character
 --   zap_up_to_char           unbound   kill up to, not including, the next occurrence
 --   upcase_region            C-x C-u   upper-case the active region (ASCII letters)
@@ -453,6 +455,17 @@ commands.define("transpose_words", function()
   local buf, v = buffer.current(), view.current()
   transpose_subr(buf, v, commands.numeric_prefix(1), word_mover)
 end, "Transpose words around point")
+
+-- nil where there is no expression to cross, or it is unbalanced.
+local function sexp_mover(buf, pos, delta)
+  local to = sexp.move(buf, pos, delta)
+  if to ~= pos then return to end
+end
+
+commands.define("transpose_sexps", function()
+  local buf, v = buffer.current(), view.current()
+  transpose_subr(buf, v, commands.numeric_prefix(1), sexp_mover)
+end, "Transpose the expressions around point")
 
 local function forward_line_pos(buf, pos, count)
   local lo, hi = buf:bounds()

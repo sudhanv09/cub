@@ -114,6 +114,20 @@ function M.apply(map)
   bind("C-c s c", "change_pair")
   bind("C-c s d", "delete_pair")
   bind("C-c s w", "wrap_pair")
+  -- Structural editing: paredit's keys, and all of them under C-c s.
+  for _, m in ipairs {
+    { ")", "slurp_forward" }, { "(", "slurp_backward" },
+    { "}", "barf_forward" }, { "{", "barf_backward" },
+  } do
+    bind("C-" .. m[1], m[2])
+    bind("C-c s " .. m[1], m[2])
+  end
+  bind("M-S-s", "split_sexp")
+  bind("M-S-j", "join_sexps")
+  bind("C-c s s", "split_sexp")
+  bind("C-c s j", "join_sexps")
+  bind("C-c s r", "raise_sexp")
+  bind("C-M-t", "transpose_sexps")
 
   -- Indentation & comments.
   bind("C-M-\\", "indent_region")

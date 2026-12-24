@@ -14,6 +14,24 @@
 --   kill_sexp          C-M-k      kill the sexp after point (prefix N; negative backward)
 --   mark_sexp          C-M-SPC    set the mark at the end of the next sexp; repeated calls
 --                                 extend the region
+--   slurp_forward      C-)        the brackets around point take in the next expression
+--                      C-c s )
+--   slurp_backward     C-(        ... take in the previous one
+--                      C-c s (
+--   barf_forward       C-}        ... put their last expression out
+--                      C-c s }
+--   barf_backward      C-{        ... put their first expression out
+--                      C-c s {
+--   raise_sexp         C-c s r    the expression at or after point replaces the brackets
+--                                 around it
+--   split_sexp         M-S-s      split the brackets or string around point in two
+--                      C-c s s
+--   join_sexps         M-S-j      join the two lists or strings on both sides of point
+--                      C-c s j
+-- These take a prefix N (repeat N times, its sign ignored), are one undo step, and keep point
+-- at the same text. A string point is inside counts as the pair around it; it never comes to
+-- span lines, and nothing that would end it early goes into it or out of it. Splicing (removing
+-- the brackets around point) is delete_pair in cmd.text.
 -- Errors echo on the echo line and leave point unchanged. At the buffer start/end with no
 -- sexp to cross, motion commands stay put.
 -- M.bind(map)
@@ -372,7 +390,8 @@ local function find_enclosing_opener(buf, pos)
     end
     p = start - 1
   end
-  return nil, "Unbalanced parentheses"
+  -- The third result: nothing is around pos, as opposed to brackets that do not match.
+  return nil, "Unbalanced parentheses", #stack == 0
 end
 
 local function find_next_opener(buf, pos)
@@ -457,6 +476,11 @@ local function backward_one(buf, pos)
   end
   pos = skip_ws_backward(buf, pos)
   if pos <= lo then return lo end
+  iv = string_before(buf, pos)
+  if iv then
+    if not iv[3] or iv[1] < lo then return nil, "Unbalanced string" end
+    return iv[1]
+  end
   local prv = buf:prev_char(pos)
   if prv < lo then return lo end
   local ch = buf:read(prv, pos - prv)
@@ -654,6 +678,319 @@ commands.define("mark_sexp", function()
     echo.show("Mark set")
   end
 end, "Set the mark at the end of the next sexp or extend the region")
+
+---------------------------------------------------------------------------
+-- Structural editing
+---------------------------------------------------------------------------
+
+local UNBALANCED = "Unbalanced parentheses"
+local NO_BRACKETS = "No brackets around point"
+local QUOTES = { ['"'] = true, ["'"] = true, ["`"] = true }
+
+-- The pair around `at` (the string it is inside, else the brackets): the positions of its two
+-- characters and whether it is a string; or nil, message.
+local function container(buf, at)
+  local lo, hi = buf:bounds()
+  local iv = string_at(buf, at)
+  if iv and iv[1] < at then
+    if not iv[3] then return nil, "Unbalanced string" end
+    if iv[1] < lo or iv[2] > hi then return nil, NO_BRACKETS end
+    return iv[1], iv[2] - 1, true
+  end
+  local open, err, none = find_enclosing_opener(buf, at)
+  if not open then return nil, none and NO_BRACKETS or err end
+  local after, err2 = match_forward(buf, open)
+  if not after then return nil, err2 end
+  return open, after - 1, false
+end
+
+-- Whether a space is needed between the characters on both sides of a join: `a` ends
+-- something and `b` begins an expression.
+local function touching(a, b)
+  if not a or not b or a:find("^%s") or CLOSER_OF[a:byte()] then return false end
+  return symbol_char(b) or CLOSER_OF[b:byte()] ~= nil or QUOTES[b] == true
+end
+
+-- char_before and char_at inside the shown part only.
+local function visible_before(buf, pos)
+  if pos > buf:bounds() then return char_before(buf, pos) end
+end
+
+local function visible_at(buf, pos)
+  local _, hi = buf:bounds()
+  if pos < hi then return char_at(buf, pos) end
+end
+
+-- Applies `edits` { pos, len, text, stay? }, listed from the last position to the first, and
+-- returns where `pt` went. With `stay` an insertion at pt goes after it, else before it.
+local function apply(buf, pt, edits)
+  for _, e in ipairs(edits) do
+    local pos, len, text = e[1], e[2], e[3]
+    edit.replace(buf, pos, pos + len, text)
+    if pt >= pos + len and (len > 0 or pt > pos or not e.stay) then
+      pt = pt + #text - len
+    elseif pt > pos then
+      pt = pos + math.min(pt - pos, #text)
+    end
+  end
+  return pt
+end
+
+-- Whether `text` can stand on its own: brackets match and every string is closed.
+local function balanced(text)
+  local stack, delim, escaped, prev_symbol = {}, nil, false, false
+  for ch in text:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+    local b = ch:byte()
+    if delim then
+      if escaped then
+        escaped = false
+      elseif ch == "\\" then
+        escaped = true
+      elseif ch == delim then
+        delim = nil
+      end
+      prev_symbol = false
+    elseif opens_string(ch, prev_symbol) then
+      delim, prev_symbol = ch, false
+    else
+      if CLOSER_OF[b] then
+        stack[#stack + 1] = CLOSER_OF[b]
+      elseif OPENER_OF[b] and table.remove(stack) ~= b then
+        return false
+      end
+      prev_symbol = symbol_char(ch)
+    end
+  end
+  return not delim and #stack == 0
+end
+
+-- Whether `text` would end a string delimited by `quote` or escape its closing quote.
+local function ends_string(text, quote)
+  local bare = text:gsub("\\.", "")
+  return bare:find(quote, 1, true) ~= nil or bare:find("\\", 1, true) == #bare
+end
+
+-- Each operation gets point and `at`, a position inside the pair it works on, and returns both
+-- as they are afterwards; or nil, message with the text unchanged.
+local ops = {}
+
+function ops.slurp_forward(buf, pt, at)
+  local open, close, str = container(buf, at)
+  if not open then return nil, close end
+  local _, hi = buf:bounds()
+  local from = skip_ws_forward(buf, close + 1)
+  if from >= hi or OPENER_OF[buf:read(from, 1):byte()] then return nil, "Nothing to slurp" end
+  local to, err = forward_one(buf, close + 1)
+  if not to then return nil, err end
+  if str then
+    if buf:byte_to_line(to) ~= buf:byte_to_line(open) then return nil, "A string cannot span lines" end
+    if ends_string(buf:read(close + 1, to - close - 1), buf:read(close, 1)) then
+      return nil, "That would break the string"
+    end
+  end
+  local old
+  if close == open + 1 then
+    old = { close, from - close, "" }
+  else
+    local space = from == close + 1 and touching(char_before(buf, close), char_at(buf, from))
+    old = { close, 1, space and " " or "" }
+  end
+  return apply(buf, pt, { { to, 0, buf:read(close, 1), stay = true }, old }), open + 1
+end
+
+function ops.slurp_backward(buf, pt, at)
+  local open, close, str = container(buf, at)
+  if not open then return nil, close end
+  local lo = buf:bounds()
+  local to = skip_ws_backward(buf, open)
+  if to <= lo or CLOSER_OF[char_before(buf, to):byte()] then return nil, "Nothing to slurp" end
+  local from, err = backward_one(buf, open)
+  if not from then return nil, err end
+  if str then
+    if buf:byte_to_line(from) ~= buf:byte_to_line(open) then return nil, "A string cannot span lines" end
+    if ends_string(buf:read(from, open - from), buf:read(open, 1)) then
+      return nil, "That would break the string"
+    end
+  end
+  local old
+  if close == open + 1 then
+    old = { to, open + 1 - to, "" }
+  else
+    local space = to == open and touching(char_before(buf, open), char_at(buf, open + 1))
+    old = { open, 1, space and " " or "" }
+  end
+  local len = buf:len()
+  pt = apply(buf, pt, { old, { from, 0, buf:read(open, 1) } })
+  return pt, close + buf:len() - len
+end
+
+-- The last (or first) words of a string's inside that can stand outside it: its bounds.
+local function string_part(buf, open, close, last)
+  local inner = buf:read(open + 1, close - open - 1)
+  local words = {}
+  for s, e in inner:gmatch("()%S+()") do words[#words + 1] = { s, e } end
+  local n = #words
+  for i = 1, n do
+    local s = words[last and n - i + 1 or 1][1]
+    local e = words[last and n or i][2]
+    local rest = last and inner:sub(1, s - 1) or inner:sub(e)
+    if balanced(inner:sub(s, e - 1)) and not ends_string(rest, buf:read(open, 1)) then
+      return open + s, open + e
+    end
+  end
+  return nil, n == 0 and "Nothing to barf" or "That would break the string"
+end
+
+function ops.barf_forward(buf, pt, at)
+  local open, close, str = container(buf, at)
+  if not open then return nil, close end
+  local from, err
+  if str then
+    from, err = string_part(buf, open, close, true)
+  elseif skip_ws_backward(buf, close) <= open + 1 then
+    err = "Nothing to barf"
+  else
+    from, err = backward_one(buf, close)
+  end
+  if not from then return nil, err end
+  if from <= open then return nil, "Nothing to barf" end
+  local to = math.max(open + 1, skip_ws_backward(buf, from))
+  local closer = buf:read(close, 1)
+  if to == from and touching(closer, visible_at(buf, from)) then closer = closer .. " " end
+  local space = touching(char_before(buf, close), visible_at(buf, close + 1))
+  return apply(buf, pt, { { close, 1, space and " " or "" }, { to, 0, closer, stay = to < from } }), open + 1
+end
+
+function ops.barf_backward(buf, pt, at)
+  local open, close, str = container(buf, at)
+  if not open then return nil, close end
+  local from, to, err = skip_ws_forward(buf, open + 1), nil, nil
+  if str then
+    from, to = string_part(buf, open, close, false)
+    if not from then return nil, to end
+  elseif from >= close then
+    return nil, "Nothing to barf"
+  else
+    to, err = forward_one(buf, open + 1)
+    if not to then return nil, err end
+    if to > close then return nil, "Nothing to barf" end
+  end
+  local rest = math.min(close, skip_ws_forward(buf, to))
+  local opener = buf:read(open, 1)
+  if rest == to then opener = " " .. opener end
+  local space = touching(visible_before(buf, open), char_at(buf, open + 1))
+  local len = buf:len()
+  pt = apply(buf, pt, { { rest, 0, opener }, { open, 1, space and " " or "" } })
+  return pt, close + buf:len() - len
+end
+
+function ops.raise_sexp(buf, pt)
+  local _, hi = buf:bounds()
+  local from
+  local iv = string_at(buf, pt)
+  if iv then
+    from = iv[1]
+  else
+    from = skip_ws_forward(buf, pt)
+    if from >= hi or OPENER_OF[buf:read(from, 1):byte()] then return nil, "Nothing to raise" end
+    local before = from == pt and visible_before(buf, from)
+    if before and symbol_char(before) and symbol_char(char_at(buf, from)) then
+      from = scan_symbol_backward(buf, from)
+    end
+  end
+  local open, err, none = find_enclosing_opener(buf, from)
+  if not open then return nil, none and NO_BRACKETS or err end
+  local after, err2 = match_forward(buf, open)
+  if not after then return nil, err2 end
+  local to, err3 = forward_one(buf, from)
+  if not to then return nil, err3 end
+  local lead = touching(visible_before(buf, open), char_at(buf, from)) and " " or ""
+  local trail = touching(char_before(buf, to), visible_at(buf, after)) and " " or ""
+  pt = apply(buf, pt, { { to, after - to, trail }, { open, from - open, lead } })
+  return pt, pt
+end
+
+function ops.split_sexp(buf, _, at)
+  local open, close, str = container(buf, at)
+  if not open then return nil, close end
+  local opener, closer = buf:read(open, 1), buf:read(close, 1)
+  local left, right = at, at
+  if str then
+    -- The string's text stays as it is, so that joining gives it back.
+    if #buf:read(open + 1, at - open - 1):match("\\*$") % 2 == 1 then
+      return nil, "That would break the string"
+    end
+  else
+    left = math.max(open + 1, skip_ws_backward(buf, at))
+    right = math.min(close, skip_ws_forward(buf, at))
+  end
+  if left == right then
+    edit.insert(buf, left, closer .. " " .. opener)
+  else
+    edit.insert(buf, right, opener)
+    edit.insert(buf, left, closer)
+  end
+  -- Point ends between the two halves, where joining and a further split apply.
+  return at + 1, left + 1
+end
+
+function ops.join_sexps(buf, pt, at)
+  local lo, hi = buf:bounds()
+  local left, right = skip_ws_backward(buf, at), skip_ws_forward(buf, at)
+  if left <= lo or right >= hi then return nil, "Nothing to join" end
+  local closer, opener = char_before(buf, left), char_at(buf, right)
+  local a, b = string_before(buf, left), string_at(buf, right)
+  local edits, after
+  if a and b and a[2] == left and b[1] == right then
+    if not (a[3] and b[3]) or a[1] < lo or b[2] > hi or closer ~= opener then
+      return nil, "Nothing to join"
+    end
+    if buf:byte_to_line(left) ~= buf:byte_to_line(right) then return nil, "A string cannot span lines" end
+    after = b[2]
+    edits = { { left - 1, right - left + 2, "" } }
+  else
+    if a or b or OPENER_OF[closer:byte()] == nil or CLOSER_OF[opener:byte()] ~= closer:byte() then
+      return nil, "Nothing to join"
+    end
+    local first, err = match_backward(buf, left - 1)
+    if not first then return nil, err end
+    local last, err2 = match_forward(buf, right)
+    if not last then return nil, err2 end
+    after = last
+    if first == left - 2 or last == right + 2 then
+      -- One side is empty: nothing to keep apart.
+      edits = { { left - 1, right - left + 2, "" } }
+    else
+      local space = left == right and touching(char_before(buf, left - 1), char_at(buf, right + 1))
+      edits = { { right, 1, space and " " or "" }, { left - 1, 1, "" } }
+    end
+  end
+  local len = buf:len()
+  pt = apply(buf, pt, edits)
+  return pt, after + buf:len() - len
+end
+
+local function structural(name, doc)
+  commands.define(name, function()
+    local buf, v = buffer.current(), view.current()
+    local pt = v:point()
+    local at = pt
+    for _ = 1, math.abs(commands.numeric_prefix(1)) do
+      local np, nat = ops[name](buf, pt, at)
+      if not np then echo.show(nat or UNBALANCED); break end
+      pt, at = np, nat
+      v:set_point(pt)
+    end
+  end, doc)
+end
+
+structural("slurp_forward", "Take the next expression into the brackets around point")
+structural("slurp_backward", "Take the previous expression into the brackets around point")
+structural("barf_forward", "Put the last expression out of the brackets around point")
+structural("barf_backward", "Put the first expression out of the brackets around point")
+structural("raise_sexp", "Replace the brackets around the expression at point with it")
+structural("split_sexp", "Split the brackets or string around point in two")
+structural("join_sexps", "Join the two lists or strings on both sides of point")
 
 -- API for other command modules.
 function M.move(buf, pos, delta)

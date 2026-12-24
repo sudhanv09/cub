@@ -132,6 +132,11 @@ as one character.
 | Change / delete the brackets or quotes around the cursor | `C-c s c` / `C-c s d` (`M-2` first for the next ones out) |
 | Select the word, string, brackets ... around the cursor, more each time | `C-=` |
 | Put brackets or quotes around the selection or word | `C-c s w` |
+| Take the next / previous expression into the brackets | `C-)` / `C-(` (`C-c s )` / `C-c s (`) |
+| Put the last / first expression out of the brackets | `C-}` / `C-{` (`C-c s }` / `C-c s {`) |
+| Replace the brackets with the expression at the cursor | `C-c s r` |
+| Split / join brackets or strings | `M-S-s` / `M-S-j` (`C-c s s` / `C-c s j`) |
+| Transpose expressions | `C-M-t` |
 | Wrap in parentheses / insert character by code | `M-(` / `C-x 8 Enter` |
 | Join next kill to the last one | `C-M-w` |
 | Fold at point: toggle / close / open | `C-c f f` or `C-c Tab` / `C-c f c` / `C-c f o` |
