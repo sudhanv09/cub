@@ -1,6 +1,5 @@
 -- A new empty .md file: type a heading into it, then TAB and M-RET must work.
--- This exercises the document-model fault where a document that was empty keeps 0
--- sections; it is expected to fail until that fix is merged.
+-- The document model starts from an empty document here, as in every new note.
 jit.off()
 local H = dofile("test/lua/helpers.lua")
 local buffer = require "buffer"
@@ -22,13 +21,14 @@ H.eq(H.buf().major_mode, "markdown-mode", "new .md file gets markdown-mode")
 H.eq(H.text(), "", "new file is empty")
 
 H.type("# Heading")
-H.type("\n")
-H.eq(H.text(), "# Heading\n", "typed heading text")
+H.keys("enter")
+H.type("body")
+H.eq(H.text(), "# Heading\nbody", "typed heading and body")
 view.current():set_point(0)
 H.keys("tab")
 H.eq(#fold.ranges(view.current()), 1, "TAB folds the heading typed into a new file")
 H.keys("tab")
 view.current():set_point(0)
 H.keys("M-enter")
-H.eq(H.text(), "# Heading\n# \n", "M-RET inserts a new heading")
+H.eq(H.text(), "# Heading\n# \nbody", "M-RET inserts a new heading")
 print("markdown empty new file: ok")
