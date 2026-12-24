@@ -787,6 +787,7 @@ end
 local DIM = {
   shadow = true, mode_line_inactive = true, dired_hidden = true, dired_details = true,
   syntax_comment = true, syntax_doc_comment = true, dired_vcs_untracked = true, dired_vcs_ignored = true,
+  org_tag = true, org_strike = true, org_block_marker = true, org_comment = true,
 }
 
 -- The face attributes that show a ui color.
