@@ -1807,7 +1807,7 @@ function MarkdownTree:parse_section_body(section, tick)
   if section.has_heading then
     for i = 1, #p.blocks do
       local b = p.blocks[i]
-      if b.kind == "heading" and b.parent == nil and b.start == 0 then
+      if b.kind == "heading" and b.parent == nil and b.line == 0 then
         heading = b
         table.remove(p.blocks, i)
         break

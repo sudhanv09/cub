@@ -768,9 +768,11 @@ esac
     -- one mark per typed key is enough; time each key separately in the loop below
     return t0
   end
-  -- Warm the string table so its growth is not part of the timed event work.
+  -- LuaJIT rebuilds its whole string table when it doubles (13 ms at 131072 strings).
+  -- Go past that size first, far from both this and the next step, so that the growth is
+  -- not part of the timed event work.
   local warm = {}
-  for i = 1, 60000 do warm[i] = "warm" .. i end
+  for i = 1, 120000 do warm[i] = "warm" .. i end
   -- Start receiving chunks and type filter words while they arrive.
   local letters = "line foo line foo line"
   for i = 1, #letters do
