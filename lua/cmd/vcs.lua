@@ -39,7 +39,6 @@ local vars = require "vars"
 local header_line = require "header_line"
 local vcs = require "vcs"
 local patch = require "vcs.patch"
-local bit = require "bit"
 
 local M = {}
 
@@ -47,7 +46,8 @@ local MAX_DIFF_LINES = 5000
 local MAX_LOG_LINES = 2000
 
 faces.define("vcs_section", { fg = 0xdcd2b4, bold = true }, "Group titles in the version control status.")
-faces.define("vcs_chosen", { bg = 0x35533a, bold = true }, "Parts chosen for the next jj commit.")
+faces.define("vcs_chosen", { inherit = "diff_added", bold = true, underline = true },
+  "Parts chosen for the next jj commit.")
 
 local DIFF_FACES = { added = "diff_added", removed = "diff_removed", hunk = "diff_hunk" }
 
@@ -84,10 +84,24 @@ end
 
 local function file_abs(repo, path) return repo.root .. "/" .. path end
 
-local function hash_at(path)
+local function fingerprint(path)
   local st = core.file.lstat(path)
-  if not st or st.type ~= "file" then return nil end
-  return core.file.hash(path)
+  if not st then return { type = "absent" } end
+  if st.type == "symlink" then
+    return { type = "symlink", target = core.file.readlink(path) or "" }
+  end
+  if st.type == "file" then
+    return { type = "file", mode = tostring(st.mode), hash = tostring(core.file.hash(path)) }
+  end
+  return { type = st.type, mode = tostring(st.mode) }
+end
+
+local function same_fingerprint(a, b)
+  if not a or not b or a.type ~= b.type then return false end
+  if a.type == "absent" then return true end
+  if a.type == "symlink" then return a.target == b.target end
+  if a.type == "file" then return a.mode == b.mode and a.hash == b.hash end
+  return a.mode == b.mode
 end
 
 local function fresh_name(kind, name)
@@ -289,8 +303,8 @@ local function store_diff(s, key, entry, text, message, diffs, patches, hashes)
     diffs[key] = parsed.lines
     patches[key] = parsed
     hashes[key] = {
-      path = hash_at(file_abs(s.repo, entry.path)),
-      orig = entry.orig and hash_at(file_abs(s.repo, entry.orig)) or nil,
+      path = fingerprint(file_abs(s.repo, entry.path)),
+      orig = entry.orig and fingerprint(file_abs(s.repo, entry.orig)) or nil,
     }
   else
     diffs[key] = { { text = message, line = 1 } }
@@ -863,8 +877,10 @@ local function git_patch_action(buf, s, target, direction)
   }
   local reverse = direction == "unstage"
   local function worktree_same()
-    if hash_at(file_abs(repo, entry.path)) ~= stored.path then return false end
-    if entry.orig and hash_at(file_abs(repo, entry.orig)) ~= stored.orig then return false end
+    if not same_fingerprint(fingerprint(file_abs(repo, entry.path)), stored.path) then return false end
+    if entry.orig and not same_fingerprint(fingerprint(file_abs(repo, entry.orig)), stored.orig) then
+      return false
+    end
     return true
   end
   vcs.enqueue(repo, "git apply", function(job)
@@ -893,11 +909,22 @@ local function git_patch_action(buf, s, target, direction)
   end)
 end
 
+local function jj_file_kind(s, key, entry)
+  local h = s.workhash[key]
+  return h and h.path or fingerprint(file_abs(s.repo, entry.path))
+end
+
 local function jj_ops(buf, s)
   local target = diff_target(buf, s)
   if target then
     local parsed = s.patches[target.file]
+    local shown = jj_file_kind(s, target.file, target.entry)
     if target.kind == "region" then
+      if shown.type == "dir" or shown.type == "other" then
+        error("Submodules and directories cannot be chosen by parts", 0)
+      end
+      if shown.type ~= "file" then error("Only regular files can be chosen by parts", 0) end
+      if target.entry.orig then error("Renamed files can only be chosen whole", 0) end
       if not parsed then error("The diff is not available", 0) end
       if parsed.binary then error("Binary files can only be chosen whole", 0) end
       if parsed.combined then error("Combined diffs cannot be chosen by parts", 0) end
@@ -918,10 +945,15 @@ local function jj_ops(buf, s)
           error("The diff is cut: the selected hunk is not fully shown", 0)
         end
       end
-      return { { entry = target.entry, parsed = parsed, raws = raws } }
+      return { { entry = target.entry, file = target.file, parsed = parsed, raws = raws } }
     end
     local line = target.line
     if parsed and not parsed.binary and not parsed.combined and line.hunk then
+      if shown.type == "dir" or shown.type == "other" then
+        error("Submodules and directories cannot be chosen by parts", 0)
+      end
+      if shown.type ~= "file" then error("Only regular files can be chosen by parts", 0) end
+      if target.entry.orig then error("Renamed files can only be chosen whole", 0) end
       if not line.hunk.complete then
         error("The diff is cut: the hunk is not fully shown", 0)
       end
@@ -930,15 +962,22 @@ local function jj_ops(buf, s)
         if hl.op == "+" or hl.op == "-" then raws[#raws + 1] = hl.raw end
       end
       if #raws == 0 then error("No changed lines in this hunk", 0) end
-      return { { entry = target.entry, parsed = parsed, raws = raws } }
+      return { { entry = target.entry, file = target.file, parsed = parsed, raws = raws } }
     end
-    return { { entry = target.entry, whole = true } }
+    if shown.type == "dir" or shown.type == "other" then
+      error("Submodules and directories cannot be chosen here", 0)
+    end
+    return { { entry = target.entry, file = target.file, whole = true } }
   end
   local files = chosen(buf, s)
   if #files == 0 then error("No file on this line", 0) end
   local ops = {}
   for i = 1, #files do
     if files[i].group == "conflicts" then error("Resolve the conflicts first", 0) end
+    local fp = fingerprint(file_abs(s.repo, files[i].entry.path))
+    if fp.type == "dir" or fp.type == "other" then
+      error("Submodules and directories cannot be chosen here", 0)
+    end
     ops[#ops + 1] = { entry = files[i].entry, whole = true }
   end
   return ops
@@ -965,14 +1004,24 @@ local function jj_toggle(buf, s, mark)
       end
       if op.whole then
         cf.whole, cf.lines, cf.excluded, cf.parsed = true, {}, {}, nil
-      elseif cf.whole then
-        cf.parsed = op.parsed
-        cf.excluded = cf.excluded or {}
-        for j = 1, #op.raws do cf.excluded[op.raws[j]] = nil end
+        cf.shown = fingerprint(file_abs(repo, op.entry.path))
+        cf.orig = op.entry.orig
+        cf.orig_shown = op.entry.orig
+          and fingerprint(file_abs(repo, op.entry.orig)) or nil
       else
-        cf.parsed = op.parsed
-        cf.lines = cf.lines or {}
-        for j = 1, #op.raws do cf.lines[op.raws[j]] = true end
+        if not cf.shown then
+          cf.shown = (s.workhash[op.file] and s.workhash[op.file].path)
+            or fingerprint(file_abs(repo, op.entry.path))
+        end
+        if cf.whole then
+          cf.parsed = op.parsed
+          cf.excluded = cf.excluded or {}
+          for j = 1, #op.raws do cf.excluded[op.raws[j]] = nil end
+        else
+          cf.parsed = op.parsed
+          cf.lines = cf.lines or {}
+          for j = 1, #op.raws do cf.lines[op.raws[j]] = true end
+        end
       end
     end
   else

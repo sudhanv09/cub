@@ -331,14 +331,6 @@ function M.apply_stage(parsed, selected, source_text)
         return nil, "The diff is cut: the selected hunk is not fully shown"
       end
       -- Check the old side against the parent's text.
-      for j = 1, #h.lines do
-        local line = h.lines[j]
-        if line.op == " " or line.op == "-" then
-          local no_nl = line.marker and true or false
-          local at = nil
-          -- positions are counted below
-        end
-      end
       local old_index = h.old_start
       for j = 1, #h.lines do
         local line = h.lines[j]

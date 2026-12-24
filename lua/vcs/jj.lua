@@ -217,13 +217,62 @@ end
 local APPLY_LUA = [[
 local core = require "core"
 local fileops = require "fileops"
-local prep, right = cub_args[1], cub_args[3]
+local bit = require "bit"
+local prep, left, right = cub_args[1], cub_args[2], cub_args[3]
+
 local function read_all(path)
   local f = assert(io.open(path, "rb"))
   local data = f:read("*a")
   f:close()
   return data
 end
+
+local function fields(text)
+  local out, pos = {}, 1
+  while pos <= #text do
+    local z = text:find("\0", pos, true)
+    if not z then break end
+    out[#out + 1] = text:sub(pos, z - 1)
+    pos = z + 1
+  end
+  return out
+end
+
+local function fail(message)
+  local f = io.open(prep .. "/error", "wb")
+  if f then f:write(message); f:close() end
+  io.stderr:write(message .. "\n")
+  os.exit(1)
+end
+
+local function mkdirs(dir)
+  if not dir or dir == "" then return end
+  local ok, err = fileops.mkdir_p(dir)
+  if not ok then error(err or ("cannot create " .. dir)) end
+end
+
+local function remove_path(path)
+  local st = core.file.lstat(path)
+  if not st then return end
+  if st.type == "dir" then
+    local ok, err = fileops.delete(path, { recursive = true })
+    if not ok then error(err or ("cannot remove " .. path)) end
+  else
+    local ok, err = core.file.remove(path)
+    if not ok then error(err or ("cannot remove " .. path)) end
+  end
+end
+
+local function prune(path, stop)
+  local dir = path:match("^(.*)/[^/]*$")
+  while dir and #dir >= #stop and dir ~= stop do
+    local entries = core.file.list(dir)
+    if not entries or #entries > 0 then break end
+    pcall(fileops.delete, dir)
+    dir = dir:match("^(.*)/[^/]*$")
+  end
+end
+
 local function copy_file(from, to)
   local f = assert(io.open(from, "rb"))
   local g = assert(io.open(to, "wb"))
@@ -235,37 +284,170 @@ local function copy_file(from, to)
   f:close()
   g:close()
 end
-local removes = read_all(prep .. "/remove")
-for path in removes:gmatch("([^%z]*)%z") do
-  if path ~= "" then
-    local dst = right .. "/" .. path
-    local st = core.file.lstat(dst)
-    if st then
-      if st.type == "dir" then error("not a file: " .. dst) end
-      assert(core.file.remove(dst))
+
+local function copy_entry(src, dst, from_left)
+  local st = core.file.lstat(src)
+  if not st then remove_path(dst); return end
+  local old = core.file.lstat(dst)
+  if old then remove_path(dst) end
+  if st.type == "dir" then
+    mkdirs(dst)
+    core.file.chmod(dst, 493)
+    for _, name in ipairs(core.file.list(src) or {}) do
+      local child = name:sub(-1) == "/" and name:sub(1, -2) or name
+      copy_entry(src .. "/" .. child, dst .. "/" .. child, from_left)
+    end
+  elseif st.type == "symlink" then
+    local target = assert(core.file.readlink(src))
+    local ok, err = core.file.symlink(target, dst)
+    if not ok then error(err or ("cannot create link " .. dst)) end
+  elseif st.type == "file" then
+    mkdirs((dst:match("^(.*)/[^/]*$")))
+    copy_file(src, dst)
+    local mode = bit.band(st.mode, 4095)
+    if from_left then
+      mode = bit.band(st.mode, 73) ~= 0 and 493 or 420
+    end
+    core.file.chmod(dst, mode)
+  else
+    error("unsupported file type: " .. st.type)
+  end
+end
+
+local function check_fp(base, path, typ, mode, data)
+  local st = core.file.lstat(base .. "/" .. path)
+  if typ == "absent" then return st == nil end
+  if not st or st.type ~= typ then return false end
+  if typ == "file" then
+    if tostring(st.mode) ~= mode then return false end
+    return tostring(core.file.hash(base .. "/" .. path)) == data
+  end
+  if typ == "symlink" then
+    return (core.file.readlink(base .. "/" .. path) or "") == data
+  end
+  return false
+end
+
+local function same_file(a, b)
+  local fa = io.open(a, "rb")
+  local fb = io.open(b, "rb")
+  if not fa or not fb then
+    if fa then fa:close() end
+    if fb then fb:close() end
+    return false
+  end
+  local same = true
+  while true do
+    local x = fa:read(65536)
+    local y = fb:read(65536)
+    if x ~= y then same = false; break end
+    if not x then break end
+  end
+  fa:close()
+  fb:close()
+  return same
+end
+
+local ok, err = pcall(function()
+  local whole = fields(read_all(prep .. "/whole"))
+  local partial = fields(read_all(prep .. "/partial"))
+  local keeps = {}
+  local i = 1
+  while i <= #whole do
+    local path, typ, mode, data = whole[i], whole[i + 1], whole[i + 2], whole[i + 3]
+    local orig, ot, om, od = whole[i + 4], whole[i + 5], whole[i + 6], whole[i + 7]
+    i = i + 8
+    if not check_fp(right, path, typ, mode, data) then
+      return fail("The working copy changed since the choice was made")
+    end
+    if orig ~= "" and not check_fp(right, orig, ot, om, od) then
+      return fail("The working copy changed since the choice was made")
+    end
+    if typ ~= "absent" then
+      local keep = prep .. "/keep/" .. (#keeps + 1)
+      mkdirs(prep .. "/keep")
+      copy_entry(right .. "/" .. path, keep)
+      keeps[#keeps + 1] = { path = path, keep = keep, orig = orig }
+    else
+      keeps[#keeps + 1] = { path = path, keep = nil, orig = orig }
     end
   end
-end
-local copy = read_all(prep .. "/copy")
-local pos = 1
-while pos <= #copy do
-  local z1 = copy:find("\0", pos, true)
-  if not z1 then break end
-  local path = copy:sub(pos, z1 - 1)
-  local z2 = copy:find("\0", z1 + 1, true)
-  if not z2 then break end
-  local index = copy:sub(z1 + 1, z2 - 1)
-  pos = z2 + 1
-  local dst = right .. "/" .. path
-  local dir = dst:match("^(.*)/[^/]*$")
-  if dir and dir ~= "" then
-    local ok, err = fileops.mkdir_p(dir)
-    if not ok then error(err) end
+  i = 1
+  while i <= #partial do
+    local path = partial[i]
+    local rt, rm, rd = partial[i + 1], partial[i + 2], partial[i + 3]
+    local pt, pfile = partial[i + 4], partial[i + 5]
+    local present, tfile, tmode = partial[i + 6], partial[i + 7], partial[i + 8]
+    i = i + 9
+    if not check_fp(right, path, rt, rm, rd) then
+      return fail("The working copy changed since the choice was made")
+    end
+    local lst = core.file.lstat(left .. "/" .. path)
+    if pt == "absent" then
+      if lst then return fail("The working copy changed since the choice was made") end
+    elseif pt == "file" then
+      local expected = prep .. "/files/" .. pfile
+      if not lst or lst.type ~= "file"
+        or not same_file(left .. "/" .. path, expected) then
+        return fail("The working copy changed since the choice was made")
+      end
+    else
+      return fail("The working copy changed since the choice was made")
+    end
   end
-  local st = core.file.stat(dst)
-  if st and st.is_dir then error("not a file: " .. dst) end
-  copy_file(prep .. "/files/" .. index, dst)
-end
+
+  -- Right becomes left, then only the chosen parts are put back.
+  local right_entries = core.file.list(right)
+  if not right_entries then error("cannot list the right side") end
+  for _, name in ipairs(right_entries) do
+    local child = name:sub(-1) == "/" and name:sub(1, -2) or name
+    remove_path(right .. "/" .. child)
+  end
+  for _, name in ipairs(core.file.list(left) or {}) do
+    local child = name:sub(-1) == "/" and name:sub(1, -2) or name
+    copy_entry(left .. "/" .. child, right .. "/" .. child, true)
+  end
+
+  for j = 1, #keeps do
+    local k = keeps[j]
+    local dst = right .. "/" .. k.path
+    if k.keep then
+      remove_path(dst)
+      mkdirs((dst:match("^(.*)/[^/]*$")))
+      copy_entry(k.keep, dst)
+    else
+      remove_path(dst)
+      prune(dst, right)
+    end
+    if k.orig and k.orig ~= "" then
+      local old = right .. "/" .. k.orig
+      remove_path(old)
+      prune(old, right)
+    end
+  end
+
+  i = 1
+  while i <= #partial do
+    local path = partial[i]
+    local present, tfile, tmode = partial[i + 6], partial[i + 7], partial[i + 8]
+    i = i + 9
+    local dst = right .. "/" .. path
+    if present == "1" then
+      mkdirs((dst:match("^(.*)/[^/]*$")))
+      local old = core.file.lstat(dst)
+      if old and old.type ~= "file" then remove_path(dst) end
+      copy_file(prep .. "/files/" .. tfile, dst)
+      if tmode ~= "0" and tmode ~= "" then
+        local m = tonumber(tmode)
+        if m then core.file.chmod(dst, bit.band(m, 4095)) end
+      end
+    else
+      remove_path(dst)
+      prune(dst, right)
+    end
+  end
+end)
+if not ok then fail(tostring(err)) end
 ]]
 
 local function temp_dir()
@@ -285,139 +467,166 @@ end
 -- Builds the commit tree for `choice` from the parent's files and the chosen
 -- lines, lays it out in a temporary directory and lets `jj commit -i` copy it
 -- into the right side through the diff editor program.
+local function fp_fields(fp)
+  if fp.type == "file" then return "file", fp.mode, fp.hash end
+  if fp.type == "symlink" then return "symlink", "", fp.target end
+  if fp.type == "absent" then return "absent", "", "" end
+  return fp.type, fp.mode or "", ""
+end
+
+local function write_file(path, data)
+  local f = assert(io.open(path, "wb"))
+  f:write(data or "")
+  f:close()
+end
+
 local function commit_chosen(job, message, info, choice, cb)
   local patch = require "vcs.patch"
   local repo = job.repo
   local prep, prep_err = temp_dir()
   if not prep then return cb({ code = 1, out = "", err = prep_err }) end
+  local function cleanup_prep()
+    cleanup(prep)
+  end
+  local prev_cancel = job.on_cancel
+  job.on_cancel = function()
+    cleanup_prep()
+    if prev_cancel then prev_cancel() end
+  end
+  local function fail(message)
+    cleanup_prep()
+    return cb({ code = 1, out = "", err = message })
+  end
   local files_dir = prep .. "/files"
   if not core.file.mkdir(files_dir, 448) then
-    cleanup(prep)
-    return cb({ code = 1, out = "", err = "cannot create the prepared directory" })
+    return fail("cannot create the prepared directory")
   end
   local script = prep .. "/apply.lua"
   local sf = io.open(script, "wb")
-  if not sf then cleanup(prep); return cb({ code = 1, out = "", err = "cannot write the helper program" }) end
+  if not sf then return fail("cannot write the helper program") end
   sf:write(APPLY_LUA); sf:close()
 
-  local copies, removes = {}, {}
-  local copy_count = 0
   local entries = {}
   for _, group in ipairs(info.model.groups) do
-    if group.name ~= "conflicts" then
-      for _, e in ipairs(group.entries) do entries[#entries + 1] = e end
-    end
+    for _, e in ipairs(group.entries) do entries[e.path] = e end
   end
-
-  local function fail(message)
-    cleanup(prep)
-    return cb({ code = 1, out = "", err = message })
+  local whole, partial = {}, {}
+  local file_count = 0
+  local function add_field(t, value) t[#t + 1] = value .. "\0" end
+  local function add_prepared(data)
+    file_count = file_count + 1
+    write_file(prep .. "/files/" .. file_count, data)
+    return tostring(file_count)
   end
 
   local function parent_content(path, done)
-    job:run(read("file", "show", "-r", "@-", "--", path), PARSE, function(r)
+    job:run(read("file", "show", "-r", "@-", "--", fileset(path)), PARSE, function(r)
       if r.code == 0 then return done(r.out) end
       if r.err:find("No such path", 1, true) then return done(nil) end
       return done(nil, failure(r))
     end)
   end
 
-  local function add_target(entry, present, content)
-    if not present then
-      removes[#removes + 1] = entry.path .. "\0"
-      return true
-    end
-    copy_count = copy_count + 1
-    local name = prep .. "/files/" .. copy_count
-    local f, err = io.open(name, "wb")
-    if not f then return nil, err or "cannot write prepared file" end
-    f:write(content or "")
-    f:close()
-    copies[#copies + 1] = entry.path .. "\0" .. copy_count .. "\0"
-    return true
-  end
+  local paths = {}
+  for path in pairs(choice.files) do paths[#paths + 1] = path end
+  table.sort(paths)
 
   local function step(i)
-    if i > #entries then
-      local cf = io.open(prep .. "/copy", "wb")
-      local rf = io.open(prep .. "/remove", "wb")
-      if not cf or not rf then
-        if cf then cf:close() end
-        if rf then rf:close() end
-        return fail("cannot write the prepared list")
-      end
-      cf:write(table.concat(copies)); cf:close()
-      rf:write(table.concat(removes)); rf:close()
+    if i > #paths then
+      write_file(prep .. "/whole", table.concat(whole))
+      write_file(prep .. "/partial", table.concat(partial))
       local exe = core.file.readlink("/proc/self/exe")
       if not exe then return fail("cannot find the cub program") end
+      if exe:match("/testrun$") then
+        local sibling = exe:gsub("testrun$", "cub")
+        if core.file.stat(sibling) then exe = sibling end
+      end
       local args = { exe, "--batch", script, prep, "$left", "$right" }
       local quoted = {}
       for j = 1, #args do quoted[j] = toml_string(args[j]) end
       local config = "ui.diff-editor=[" .. table.concat(quoted, ", ") .. "]"
       local argv = jj("commit", "-i", "-m", message, "--config", config,
         "--config", "ui.diff-instructions=false")
-      job:run(argv, { log = true }, function(r)
-        cleanup(prep)
+      job:run(argv, { log = true, env = { CUB_STATE_DIR = "" } }, function(r)
+        local error_file = prep .. "/error"
+        local ef = io.open(error_file, "rb")
+        if r.code ~= 0 and ef then
+          local text = ef:read("*a")
+          ef:close()
+          r.err = text ~= "" and text or r.err
+        elseif ef then
+          ef:close()
+        end
+        cleanup_prep()
         cb(r)
       end)
       return
     end
-    local entry = entries[i]
-    local cf = choice.files[entry.path]
-    local function next_entry()
+    local path = paths[i]
+    local cf = choice.files[path]
+    local entry = entries[path]
+    if not entry then return fail("A chosen file is no longer changed: " .. path) end
+    local is_whole = cf.whole and not next(cf.excluded or {})
+    if is_whole then
+      local fp = cf.shown
+      if not fp then return fail("The working copy changed since the choice was made") end
+      local typ, mode, data = fp_fields(fp)
+      local orig, ot, om, od = "", "", "", ""
+      if entry.orig then
+        orig = entry.orig
+        ot, om, od = fp_fields(cf.orig_shown or { type = "absent" })
+      end
+      add_field(whole, path); add_field(whole, typ); add_field(whole, mode); add_field(whole, data)
+      add_field(whole, orig); add_field(whole, ot); add_field(whole, om); add_field(whole, od)
       return step(i + 1)
     end
-    if cf and cf.whole and not next(cf.excluded or {}) then
-      local abs = repo.root .. "/" .. entry.path
-      local st = core.file.lstat(abs)
-      if not st then
-        local ok, err = add_target(entry, false)
-        if not ok then return fail(err) end
-        return next_entry()
-      end
-      local content = read_bytes(abs)
-      if content == nil then return fail("cannot read " .. entry.path) end
-      local ok, err = add_target(entry, true, content)
-      if not ok then return fail(err) end
-      return next_entry()
+    local parsed = cf.parsed
+    if not parsed then return fail("No diff for the chosen lines of " .. path) end
+    if cf.shown and cf.shown.type ~= "file" then
+      return fail("Only regular files can be chosen by parts")
     end
-    if cf and (cf.whole or next(cf.lines or {})) then
-      local parsed = cf.parsed
-      if not parsed then return fail("No diff for the chosen lines of " .. entry.path) end
-      local selected, count = {}, 0
-      if cf.whole then
-        if parsed.truncated then
-          return fail("The diff of " .. entry.path .. " is cut; clear its choice and choose whole file or fewer lines")
-        end
-        local all = patch.changed_lines(parsed)
-        for j = 1, #all do selected[all[j]] = true; count = count + 1 end
-        for raw in pairs(cf.excluded or {}) do
-          if selected[raw] then selected[raw] = nil; count = count - 1 end
-        end
-      else
-        for raw in pairs(cf.lines) do selected[raw] = true; count = count + 1 end
+    local selected, count = {}, 0
+    if cf.whole then
+      if parsed.truncated then
+        return fail("The diff of " .. path .. " is cut; clear its choice and choose whole file or fewer lines")
       end
-      if count == 0 then return fail("Nothing chosen in " .. entry.path) end
-      return parent_content(entry.path, function(parent, perr)
-        if perr then return fail(perr) end
-        local target, terr = patch.apply_stage(parsed, selected, parent or "")
-        if not target then return fail(terr) end
-        local present = true
-        if entry.word == "new file" then
-          present = count > 0
-        elseif entry.word == "deleted" then
-          present = target ~= ""
-        end
-        local ok, err = add_target(entry, present, target)
-        if not ok then return fail(err) end
-        next_entry()
-      end)
+      local all = patch.changed_lines(parsed)
+      for j = 1, #all do selected[all[j]] = true; count = count + 1 end
+      for raw in pairs(cf.excluded or {}) do
+        if selected[raw] then selected[raw] = nil; count = count - 1 end
+      end
+    else
+      for raw in pairs(cf.lines) do selected[raw] = true; count = count + 1 end
     end
-    return parent_content(entry.path, function(parent, perr)
+    if count == 0 then return fail("Nothing chosen in " .. path) end
+    if parsed.mode == "160000" then return fail("Submodules cannot be chosen by parts") end
+    return parent_content(path, function(parent, perr)
       if perr then return fail(perr) end
-      local ok, err = add_target(entry, parent ~= nil, parent or "")
-      if not ok then return fail(err) end
-      next_entry()
+      local target, terr = patch.apply_stage(parsed, selected, parent or "")
+      if not target then return fail(terr) end
+      local present = true
+      if entry.word == "new file" then
+        present = count > 0
+      elseif entry.word == "deleted" then
+        present = target ~= ""
+      end
+      local rt, rm, rd = fp_fields(cf.shown)
+      local pt, pfile = "absent", ""
+      if parent ~= nil then
+        pt = "file"
+        pfile = add_prepared(parent)
+      end
+      local tfile, tmode = "", "0"
+      if present then
+        tfile = add_prepared(target)
+        if parent == nil and cf.shown and cf.shown.mode then tmode = cf.shown.mode end
+      end
+      add_field(partial, path)
+      add_field(partial, rt); add_field(partial, rm); add_field(partial, rd)
+      add_field(partial, pt); add_field(partial, pfile)
+      add_field(partial, present and "1" or "0")
+      add_field(partial, tfile); add_field(partial, tmode)
+      step(i + 1)
     end)
   end
   step(1)
