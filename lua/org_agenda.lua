@@ -12,8 +12,9 @@
 --       time?, end_time?, last_day?, every?, unit?, warn? }; days are org_date day numbers,
 --       times minutes into the day.
 --   org_agenda.day_rows(entries, day, today) -> row[]
---       row = { entry, kind, time?, end_time?, days, part?, parts? } sorted for display; days is
---       how far the date lies ahead of the day shown (negative: past). As in Org, a date that
+--       row = { entry, kind, date, time?, end_time?, days, part?, parts? } sorted for display;
+--       date is the day of the stamp, days how far it lies ahead of the day shown (negative:
+--       past; 0 for a repetition). As in Org, a date that
 --       has passed shows today until the heading is done, a deadline shows today from 14 days
 --       before (or its own "-3d"), and repeating dates show on every coming day they fall on.
 --   org_agenda.todo_rows(entries) -> row[]   open headings by priority; kind and days are those
@@ -187,7 +188,7 @@ function M.day_rows(entries, day, today)
   local rows = {}
   local function add(entry, s, days, fields)
     local r = fields or {}
-    r.entry, r.kind, r.days, r.order = entry, s.kind, days, #rows
+    r.entry, r.kind, r.date, r.days, r.order = entry, s.kind, s.day, days, #rows
     if days == 0 then r.time, r.end_time = r.time or s.time, r.end_time or s.end_time end
     rows[#rows + 1] = r
   end
@@ -198,7 +199,8 @@ function M.day_rows(entries, day, today)
           if day >= s.day and day <= s.last_day then
             local parts = s.last_day - s.day + 1
             rows[#rows + 1] = {
-              entry = entry, kind = s.kind, days = 0, order = #rows, part = day - s.day + 1, parts = parts,
+              entry = entry, kind = s.kind, date = s.day, days = 0, order = #rows,
+              part = day - s.day + 1, parts = parts,
               time = day == s.day and s.time or day == s.last_day and s.end_time or nil,
             }
           end
@@ -234,7 +236,8 @@ function M.todo_rows(entries, today)
         if s.kind == "deadline" or s.kind == "scheduled" and not best then best = s end
       end
       rows[#rows + 1] = {
-        entry = entry, kind = best and best.kind, days = best and best.day - today, order = #rows,
+        entry = entry, kind = best and best.kind, date = best and best.day,
+        days = best and best.day - today, order = #rows,
       }
     end
   end

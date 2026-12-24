@@ -271,22 +271,30 @@ local function agenda_buffer()
   echo.error("Not in the agenda")
 end
 
--- Draws again and stays on the same heading, else on the same line.
-local function redraw(buf)
+-- Draws again and stays on the same heading: same file, text, kind of date and date. When that is
+-- gone or there are several, point stays on its line, or with `sure` goes to the top, off every
+-- heading. Returns whether the heading was found.
+local function redraw(buf, sure)
   local v = view.current()
   local line = buf:byte_to_line(v:point())
   local old = buf.rows[line]
   draw(buf)
-  if old and not (buf.rows[line] and buf.rows[line].entry.heading == old.entry.heading) then
+  local found, at
+  if old then
     for l, r in pairs(buf.rows) do
-      if r.entry.path == old.entry.path and r.entry.heading == old.entry.heading and r.kind == old.kind then
-        line = l
-        break
+      if r.entry.path == old.entry.path and r.entry.heading == old.entry.heading
+          and r.kind == old.kind and r.date == old.date then
+        if found and found ~= r.entry then found = nil break end
+        -- One entry can stand on several days; the nearest line is the one meant.
+        if not at or math.abs(l - line) < math.abs(at - line) then at = l end
+        found = r.entry
       end
     end
   end
+  if found then line = at elseif sure then line = 0 end
   v:set_point(buf:line_to_byte(math.min(line, buf:line_count() - 1)))
   v:ensure_visible()
+  return found ~= nil
 end
 
 local function show(state)
@@ -394,8 +402,8 @@ commands.define("org_agenda_todo", function()
     return
   end
   if plain(target:text()) ~= r.entry.source then
-    redraw(buf)
-    echo.error("The file had changed; the list is up to date now, press t again")
+    echo.error("The file had changed; the list is up to date now, "
+      .. (redraw(buf, true) and "press t again" or "choose the heading again"))
     return
   end
   local unsaved = target:is_dirty() and "the file had unsaved changes"
