@@ -36,8 +36,20 @@
 --     tree:subtree(section_or_heading) -> first_line, last_line (0-based inclusive)
 --     tree:apply_edit(start, new_finish, old_len, read)   used by for_buffer
 --
---   Markdown still uses the older flat tree for now (Stage 3 migrates it):
---   nodes carry absolute ranges and `tree.top` / `tree.marks`.
+-- Markdown section tree
+--   Markdown uses the same section model and tree methods as Org.  Sections
+--   start at top-level ATX/Setext headings outside fenced code, HTML blocks,
+--   quotes and lists; a section stores the scanner context state at its start
+--   (fence, HTML block, quote/list, front matter).  Block and inline ranges are
+--   section-relative.  `tree:apply_edit` re-scans from a settled section with
+--   a resumable line scanner and splices only the changed sections.  If a
+--   scan cannot settle within the first slice it continues in timer slices.
+--   While a re-scan is pending, `tree.sections` and queries (`section_at`,
+--   `blocks_sync`, `heading_at`, inline) keep returning the last settled tree;
+--   `tree:finish_pending()` or the timer completes the pending scan and applies
+--   the new sections.  Link reference definitions are cached per section;
+--   `tree:link_defs()` rebuilds from the caches and bumps the inline cache
+--   version only when the merged map changes (first definition wins).
 --
 -- Inline: doc.inline(tree, node) returns
 --   { kind="root", start, finish, children={ inline nodes } } with positions

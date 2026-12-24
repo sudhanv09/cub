@@ -1156,7 +1156,11 @@ parse_blocks = function(p, views, parent, opts)
   return out
 end
 
--- Section splitter ---------------------------------------------------------
+-- Section scanner ----------------------------------------------------------
+-- The line scanner is resumable: `scan_line` updates its context state and
+-- writes section builders.  A section stores the context state at its start;
+-- states are comparable with state_equal.  All split points are clean
+-- top-level contexts (no open fence, HTML block, quote or list).
 
 local function raw_indent(t)
   local i = 0
@@ -1184,6 +1188,23 @@ local function raw_setext(t)
   return nil
 end
 
+local function raw_thematic(t)
+  local ind = raw_indent(t)
+  if ind > 3 then return false end
+  local r = t:sub(ind + 1):gsub("[ \t]+$", "")
+  if #r < 3 then return false end
+  local c = r:sub(1, 1)
+  if c ~= "*" and c ~= "-" and c ~= "_" then return false end
+  local count = 0
+  for i = 1, #r do
+    local x = r:sub(i, i)
+    if x == " " or x == "\t" then
+    elseif x == c then count = count + 1
+    else return false end
+  end
+  return count >= 3
+end
+
 local function raw_fence_open(t)
   local ind = raw_indent(t)
   if ind > 3 then return nil end
@@ -1206,132 +1227,382 @@ local function raw_fence_close(t, f)
   return r:sub(#run + 1):match("^[ \t]*$") ~= nil
 end
 
-local function raw_interrupts_para(t)
+local function raw_html_start(t)
   local ind = raw_indent(t)
-  if ind > 3 then return true end
-  local r = t:sub(ind + 1)
-  if r:match("^>") or r:match("^[-+*][ \t]") or r:match("^%d+[.)][ \t]") then return true end
-  if r:match("^#") or r:match("^```") or r:match("^~~~") then return true end
-  if r:match("^[*_%-][ \t%*_%-]*$") and (r:find("*", 1, true) or r:find("_", 1, true) or r:find("-", 1, true)) then return true end
+  if ind > 3 then return nil end
+  local rest = t:sub(ind + 1)
+  local low = rest:lower()
+  local prefix, tag = low:match("^(</?)([a-z][a-z0-9]*)")
+  if tag then
+    local after = rest:sub(#prefix + #tag + 1)
+    local valid_after = after == "" or after:match("^[%s>]") ~= nil or after:match("^/%s*>") ~= nil
+    if prefix == "<" and HTML_BLOCK_1[tag] and valid_after then return 1 end
+    if HTML_BLOCK_6[tag] and valid_after then return 6 end
+  end
+  if low:match("^<!%-%-") then return 2 end
+  if low:match("^<%?") then return 3 end
+  if rest:match("^<![A-Z]") then return 4 end
+  if rest:match("^<!%[CDATA%[") then return 5 end
+  if rest:sub(1, 1) == "<" and complete_tag(rest:gsub("%s+$", "")) then return 7 end
+  return nil
+end
+
+local function raw_html_end(kind, t)
+  local low = t:lower()
+  if kind == 6 or kind == 7 then return false end
+  if kind == 1 then
+    return low:find("</script>", 1, true) or low:find("</pre>", 1, true)
+      or low:find("</style>", 1, true) or low:find("</textarea>", 1, true)
+  elseif kind == 2 then return low:find("-->", 1, true)
+  elseif kind == 3 then return low:find("?>", 1, true)
+  elseif kind == 4 then return low:find(">", 1, true)
+  elseif kind == 5 then return low:find("]]>", 1, true) end
   return false
 end
 
--- Splits Markdown into sections at top-level headings outside fenced code.
--- A section records the open-container/fence state at its start.
-local function split_sections(text, tick)
-  local lines, starts = inline.split_lines(text)
-  local n = #lines
-  local bounds = {}
-  local fence
-  local candidate
-  local function add_bound(idx, kind, hlines, state)
-    bounds[#bounds + 1] = { idx = idx, kind = kind, hlines = hlines,
-      state = state or { fence_char = false, fence_len = 0, fence_indent = 0 } }
+local function raw_list_marker(t)
+  local ind = raw_indent(t)
+  if ind > 3 then return nil end
+  local r = t:sub(ind + 1)
+  local bullet = r:match("^([-+*])[ \t]") or (r == "-" and "-") or (r == "+" and "+") or (r == "*" and "*")
+  if bullet then
+    local after = r:sub(#bullet + 1)
+    local spaces = #(after:match("^[ \t]*"))
+    local ci = ind + #bullet + (spaces > 0 and math.min(spaces, 4) or 1)
+    return ci
   end
-  local front_until = 0
-  if n >= 2 and lines[1].text == "---" then
-    for i = 2, n do
-      local tt = lines[i].text
-      if tt == "---" or tt == "..." then front_until = i break end
+  local num, delim = r:match("^(%d+)([.)])[ \t]")
+  if not num then num, delim = r:match("^(%d+)([.)])$") end
+  if num then
+    local after = r:sub(#num + 1)
+    local spaces = #(after:match("^[ \t]*"))
+    return ind + #num + 1 + (spaces > 0 and math.min(spaces, 4) or 1)
+  end
+  return nil
+end
+
+local function raw_refdef(t)
+  local ind = raw_indent(t)
+  if ind > 3 then return false end
+  local r = t:sub(ind + 1)
+  return r:match("^%[") ~= nil and r:match("%]:") ~= nil
+end
+
+local function raw_interrupts_para(t)
+  local ind = raw_indent(t)
+  if ind > 3 then return false end
+  local r = t:sub(ind + 1)
+  if r:match("^>") or r:match("^[-+*][ \t]") or r:match("^%d+[.)][ \t]") then return true end
+  if r:match("^#") or r:match("^```") or r:match("^~~~") then return true end
+  if raw_thematic(t) then return true end
+  return false
+end
+
+local function new_state()
+  return { fence_char = false, fence_len = 0, fence_indent = 0,
+    html = nil, quote = false, list_indent = nil, front = false }
+end
+
+local function copy_state(st)
+  return { fence_char = st.fence_char, fence_len = st.fence_len,
+    fence_indent = st.fence_indent, html = st.html, quote = st.quote,
+    list_indent = st.list_indent, front = st.front }
+end
+
+local function state_equal(a, b)
+  return a.fence_char == b.fence_char and a.fence_len == b.fence_len
+    and a.fence_indent == b.fence_indent and a.html == b.html
+    and a.quote == b.quote and a.list_indent == b.list_indent
+    and a.front == b.front
+end
+
+local function state_clean(st)
+  return not st.fence_char and not st.html and not st.quote and not st.list_indent and not st.front
+end
+
+local function new_builder(start_pos, start_line, state)
+  return { lines = {}, length = 0, start_pos = start_pos, start_line = start_line,
+    state = copy_state(state), heading_kind = nil, heading_lines = 0,
+    heading_bytes = 0, heading_line = nil }
+end
+
+local function builder_add(b, raw, text, start_pos, finish_pos, line_index)
+  b.lines[#b.lines + 1] = { raw = raw, text = text, start = start_pos,
+    finish = finish_pos, line_index = line_index }
+  b.length = b.length + #raw
+end
+
+local function builder_section(b)
+  local parts = {}
+  for i = 1, #b.lines do parts[i] = b.lines[i].raw end
+  local sec = {
+    text = table.concat(parts), length = b.length, lines = #b.lines,
+    doc_start = b.start_pos, doc_line = b.start_line,
+    state = copy_state(b.state),
+    has_heading = b.heading_kind ~= nil, heading_kind = b.heading_kind,
+    heading_lines = b.heading_lines, heading_line = b.heading_line,
+    heading_bytes = b.heading_bytes, body_start = 0, body_line = 0,
+    blocks = nil, ready = false, stale = false, parsing = false,
+  }
+  if b.heading_kind then
+    sec.heading_bytes = b.heading_bytes
+    sec.body_start = b.heading_bytes
+    sec.body_line = b.heading_lines
+  end
+  return sec
+end
+
+local function finalize_builder(scanner)
+  local b = scanner.builder
+  if b and #b.lines > 0 then
+    scanner.sections[#scanner.sections + 1] = builder_section(b)
+  end
+end
+
+local function scanner_new(start_pos, start_line, state, on_boundary, base_line)
+  return {
+    state = copy_state(state), builder = new_builder(start_pos, start_line, state),
+    sections = {}, line_index = base_line or start_line,
+    on_boundary = on_boundary, stopped = false,
+    in_para = false, para_index = nil, para_pos = nil, para_line = nil,
+    para_state = nil, para_first_text = nil,
+  }
+end
+
+local function scanner_boundary(scanner, pos, kind, state, line_index)
+  if scanner.on_boundary and scanner.on_boundary(pos, kind, state, line_index) then
+    scanner.stopped = true
+    return true
+  end
+  return false
+end
+
+local function scan_line(scanner, raw, text, start_pos, finish_pos, line_index)
+  if scanner.stopped then return end
+  local st = scanner.state
+  local b = scanner.builder
+  local function add()
+    builder_add(b, raw, text, start_pos, finish_pos, line_index)
+  end
+  local function finish_line()
+    st = scanner.state
+    b = scanner.builder
+  end
+  local blank = text:match("^[ \t]*$") ~= nil
+  local ind = raw_indent(text)
+  local r = text:sub(ind + 1)
+
+  -- Front matter only at the very first line of the document.
+  if st.front then
+    if text == "---" or text == "..." then st.front = false end
+    scanner.in_para = false
+    add()
+    scanner.line_index = line_index + 1
+    return
+  elseif line_index == 0 and text == "---" then
+    st.front = true
+    scanner.in_para = false
+    add()
+    scanner.line_index = line_index + 1
+    return
+  end
+
+  if st.fence_char then
+    if raw_fence_close(text, { ch = st.fence_char, len = st.fence_len, indent = st.fence_indent }) then
+      st.fence_char = false
     end
+    scanner.in_para = false
+    add()
+    scanner.line_index = line_index + 1
+    return
   end
-  local in_quote = false
-  local in_list = false
-  local function is_list_line(tt)
-    local ind = raw_indent(tt)
-    if ind > 3 then return false end
-    local r = tt:sub(ind + 1)
-    return r:match("^[-+*][ \t]") ~= nil or r:match("^[-+*]$") ~= nil
-      or r:match("^%d+[.)][ \t]") ~= nil or r:match("^%d+[.)]$") ~= nil
+
+  if st.html then
+    if st.html == 6 or st.html == 7 then
+      if blank then st.html = nil end
+    elseif raw_html_end(st.html, text) then
+      st.html = nil
+    end
+    scanner.in_para = false
+    add()
+    scanner.line_index = line_index + 1
+    return
   end
-  for i = 1, n do
-    if tick and i % 256 == 0 then tick() end
-    local t = lines[i].text
-    local blank = t:match("^[ \t]*$") ~= nil
-    local ind = raw_indent(t)
-    local r = t:sub(ind + 1)
-    if i <= front_until then
-      candidate = nil
-    elseif blank then
-      candidate = nil
-      in_quote = false
-      in_list = false
-    elseif fence then
-      if raw_fence_close(t, fence) then fence = nil end
-      candidate = nil
-    elseif in_quote and not raw_interrupts_para(t) and not (ind <= 3 and (r:sub(1,1)==">" or raw_atx(t) or raw_fence_open(t))) then
-      candidate = nil
+
+  local f = raw_fence_open(text)
+  if f and not blank then
+    st.fence_char, st.fence_len, st.fence_indent = f.ch, f.len, f.indent
+    scanner.in_para = false
+    add()
+    scanner.line_index = line_index + 1
+    return
+  end
+
+  if st.quote then
+    if blank then
+      st.quote = false
+      scanner.in_para = false
+      add()
+      scanner.line_index = line_index + 1
+      return
+    elseif ind <= 3 and r:sub(1, 1) == ">" then
+      scanner.in_para = false
+      add()
+      scanner.line_index = line_index + 1
+      return
+    elseif not raw_interrupts_para(text) then
+      scanner.in_para = false
+      add()
+      scanner.line_index = line_index + 1
+      return
     else
-      if ind <= 3 and r:sub(1, 1) == ">" then
-        in_quote = true
-        candidate = nil
-      elseif in_quote then
-        in_quote = false
-      end
-      if not in_quote then
-        if is_list_line(t) then in_list = true
-        elseif ind == 0 and r ~= "" then in_list = false end
-        local f = raw_fence_open(t)
-        if f then
-          fence = f
-          candidate = nil
-        else
-          local level = raw_atx(t)
-          if level then
-            if #bounds == 0 or bounds[#bounds].idx < i then add_bound(i, "atx", 1) end
-            candidate = nil
-          else
-            local sl = raw_setext(t)
-            if sl and candidate and candidate < i and not in_list then
-              add_bound(candidate, "setext", i - candidate + 1)
-              candidate = nil
-            elseif sl then
-              candidate = nil
-            else
-              if candidate == nil then
-                if not raw_interrupts_para(t) then candidate = i end
-              elseif raw_interrupts_para(t) then
-                candidate = nil
-              end
-            end
-          end
-        end
-      end
+      st.quote = false
     end
   end
-  local sections = {}
-  if n == 0 then return sections end
-  local first = bounds[1] and bounds[1].idx or nil
-  if not first or first > 1 then
-    table.insert(bounds, 1, { idx = 1, kind = nil, hlines = 0,
-      state = { fence_char = false, fence_len = 0, fence_indent = 0 } })
-  end
-  for bi = 1, #bounds do
-    local b = bounds[bi]
-    local last = (bounds[bi + 1] and bounds[bi + 1].idx - 1) or n
-    if b.idx <= last then
-      local bs = lines[b.idx].start
-      local be = lines[last].finish
-      local seg = text:sub(bs + 1, be)
-      local sec = {
-        text = seg, length = #seg, lines = last - b.idx + 1,
-        doc_start = bs, doc_line = b.idx - 1,
-        state = b.state, has_heading = b.kind ~= nil,
-        heading_kind = b.kind, heading_lines = b.hlines or 0,
-        heading_line = b.kind and lines[b.idx].text or nil,
-        heading_bytes = 0, body_start = 0, body_line = 0,
-        blocks = nil, ready = false, stale = false, parsing = false,
-      }
-      if b.kind then
-        sec.heading_bytes = lines[b.idx + sec.heading_lines - 1].finish - bs
-        sec.body_start = sec.heading_bytes
-        sec.body_line = sec.heading_lines
-      end
-      sections[#sections + 1] = sec
+
+  if st.list_indent then
+    if blank then
+      scanner.in_para = false
+      add()
+      scanner.line_index = line_index + 1
+      return
+    end
+    local li = #text:match("^[ ]*")
+    if li >= st.list_indent or raw_list_marker(text) then
+      scanner.in_para = false
+      add()
+      scanner.line_index = line_index + 1
+      return
+    else
+      st.list_indent = nil
     end
   end
+
+  if blank then
+    scanner.in_para = false
+    add()
+    scanner.line_index = line_index + 1
+    return
+  end
+
+  -- Setext underline for the open top-level paragraph.
+  if scanner.in_para and raw_setext(text) and not raw_atx(text) then
+    local para_b = scanner.builder
+    local pidx = scanner.para_index or 1
+    local moved = {}
+    for k = pidx, #para_b.lines do moved[#moved + 1] = para_b.lines[k] end
+    local moved_len = 0
+    for k = 1, #moved do moved_len = moved_len + #moved[k].raw end
+    for k = #para_b.lines, pidx, -1 do para_b.lines[k] = nil end
+    para_b.length = para_b.length - moved_len
+    if #para_b.lines > 0 then finalize_builder(scanner) end
+    local pst = copy_state(scanner.para_state)
+    if scanner_boundary(scanner, scanner.para_pos, "setext", pst, scanner.para_line) then
+      return
+    end
+    local nb = new_builder(scanner.para_pos, scanner.para_line, pst)
+    for k = 1, #moved do nb.lines[#nb.lines + 1] = moved[k] end
+    nb.length = moved_len
+    nb.heading_kind = "setext"
+    nb.heading_lines = #moved + 1
+    nb.heading_line = scanner.para_first_text
+    nb.heading_bytes = finish_pos - scanner.para_pos
+    scanner.builder = nb
+    b = nb
+    builder_add(b, raw, text, start_pos, finish_pos, line_index)
+    scanner.in_para = false
+    scanner.line_index = line_index + 1
+    return
+  end
+
+  -- ATX heading boundary.
+  if raw_atx(text) then
+    finalize_builder(scanner)
+    local bst = copy_state(st)
+    if scanner_boundary(scanner, start_pos, "atx", bst, line_index) then return end
+    local nb = new_builder(start_pos, line_index, bst)
+    nb.heading_kind = "atx"
+    nb.heading_lines = 1
+    nb.heading_line = text
+    nb.heading_bytes = finish_pos - start_pos
+    builder_add(nb, raw, text, start_pos, finish_pos, line_index)
+    scanner.builder = nb
+    scanner.in_para = false
+    scanner.line_index = line_index + 1
+    return
+  end
+
+  -- Blockquote line.
+  if ind <= 3 and r:sub(1, 1) == ">" then
+    st.quote = true
+    scanner.in_para = false
+    add()
+    scanner.line_index = line_index + 1
+    return
+  end
+
+  -- HTML block start (type 7 cannot interrupt a paragraph).
+  local ht = raw_html_start(text)
+  if ht and not (scanner.in_para and ht == 7) then
+    if not (ht <= 5 and raw_html_end(ht, text)) then st.html = ht end
+    scanner.in_para = false
+    add()
+    scanner.line_index = line_index + 1
+    return
+  end
+
+  local lm = raw_list_marker(text)
+  if lm and not raw_thematic(text) then
+    st.list_indent = lm
+    scanner.in_para = false
+    add()
+    scanner.line_index = line_index + 1
+    return
+  end
+
+  if raw_thematic(text) then
+    scanner.in_para = false
+    add()
+    scanner.line_index = line_index + 1
+    return
+  end
+
+  if not scanner.in_para and raw_refdef(text) then
+    add()
+    scanner.line_index = line_index + 1
+    return
+  end
+
+  if not scanner.in_para and #text:match("^[ \t]*") >= 4 then
+    add()
+    scanner.line_index = line_index + 1
+    return
+  end
+
+  if not scanner.in_para then
+    scanner.in_para = true
+    scanner.para_index = #b.lines + 1
+    scanner.para_pos = start_pos
+    scanner.para_line = line_index
+    scanner.para_state = copy_state(st)
+    scanner.para_first_text = text
+  end
+  add()
+  scanner.line_index = line_index + 1
+end
+
+local function split_sections(text, tick)
+  local lines = inline.split_lines(text)
+  local sc = scanner_new(0, 0, new_state(), nil, 0)
+  for i = 1, #lines do
+    if tick and i % 256 == 0 then tick() end
+    local l = lines[i]
+    local raw = text:sub(l.start + 1, l.finish)
+    scan_line(sc, raw, l.text, l.start, l.finish, i - 1)
+  end
+  finalize_builder(sc)
   if tick then tick() end
-  return sections
+  return sc.sections
 end
 
 local MarkdownTree = {}
@@ -1343,13 +1614,10 @@ local function build_markdown_tree(text)
     _ords = setmetatable({}, { __mode = "k" }),
     _byte_starts = { [1] = 0 }, _line_starts = { [1] = 0 },
     _prefix_n = #sections > 0 and 1 or 0,
-    _total_bytes = #text, _link_defs = nil, _link_version = 0,
+    _total_bytes = #text, _link_defs = nil, _link_defs_dirty = false,
+    _link_version = 0,
   }
   for i = 1, #sections do tree._ords[sections[i]] = i end
-  local OrgTree
-  local ok, docmod = pcall(require, "doc")
-  if ok then OrgTree = docmod.OrgTree end
-  if OrgTree then setmetatable(tree, setmetatable({}, { __index = OrgTree })) end
   return tree
 end
 
@@ -1383,8 +1651,17 @@ function MarkdownTree:parse_section_body(section, tick)
   return p.blocks
 end
 
+local function maps_equal(a, b)
+  for k, v in pairs(a) do
+    local w = b[k]
+    if not w or w.dest ~= v.dest or w.title ~= v.title then return false end
+  end
+  for k in pairs(b) do if not a[k] then return false end end
+  return true
+end
+
 function MarkdownTree:link_defs()
-  if self._link_defs then return self._link_defs end
+  if self._link_defs and not self._link_defs_dirty then return self._link_defs end
   local map = {}
   for _, sec in ipairs(self.sections) do
     if not sec._link_defs then self:blocks_sync(sec) end
@@ -1392,212 +1669,226 @@ function MarkdownTree:link_defs()
       if not map[k] then map[k] = v end
     end
   end
+  local old = self._link_defs
+  if not old or not maps_equal(old, map) then
+    self._link_version = (self._link_version or 0) + 1
+  end
   self._link_defs = map
-  self._link_version = (self._link_version or 0) + 1
+  self._link_defs_dirty = false
   return map
 end
 
-local function markdown_line_affects_state(line, doc_start)
-  if not line then return false end
-  local ind = raw_indent(line)
-  if ind > 3 then return false end
-  local r = line:sub(ind + 1)
-  if r:match("^#") or r:match("^`") or r:match("^~") then return true end
-  if r:match("^=+[ \t]*$") or r:match("^%-+[ \t]*$") then return true end
-  if r:match("^%[[^%]]+%]:") then return true end
-  if doc_start and (r == "---" or r == "...") then return true end
-  return false
-end
+-- Incremental re-scan job ---------------------------------------------------
 
-local function apply_markdown_sections(tree, new_sections)
-  local old_by_text = {}
-  for _, os in ipairs(tree.sections) do
-    local key = os.text .. "\0" .. tostring(os.has_heading) .. "\0" .. tostring(os.heading_bytes)
-    old_by_text[key] = old_by_text[key] or {}
-    old_by_text[key][#old_by_text[key] + 1] = os
+local CHUNK = 32768
+
+local function job_new(tree, read, k1, scan_start, delta, new_total, min_boundary, shift_from)
+  local old = tree.sections
+  local base_state = old[k1] and old[k1].state or new_state()
+  local base_line = old[k1] and old[k1].doc_line or 0
+  local job = {
+    tree = tree, read = read, old = old, n = #old, k1 = k1,
+    scan_start = scan_start, delta = delta, new_total = new_total,
+    min_boundary = min_boundary, shift_from = shift_from,
+    g = k1, old_pos = scan_start, resync_g = nil, resync_pos = nil,
+    pos = scan_start, carry = "", line_pos = scan_start, line_index = base_line,
+    done = false, cancelled = false,
+  }
+  local function shifted(old_pos)
+    if old_pos >= job.shift_from then return old_pos + job.delta end
+    return old_pos
   end
-  for i = 1, #new_sections do
-    local ns = new_sections[i]
-    local key = ns.text .. "\0" .. tostring(ns.has_heading) .. "\0" .. tostring(ns.heading_bytes)
-    local list = old_by_text[key]
-    if list and #list > 0 then
-      local os = table.remove(list, 1)
-      new_sections[i] = os
-    end
-  end
-  tree.sections = new_sections
-  tree._ords = setmetatable({}, { __mode = "k" })
-  for i = 1, #new_sections do tree._ords[new_sections[i]] = i end
-  tree._byte_starts = { [1] = 0 }
-  tree._line_starts = { [1] = 0 }
-  tree._prefix_n = #new_sections > 0 and 1 or 0
-  tree._link_defs = nil
-  tree._link_version = (tree._link_version or 0) + 1
-  local org = require "doc.org"
-  org.sections_changed(tree, {}, {})
-end
-
-local function finish_markdown_resplit(tree, sections, newtext)
-  apply_markdown_sections(tree, sections)
-  tree.text = newtext
-  tree.total_len = #newtext
-  tree._total_bytes = #newtext
-end
-
-local function schedule_markdown_resplit(tree, newtext)
-  local timer = require "timer"
-  local co = coroutine.create(function()
-    return split_sections(newtext, function() coroutine.yield() end)
-  end)
-  local job = { co = co, tree = tree, newtext = newtext }
-  tree._resplit_job = job
-  tree.pending_resplit = true
-  local function step()
-    local j = tree._resplit_job
-    if not j or j.cancelled then return end
-    local deadline = os.clock() + 0.0015
-    while coroutine.status(j.co) ~= "dead" do
-      local ok, res = coroutine.resume(j.co)
-      if not ok then
-        tree._resplit_job = nil
-        tree.pending_resplit = false
-        error("doc.markdown: resplit: " .. tostring(res), 0)
+  local function on_boundary(pos, kind, state, line_index)
+    if pos < job.min_boundary then return false end
+    while job.g <= job.n do
+      local ss = shifted(job.old_pos)
+      if ss < pos then
+        job.old_pos = job.old_pos + job.old[job.g].length
+        job.g = job.g + 1
+      elseif ss == pos then
+        local os = job.old[job.g]
+        if kind == os.heading_kind and state_equal(state, os.state) then
+          job.resync_g = job.g
+          job.resync_pos = pos
+          job.boundary_line_new = line_index
+          job.done = true
+          return true
+        end
+        return false
+      else
+        return false
       end
-      if coroutine.status(j.co) == "dead" then
-        tree._resplit_job = nil
-        tree.pending_resplit = false
-        finish_markdown_resplit(tree, res, j.newtext)
-        return
-      end
-      if os.clock() >= deadline then break end
     end
-    if tree._resplit_job == j then j.handle = timer.after(0, step) end
+    return false
   end
-  job.step = step
-  job.handle = timer.after(0, step)
+  job.scanner = scanner_new(scan_start, base_line, base_state, on_boundary, base_line)
+  job.old_pos = scan_start
+  job.g = k1
+  job.shifted = shifted
   return job
 end
 
+function job_fill(job)
+  if #job.carry > 0 and job.carry:find("\n", 1, true) then return true end
+  while job.pos < job.new_total do
+    local want = math.min(CHUNK, job.new_total - job.pos)
+    local chunk = job.read(job.pos, want)
+    if not chunk or #chunk == 0 then break end
+    job.carry = job.carry .. chunk
+    job.pos = job.pos + #chunk
+    if job.carry:find("\n", 1, true) then return true end
+    if #chunk < want then break end
+  end
+  return job.carry ~= "" or job.line_pos < job.new_total
+end
+
+function job_next_line(job)
+  if job.done then return false end
+  if not job_fill(job) then
+    if job.scanner.builder and #job.scanner.builder.lines > 0 then
+      finalize_builder(job.scanner)
+    end
+    job.done = true
+    return false
+  end
+  local nl = job.carry:find("\n", 1, true)
+  local raw
+  if nl then
+    raw = job.carry:sub(1, nl)
+    job.carry = job.carry:sub(nl + 1)
+  else
+    raw = job.carry
+    job.carry = ""
+  end
+  local text
+  if raw:sub(-2) == "\r\n" then text = raw:sub(1, -3)
+  elseif raw:sub(-1) == "\n" then text = raw:sub(1, -2)
+  elseif raw:sub(-1) == "\r" then text = raw:sub(1, -2)
+  else text = raw end
+  local start_pos = job.line_pos
+  local finish_pos = start_pos + #raw
+  job.line_pos = finish_pos
+  scan_line(job.scanner, raw, text, start_pos, finish_pos, job.line_index)
+  job.line_index = job.line_index + 1
+  if job.scanner.stopped then job.done = true end
+  return true
+end
+
+function job_step(job, budget_ms)
+  if job.done then return true end
+  local deadline = budget_ms and (os.clock() + budget_ms / 1000) or nil
+  local count = 0
+  while not job.done do
+    if not job_next_line(job) then break end
+    count = count + 1
+    if deadline and count % 8 == 0 and os.clock() >= deadline then break end
+  end
+  return job.done
+end
+
+function MarkdownTree:_apply_scan_job(job)
+  local tree = self
+  local old = job.old
+  local scanned = job.scanner.sections
+  local newarr = {}
+  for i = 1, job.k1 - 1 do newarr[#newarr + 1] = old[i] end
+  for i = 1, #scanned do newarr[#newarr + 1] = scanned[i] end
+  local suffix = job.resync_g or (job.n + 1)
+  local line_delta = 0
+  if job.resync_g and job.boundary_line_new then
+    line_delta = job.boundary_line_new - (old[suffix].doc_line or job.boundary_line_new)
+  end
+  for i = 1, job.k1 - 1 do
+    -- prefix sections untouched
+  end
+  for i = job.k1, suffix - 1 do
+    if old[i] and require("doc").cancel_section_job then require("doc").cancel_section_job(old[i]) end
+  end
+  for i = suffix, job.n do
+    local sec = old[i]
+    sec.doc_start = sec.doc_start + job.delta
+    sec.doc_line = (sec.doc_line or 0) + line_delta
+    newarr[#newarr + 1] = sec
+  end
+  tree.sections = newarr
+  tree._ords = setmetatable({}, { __mode = "k" })
+  for i = 1, #newarr do tree._ords[newarr[i]] = i end
+  tree._byte_starts = { [1] = 0 }
+  tree._line_starts = { [1] = 0 }
+  tree._prefix_n = #newarr > 0 and 1 or 0
+  tree._total_bytes = job.new_total
+  tree.total_len = job.new_total
+  tree._link_defs_dirty = true
+  tree._scan_job = nil
+  tree.pending_resplit = false
+end
+
+function MarkdownTree:_schedule_scan_job(job)
+  local timer = require "timer"
+  local self = self
+  local function step()
+    if self._scan_job ~= job or job.cancelled then return end
+    local ok = job_step(job, self._scan_budget_ms or 1.0)
+    if job.done then
+      self:_apply_scan_job(job)
+    else
+      job.handle = timer.after(0, step)
+    end
+  end
+  job.handle = timer.after(0, step)
+  self._scan_job = job
+  self.pending_resplit = true
+end
+
 function MarkdownTree:finish_pending()
-  local job = self._resplit_job
+  local job = self._scan_job
   if not job then return end
   if job.handle then require("timer").cancel(job.handle); job.handle = nil end
-  local ok, res = coroutine.resume(job.co)
-  if not ok then
-    self._resplit_job = nil
-    self.pending_resplit = false
-    error("doc.markdown: resplit: " .. tostring(res), 0)
-  end
-  while coroutine.status(job.co) ~= "dead" do
-    ok, res = coroutine.resume(job.co)
-    if not ok then error("doc.markdown: resplit: " .. tostring(res), 0) end
-  end
-  self._resplit_job = nil
-  self.pending_resplit = false
-  finish_markdown_resplit(self, res, job.newtext)
+  job_step(job, nil)
+  self:_apply_scan_job(job)
 end
 
 function MarkdownTree:apply_edit(start, new_finish, old_len, read)
   local new_len = new_finish - start
-  local delta = new_len - old_len
-  local n = #self.sections
-  local sec = self:section_at(start)
-  local sec2 = old_len > 0 and self:section_at(start + old_len - 1) or sec
-  if sec and sec == sec2 and n > 0 then
-    local idx = self._ords[sec]
-    local sec_start = self:start_of(sec)
-    local rel_start = start - sec_start
-    local rel_end = rel_start + old_len
-    if rel_start >= sec.body_start then
-      local old_sec_text = sec.text
-      local ls = rel_start
-      while ls > 0 and string.sub(old_sec_text, ls, ls) ~= "\n" do ls = ls - 1 end
-      local le = rel_end
-      while le < #old_sec_text and string.sub(old_sec_text, le + 1, le + 1) ~= "\n" do le = le + 1 end
-      local ins = read(start, new_len)
-      local old_block = string.sub(old_sec_text, ls + 1, le)
-      local new_block = string.sub(old_sec_text, ls + 1, rel_start) .. ins .. string.sub(old_sec_text, rel_end + 1, le)
-      local doc_start_line = (sec.doc_start == 0 and ls == 0)
-      if not ins:find("\n", 1, true) and not old_block:find("\n", 1, true)
-          and not new_block:find("\n", 1, true)
-          and not markdown_line_affects_state(old_block, doc_start_line)
-          and not markdown_line_affects_state(new_block, doc_start_line) then
-        local new_text = read(sec_start, #old_sec_text + delta)
-        local new_lines = sec.lines
-        local ns = {
-          text = new_text, length = #new_text, lines = new_lines,
-          doc_start = sec.doc_start, doc_line = sec.doc_line, state = sec.state,
-          has_heading = sec.has_heading, heading_kind = sec.heading_kind,
-          heading_lines = sec.heading_lines, heading_line = sec.heading_line,
-          heading_bytes = sec.heading_bytes, body_start = sec.body_start, body_line = sec.body_line,
-          blocks = nil, ready = false, stale = false, parsing = false,
-        }
-        if sec.heading then
-          local h = sec.heading
-          h._section = ns
-          ns.heading = h
-          ns.ready = false
-        end
-        local docmod = require "doc"
-        if docmod.cancel_section_job then docmod.cancel_section_job(sec) end
-        if #new_text - ns.body_start > 65536 and sec.blocks ~= nil then
-          ns.blocks = sec.blocks
-          ns.stale = true
-          ns._needs_parse = true
-        end
-        self.sections[idx] = ns
-        self._ords[ns] = idx
-        if idx <= self._prefix_n then self._prefix_n = idx end
-        self._total_bytes = self._total_bytes + delta
-        return self
-      end
-    end
-  end
-  -- General edit: re-split from the previous section boundary.  For small
-  -- documents this is synchronous; large documents schedule sliced work.
-  local k1 = 1
-  if sec then k1 = self._ords[sec] end
-  if k1 > 1 then k1 = k1 - 1 end
-  local old_start = self:start_of(self.sections[k1])
-  local old_total = self._total_bytes
-  local new_total = old_total + delta
-  local prefix = {}
-  for i = 1, k1 - 1 do prefix[i] = self.sections[i] end
-  local newtext
-  if new_total <= 262144 then
-    newtext = read(0, new_total)
-    local new_sections = split_sections(newtext)
-    finish_markdown_resplit(self, new_sections, newtext)
+  local delta2 = new_len - old_len
+  local pending = self._scan_job
+  local tree_total = self._total_bytes
+  local delta, new_total, k1, scan_start, min_boundary, shift_from
+  local cur_total
+  if pending then
+    if pending.handle then require("timer").cancel(pending.handle) end
+    pending.cancelled = true
+    self._scan_job = nil
+    self.pending_resplit = false
+    cur_total = pending.new_total + delta2
+    delta = cur_total - tree_total
+    new_total = cur_total
+    k1 = 1
+    scan_start = 0
+    -- A second edit while the first scan is pending restarts from the start
+    -- and scans through the end; no old suffix is reused, so no result can
+    -- come from stale text.
+    min_boundary = new_total + 1
+    shift_from = 0
   else
-    newtext = read(0, new_total)
-    local co = coroutine.create(function()
-      return split_sections(newtext, function() coroutine.yield() end)
-    end)
-    local job = { co = co, tree = self, newtext = newtext, prefix = prefix, k1 = k1 }
-    self._resplit_job = job
-    self.pending_resplit = true
-    local timer = require "timer"
-    local function step()
-      local j = self._resplit_job
-      if not j or j.cancelled then return end
-      local deadline = os.clock() + 0.0015
-      while coroutine.status(j.co) ~= "dead" do
-        local ok, res = coroutine.resume(j.co)
-        if not ok then
-          self._resplit_job = nil; self.pending_resplit = false
-          error("doc.markdown: resplit: " .. tostring(res), 0)
-        end
-        if coroutine.status(j.co) == "dead" then
-          self._resplit_job = nil; self.pending_resplit = false
-          finish_markdown_resplit(self, res, j.newtext)
-          return
-        end
-        if os.clock() >= deadline then break end
-      end
-      if self._resplit_job == j then j.handle = timer.after(0, step) end
-    end
-    job.step = step
-    job.handle = timer.after(0, step)
+    cur_total = tree_total + delta2
+    delta = delta2
+    new_total = cur_total
+    local sec = self:section_at(start)
+    k1 = sec and self._ords[sec] or 1
+    if k1 > 1 then k1 = k1 - 1 end
+    while k1 > 1 and not state_clean(self.sections[k1].state or new_state()) do k1 = k1 - 1 end
+    scan_start = self:start_of(self.sections[k1])
+    min_boundary = start + new_len
+    shift_from = start
+  end
+  local job = job_new(self, read, k1, scan_start, delta, new_total, min_boundary, shift_from)
+  local budget = self._scan_budget_ms
+  local ok = job_step(job, budget or 1.0)
+  if ok then
+    self:_apply_scan_job(job)
+  else
+    self:_schedule_scan_job(job)
   end
   return self
 end

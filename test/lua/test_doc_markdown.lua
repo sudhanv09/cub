@@ -148,7 +148,13 @@ H.ok(html:find("<table>", 1, true), "table")
 H.ok(html:find('<code class="language-lua">', 1, true), "code language")
 H.eq(t.sections[1].blocks[1].kind, "front_matter")
 
--- CommonMark 0.31.2 examples (stored JSON, no Emacs or network needed)
+-- CommonMark 0.31.2 examples (stored JSON, no Emacs or network needed).
+-- Known failures (allowed, 647/652 pass):
+--   1,2,3  Tabs: indented code expands tabs into spaces instead of preserving
+--          internal tab columns.
+--   354    Emphasis: Unicode currency punctuation flanking (*£* / *€*).
+--   611    Autolinks: GFM extended autolinks intentionally link a bare URL at
+--          paragraph start (CommonMark 0.31.2 has no extended autolinks).
 local data = json.decode(io.open("test/data/doc/commonmark_examples.json"):read("*a"))
 local pass, total = 0, #data
 local fails = {}
@@ -166,7 +172,7 @@ for _, ex in ipairs(data) do
 end
 print(string.format("CommonMark 0.31.2 examples: %d/%d pass", pass, total))
 if os.getenv("FAILS") then local ff=io.open("/tmp/cfails.txt","w"); ff:write(table.concat(fails," ")); ff:close() end
-H.ok(pass >= 619, "CommonMark pass count regressed")
+H.ok(pass >= 645, "CommonMark pass count regressed")
 -- Incremental Markdown edits: sections, fences, setext headings and link
 -- reference definitions compared with a fresh parse, blocks and inline objects.
 local function md_flat(v)
@@ -222,6 +228,9 @@ local md_base = table.concat {
   "Setext\n------\n\n",
   "Another paragraph [ref].\n\n",
   "~~~\n# also code\n~~~\n\n",
+  "<div>\n# inside html\n</div>\n\n",
+  "- item\n  # inside list\n- second\n\n",
+  "> quote\nlazy line\n> # inside quote\n\n",
   "## Sub\n\n",
   "[other]: /two\n",
 }
@@ -229,6 +238,8 @@ local md_bits = {
   "```\n", "~~~\n", "---\n", "===\n", "# New\n", "## New\n",
   "[ref]: /new \"t\"\n", "[other]: /three\n", "[ref]: ./changed\n",
   "[ref] ", "*em* ", "text ", "`code` ", "\n", "x", "", " ", "[x](y) ",
+  "<div>\n", "</div>\n", "> # quoted\n", "- item\n", "  # indented\n",
+  "\r\n", "\255", "\t.",
 }
 local function md_seed_gen(seed)
   return function(m)
@@ -291,6 +302,54 @@ for _, seed0 in ipairs({ 11, 22, 33 }) do
   end
   H.ok(checked > 10000, "markdown edit seed " .. seed0 .. " checked " .. checked)
 end
+
+-- Sliced work forced: tiny scan budget, edits arriving while a scan is
+-- pending, CRLF, no final newline and invalid UTF-8, compared after settling.
+local function md_slice_check(text, seed0, edits)
+  local rnd = md_seed_gen(seed0)
+  local kept = doc.parse(text, "markdown")
+  kept._scan_budget_ms = 0.00001
+  local checked = 0
+  for iter = 1, edits do
+    local len = #text
+    local start = rnd(len + 1)
+    local old_len = rnd(5) == 0 and rnd(math.min(20, len - start) + 1) or 0
+    local ins
+    local r = rnd(10)
+    if r == 0 then ins = ""
+    elseif r <= 5 then ins = md_bits[rnd(#md_bits) + 1]
+    else ins = string.sub("ab*[]#`~-=:(). \n\r", rnd(19) + 1, rnd(19) + 1) end
+    local fin = start + old_len
+    text = string.sub(text, 1, start) .. ins .. string.sub(text, fin + 1)
+    if #text > 2500 then
+      text = text:sub(1, 1800)
+    end
+    local read = function(s, n) return text:sub(s + 1, s + n) end
+    kept:apply_edit(start, start + #ins, old_len, read)
+    if kept.pending_resplit then
+      -- queries for the old settled part still answer while pending
+      assert(kept:section_at(0) ~= nil or #kept.sections == 0)
+      kept:blocks_sync(kept.sections[1])
+    end
+    if iter % 25 == 0 or iter == edits then
+      kept:finish_pending()
+      local rebuilt = doc.rebuild(kept)
+      if rebuilt ~= text then
+        error(string.format("sliced markdown rebuild mismatch seed=%d iter=%d", seed0, iter))
+      end
+      local fresh = doc.parse(text, "markdown")
+      local a, b = md_shape(kept), md_shape(fresh)
+      if a ~= b then
+        error(string.format("sliced markdown edit mismatch seed=%d iter=%d text=%q", seed0, iter, text))
+      end
+      checked = checked + 1
+    end
+  end
+  return checked
+end
+H.ok(md_slice_check(md_base, 101, 400) > 10, "sliced markdown LF")
+H.ok(md_slice_check((md_base:gsub("\n", "\r\n")):sub(1, -3), 102, 400) > 10, "sliced markdown CRLF no final newline")
+H.ok(md_slice_check("# H\n\nbad byte \255 and [ref]\n\n[ref]: /x", 103, 300) > 10, "sliced markdown invalid UTF-8 no final newline")
 
 H.eq(doc.rebuild(doc.parse("", "markdown")), "", "empty markdown")
 H.eq(doc.rebuild(doc.parse("a\r\nb", "markdown")), "a\r\nb", "CRLF no final newline")
