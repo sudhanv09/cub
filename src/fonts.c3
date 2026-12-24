@@ -821,14 +821,25 @@ fn int FontChain.find(&self, CInt cp)
   return -1;
 }
 
+// Whether cp, drawn from `slot` in (family, style), has to be slanted: italic text the
+// family has no italic font for.
+fn bool font_slants(int family, uint style, int slot)
+{
+  if ((style & FONT_ITALIC) == 0) return false;
+  if (family <= 0 || family >= MAX_FAMILIES || g_families[family].fonts[0] == 0) family = CUB_FAMILY_DEFAULT;
+  FontFamily* f = &g_families[family];
+  return slot != f.fonts[style] - 1 || f.fonts[style] == f.fonts[style & FONT_BOLD];
+}
+
 // The slot of the font drawing cp (at most MAX_CODEPOINT) in (family, style): the
-// family's font of that style, else its regular font, else its fallback chain;
+// family's font of that style (bold for a missing bold italic), else its regular font, else its fallback chain;
 // the regular font's .notdef when none has it. A family without a regular font
 // is the default family, which must have one.
 fn int font_source(int family, uint style, CInt cp)
 {
   if (family <= 0 || family >= MAX_FAMILIES || g_families[family].fonts[0] == 0) family = CUB_FAMILY_DEFAULT;
   FontFamily* f = &g_families[family];
+  if (f.fonts[style] == 0) style &= FONT_BOLD;
   if (f.fonts[style] == 0) style = 0;
 
   SourcePages** sources = &f.sources[style];

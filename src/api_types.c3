@@ -209,8 +209,10 @@ import std;
 //           replaces the view's text that is shown but not in the buffer; items sorted by
 //           pos, copied. CUB_INLINE_AT draws before the character at pos (pos snaps to its
 //           cluster) and counts for the line's width; the cursor at pos is after it.
-//           CUB_INLINE_END draws after the last character of pos's line. Empty texts are
-//           dropped; line breaks and control characters are drawn as a space. Switching the
+//           CUB_INLINE_END draws after the last character of pos's line. CUB_INLINE_HIDE
+//           (0.7.5) hides the len bytes from pos, except line breaks; text and face are
+//           ignored, ranges may overlap, and an AT item inside shows in their place. Empty
+//           items are dropped; line breaks and control characters are drawn as a space. Switching the
 //           view to another buffer drops the items. CUB_E_RANGE for pos outside the text,
 //           CUB_E_INVALID for unsorted items or a bad face, kind or text.
 //
@@ -527,6 +529,7 @@ struct CubSpan
 
 const int CUB_INLINE_AT  = 0; // before the character at pos
 const int CUB_INLINE_END = 1; // after the last character of pos's line
+const int CUB_INLINE_HIDE = 2; // the bytes [pos, pos + len) are not shown
 
 // A bar left of the text on one logical line (as wide as its first visual row).
 struct CubLineMark

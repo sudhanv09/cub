@@ -10,6 +10,10 @@ import std;
 // Items at the end of a line are drawn after its last character. An END item follows the
 // line that holds its pos, behind a gap; it takes no part in any measurement.
 //
+// A HIDE item is a range of the buffer that is not drawn and takes no width: clusters that
+// start in it. An AT item inside shows in its place (a bullet for a "*"). Line breaks are
+// never hidden. A position in it has the x of its start.
+//
 // render.c3 measures and draws; LineIter steps over the AT items, so drawing, cursor x,
 // hit testing and wrapping agree.
 
@@ -21,9 +25,16 @@ struct InlineItem
   int face;
 }
 
+struct HideRange
+{
+  sz start;
+  sz end;
+}
+
 struct InlineSet
 {
   InlineItem[] items; // AT items [0, n_at), then END items; each part sorted by pos
+  HideRange[] hides;  // sorted, neither touching nor overlapping
   char[] text;
   sz n_at;
   ulong rev; // 0 when empty, else never the same for two contents (part of MeasureKey)
@@ -34,6 +45,7 @@ ulong g_inline_rev;
 fn void InlineSet.free(&self)
 {
   if (self.items.len > 0) free(self.items);
+  if (self.hides.len > 0) free(self.hides);
   if (self.text.len > 0) free(self.text);
   *self = {};
 }
@@ -51,6 +63,26 @@ fn sz first_inline_from(InlineItem[] items, sz pos)
   {
     sz mid = lo + (hi - lo) / 2;
     if (items[mid].pos < pos)
+    {
+      lo = mid + 1;
+    }
+    else
+    {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+// Index of the first hidden range that ends after pos.
+fn sz first_hide_from(HideRange[] hides, sz pos)
+{
+  sz lo = 0;
+  sz hi = hides.len;
+  while (lo < hi)
+  {
+    sz mid = lo + (hi - lo) / 2;
+    if (hides[mid].end <= pos)
     {
       lo = mid + 1;
     }
@@ -98,18 +130,30 @@ fn int InlineSet.set(&self, TextBuf* buf, CubInline* items, int count)
   sz len = buf.len();
   sz n_at = 0;
   sz n = 0;
+  sz n_hide = 0;
   sz bytes = 0;
   long prev = 0;
+  long hidden_to = -1;
   for (int i = 0; i < count; i++)
   {
     CubInline* c = &items[i];
     if (c.pos < 0 || c.pos > (long)len) return CUB_E_RANGE;
-    if (c.pos < prev || c.face < 0 || c.face >= MAX_FACES || (c.kind != CUB_INLINE_AT && c.kind != CUB_INLINE_END)
+    if (c.pos < prev) return CUB_E_INVALID;
+    prev = c.pos;
+    if (c.kind == CUB_INLINE_HIDE)
+    {
+      if (c.len < 0) return CUB_E_INVALID;
+      if (c.len > (long)len - c.pos) return CUB_E_RANGE;
+      if (c.len == 0) continue;
+      if (c.pos > hidden_to) n_hide++;
+      if (c.pos + c.len > hidden_to) hidden_to = c.pos + c.len;
+      continue;
+    }
+    if (c.face < 0 || c.face >= MAX_FACES || (c.kind != CUB_INLINE_AT && c.kind != CUB_INLINE_END)
       || !valid_text(c.text, c.len))
     {
       return CUB_E_INVALID;
     }
-    prev = c.pos;
     if (c.len == 0) continue;
     n++;
     bytes += (sz)c.len;
@@ -117,17 +161,36 @@ fn int InlineSet.set(&self, TextBuf* buf, CubInline* items, int count)
   }
 
   self.free();
-  if (n == 0) return CUB_OK;
-  self.items = mem::new_array(InlineItem, n);
-  self.text = mem::new_array(char, bytes);
+  if (n == 0 && n_hide == 0) return CUB_OK;
+  if (n > 0)
+  {
+    self.items = mem::new_array(InlineItem, n);
+    self.text = mem::new_array(char, bytes);
+  }
+  if (n_hide > 0) self.hides = mem::new_array(HideRange, n_hide);
   self.n_at = n_at;
   sz at = 0;
   sz end = n_at;
   sz off = 0;
+  sz hide = 0;
   for (int i = 0; i < count; i++)
   {
     CubInline* c = &items[i];
     if (c.len == 0) continue;
+    if (c.kind == CUB_INLINE_HIDE)
+    {
+      sz from = (sz)c.pos;
+      sz to = (sz)(c.pos + c.len);
+      if (hide > 0 && from <= self.hides[hide - 1].end)
+      {
+        if (to > self.hides[hide - 1].end) self.hides[hide - 1].end = to;
+      }
+      else
+      {
+        self.hides[hide++] = { .start = from, .end = to };
+      }
+      continue;
+    }
     sz written = copy_inline_text((String)c.text[:c.len], self.text[off..]);
     sz slot = c.kind == CUB_INLINE_AT ? at++ : end++;
     self.items[slot] = { .pos = buf.cluster_start((sz)c.pos), .off = off, .len = written, .face = c.face };

@@ -1051,8 +1051,9 @@ function ui.set_layout_spans(view, spans, n)
   check(C.cub_view_set_layout_spans(view, spans, n), "ui.set_layout_spans")
 end
 
--- Kinds of CubInline: before the character at pos, or after the last one of pos's line.
-ui.INLINE_AT, ui.INLINE_END = 0, 1
+-- Kinds of CubInline: before the character at pos, after the last one of pos's line, or the
+-- len bytes from pos not shown.
+ui.INLINE_AT, ui.INLINE_END, ui.INLINE_HIDE = 0, 1, 2
 
 -- items: CubInline[?] cdata sorted by pos, n: count. Core copies the texts.
 function ui.set_inline(view, items, n)

@@ -166,7 +166,7 @@ struct TsState
   TsBuf* step_cursor;      // next buffer for round-robin parsing
   bool inited;
   // Global face ids resolved by Lua for @heading, @emphasis, @strong, @code and syntax_*
-  int[23] face_ids;        // indexed by TsCaptureKind
+  int[TS_CAP_NAMES.len] face_ids; // indexed by TsCaptureKind
   uint face_gen;
   ulong span_gen;          // bumped on attach/detach so cached view spans never outlive a mode change
   ulong query_bytes;       // total bytes covered by highlight queries (tests/diagnostics)
@@ -182,11 +182,11 @@ const sz TS_CAP_EMPHASIS     = 20;
 const sz TS_CAP_STRONG       = 21;
 const sz TS_CAP_CODE         = 22;
 
-const String[23] TS_CAP_NAMES = {
+const String[24] TS_CAP_NAMES = {
   "comment", "doc_comment", "keyword", "string", "escape", "number",
   "constant", "function", "builtin", "type", "variable", "parameter",
   "property", "operator", "punctuation", "module", "attribute", "tag", "label",
-  "heading", "emphasis", "strong", "code",
+  "heading", "emphasis", "strong", "code", "link",
 };
 
 TsState g_ts;

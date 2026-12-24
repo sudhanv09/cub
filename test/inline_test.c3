@@ -188,6 +188,147 @@ fn void test_inline_round_trip_fonts() @test
   round_trip_seeds(view, buf, 2, 4);
 }
 
+struct SeenAt
+{
+  int x;
+  int y;
+}
+
+// Where the core shows position p.
+fn SeenAt seen_at(long view, long buf, sz p, int wrap)
+{
+  UiState* u = ui_state();
+  UiView* v = ui_view(view);
+  TextBuf* text = api_buf(buf);
+  int x = view_point_x_at(view, buf, p, wrap, 0, 0);
+  UiConfig vcfg = view_cfg(u, v);
+  ViewFrame f = view_frame(u, v, text);
+  ensure_rows(u, v, text, &f.rect, &f.layout, &f.nb);
+  VisualRow* row;
+  int fresh = u.r.point_x_in_rows(v.rows[:v.rows_len], text, p, &vcfg, 0, false, &row);
+  assert(row != null && x == fresh, "x of %d: cached %d, fresh %d (wrap %d)", p, x, fresh, wrap);
+  if (x > 0)
+  {
+    long hit = cub_view_pos_at(view, f.layout.text_x + x, row.y_top + 1);
+    if (f.layout.text_x + x < f.layout.text_max_x) assert(hit == (long)p, "click at the x of %d gave %d", p, hit);
+  }
+  return { .x = x, .y = row.y_top };
+}
+
+// Hidden text looks as if it were deleted: same x, same rows, clicks on what is seen.
+fn void test_inline_hidden_like_deleted() @test
+{
+  long buf;
+  long view = rows_open_view("", &buf);
+  defer close_test_view(buf);
+  ui_state().r.alloc_fb(800, 3000)!!;
+  RowRng rng = { 0x41de };
+  for (int round = 0; round < 60; round++)
+  {
+    char[400] chars;
+    String content = gen_inline_text(&rng, chars[..], 40 + (sz)(rng.next() % 260));
+    TextBuf* text = api_buf(buf);
+    if (text.len() > 0) text.delete(0, text.len());
+    text.insert(0, content);
+    CubViewRect rect = { 0, 0, 180 + (int)(rng.next() % 300), 3000, CUB_VIEW_ACTIVE };
+    assert(cub_view_set_rect(view, &rect) == CUB_OK);
+    CubViewState st = { .buf = buf };
+    assert(cub_view_set(view, &st) == CUB_OK);
+
+    // Random runs of whole clusters, never a line break.
+    bool[400] gone;
+    TestInline[200] items;
+    sz count = 0;
+    char[400] rest;
+    sz rest_len = 0;
+    bool hiding = false;
+    for (sz p = 0; p < text.len();)
+    {
+      sz next = text.next_char_boundary(p);
+      while (next < text.len() && !text.is_cluster_boundary(next)) next = text.next_char_boundary(next);
+      if (rng.next() % 5 == 0) hiding = !hiding;
+      bool hide = hiding && content[p] != '\n';
+      for (sz i = p; i < next; i++)
+      {
+        gone[i] = hide;
+        if (!hide) rest[rest_len++] = content[i];
+      }
+      if (hide) items[count++] = { .pos = p, .text = content[p..next - 1], .kind = CUB_INLINE_HIDE };
+      p = next;
+    }
+    set_many_inline(view, items[:count]);
+
+    SeenAt[2][400] seen;
+    for (int wrap = 0; wrap < 2; wrap++)
+    {
+      for (sz p = 0; p < text.len(); p++)
+      {
+        if (!gone[p] && text.is_cluster_boundary(p)) seen[p][wrap] = seen_at(view, buf, p, wrap);
+      }
+    }
+    ui_draw(null);
+
+    sz len = text.len();
+    bool[400] starts;
+    for (sz p = 0; p < len; p++) starts[p] = text.is_cluster_boundary(p);
+    assert(cub_view_set_inline(view, null, 0) == CUB_OK);
+    text.delete(0, len);
+    text.insert(0, (String)rest[:rest_len]);
+    for (int wrap = 0; wrap < 2; wrap++)
+    {
+      sz q = 0;
+      for (sz p = 0; p < len; p++)
+      {
+        if (gone[p]) continue;
+        if (starts[p] && text.is_cluster_boundary(q))
+        {
+          SeenAt want = seen_at(view, buf, q, wrap);
+          SeenAt got = seen[p][wrap];
+          assert(got.x == want.x && got.y == want.y, "round %d: %d at (%d, %d), deleted (%d, %d), wrap %d",
+            round, p, got.x, got.y, want.x, want.y, wrap);
+        }
+        q++;
+      }
+    }
+  }
+}
+
+fn void set_many_inline(long view, TestInline[] items)
+{
+  CubInline[200] raw;
+  for (sz i = 0; i < items.len; i++)
+  {
+    TestInline* it = &items[i];
+    raw[i] = { .pos = (long)it.pos, .text = it.text.ptr, .len = it.text.len, .face = it.face, .kind = it.kind };
+  }
+  assert(cub_view_set_inline(view, &raw[0], (int)items.len) == CUB_OK);
+}
+
+// A bullet in place of a star, overlapping ranges, and what is refused.
+fn void test_inline_hide_items() @test
+{
+  long buf;
+  long view = rows_open_view("** ab\ncd", &buf);
+  defer close_test_view(buf);
+  int cell = view_point_x_at(view, buf, 7, 0);
+  assert(cell > 0);
+  set_inline(view, {
+    { .pos = 0, .text = " o", .kind = CUB_INLINE_AT },
+    { .pos = 0, .text = "**", .kind = CUB_INLINE_HIDE },
+  });
+  assert(view_point_x_at(view, buf, 3, 0, 0, 0) == 3 * cell, "the bullet takes the stars' width");
+  CubInline[2] raw = { { .pos = 0, .len = 4, .kind = CUB_INLINE_HIDE }, { .pos = 2, .len = 5, .kind = CUB_INLINE_HIDE } };
+  assert(cub_view_set_inline(view, &raw[0], 2) == CUB_OK);
+  assert(ui_view(view).inl.hides.len == 1, "overlapping ranges are one");
+  assert(view_point_x_at(view, buf, 5, 0, 0, 0) == 0);
+  assert(view_point_x_at(view, buf, 7, 0, 0, 0) == 0, "the line break stays");
+  raw[1].len = 7;
+  assert(cub_view_set_inline(view, &raw[0], 2) == CUB_E_RANGE);
+  raw[1].len = -1;
+  assert(cub_view_set_inline(view, &raw[0], 2) == CUB_E_INVALID);
+  assert(ui_view(view).inl.hides.len == 1, "a refused set changes nothing");
+}
+
 // A long line with inline text: the checkpoint caches must not outlive the items.
 fn void test_inline_caches_follow_items() @test
 {

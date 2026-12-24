@@ -13,9 +13,12 @@
 --            over it and a click on it puts point at pos. "end" draws text after the last
 --            character of pos's line, behind a gap, cut at the window edge. face defaults
 --            to "shadow". Line breaks and control characters show as a space.
+--            { pos, finish, kind = "hide" } hides the bytes [pos, finish) of one line; an
+--            "at" item inside shows in their place. Only for views: its owner sets the
+--            group again after every edit.
 --   inline.clear(target, ns)               removes the group
 --   inline.namespaces(target) -> names     in creation order
---   inline.items(target, ns) -> array      copies { pos, text, face, kind } sorted by pos
+--   inline.items(target, ns) -> array      copies { pos, text, face, kind, finish } sorted by pos
 --   inline.forget(target)                  drops every group of a buffer or view; runs on the
 --                                          buffer_killed and buffer_loaded hooks, view:destroy
 --                                          calls it
@@ -24,7 +27,8 @@
 --   inline.generation(view) -> bgen, vgen  change with every change of the buffer's, the
 --                                          view's groups
 --   inline.line_items(view, ls, le)        the "at" items of the line [ls, le] as
---                                          { pos, width (display cells) }, or nil
+--                                          { pos, width (display cells) } and its "hide" items
+--                                          as { pos, finish }, or nil
 --
 -- Positions follow edits with the character they are before: an insert at pos moves the
 -- item with that character, deleting the character removes the item (undoing the deletion
@@ -51,7 +55,7 @@ local function bump()
   return last_gen
 end
 
-local KINDS = { at = core.ui.INLINE_AT, ["end"] = core.ui.INLINE_END }
+local KINDS = { at = core.ui.INLINE_AT, ["end"] = core.ui.INLINE_END, hide = core.ui.INLINE_HIDE }
 
 -- The text as core shows it, for its width.
 local function shown(text)
@@ -96,11 +100,20 @@ function M.set(target, ns, items)
     if type(pos) ~= "number" or pos % 1 ~= 0 or pos < 0 or pos > len then
       error("inline: item position out of range: " .. tostring(pos), 2)
     end
-    if type(text) ~= "string" then error("inline: item text must be a string", 2) end
     if KINDS[kind] == nil then error("inline: unknown kind " .. tostring(kind), 2) end
-    local face = face_id(src.face or "shadow")
-    if text ~= "" then
-      list[#list + 1] = { pos = pos, text = text, face = face, kind = kind, width = core.text.width(shown(text)), seq = i }
+    if kind == "hide" then
+      local finish = src.finish
+      if not target.buf then error("inline: only a view can hide text", 2) end
+      if type(finish) ~= "number" or finish % 1 ~= 0 or finish < pos or finish > len then
+        error("inline: hidden text out of range: " .. tostring(finish), 2)
+      end
+      if finish > pos then list[#list + 1] = { pos = pos, finish = finish, kind = kind, seq = i } end
+    else
+      if type(text) ~= "string" then error("inline: item text must be a string", 2) end
+      local face = face_id(src.face or "shadow")
+      if text ~= "" then
+        list[#list + 1] = { pos = pos, text = text, face = face, kind = kind, width = core.text.width(shown(text)), seq = i }
+      end
     end
   end
   table.sort(list, by_pos)
@@ -138,7 +151,7 @@ function M.items(target, ns)
   if list == nil then return out end
   for i = 1, #list do
     local s = list[i]
-    out[i] = { pos = s.pos, text = s.text, face = s.face, kind = s.kind }
+    out[i] = { pos = s.pos, text = s.text, face = s.face, kind = s.kind, finish = s.finish }
   end
   return out
 end
@@ -241,12 +254,17 @@ function M.push(view)
   end
 
   -- A view group's positions do not follow edits: those past the end wait for its owner.
-  local items = collect(view, lo, math.min(hi, buf:len()))
+  local len = buf:len()
+  local items = collect(view, lo, math.min(hi, len))
   local n = #items
   local arr = n > 0 and ffi.new("CubInline[?]", n) or nil
   for i = 1, n do
     local s, c = items[i], arr[i - 1]
-    c.pos, c.text, c.len, c.face, c.kind = s.pos, s.text, #s.text, s.face, KINDS[s.kind]
+    if s.kind == "hide" then
+      c.pos, c.len, c.kind = s.pos, math.min(s.finish, len) - s.pos, KINDS.hide
+    else
+      c.pos, c.text, c.len, c.face, c.kind = s.pos, s.text, #s.text, s.face, KINDS[s.kind]
+    end
   end
   local had = last and last.n or 0
   if n > 0 or had > 0 then core.ui.set_inline(view.id, arr, n) end
@@ -258,13 +276,12 @@ end
 -- Columns
 ---------------------------------------------------------------------------
 
--- The "at" items of the line [ls, le] in showing order, { pos, width }, or nil when it
--- has none.
+-- The "at" and "hide" items of the line [ls, le] in showing order, or nil when it has none.
 function M.line_items(view, ls, le)
   if states[view.buf] == nil and states[view] == nil then return nil end
   local out = {}
   for _, s in ipairs(collect(view, ls, le)) do
-    if s.kind == "at" then out[#out + 1] = s end
+    if s.kind ~= "end" then out[#out + 1] = s end
   end
   return out[1] and out or nil
 end

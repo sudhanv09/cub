@@ -14,6 +14,7 @@
 (entity_reference) @escape
 (numeric_character_reference) @escape
 
+(link_text) @link
 (link_destination) @string
 (uri_autolink) @string
 (email_autolink) @string

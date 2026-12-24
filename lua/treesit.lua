@@ -29,6 +29,7 @@ local MARKUP_CAPS = {
   emphasis = "emphasis",
   strong = "strong",
   code = "code",
+  link = "link",
 }
 
 vars.define("treesit_max_bytes", {

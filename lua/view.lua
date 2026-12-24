@@ -223,8 +223,8 @@ local function fit(col, text, goal, tw)
   return math.max(0, core.text.fit(string.rep(" ", pad) .. text, goal - col + pad, tw) - pad)
 end
 
--- The column vertical motion keeps: what is seen, so inline text before pos counts. A
--- rectangle is made of the buffer's columns.
+-- The column vertical motion keeps: what is seen, so inline text before pos counts and hidden
+-- text does not. A rectangle is made of the buffer's columns.
 function View:visual_column(pos)
   local buf = self.buf
   local ls, le = buf:line_bounds(buf:byte_to_line(pos))
@@ -234,27 +234,41 @@ function View:visual_column(pos)
   local col, at = 0, ls
   for _, s in ipairs(items) do
     if s.pos > pos then break end
-    col = advance(col, buf:read(at, s.pos - at), tw) + s.width
-    at = s.pos
+    if s.pos > at then
+      col = advance(col, buf:read(at, s.pos - at), tw)
+      at = s.pos
+    end
+    if s.finish then at = math.max(at, s.finish) else col = col + s.width end
   end
+  if pos <= at then return col end
   return advance(col, buf:read(at, pos - at), tw)
 end
 
--- The inverse; a column inside an inline text gives its pos.
+-- The inverse; a column inside an inline text gives its pos, one where text is hidden the
+-- character after it.
 function View:pos_at_visual_column(line, goal)
   local buf = self.buf
   local ls, le = buf:line_bounds(line)
   local items = not buf.rectangle_mark and inline.line_items(self, ls, le)
   if not items then return self:pos_at_column(line, goal) end
+  if goal <= 0 then return ls end
   local tw = effective_tab_width(buf)
   local col, at = 0, ls
   for _, s in ipairs(items) do
-    local text = buf:read(at, s.pos - at)
-    local before = advance(col, text, tw)
-    if goal < before then return at + fit(col, text, goal, tw) end
-    if goal < before + s.width then return s.pos end
-    col, at = before + s.width, s.pos
+    if s.pos > at then
+      local text = buf:read(at, s.pos - at)
+      local before = advance(col, text, tw)
+      if goal < before then return at + fit(col, text, goal, tw) end
+      col, at = before, s.pos
+    end
+    if s.finish then
+      at = math.max(at, s.finish)
+    else
+      if goal < col + s.width then return s.pos end
+      col = col + s.width
+    end
   end
+  if at >= le then return le end
   return at + fit(col, buf:read(at, le - at), goal, tw)
 end
 

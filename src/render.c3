@@ -645,6 +645,9 @@ struct LineIter
   sz inl_at;       // start of the last cluster that had items: those are
   sz inl_first;    // [inl_first, inl_i) and take [cell_x - inl_w, cell_x)
   int inl_w;
+  sz hide_pos;     // start of the current or next hidden range, sz::max when there is none
+  sz hide_i;       // its index
+  bool hidden;     // the current cluster is hidden: no width, nothing to draw
 }
 
 fn void LineIter.seek_inline(&self, sz pos)
@@ -652,7 +655,10 @@ fn void LineIter.seek_inline(&self, sz pos)
   InlineSet* s = self.cfg.inl;
   self.inl_at = sz::max;
   self.inl_pos = sz::max;
+  self.hide_pos = sz::max;
   if (s == null) return;
+  self.hide_i = first_hide_from(s.hides, pos);
+  if (self.hide_i < s.hides.len) self.hide_pos = s.hides[self.hide_i].start;
   self.inl_i = first_inline_from(s.at_items(), pos);
   if (self.inl_i < s.n_at) self.inl_pos = s.items[self.inl_i].pos;
 }
@@ -670,6 +676,16 @@ fn void LineIter.take_inline(&self, sz start, sz end)
   self.inl_pos = i < s.n_at ? s.items[i].pos : sz::max;
   self.rx += self.inl_w;
   self.prev = -1;
+}
+
+// Whether the cluster at `start`, at or after hide_pos, is hidden; moves on to the range
+// that ends after it.
+fn bool LineIter.take_hide(&self, sz start)
+{
+  HideRange[] hides = self.cfg.inl.hides;
+  while (self.hide_i < hides.len && hides[self.hide_i].end <= start) self.hide_i++;
+  self.hide_pos = self.hide_i < hides.len ? hides[self.hide_i].start : sz::max;
+  return start >= self.hide_pos;
 }
 
 // x of the position after the text's last character, once next() has returned false.
@@ -749,8 +765,9 @@ fn bool LineIter.next(&self)
   {
     uint b = (uint)ch.chunk[ch.idx] & 0xFF;
     uint nb = (uint)ch.chunk[ch.idx + 1] & 0xFF;
-    if (b >= 0x20 && b <= 0x7E && nb < 0x80 && ch.pos < self.inl_pos)
+    if (b >= 0x20 && b <= 0x7E && nb < 0x80 && ch.pos < self.inl_pos && ch.pos < self.hide_pos)
     {
+      self.hidden = false;
       sz at = ch.pos;
       ch.idx += 1;
       ch.pos = at + 1;
@@ -774,9 +791,18 @@ fn bool LineIter.next(&self)
   self.start = cl.start;
   self.n = cl.len;
   if (self.inl_pos < cl.start + cl.len) self.take_inline(cl.start, cl.start + cl.len);
+  self.hidden = false;
   if (cp == '\r' || cp == '\n')
   {
     self.cell_x = self.rx;
+    return true;
+  }
+  if (cl.start >= self.hide_pos && self.take_hide(cl.start))
+  {
+    self.hidden = true;
+    self.cell_x = self.rx;
+    self.base_w = 0;
+    self.prev = -1;
     return true;
   }
   if (cp == '\t')
@@ -1095,10 +1121,15 @@ fn void Renderer.blit_glyph_run(&self, CInt cp, int cursor_x, int baseline, char
 
   int gx0 = cursor_x + g.x0;
   int gy0 = baseline + g.y0;
-  Clip c  = self.bound(clip).meet({ gx0, gy0, gx0 + g.w, gy0 + g.h });
+  uint fg  = 0xFF000000 | ((uint)fg_rgb[0] << 16) | ((uint)fg_rgb[1] << 8) | (uint)fg_rgb[2];
+  bool raw = self.raw_blend;
+  if (font_slants(run.family, run.style, slot))
+  {
+    self.blit_slanted(g, gx0, gy0, baseline - (int)(run.size * 0.25f), fg, clip);
+    return;
+  }
 
-  uint fg         = 0xFF000000 | ((uint)fg_rgb[0] << 16) | ((uint)fg_rgb[1] << 8) | (uint)fg_rgb[2];
-  bool raw        = self.raw_blend;
+  Clip c = self.bound(clip).meet({ gx0, gy0, gx0 + g.w, gy0 + g.h });
   BlendMemo* memo = blend_memo(fg, raw);
   int width       = c.x1 - c.x0;
 
@@ -1122,6 +1153,32 @@ fn void Renderer.blit_glyph_run(&self, CInt cp, int cursor_x, int baseline, char
         memo.over[alpha] = blend_pixel(fg, under, alpha, raw);
       }
       out[dx] = memo.over[alpha];
+    }
+  }
+}
+
+// Draws a glyph leaning right by a fifth of the height over `pivot`, the row that stays in
+// place. Each row moves by a fraction of a pixel, spread over two.
+fn void Renderer.blit_slanted(&self, CachedGlyph* g, int gx0, int gy0, int pivot, uint fg, Clip clip)
+{
+  Clip c = self.bound(clip);
+  for (int row = 0; row < g.h; row++)
+  {
+    int y = gy0 + row;
+    if (y < c.y0 || y >= c.y1) continue;
+    int shift = (pivot - y) * 51; // in 1/256 pixel
+    int whole = shift >> 8;
+    uint part = (uint)(shift & 255);
+    char* cover = g.bitmap.ptr + row * g.w;
+    uint* out = (uint*)self.pixels.ptr + (sz)y * self.fb_w;
+    for (int i = 0; i <= g.w; i++)
+    {
+      int x = gx0 + whole + i;
+      if (x < c.x0 || x >= c.x1) continue;
+      uint here = i < g.w ? cover[i] : 0;
+      uint left = i > 0 ? cover[i - 1] : 0;
+      uint alpha = (here * (256 - part) + left * part + 128) >> 8;
+      if (alpha != 0) out[x] = blend_pixel(fg, out[x], alpha, self.raw_blend);
     }
   }
 }
@@ -1891,6 +1948,17 @@ fn int Renderer.wrap_width(&self, UiLayout* layout)
   return layout.usable_w > min_w ? layout.usable_w : min_w;
 }
 
+// The end of the hidden text right after `end`, where the walk stands: it stays on the row
+// of the text before it, or a line's hidden tail would get an empty row of its own.
+fn sz LineIter.through_hidden(&self, sz end, sz line_end)
+{
+  while (end < line_end && end >= self.hide_pos && self.next() && self.hidden && self.inl_at != self.start)
+  {
+    end = self.start + self.n;
+  }
+  return end < line_end ? end : line_end;
+}
+
 // Computes the end byte offset of one visual row starting at `row_start` (<= line_end).
 // Breaks after whitespace when a word overflows `wrap_w`; splits long words at cluster
 // boundaries (a wide character or combining sequence is never split); always advances
@@ -1912,13 +1980,16 @@ fn sz Renderer.wrap_row_end(&self, TextBuf* text, sz row_start, sz line_end, int
     if (it.cp == '\r') continue;
     sz char_end = it.start + it.n;
     if (char_end > line_end) char_end = line_end;
-    bool is_ws = it.cp == ' ' || it.cp == '\t';
+    bool is_ws = (it.cp == ' ' || it.cp == '\t') && !it.hidden;
     int right = char_end >= line_end ? it.rx + tail : it.rx;
     if (right > wrap_w)
     {
-      if (it.start == row_start) return char_end; // always advance >= 1 cluster
+      if (it.start == row_start) return it.through_hidden(char_end, line_end); // always advance >= 1 cluster
       // Break after overflowing whitespace, unless inline text is what does not fit.
-      if (is_ws && (cfg.inl == null || (it.cell_x <= wrap_w && (tail == 0 || char_end < line_end)))) return char_end;
+      if (is_ws && (cfg.inl == null || (it.cell_x <= wrap_w && (tail == 0 || char_end < line_end))))
+      {
+        return tail == 0 ? it.through_hidden(char_end, line_end) : char_end;
+      }
       if (has_break && last_break > row_start) return last_break;
       return it.start;                            // hard split before the overflowed cluster
     }
@@ -2559,14 +2630,27 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
       if (cp == '\r' || cp == '\n') continue;
       row_rx = it.rx;
 
-      if (it.inl_at == start)
-      {
-        self.draw_inline_group(cfg, layout, it.inl_first, it.inl_i, line_origin + it.cell_x - it.inl_w, it.inl_w,
-                               y_top, row_h, row_baseline);
-      }
-
       bool is_cursor = cursor_on && point >= start && point < start + it.n;
       bool selected  = sel_active && start >= sel_start && start < sel_end;
+
+      if (it.inl_at == start)
+      {
+        int inl_x = line_origin + it.cell_x - it.inl_w;
+        // What shows in place of hidden text is selected with it.
+        if (it.hidden && selected) self.draw_text_rect_h(inl_x, y_top, it.inl_w, row_h, cfg.selection, layout);
+        self.draw_inline_group(cfg, layout, it.inl_first, it.inl_i, inl_x, it.inl_w, y_top, row_h, row_baseline);
+      }
+      if (it.hidden)
+      {
+        if (is_cursor)
+        {
+          int hh = it.run.height > 0 ? it.run.height : row_h;
+          self.draw_cursor(line_origin + it.cell_x, y_top, self.space_adv_px, cfg, layout, hh, row_baseline,
+                           self.space_adv_px, it.run.ascent);
+          cursor_drawn = true;
+        }
+        continue;
+      }
 
       Composed* c  = has_spans ? sc.at((long)start) : null;
       Composed* syn_c = has_syntax ? syn_sc.at((long)start) : null;

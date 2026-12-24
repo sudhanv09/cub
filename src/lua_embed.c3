@@ -124,6 +124,7 @@ const LuaModule[*] LUA_MODULES = {
   { "cmd.occur", $embed("../lua/cmd/occur.lua") },
   { "cmd.doc_edit", $embed("../lua/cmd/doc_edit.lua") },
   { "cmd.doc_table", $embed("../lua/cmd/doc_table.lua") },
+  { "cmd.doc_looks", $embed("../lua/cmd/doc_looks.lua") },
   { "cmd.org_todo", $embed("../lua/cmd/org_todo.lua") },
   { "org_date", $embed("../lua/org_date.lua") },
   { "org_agenda", $embed("../lua/org_agenda.lua") },

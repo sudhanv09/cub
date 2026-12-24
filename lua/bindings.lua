@@ -31,6 +31,7 @@ local MODULES = {
   "cmd.sexp",
   "cmd.occur",
   "cmd.doc_edit",
+  "cmd.doc_looks", -- hidden markers and bullets in Org and Markdown
   "cmd.org_todo",
   "cmd.org_agenda", -- the agenda and todo list (C-c a)
   "cmd.search_lines",

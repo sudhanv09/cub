@@ -235,7 +235,7 @@ fn UiConfig view_cfg(UiState* u, UiView* v) @inline
     }
   }
   cfg.layout_spans = !v.layout_spans.is_empty() ? &v.layout_spans : (!v.syntax_layout_spans.is_empty() ? &v.syntax_layout_spans : null);
-  if (v.inl.items.len > 0) view_inline_cfg(u, v, &cfg);
+  if (v.inl.rev != 0) view_inline_cfg(u, v, &cfg);
   return cfg;
 }
 
