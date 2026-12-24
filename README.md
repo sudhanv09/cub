@@ -157,6 +157,7 @@ as one character.
 | Execute named command | `M-x` |
 | Evaluate Lua: expression / before point or region | `M-:` / `C-x C-e` |
 | Describe key / command / variable / bindings / mode | `C-h k` / `C-h f` / `C-h v` / `C-h b` / `C-h m` |
+| In `*Help*`: previous page, forward again, redraw | `l` / `r` / `g` |
 | Where-is / apropos / lossage / `*Messages*` | `C-h w` / `C-h a` / `C-h l` / `C-h e` |
 | Save modified buffers, asking about each | `C-x s` |
 | Toggle fullscreen (leaving restores the previous size) | `F11` |

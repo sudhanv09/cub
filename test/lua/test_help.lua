@@ -575,3 +575,108 @@ do
   cleanup_help_buffers()
   buffer.kill(orig)
 end
+
+-- The helpful parts of the pages: keys, callers, source, buttons, history and redraw.
+do
+  cleanup_help_buffers()
+  local b = buffer.new("helpful-test")
+  view.current():set_buffer(b)
+  buffer.set_current(b)
+  local function page() return buffer.current():text() end
+  local function has(s, msg) H.ok(page():find(s, 1, true), (msg or s) .. " in:\n" .. page()) end
+  local function lacks(s) H.ok(not page():find(s, 1, true), "no " .. s .. " in:\n" .. page()) end
+  -- Point on the link whose text is `text`, then enter.
+  local function follow(text)
+    local at = page():find(text, 1, true)
+    H.ok(at, "link " .. text)
+    view.current():set_point(at - 1)
+    H.keys("enter")
+  end
+
+  require "cmd.nav"
+  require "cmd.sexp"
+  require("bindings").apply("emacs")
+
+  commands.define("zz_small", function()
+    local answer = 41 -- the body shows
+    return answer
+  end, "A short command")
+  commands.run("describe_function", "zz_small")
+  has("Source:\ncommands.define(\"zz_small\"", nil)
+  has("local answer = 41")
+  lacks("Called by")
+  lacks("more lines")
+  lacks("\nIn ")
+
+  -- A built-in command: its code from the source on disk or compiled in, cut at 40 lines,
+  -- and who runs it by name.
+  commands.run("describe_function", "describe_function")
+  has('commands.define("describe_function"')
+  has("more lines in lua/cmd/help.lua")
+  has("Called by: actions, help_follow")
+  has("C-h f")
+  local code = page():match("\nSource:\n(.*)")
+  local _, lines = code:gsub("\n", "")
+  H.eq(lines, 41, "forty lines and the link")
+  follow("more lines")
+  H.ok(buffer.current().path or buffer.current().name:find("built-in", 1, true), "the link opens the source")
+
+  -- Without the source tree the compiled-in source is shown.
+  local stat = require("core").file.stat
+  require("core").file.stat = function(path)
+    if path:find("lua/", 1, true) then return nil end
+    return stat(path)
+  end
+  view.current():set_buffer(b)
+  buffer.set_current(b)
+  commands.run("describe_function", "goto_last_change")
+  has("Source:\ncommands.define(\"goto_last_change\"")
+  follow("lua/cmd/nav.lua")
+  H.eq(buffer.current().name, "lua/cmd/nav.lua (built-in)", "built-in source buffer")
+  H.eq(buffer.current().read_only, true)
+  H.ok(page():find("cmd.nav: navigation", 1, true), "its text")
+  H.ok(buffer.current():line_text(buffer.current():byte_to_line(view.current():point()))
+    :find("goto_last_change", 1, true), "at the definition")
+  require("core").file.stat = stat
+
+  -- Keys of a mode that is not active.
+  view.current():set_buffer(b)
+  buffer.set_current(b)
+  commands.run("describe_function", "buffer_menu_execute")
+  has("In buffer-menu-mode: x")
+
+  -- l goes back, r forward, g redraws; point comes back.
+  commands.run("describe_function", "zz_small")
+  view.current():set_point(3)
+  commands.run("describe_function", "help_quit")
+  H.keys("l")
+  has("A short command")
+  H.eq(view.current():point(), 3, "point is where it was")
+  H.keys("r")
+  has("Close the current help or menu buffer")
+  H.keys("r")
+  H.eq(echo.last, "No next help page")
+  for _ = 1, 30 do H.keys("l") end
+  H.eq(echo.last, "No previous help page", "the history is short and ends")
+
+  -- describe_variable: the buttons set and reset, and the page follows.
+  vars.define("zz_button_var", { default = 4, type = "integer", doc = "A number." })
+  commands.run("describe_variable", "zz_button_var")
+  has("Value:        4")
+  follow("[Set value]")
+  H.type("9")
+  H.keys("enter")
+  H.eq(vars.get("zz_button_var"), 9, "set by the button")
+  H.eq(buffer.current().name, "*Help*")
+  has("Value:        9")
+  follow("[Reset to default]")
+  H.eq(vars.get("zz_button_var"), 4, "reset by the button")
+  has("Value:        4")
+  vars.set("zz_button_var", 12)
+  H.keys("g")
+  has("Value:        12")
+  H.eq(buffer.current().read_only, true, "still read-only")
+
+  cleanup_help_buffers()
+  buffer.kill(b)
+end

@@ -232,6 +232,21 @@ fn bool LuaRt.register_modules(&self)
   return ok;
 }
 
+// The source of an embedded module, by require() name: static data and its length in `size`,
+// or null.
+fn char* cub_lua_source(char* name, long len, long* size) @export("cub_lua_source")
+{
+  foreach (m : LUA_MODULES)
+  {
+    if (len >= 0 && m.name == (String)name[:len])
+    {
+      *size = m.source.len;
+      return m.source.ptr;
+    }
+  }
+  return null;
+}
+
 // Reports the error message on top of the stack and pops it.
 fn void LuaRt.report_top(&self)
 {

@@ -3,8 +3,13 @@
 -- Commands (bound in keymap presets, not here)
 --   execute_extended_command   M-x     prompt for a command name with completion; preserves prefix_arg
 --   describe_key               C-h k   read a key sequence and describe its binding in *Help*
---   describe_function          C-h f   describe a command in *Help*
---   describe_variable          C-h v   describe a variable in *Help* (including buffer-local override)
+--   describe_function          C-h f   describe a command in *Help*: its keys (those of other
+--                                      modes too), documentation, callers and source
+--   describe_variable          C-h v   describe a variable in *Help* (including buffer-local
+--                                      override), with buttons to set and reset it
+--   help_go_back               l       (in *Help*) the page shown before this one
+--   help_go_forward            r       (in *Help*) forward again
+--   help_revert                g       (in *Help*) redraw the page
 --   set_variable                       prompt for a variable and a new Lua value; validate and set
 --   describe_face                      describe a named face in *Help*
 --   list_faces                         list every face, each name drawn in its own face, in *Help*
@@ -16,7 +21,8 @@
 --   list_buffers               C-x C-b list all open buffers in *Buffer List* (buffer-menu-mode)
 --
 -- Major modes
---   help-mode          read-only *Help* buffer: q quit, enter follow link, tab/S-tab cycle links
+--   help-mode          read-only *Help* buffer: q quit, enter follow link, tab/S-tab cycle links,
+--                      l back, r forward, g redraw
 --   buffer-menu-mode   read-only *Buffer List*: enter visit, d mark delete, s mark save,
 --                      u unmark, x execute marked saves then kills (confirming modified buffers),
 --                      o visit in another window, g refresh, k kill immediately, q quit
@@ -198,6 +204,12 @@ local function resolve_source_path(source_file)
   return nil
 end
 
+-- "lua/cmd/help.lua" -> the module's source when it is compiled into cub.
+local function embedded_source(file)
+  local name = type(file) == "string" and strip_at(file):match("^lua/(.+)%.lua$")
+  if name then return core.sys.lua_source((name:gsub("/", "."))) end
+end
+
 local function new_builder()
   local b = { parts = {}, pos = 0, spans = {}, links = {} }
 
@@ -228,14 +240,23 @@ local function new_builder()
     }
   end
 
+  function b:add_file_link(label, source_file, line)
+    local resolved = resolve_source_path(source_file)
+    if resolved then
+      self:add_link(label, "source", resolved, line)
+    elseif embedded_source(source_file) then
+      self:add_link(label, "embedded", strip_at(source_file), line)
+    else
+      return false
+    end
+    return true
+  end
+
   function b:add_source_line(source_file, source_line)
     local label = format_source_label(source_file, source_line)
     if not label then return end
-    local resolved = resolve_source_path(source_file)
     self:add("Defined in: ")
-    if resolved then
-      self:add_link(label, "source", resolved, source_line or 1)
-    else
+    if not self:add_file_link(label, source_file, source_line or 1) then
       self:add(label .. " (built-in)")
     end
     self:add("\n")
@@ -289,7 +310,16 @@ local function new_builder()
   return b
 end
 
-local function show_help(builder, orig_buf)
+-- A page is { key, make(orig_buf) -> builder|nil, orig }: make draws it anew. The history
+-- holds the pages shown, with the one on screen at `history_at`.
+local HISTORY_MAX = 20
+local history, history_at = {}, 0
+
+local function render(page)
+  local orig_buf = page.orig
+  if orig_buf and not orig_buf.alive then orig_buf = nil end
+  local builder = page.make(orig_buf)
+  if not builder then return end
   local help_buf = buffer.get_or_create(HELP_BUF_NAME, { special = true, read_only = true })
   help_buf.special = true
   help_buf.read_only = true
@@ -313,6 +343,31 @@ local function show_help(builder, orig_buf)
   apply_help_spans(help_buf, builder.spans)
   show_special_buffer(help_buf)
   return help_buf
+end
+
+-- Where point is in the page on screen, kept for coming back to it.
+local function remember_point()
+  local page, buf = history[history_at], buffer.current()
+  if page and buf.name == HELP_BUF_NAME then page.point = view.current():point() end
+end
+
+local function redraw(page)
+  local buf = render(page)
+  if buf and page.point then view.current():set_point(math.min(page.point, buf:len())) end
+end
+
+local function show_help(key, orig_buf, make)
+  remember_point()
+  local page = { key = key, make = make, orig = orig_buf }
+  local shown = history[history_at]
+  if not render(page) then return end
+  if not (shown and shown.key == key) then history_at = history_at + 1 end
+  history[history_at] = page
+  for i = #history, history_at + 1, -1 do history[i] = nil end
+  if history_at > HISTORY_MAX then
+    table.remove(history, 1)
+    history_at = history_at - 1
+  end
 end
 
 ---------------------------------------------------------------------------
@@ -342,6 +397,43 @@ local function open_source_link(path, line)
   end
 end
 
+-- The source of a built-in module, in a read-only buffer of its own.
+local function open_embedded(file, line)
+  local target = buffer.get_or_create(file .. " (built-in)", { special = true, read_only = true })
+  if target:len() == 0 then
+    buffer.with_writable(target, function()
+      edit.insert(target, 0, embedded_source(file), { undo = false, force = true })
+    end)
+    modes.set_major(target, "lua-mode")
+    undo.reset(target)
+  end
+  local v = view.current()
+  v:set_buffer(target)
+  buffer.set_current(target)
+  v:set_point(target:line_to_byte(math.max(0, math.min(line - 1, target:line_count() - 1))))
+end
+
+local function go_history(by)
+  local page = history[history_at + by]
+  if not page then
+    echo.show(by < 0 and "No previous help page" or "No next help page")
+    return
+  end
+  remember_point()
+  history_at = history_at + by
+  redraw(page)
+end
+
+commands.define("help_go_back", function() go_history(-1) end, "Show the previous help page")
+commands.define("help_go_forward", function() go_history(1) end, "Show the next help page again")
+
+commands.define("help_revert", function()
+  local page = history[history_at]
+  if not page or buffer.current().name ~= HELP_BUF_NAME then return end
+  remember_point()
+  redraw(page)
+end, "Redraw the help page")
+
 commands.define("help_quit", function()
   local buf = buffer.current()
   if not buf or (buf.major_mode ~= "help-mode" and buf.major_mode ~= "buffer-menu-mode") then
@@ -368,6 +460,17 @@ commands.define("help_follow", function()
       elseif link.kind == "source" then
         open_source_link(link.target, link.line)
         return
+      elseif link.kind == "embedded" then
+        open_embedded(link.target, link.line)
+        return
+      elseif link.kind == "set_variable" or link.kind == "reset_variable" then
+        if link.kind == "set_variable" then
+          commands.run("set_variable", link.target)
+        else
+          vars.reset(link.target)
+          echo.show("Reset " .. link.target .. " to " .. format_value(vars.info(link.target).value))
+        end
+        return commands.run("help_revert")
       end
     end
   end
@@ -415,11 +518,14 @@ keymap.bind(help_map, "q", "help_quit")
 keymap.bind(help_map, "enter", "help_follow")
 keymap.bind(help_map, "tab", "help_next_link")
 keymap.bind(help_map, "S-tab", "help_prev_link")
+keymap.bind(help_map, "l", "help_go_back")
+keymap.bind(help_map, "r", "help_go_forward")
+keymap.bind(help_map, "g", "help_revert")
 
 modes.define_major("help-mode", {
   label = "Help",
   keymap = help_map,
-  doc = "Major mode for viewing help and documentation buffers. Press Enter on a link to follow it, Tab/S-Tab to move between links, or q to quit.",
+  doc = "Major mode for viewing help and documentation buffers. Press Enter on a link to follow it, Tab/S-Tab to move between links, l and r to go back and forward, g to redraw, or q to quit.",
 })
 
 ---------------------------------------------------------------------------
@@ -450,34 +556,120 @@ commands.define("describe_key", function()
     echo.show(seq .. " is undefined")
     return
   end
-  local b = new_builder()
-  b:add_face(seq, "heading")
-  b:add(" runs the command ")
-  if type(binding) == "string" then
-    b:add_link(binding, "command", binding)
-  else
-    b:add(tostring(binding))
-  end
-  b:add("\n\n")
-  b:add("Map: " .. tostring(owner or "unknown") .. "\n")
-  if type(binding) == "string" then
-    local keys = keymap.where_is(binding, orig_buf)
-    b:add("Bound on: ")
-    if #keys > 0 then
-      b:add_face(table.concat(keys, ", "), "code")
+  show_help("key " .. seq .. " " .. tostring(binding), orig_buf, function(orig)
+    local b = new_builder()
+    b:add_face(seq, "heading")
+    b:add(" runs the command ")
+    if type(binding) == "string" then
+      b:add_link(binding, "command", binding)
     else
-      b:add("Not bound")
+      b:add(tostring(binding))
     end
-    b:add("\n")
-    local info = commands.get(binding)
-    if info then
-      b:add_source_line(info.source_file, info.source_line)
+    b:add("\n\n")
+    b:add("Map: " .. tostring(owner or "unknown") .. "\n")
+    if type(binding) == "string" then
+      local keys = keymap.where_is(binding, orig)
+      b:add("Bound on: ")
+      if #keys > 0 then
+        b:add_face(table.concat(keys, ", "), "code")
+      else
+        b:add("Not bound")
+      end
       b:add("\n")
-      b:add((info.doc and info.doc ~= "" and info.doc or "No documentation.") .. "\n")
+      local info = commands.get(binding)
+      if info then
+        b:add_source_line(info.source_file, info.source_line)
+        b:add("\n")
+        b:add((info.doc and info.doc ~= "" and info.doc or "No documentation.") .. "\n")
+      end
+    end
+    return b
+  end)
+end, "Display documentation for the command bound to a key sequence")
+
+-- The command's keys in the maps of modes that do not show in `active`, a line per mode.
+local function add_mode_keys(b, name, active)
+  local shown = {}
+  for _, k in ipairs(active) do shown[k] = true end
+  local function add(mode, spec)
+    local keys = {}
+    for _, bound in ipairs(mode_bindings_list(spec and spec.keymap)) do
+      if bound.cmd == name and not shown[bound.keys] then keys[#keys + 1] = bound.keys end
+    end
+    if #keys == 0 then return end
+    b:add("In " .. mode .. ": ")
+    b:add_face(table.concat(keys, ", "), "code")
+    b:add("\n")
+  end
+  for _, mode in ipairs(modes.list_majors()) do add(mode, modes.get_major(mode)) end
+  for _, mode in ipairs(modes.list_minors()) do add(mode, modes.get_minor(mode)) end
+end
+
+-- Where built-in modules run `name` by its name: { label, file, line }.
+local function callers(name)
+  local out, seen = {}, {}
+  local quoted = name:gsub("%p", "%%%0")
+  local modules = {}
+  for module in pairs(package.preload) do modules[#modules + 1] = module end
+  table.sort(modules)
+  for _, module in ipairs(modules) do
+    local src = core.sys.lua_source(module)
+    if src and src:find(name, 1, true) then
+      for _, call in ipairs { "run", "run_after" } do
+        for at in src:gmatch("()commands%." .. call .. "%(%s*[\"']" .. quoted .. "[\"']") do
+          local head = src:sub(1, at - 1)
+          local command, start
+          for s, found in head:gmatch('()commands%.define%("([%w_]+)"') do command, start = found, s end
+          -- A line starting "end" between them closes that command: the call is not in it.
+          if start and head:find("\nend", start) then command = nil end
+          local label = command or module
+          if label ~= name and not seen[label] then
+            seen[label] = true
+            local _, breaks = head:gsub("\n", "")
+            out[#out + 1] = { label = label, command = command, line = breaks + 1,
+              file = "lua/" .. module:gsub("%.", "/") .. ".lua" }
+          end
+        end
+      end
     end
   end
-  show_help(b, orig_buf)
-end, "Display documentation for the command bound to a key sequence")
+  return out
+end
+
+local SOURCE_LINES = 40
+
+-- The command's own function, as far as SOURCE_LINES.
+local function add_code(b, fn)
+  local at = debug.getinfo(fn, "S")
+  local file = at.source:match("^@(.*)")
+  if not file or at.linedefined < 1 then return end
+  local src = embedded_source(file)
+  if not src then
+    local path = resolve_source_path(file)
+    local f = path and io.open(path, "rb")
+    if not f then return end
+    src = f:read("*a")
+    f:close()
+  end
+  local lines, n = {}, 0
+  for line in (src .. "\n"):gmatch("([^\n]*)\n") do
+    n = n + 1
+    if n > at.lastlinedefined then break end
+    if n >= at.linedefined then lines[#lines + 1] = line end
+  end
+  if #lines == 0 then return end
+  local indent = lines[1]:match("^%s*")
+  for i, line in ipairs(lines) do
+    if line:sub(1, #indent) == indent then lines[i] = line:sub(#indent + 1) end
+  end
+  b:add("\nSource:\n")
+  b:add_face(table.concat(lines, "\n", 1, math.min(#lines, SOURCE_LINES)) .. "\n", "code")
+  if #lines > SOURCE_LINES then
+    local label = (#lines - SOURCE_LINES) .. " more lines in " .. file
+    if not b:add_file_link(label, file, at.linedefined + SOURCE_LINES) then b:add(label) end
+    b:add("\n")
+  end
+end
 
 commands.define("describe_function", function(name)
   local orig_buf = origin_buffer()
@@ -485,26 +677,44 @@ commands.define("describe_function", function(name)
     name = prompt.read("Describe command", { source = sources.commands() })
     if name == nil or name == "" then return end
   end
-  local info = commands.get(name)
-  if not info then
+  if not commands.get(name) then
     echo.error("Unknown command: " .. name)
     return
   end
-  local keys = keymap.where_is(name, orig_buf)
-  local b = new_builder()
-  b:add_face(name, "heading")
-  b:add("\n\n")
-  b:add("Keybindings: ")
-  if #keys > 0 then
-    b:add_face(table.concat(keys, ", "), "code")
-  else
-    b:add("Not bound")
-  end
-  b:add("\n")
-  b:add_source_line(info.source_file, info.source_line)
-  b:add("\n")
-  b:add((info.doc and info.doc ~= "" and info.doc or "No documentation.") .. "\n")
-  show_help(b, orig_buf)
+  show_help("command " .. name, orig_buf, function(orig)
+    local info = commands.get(name)
+    if not info then return end
+    local keys = keymap.where_is(name, orig)
+    local b = new_builder()
+    b:add_face(name, "heading")
+    b:add("\n\n")
+    b:add("Keybindings: ")
+    if #keys > 0 then
+      b:add_face(table.concat(keys, ", "), "code")
+    else
+      b:add("Not bound")
+    end
+    b:add("\n")
+    add_mode_keys(b, name, keys)
+    b:add_source_line(info.source_file, info.source_line)
+    b:add("\n")
+    b:add((info.doc and info.doc ~= "" and info.doc or "No documentation.") .. "\n")
+    local used = callers(name)
+    if #used > 0 then
+      b:add("\nCalled by: ")
+      for i, c in ipairs(used) do
+        if i > 1 then b:add(", ") end
+        if c.command then
+          b:add_link(c.label, "command", c.command)
+        elseif not b:add_file_link(c.label, c.file, c.line) then
+          b:add(c.label)
+        end
+      end
+      b:add("\n")
+    end
+    add_code(b, info.fn)
+    return b
+  end)
 end, "Display documentation for a named command in *Help*")
 
 commands.define("describe_variable", function(name)
@@ -513,25 +723,32 @@ commands.define("describe_variable", function(name)
     name = prompt.read("Describe variable", { source = sources.variables() })
     if name == nil or name == "" then return end
   end
-  local info = vars.info(name)
-  if not info then
+  if not vars.info(name) then
     echo.error("Unknown variable: " .. name)
     return
   end
-  local b = new_builder()
-  b:add_face(name, "heading")
-  b:add("\n\n")
-  b:add("Value:        " .. format_value(info.value) .. "\n")
-  if info.buffer_local and orig_buf and orig_buf.locals and orig_buf.locals[name] ~= nil then
-    b:add("Local value:  " .. format_value(orig_buf.locals[name]) .. " (in " .. orig_buf.name .. ")\n")
-  end
-  b:add("Default:      " .. format_value(info.default) .. "\n")
-  b:add("Type:         " .. format_type(info.type) .. "\n")
-  b:add("Buffer-local: " .. (info.buffer_local and "yes" or "no") .. "\n")
-  b:add_source_line(info.source_file, info.source_line)
-  b:add("\n")
-  b:add((info.doc and info.doc ~= "" and info.doc or "No documentation.") .. "\n")
-  show_help(b, orig_buf)
+  show_help("variable " .. name, orig_buf, function(orig)
+    local info = vars.info(name)
+    if not info then return end
+    local b = new_builder()
+    b:add_face(name, "heading")
+    b:add("\n\n")
+    b:add("Value:        " .. format_value(info.value) .. "\n")
+    if info.buffer_local and orig and orig.locals and orig.locals[name] ~= nil then
+      b:add("Local value:  " .. format_value(orig.locals[name]) .. " (in " .. orig.name .. ")\n")
+    end
+    b:add("Default:      " .. format_value(info.default) .. "\n")
+    b:add("Type:         " .. format_type(info.type) .. "\n")
+    b:add("Buffer-local: " .. (info.buffer_local and "yes" or "no") .. "\n")
+    b:add_source_line(info.source_file, info.source_line)
+    b:add("\n")
+    b:add_link("[Set value]", "set_variable", name)
+    b:add("  ")
+    b:add_link("[Reset to default]", "reset_variable", name)
+    b:add("\n\n")
+    b:add((info.doc and info.doc ~= "" and info.doc or "No documentation.") .. "\n")
+    return b
+  end)
 end, "Display documentation and current value of a variable in *Help*")
 
 local function face_color_attr(v)
@@ -582,147 +799,151 @@ commands.define("describe_face", function(name)
     name = prompt.read("Describe face", { source = sources.names(face_candidates) })
     if name == nil or name == "" then return end
   end
-  local info = faces.get(name)
-  if not info then
+  if not faces.get(name) then
     echo.error("Unknown face: " .. name)
     return
   end
-  local spec = info.spec or {}
-  local b = new_builder()
-  b:add_face(info.name, info.name)
-  b:add("\n\n")
-  b:add("Id:              " .. tostring(info.id) .. "\n")
-  b:add("Foreground:      " .. face_color_attr(spec.fg) .. "\n")
-  b:add("Background:      " .. face_color_attr(spec.bg) .. "\n")
-  b:add("Underline:       " .. (spec.underline == "wavy" and "wavy" or spec.underline and "yes" or "no") .. "\n")
-  b:add("Underline color: " .. face_color_attr(spec.ul_color) .. "\n")
-  b:add("Inverse:         " .. (spec.inverse and "yes" or "no") .. "\n")
-  b:add("Extend:          " .. (spec.extend and "yes" or "no") .. "\n")
-  b:add("Inherit:         " .. (spec.inherit or "(none)") .. "\n")
-  if info.theme then b:add("Set by theme:    " .. info.theme .. "\n") end
-  b:add_source_line(info.source_file, info.source_line)
-  b:add("\n")
-  b:add((info.doc and info.doc ~= "" and info.doc or "No documentation.") .. "\n")
-  show_help(b, orig_buf)
+  show_help("face " .. name, orig_buf, function()
+    local info = faces.get(name)
+    if not info then return end
+    local spec = info.spec or {}
+    local b = new_builder()
+    b:add_face(info.name, info.name)
+    b:add("\n\n")
+    b:add("Id:              " .. tostring(info.id) .. "\n")
+    b:add("Foreground:      " .. face_color_attr(spec.fg) .. "\n")
+    b:add("Background:      " .. face_color_attr(spec.bg) .. "\n")
+    b:add("Underline:       " .. (spec.underline == "wavy" and "wavy" or spec.underline and "yes" or "no") .. "\n")
+    b:add("Underline color: " .. face_color_attr(spec.ul_color) .. "\n")
+    b:add("Inverse:         " .. (spec.inverse and "yes" or "no") .. "\n")
+    b:add("Extend:          " .. (spec.extend and "yes" or "no") .. "\n")
+    b:add("Inherit:         " .. (spec.inherit or "(none)") .. "\n")
+    if info.theme then b:add("Set by theme:    " .. info.theme .. "\n") end
+    b:add_source_line(info.source_file, info.source_line)
+    b:add("\n")
+    b:add((info.doc and info.doc ~= "" and info.doc or "No documentation.") .. "\n")
+    return b
+  end)
 end, "Display the attributes, source and documentation of a named face in *Help*")
 
 commands.define("list_faces", function()
-  local orig_buf = origin_buffer()
-  local list = faces.list()
-  local name_w = 0
-  for i = 1, #list do
-    if #list[i].name > name_w then name_w = #list[i].name end
-  end
-  local b = new_builder()
-  b:add_face("Faces", "heading")
-  b:add("\n\n")
-  if #list == 0 then
-    b:add("  (none)\n")
-  else
+  show_help("faces", origin_buffer(), function()
+    local list = faces.list()
+    local name_w = 0
     for i = 1, #list do
-      local f = list[i]
-      b:add_face(f.name, f.name)
-      b:add(string.rep(" ", name_w - #f.name + 2))
-      b:add(string.format("%3d", f.id))
-      b:add("  ")
-      b:add((f.doc and f.doc ~= "" and first_line(f.doc) or ""))
-      b:add("\n")
+      if #list[i].name > name_w then name_w = #list[i].name end
     end
-  end
-  show_help(b, orig_buf)
+    local b = new_builder()
+    b:add_face("Faces", "heading")
+    b:add("\n\n")
+    if #list == 0 then
+      b:add("  (none)\n")
+    else
+      for i = 1, #list do
+        local f = list[i]
+        b:add_face(f.name, f.name)
+        b:add(string.rep(" ", name_w - #f.name + 2))
+        b:add(string.format("%3d", f.id))
+        b:add("  ")
+        b:add((f.doc and f.doc ~= "" and first_line(f.doc) or ""))
+        b:add("\n")
+      end
+    end
+    return b
+  end)
 end, "List all faces with each name drawn in its own face in *Help*")
 
 commands.define("describe_bindings", function()
-  local orig_buf = origin_buffer()
-  local bindings = keymap.active_bindings(orig_buf)
-  local b = new_builder()
-  b:add_face("Active Keybindings", "heading")
-  if orig_buf then
-    b:add(" (" .. orig_buf.name .. ")")
-  end
-  b:add("\n\n")
-  b:add_bindings_table(bindings)
-  show_help(b, orig_buf)
+  show_help("bindings", origin_buffer(), function(orig_buf)
+    local bindings = keymap.active_bindings(orig_buf)
+    local b = new_builder()
+    b:add_face("Active Keybindings", "heading")
+    if orig_buf then
+      b:add(" (" .. orig_buf.name .. ")")
+    end
+    b:add("\n\n")
+    b:add_bindings_table(bindings)
+    return b
+  end)
 end, "Display all active keybindings for the current buffer in *Help*")
 
 commands.define("describe_mode", function(mode_name)
   local orig_buf = origin_buffer()
-  local b = new_builder()
-
-  local function write_mode_section(kind, name, spec)
-    b:add_face(name, "heading")
-    b:add(" (" .. kind)
-    if spec and spec.label and spec.label ~= name then
-      b:add(", label: " .. spec.label)
-    elseif spec and spec.lighter and spec.lighter ~= "" then
-      b:add(", lighter: " .. spec.lighter)
-    end
-    b:add(")\n")
-    if spec then
-      b:add_source_line(spec.source_file, spec.source_line)
-      b:add((spec.doc and spec.doc ~= "" and spec.doc or "No documentation.") .. "\n")
-      local binds = mode_bindings_list(spec.keymap)
-      if #binds > 0 then
-        b:add("\nBindings:\n")
-        b:add_bindings_table(binds)
-      end
-    end
-    b:add("\n")
-  end
-
-  if mode_name then
-    local major = modes.get_major(mode_name)
-    if major then
-      write_mode_section("major mode", mode_name, major)
-      show_help(b, orig_buf)
-      return
-    end
-    local minor = modes.get_minor(mode_name)
-    if minor then
-      write_mode_section("minor mode", mode_name, minor)
-      show_help(b, orig_buf)
-      return
-    end
+  if mode_name and not (modes.get_major(mode_name) or modes.get_minor(mode_name)) then
     echo.error("Unknown mode: " .. mode_name)
     return
   end
+  show_help("mode " .. (mode_name or ""), orig_buf, function(orig_buf)
+    local b = new_builder()
 
-  local major_name = (orig_buf and orig_buf.major_mode) or "fundamental-mode"
-  write_mode_section("major mode", major_name, modes.get_major(major_name))
-
-  local active_minors = {}
-  local minors = modes.list_minors()
-  for i = 1, #minors do
-    local mn = minors[i]
-    if modes.is_minor_enabled(orig_buf, mn) then
-      active_minors[#active_minors + 1] = mn
-    end
-  end
-
-  b:add_face("Enabled Minor Modes", "heading")
-  b:add("\n\n")
-  if #active_minors == 0 then
-    b:add("  (none)\n")
-  else
-    for i = 1, #active_minors do
-      local mn = active_minors[i]
-      local spec = modes.get_minor(mn)
-      b:add("  ")
-      b:add_link(mn, "mode", mn)
-      if spec and spec.lighter and spec.lighter ~= "" then
-        b:add(" [" .. spec.lighter .. "]")
+    local function write_mode_section(kind, name, spec)
+      b:add_face(name, "heading")
+      b:add(" (" .. kind)
+      if spec and spec.label and spec.label ~= name then
+        b:add(", label: " .. spec.label)
+      elseif spec and spec.lighter and spec.lighter ~= "" then
+        b:add(", lighter: " .. spec.lighter)
+      end
+      b:add(")\n")
+      if spec then
+        b:add_source_line(spec.source_file, spec.source_line)
+        b:add((spec.doc and spec.doc ~= "" and spec.doc or "No documentation.") .. "\n")
+        local binds = mode_bindings_list(spec.keymap)
+        if #binds > 0 then
+          b:add("\nBindings:\n")
+          b:add_bindings_table(binds)
+        end
       end
       b:add("\n")
-      if spec and spec.doc and spec.doc ~= "" then
-        b:add("    " .. spec.doc .. "\n")
+    end
+
+    if mode_name then
+      local major = modes.get_major(mode_name)
+      if major then
+        write_mode_section("major mode", mode_name, major)
+      else
+        write_mode_section("minor mode", mode_name, modes.get_minor(mode_name))
       end
-      local binds = spec and mode_bindings_list(spec.keymap) or {}
-      if #binds > 0 then
-        b:add_bindings_table(binds)
+      return b
+    end
+
+    local major_name = (orig_buf and orig_buf.major_mode) or "fundamental-mode"
+    write_mode_section("major mode", major_name, modes.get_major(major_name))
+
+    local active_minors = {}
+    local minors = modes.list_minors()
+    for i = 1, #minors do
+      local mn = minors[i]
+      if modes.is_minor_enabled(orig_buf, mn) then
+        active_minors[#active_minors + 1] = mn
       end
     end
-  end
-  show_help(b, orig_buf)
+
+    b:add_face("Enabled Minor Modes", "heading")
+    b:add("\n\n")
+    if #active_minors == 0 then
+      b:add("  (none)\n")
+    else
+      for i = 1, #active_minors do
+        local mn = active_minors[i]
+        local spec = modes.get_minor(mn)
+        b:add("  ")
+        b:add_link(mn, "mode", mn)
+        if spec and spec.lighter and spec.lighter ~= "" then
+          b:add(" [" .. spec.lighter .. "]")
+        end
+        b:add("\n")
+        if spec and spec.doc and spec.doc ~= "" then
+          b:add("    " .. spec.doc .. "\n")
+        end
+        local binds = spec and mode_bindings_list(spec.keymap) or {}
+        if #binds > 0 then
+          b:add_bindings_table(binds)
+        end
+      end
+    end
+    return b
+  end)
 end, "Display documentation for the current buffer's major and minor modes")
 
 commands.define("where_is", function(name)
@@ -744,88 +965,91 @@ commands.define("apropos_command", function(query)
     query = prompt.read("Apropos command")
     if query == nil or query == "" then return end
   end
-  local q = query:lower()
-  local matches = {}
-  local names = commands.list()
-  for i = 1, #names do
-    local name = names[i]
-    local info = commands.get(name)
-    local doc = info and info.doc or ""
-    if name:lower():find(q, 1, true) or doc:lower():find(q, 1, true) then
-      matches[#matches + 1] = { name = name, doc = first_line(doc) }
+  show_help("apropos " .. query, orig_buf, function(orig_buf)
+    local q = query:lower()
+    local matches = {}
+    local names = commands.list()
+    for i = 1, #names do
+      local name = names[i]
+      local info = commands.get(name)
+      local doc = info and info.doc or ""
+      if name:lower():find(q, 1, true) or doc:lower():find(q, 1, true) then
+        matches[#matches + 1] = { name = name, doc = first_line(doc) }
+      end
     end
-  end
-  local b = new_builder()
-  b:add_face("Apropos: " .. query, "heading")
-  b:add("\n\n")
-  if #matches == 0 then
-    b:add("No commands match '" .. query .. "'.\n")
-  else
-    local active = keymap.active_bindings(orig_buf)
-    local keys_by_cmd = {}
-    for i = 1, #active do
-      local entry = active[i]
-      if type(entry.cmd) == "string" then
-        local ks = keys_by_cmd[entry.cmd]
-        if ks then
-          ks[#ks + 1] = entry.keys
-        else
-          keys_by_cmd[entry.cmd] = { entry.keys }
+    local b = new_builder()
+    b:add_face("Apropos: " .. query, "heading")
+    b:add("\n\n")
+    if #matches == 0 then
+      b:add("No commands match '" .. query .. "'.\n")
+    else
+      local active = keymap.active_bindings(orig_buf)
+      local keys_by_cmd = {}
+      for i = 1, #active do
+        local entry = active[i]
+        if type(entry.cmd) == "string" then
+          local ks = keys_by_cmd[entry.cmd]
+          if ks then
+            ks[#ks + 1] = entry.keys
+          else
+            keys_by_cmd[entry.cmd] = { entry.keys }
+          end
         end
       end
-    end
-    local name_w = 0
-    for i = 1, #matches do
-      if #matches[i].name > name_w then name_w = #matches[i].name end
-    end
-    for i = 1, #matches do
-      local m = matches[i]
-      local keys = keys_by_cmd[m.name]
-      local key_str = (keys and #keys > 0) and table.concat(keys, ", ") or "-"
-      b:add("  ")
-      b:add_link(m.name, "command", m.name)
-      b:add(string.rep(" ", name_w - #m.name + 2))
-      b:add_face(key_str, "code")
-      if m.doc ~= "" then
-        b:add("  " .. m.doc)
+      local name_w = 0
+      for i = 1, #matches do
+        if #matches[i].name > name_w then name_w = #matches[i].name end
       end
-      b:add("\n")
+      for i = 1, #matches do
+        local m = matches[i]
+        local keys = keys_by_cmd[m.name]
+        local key_str = (keys and #keys > 0) and table.concat(keys, ", ") or "-"
+        b:add("  ")
+        b:add_link(m.name, "command", m.name)
+        b:add(string.rep(" ", name_w - #m.name + 2))
+        b:add_face(key_str, "code")
+        if m.doc ~= "" then
+          b:add("  " .. m.doc)
+        end
+        b:add("\n")
+      end
     end
-  end
-  show_help(b, orig_buf)
+    return b
+  end)
 end, "List commands whose name or docstring matches a query in *Help*")
 
 commands.define("view_lossage", function()
-  local orig_buf = buffer.current()
-  local entries = keymap.lossage()
-  local b = new_builder()
-  b:add_face("Recent Keystrokes (Lossage)", "heading")
-  b:add("\n\n")
-  if #entries == 0 then
-    b:add("  (none)\n")
-  else
-    local key_w = 3
-    for i = 1, #entries do
-      local k = tostring(entries[i].key or "")
-      if #k > key_w then key_w = #k end
-    end
-    for i = 1, #entries do
-      local e = entries[i]
-      local k = tostring(e.key or "")
-      b:add("  ")
-      b:add_face(k, "code")
-      b:add(string.rep(" ", key_w - #k + 2))
-      if type(e.cmd) == "string" then
-        b:add_link(e.cmd, "command", e.cmd)
-      elseif e.cmd ~= nil then
-        b:add(tostring(e.cmd))
-      else
-        b:add("-")
+  show_help("lossage", buffer.current(), function()
+    local entries = keymap.lossage()
+    local b = new_builder()
+    b:add_face("Recent Keystrokes (Lossage)", "heading")
+    b:add("\n\n")
+    if #entries == 0 then
+      b:add("  (none)\n")
+    else
+      local key_w = 3
+      for i = 1, #entries do
+        local k = tostring(entries[i].key or "")
+        if #k > key_w then key_w = #k end
       end
-      b:add("\n")
+      for i = 1, #entries do
+        local e = entries[i]
+        local k = tostring(e.key or "")
+        b:add("  ")
+        b:add_face(k, "code")
+        b:add(string.rep(" ", key_w - #k + 2))
+        if type(e.cmd) == "string" then
+          b:add_link(e.cmd, "command", e.cmd)
+        elseif e.cmd ~= nil then
+          b:add(tostring(e.cmd))
+        else
+          b:add("-")
+        end
+        b:add("\n")
+      end
     end
-  end
-  show_help(b, orig_buf)
+    return b
+  end)
 end, "Display recent keystrokes and commands in *Help*")
 
 ---------------------------------------------------------------------------

@@ -344,6 +344,13 @@ local checks = {
   cub_sys_set_timer = function() C.cub_sys_set_timer(0) end,
   cub_sys_set_title = function() eq(C.cub_sys_set_title("t", 1), 0) end,
   cub_sys_headless = function() eq(C.cub_sys_headless(), 1) end,
+  cub_lua_source = function()
+    local size = ffi.new("int64_t[1]")
+    local data = C.cub_lua_source("core", 4, size)
+    eq(ffi.string(data, 7), "-- core")
+    eq(n(size[0]) > 1000, true)
+    eq(C.cub_lua_source("no.such", 7, size) == nil, true)
+  end,
   cub_clip_set = function() eq(C.cub_clip_set("clip", 4), 0) end,
   cub_clip_get = function()
     local out = ffi.new("char[8]")
@@ -941,7 +948,7 @@ local run_order = {
   "cub_file_remove", "cub_file_lstat", "cub_file_readlink", "cub_file_rename", "cub_file_copy",
   "cub_dir_create", "cub_dir_remove", "cub_file_chmod", "cub_file_symlink", "cub_file_touch",
   "cub_user_name", "cub_group_name",
-  "cub_sys_now_ms", "cub_sys_set_timer", "cub_sys_set_title", "cub_sys_headless",
+  "cub_sys_now_ms", "cub_sys_set_timer", "cub_sys_set_title", "cub_sys_headless", "cub_lua_source",
   "cub_clip_set", "cub_clip_get", "cub_primary_set", "cub_primary_get", "cub_sys_set_pointer",
   "cub_sys_display_scale", "cub_sys_window_info", "cub_sys_window_resize", "cub_sys_window_set_state",
   "cub_sys_drop_put", "cub_sys_drop_get", "cub_uri_list_parse", "cub_key_translate",

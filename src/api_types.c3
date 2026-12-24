@@ -99,6 +99,8 @@ import std;
 //   void    cub_sys_set_timer(double ms);
 //   int     cub_sys_set_title(const char* text, int64_t len);
 //   int     cub_sys_headless(void);
+//   const char* cub_lua_source(const char* name, int64_t len, int64_t* size);
+//           an embedded module's source [src/lua.c3], NULL when there is none
 //   int     cub_clip_set(const char* text, int64_t len);
 //   int64_t cub_clip_get(char* out, int64_t cap);
 //   int     cub_primary_set(const char* text, int64_t len);

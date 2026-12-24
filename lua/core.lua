@@ -252,6 +252,7 @@ void    cub_sys_quit(void);
 void    cub_sys_set_timer(double ms);
 int     cub_sys_set_title(const char* text, int64_t len);
 int     cub_sys_headless(void);
+const char* cub_lua_source(const char* name, int64_t len, int64_t* size);
 int     cub_clip_set(const char* text, int64_t len);
 int64_t cub_clip_get(char* out, int64_t cap);
 int     cub_primary_set(const char* text, int64_t len);
@@ -674,6 +675,12 @@ end
 function sys.set_timer(ms) C.cub_sys_set_timer(ms) end
 function sys.set_title(s) C.cub_sys_set_title(s, #s) end
 function sys.headless() return C.cub_sys_headless() ~= 0 end
+-- The source of a module compiled into cub ("cmd.help"), nil for any other.
+local source_len = ffi.new("int64_t[1]")
+function sys.lua_source(name)
+  local data = C.cub_lua_source(name, #name, source_len)
+  if data ~= nil then return ffi.string(data, source_len[0]) end
+end
 -- Whether other programs can paste it; cub itself always can.
 function sys.clip_set(s) return C.cub_clip_set(s, #s) == 0 end
 function sys.clip_get()
