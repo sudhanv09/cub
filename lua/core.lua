@@ -674,7 +674,8 @@ end
 function sys.set_timer(ms) C.cub_sys_set_timer(ms) end
 function sys.set_title(s) C.cub_sys_set_title(s, #s) end
 function sys.headless() return C.cub_sys_headless() ~= 0 end
-function sys.clip_set(s) C.cub_clip_set(s, #s) end
+-- Whether other programs can paste it; cub itself always can.
+function sys.clip_set(s) return C.cub_clip_set(s, #s) == 0 end
 function sys.clip_get()
   return copy_out(function(out, cap) return C.cub_clip_get(out, cap) end) or ""
 end

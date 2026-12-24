@@ -134,11 +134,7 @@ fn int cub_clip_set(char* text, long len) @export("cub_clip_set")
 {
   if (!valid_text(text, len)) return CUB_E_INVALID;
   g_clip.store(text, len);
-  if (!g_headless)
-  {
-    GfxDataTransfer transfer = { .text = (String)g_clip.mem, .type = TEXT };
-    if (catch gfx::write_clipboard(&transfer)) return CUB_E_IO;
-  }
+  if (g_win != null && !desktop_clip_claim()) return CUB_E_IO;
   return CUB_OK;
 }
 
@@ -146,17 +142,7 @@ fn int cub_clip_set(char* text, long len) @export("cub_clip_set")
 fn long cub_clip_get(char* out, long cap) @export("cub_clip_get")
 {
   if (!valid_out(out, cap)) return CUB_E_INVALID;
-  if (!g_headless && g_clip.stale(cub_sys_now_ms()))
-  {
-    @pool()
-    {
-      if (try data = gfx::read_clipboard(tmem, TEXT))
-      {
-        if (data.text.len > 0) g_clip.read = mem::new_array(char, data.text.len);
-        if (data.text.len > 0) mem::copy(g_clip.read.ptr, data.text.ptr, data.text.len);
-      }
-    };
-  }
+  if (g_win != null && g_clip.stale(cub_sys_now_ms())) g_clip.read = desktop_clip_read();
   return g_clip.copy_out(out, cap);
 }
 

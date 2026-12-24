@@ -27,6 +27,7 @@ fn void desktop_open(GfxWindow* win)
   if (on_wayland())
   {
     wl_hook_input();
+    wl_clip_open();
     wl_primary_open();
     platform_open(win);
   }
@@ -79,6 +80,26 @@ fn void desktop_pointer(GfxWindow* win, int shape)
   }
   win.set_mouse_standard(s.icon);
   x11::xFlush(x11::ctx.display);
+}
+
+// Offers g_clip.mem to other clients as the clipboard. False when that failed.
+fn bool desktop_clip_claim()
+{
+  if (on_wayland()) return wl_clip_claim();
+  GfxDataTransfer transfer = { .text = (String)g_clip.mem, .type = TEXT };
+  if (catch gfx::write_clipboard(&transfer)) return false;
+  return true;
+}
+
+// Another client's clipboard text as a heap copy; empty when there is none.
+fn char[] desktop_clip_read()
+{
+  if (on_wayland()) return wl_clip_read();
+  @pool()
+  {
+    if (try data = gfx::read_clipboard(tmem, TEXT)) return data.text.len > 0 ? (char[])data.text.copy(mem) : {};
+    return {};
+  };
 }
 
 // Takes ownership of the primary selection; its text is g_primary.mem, read
@@ -356,10 +377,11 @@ fn void wl_primary_cancelled(void* data, wl::WlProxy* source)
 
 fn void ignore_sigpipe(CInt signal) {}
 
-fn void wl_primary_send(void* data, wl::WlProxy* source, ZString mime, int fd)
+// Writes the text of `data`, a Selection, to the client that asked for it.
+fn void wl_selection_send(void* data, wl::WlProxy* source, ZString mime, int fd)
 {
   defer libc::close(fd);
-  char[] text = g_primary.mem;
+  char[] text = ((Selection*)data).mem;
   Posix_pollfd ready = { .fd = fd, .events = os::POLLOUT };
   sz sent = 0;
   while (sent < text.len)
@@ -416,12 +438,12 @@ fn void wl_primary_claim()
   }
 
   static WlPrimarySourceListener source_listener;
-  WlPrimarySendFn send = &wl_primary_send;
+  WlPrimarySendFn send = &wl_selection_send;
   WlPrimaryCancelFn cancelled = &wl_primary_cancelled;
   source_listener = { (void*)send, (void*)cancelled };
   libc::signal(libc::SIGPIPE, &ignore_sigpipe); // a handler, so child processes keep the default
   g_primary_source = wl::wl_proxy_marshal_flags(g_primary_manager, 0, &wl_primary_source_if, 1, 0, null);
-  wl::wl_proxy_add_listener(g_primary_source, &source_listener, null);
+  wl::wl_proxy_add_listener(g_primary_source, &source_listener, &g_primary);
   wl::wl_proxy_marshal_flags(g_primary_source, 0, null, 1, 0, (ZString)"text/plain;charset=utf-8");
   wl::wl_proxy_marshal_flags(g_primary_source, 0, null, 1, 0, (ZString)"text/plain");
   wl::wl_proxy_marshal_flags(g_primary_source, 0, null, 1, 0, (ZString)"UTF8_STRING");
@@ -434,10 +456,16 @@ fn char[] wl_primary_read()
 {
   // Reading our own selection would deadlock: its send event is dispatched by us.
   if (g_primary_source != null || g_primary_offer == null) return {};
+  return wl_selection_receive(g_primary_offer, 0, "text/plain;charset=utf-8");
+}
+
+// The offer's text of type `mime` as a heap copy; `opcode` is the offer's receive request.
+fn char[] wl_selection_receive(wl::WlProxy* offer, uint opcode, ZString mime)
+{
   int[2] pipe;
   if (posix::pipe(&pipe) != 0) return {};
   defer libc::close(pipe[0]);
-  wl::wl_proxy_marshal_flags(g_primary_offer, 0, null, 1, 0, (ZString)"text/plain;charset=utf-8", pipe[1]);
+  wl::wl_proxy_marshal_flags(offer, opcode, null, wl::wl_proxy_get_version(offer), 0, mime, pipe[1]);
   libc::close(pipe[1]);
   wl::wl_display_flush(wl::ctx.wl_display);
 
@@ -454,6 +482,82 @@ fn char[] wl_primary_read()
     }
     return text.len() > 0 ? text.copy_str(mem) : (char[]){};
   };
+}
+
+// ---------------------------------------------------------------------------
+// Wayland: clipboard
+// ---------------------------------------------------------------------------
+
+// gfx announces a copied text only when the window next gets the focus, and reads at most
+// 1024 bytes of another client's, so its clipboard is not used here.
+wl::WlProxy* g_clip_source; // non-null while we own the clipboard
+wl::WlProxy* g_clip_offer;  // the current clipboard, ours included
+uint g_clip_serial;         // serial the source was set with
+
+fn void wl_clip_open()
+{
+  g_clip_source = null;
+  g_clip_offer = null;
+  if (wl::ctx.data_device == null) return;
+  wl::WlDataDeviceListener* l = (wl::WlDataDeviceListener*)wl_proxy_get_listener(wl::ctx.data_device);
+  WlPrimaryOfferFn selection = &wl_clip_selection;
+  if (l != null) l.selection = (void*)selection;
+}
+
+fn void wl_clip_selection(void* data, wl::WlProxy* device, wl::WlProxy* offer)
+{
+  if (g_clip_offer != null && g_clip_offer != offer) wl_drop_destroy_offer(g_clip_offer, false);
+  if (offer != null && offer == wl::ctx.dnd_offer) wl::ctx.dnd_offer = null;
+  g_clip_offer = offer;
+  g_clip.read_at_ms = SELECTION_STALE;
+}
+
+fn void wl_clip_cancelled(void* data, wl::WlProxy* source)
+{
+  if (source == g_clip_source) g_clip_source = null;
+  wl::wl_data_source_destroy(source);
+}
+
+// Events of a drag, which this source never starts.
+fn void wl_clip_ignore(void* data, wl::WlProxy* source) {}
+
+fn bool wl_clip_claim()
+{
+  // Without a serial from real input the compositor rejects the request.
+  if (wl::ctx.data_device == null || g_wl_serial == 0) return false;
+  if (g_clip_source != null)
+  {
+    if (g_clip_serial == g_wl_serial) return true; // g_clip.mem is read when asked for
+    wl::wl_data_source_destroy(g_clip_source);
+  }
+
+  static wl::WlDataSourceListener listener;
+  WlPrimarySendFn send = &wl_selection_send;
+  WlPrimaryCancelFn cancelled = &wl_clip_cancelled;
+  WlPrimaryCancelFn ignore = &wl_clip_ignore;
+  listener = {
+    .target = (void*)ignore, .send = (void*)send, .cancelled = (void*)cancelled,
+    .dnd_drop_performed = (void*)ignore, .dnd_finished = (void*)ignore, .action = (void*)ignore,
+  };
+  libc::signal(libc::SIGPIPE, &ignore_sigpipe);
+  g_clip_source = wl::wl_data_device_manager_create_data_source(wl::ctx.data_device_manager);
+  if (g_clip_source == null) return false;
+  wl::wl_data_source_add_listener(g_clip_source, &listener, &g_clip);
+  wl::wl_data_source_offer(g_clip_source, "text/plain;charset=utf-8");
+  wl::wl_data_source_offer(g_clip_source, "text/plain");
+  wl::wl_data_source_offer(g_clip_source, "UTF8_STRING");
+  g_clip_serial = g_wl_serial;
+  wl::wl_data_device_set_selection(wl::ctx.data_device, g_clip_source, g_clip_serial);
+  wl::wl_display_flush(wl::ctx.wl_display);
+  return true;
+}
+
+fn char[] wl_clip_read()
+{
+  // Reading our own would deadlock: its send event is dispatched by us.
+  if (g_clip_source != null || g_clip_offer == null) return {};
+  char[] text = wl_selection_receive(g_clip_offer, 1, "text/plain;charset=utf-8");
+  return text.len > 0 ? text : wl_selection_receive(g_clip_offer, 1, "text/plain");
 }
 
 // ---------------------------------------------------------------------------
