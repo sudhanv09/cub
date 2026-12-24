@@ -859,6 +859,7 @@ local function git_patch_action(buf, s, target, direction)
   if not parsed then error("The diff is not available", 0) end
   if parsed.binary then error("Binary files cannot be staged by parts", 0) end
   if parsed.combined then error("Combined diffs (conflicts) cannot be staged by parts", 0) end
+  if parsed.mode == "160000" then error("Submodules cannot be staged by parts", 0) end
   local selected = target_selection(target, parsed)
   local header = patch_header(parsed, selected, direction, target.entry)
   local mode = (header == "new" and parsed.new_mode) or (header == "deleted" and parsed.deleted_mode)
