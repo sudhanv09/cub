@@ -289,7 +289,6 @@ end
 M.cancel_section_job = cancel_section_job
 
 local function start_section_job(tree, section, prev_blocks)
-  local org = require "doc.org"
   cancel_section_job(section)
   section.blocks = prev_blocks
   section.stale = prev_blocks ~= nil
@@ -297,7 +296,7 @@ local function start_section_job(tree, section, prev_blocks)
   section.parsing = true
   section._needs_parse = false
   local co = coroutine.create(function()
-    return org.parse_body(section, tree._todo_set, function() coroutine.yield() end)
+    return tree:parse_section_body(section, function() coroutine.yield() end)
   end)
   section._job = { co = co, tree = tree }
   local timer = require "timer"
@@ -328,13 +327,17 @@ local function start_section_job(tree, section, prev_blocks)
   if j0 then j0.handle = timer.after(0, step) end
 end
 
+function OrgTree:parse_section_body(section, tick)
+  local org = require "doc.org"
+  return org.parse_body(section, self._todo_set, tick)
+end
+
 function OrgTree:blocks(section, opts)
   if not section.ready and not section.parsing and (section.blocks == nil or section._needs_parse) then
     if section.length - section.body_start > 65536 and not (opts and opts.sync) then
       start_section_job(self, section, section.blocks)
     else
-      local org = require "doc.org"
-      section.blocks = org.parse_body(section, self._todo_set)
+      section.blocks = self:parse_section_body(section)
       section.ready = true
       section.stale = false
       section._needs_parse = false
@@ -715,11 +718,12 @@ function M.parse(text, format)
   tree.format = format
   tree.text = text
   tree.total_len = #text
+  if tree.sections then return tree end
   return M.finalize(tree)
 end
 
 function M.rebuild(tree)
-  if tree.format == "org" and tree.sections then
+  if tree.sections then
     local parts = {}
     for i = 1, #tree.sections do parts[i] = tree.sections[i].text end
     return table.concat(parts)
@@ -746,14 +750,14 @@ function M.parse_sliced(text, format, opts)
   opts = opts or {}
   format = format or "org"
   local job = { done = false, format = format }
-  if format == "org" then
-    local tree = build_org(text)
+  if format == "org" or (require(FORMATS[format] or format).section_tree) then
+    local tree = format == "org" and build_org(text) or M.parse(text, format)
     local org = require "doc.org"
     local co = coroutine.create(function()
       for i = 1, #tree.sections do
         local sec = tree.sections[i]
         if sec.blocks == nil then
-          sec.blocks = org.parse_body(sec, tree._todo_set, function() coroutine.yield() end)
+          sec.blocks = tree:parse_section_body(sec, function() coroutine.yield() end)
           sec.ready = true
           sec.parsing = false
           sec.stale = false
@@ -875,7 +879,7 @@ end
 function BufDoc:_after_change(start, new_finish, old_len)
   local tree = rawget(self, "_tree")
   if not tree then return end
-  if self.format == "org" and tree.sections then
+  if tree.sections then
     local buf = self.buf
     tree:apply_edit(start, new_finish, old_len, function(s, n) return buf:read(s, n) end)
   else

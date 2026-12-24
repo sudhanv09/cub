@@ -129,7 +129,13 @@ local function render_block(tree, node, out, tight)
 end
 local function render(tree)
   local out = {}
-  for _, b in ipairs(tree.top or {}) do render_block(tree, b, out, false) end
+  for _, sec in ipairs(tree.sections or {}) do
+    local blocks = tree:blocks_sync(sec)
+    if sec.heading then render_block(tree, sec.heading, out, false) end
+    for _, b in ipairs(blocks or {}) do
+      if b.parent == nil then render_block(tree, b, out, false) end
+    end
+  end
   return table.concat(out)
 end
 
@@ -140,16 +146,151 @@ local html = render(t)
 H.ok(html:find("<h1>Heading <em>one</em></h1>", 1, true), "heading")
 H.ok(html:find("<table>", 1, true), "table")
 H.ok(html:find('<code class="language-lua">', 1, true), "code language")
-H.eq(t.blocks[1].kind, "front_matter")
+H.eq(t.sections[1].blocks[1].kind, "front_matter")
 
 -- CommonMark 0.31.2 examples (stored JSON, no Emacs or network needed)
 local data = json.decode(io.open("test/data/doc/commonmark_examples.json"):read("*a"))
 local pass, total = 0, #data
+local fails = {}
 for _, ex in ipairs(data) do
   local tree = doc.parse(ex.markdown, "markdown")
-  if render(tree) == ex.html then pass = pass + 1 end
+  local got = render(tree)
+  if got == ex.html then pass = pass + 1
+  else fails[#fails + 1] = string.format("%d(%s)", ex.example, ex.section)
+    if os.getenv("DETAILS") then
+      local df = io.open("/tmp/cfail_detail.txt", "a")
+      df:write(string.format("=== %d %s\nMD:%q\nEXP:%q\nGOT:%q\n", ex.example, ex.section, ex.markdown, ex.html, got))
+      df:close()
+    end
+  end
 end
 print(string.format("CommonMark 0.31.2 examples: %d/%d pass", pass, total))
+if os.getenv("FAILS") then local ff=io.open("/tmp/cfails.txt","w"); ff:write(table.concat(fails," ")); ff:close() end
 H.ok(pass >= 619, "CommonMark pass count regressed")
+-- Incremental Markdown edits: sections, fences, setext headings and link
+-- reference definitions compared with a fresh parse, blocks and inline objects.
+local function md_flat(v)
+  return (tostring(v):gsub("\n", "\\n"):gsub("\r", "\\r"))
+end
+local function md_scalar_shape(n)
+  local keys = {}
+  for k, v in pairs(n) do
+    local tk = type(v)
+    if (tk == "string" or tk == "number" or tk == "boolean")
+        and k:sub(1, 1) ~= "_" and k ~= "parent" then
+      keys[#keys + 1] = k
+    end
+  end
+  table.sort(keys)
+  local parts = {}
+  for _, k in ipairs(keys) do parts[#parts + 1] = k .. "=" .. md_flat(n[k]) end
+  return table.concat(parts, ",")
+end
+local function md_inline_shape(tree, root, out, depth)
+  if not root then return end
+  out[#out + 1] = depth .. ":" .. md_scalar_shape(root)
+  for _, c in ipairs(root.children or {}) do md_inline_shape(tree, c, out, depth + 1) end
+end
+local function md_shape(tree)
+  local out = {}
+  if tree.link_defs then
+    local defs = tree:link_defs()
+    local keys = {}
+    for k in pairs(defs) do keys[#keys + 1] = k end
+    table.sort(keys)
+    for _, k in ipairs(keys) do out[#out + 1] = "def:" .. k .. "=" .. defs[k].dest .. "|" .. tostring(defs[k].title) end
+  end
+  for si, sec in ipairs(tree.sections) do
+    out[#out + 1] = string.format("sec:%d:%s", si, md_flat(sec.text))
+    local blocks = tree:blocks_sync(sec)
+    if sec.heading then
+      out[#out + 1] = "head:" .. md_scalar_shape(sec.heading)
+      md_inline_shape(tree, doc.inline(tree, sec.heading), out, 1)
+    end
+    for bi, b in ipairs(blocks or {}) do
+      out[#out + 1] = string.format("blk:%d:%s", bi, md_scalar_shape(b))
+      md_inline_shape(tree, doc.inline(tree, b), out, 1)
+    end
+  end
+  return table.concat(out, "\n")
+end
+local md_base = table.concat {
+  "# Top\n\n",
+  "Intro [ref] and [other] here with *em*.\n\n",
+  "```lua\n# inside fence\nlocal x = 1\n```\n\n",
+  "[ref]: /one \"t\"\n\n",
+  "Setext\n------\n\n",
+  "Another paragraph [ref].\n\n",
+  "~~~\n# also code\n~~~\n\n",
+  "## Sub\n\n",
+  "[other]: /two\n",
+}
+local md_bits = {
+  "```\n", "~~~\n", "---\n", "===\n", "# New\n", "## New\n",
+  "[ref]: /new \"t\"\n", "[other]: /three\n", "[ref]: ./changed\n",
+  "[ref] ", "*em* ", "text ", "`code` ", "\n", "x", "", " ", "[x](y) ",
+}
+local function md_seed_gen(seed)
+  return function(m)
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    return seed % m
+  end
+end
+for _, seed0 in ipairs({ 11, 22, 33 }) do
+  local rnd = md_seed_gen(seed0)
+  local text = md_base
+  local kept = doc.parse(text, "markdown")
+  local checked = 0
+  for iter = 1, 16000 do
+    local len = #text
+    local start = rnd(len + 1)
+    local old_len = rnd(5) == 0 and rnd(math.min(28, len - start) + 1) or 0
+    local ins
+    local r = rnd(10)
+    if r == 0 then ins = ""
+    elseif r <= 5 then ins = md_bits[rnd(#md_bits) + 1]
+    else ins = string.sub("ab*[]#`~-=:(). \n", rnd(18) + 1, rnd(18) + 1) end
+    local fin = start + old_len
+    text = string.sub(text, 1, start) .. ins .. string.sub(text, fin + 1)
+    if #text > 3000 then
+      text = md_base
+      kept = doc.parse(text, "markdown")
+    else
+      local read = function(s, n) return text:sub(s + 1, s + n) end
+      kept:apply_edit(start, start + #ins, old_len, read)
+      if kept.pending_resplit then kept:finish_pending() end
+      local rebuilt = doc.rebuild(kept)
+      if rebuilt ~= text then
+        error(string.format("markdown rebuild mismatch seed=%d iter=%d: keptlen=%d textlen=%d kept=%q text=%q", seed0, iter, #rebuilt, #text, rebuilt, text))
+      end
+      local fresh = doc.parse(text, "markdown")
+      local a, b = md_shape(kept), md_shape(fresh)
+      if a ~= b then
+        local al, bl = {}, {}
+        for l in (a .. "\n"):gmatch("(.-)\n") do al[#al + 1] = l end
+        for l in (b .. "\n"):gmatch("(.-)\n") do bl[#bl + 1] = l end
+        local why = "length"
+        for i = 1, math.max(#al, #bl) do
+          if al[i] ~= bl[i] then
+            if os.getenv("MDDBG") then
+              for z = math.max(1, i - 3), math.min(#al, i + 3) do
+                print("K" .. z .. ":" .. string.format("%q", tostring(al[z])))
+                print("F" .. z .. ":" .. string.format("%q", tostring(bl[z])))
+              end
+            end
+            why = string.format("line %d kept=%q fresh=%q", i, tostring(al[i]), tostring(bl[i])) break
+          end
+        end
+        local ks, fs = {}, {}
+        for ii, sc in ipairs(kept.sections) do ks[#ks+1] = ii .. ":" .. string.format("%q", sc.text) end
+        for ii, sc in ipairs(fresh.sections) do fs[#fs+1] = ii .. ":" .. string.format("%q", sc.text) end
+        error(string.format("markdown edit seed=%d iter=%d failed (%s): start=%d old_len=%d ins=%q text=%q\nKEPT %s\nFRESH %s", seed0, iter, why, start, old_len, ins, text, table.concat(ks," | "), table.concat(fs," | ")))
+      end
+      checked = checked + 1
+    end
+  end
+  H.ok(checked > 10000, "markdown edit seed " .. seed0 .. " checked " .. checked)
+end
+
 H.eq(doc.rebuild(doc.parse("", "markdown")), "", "empty markdown")
 H.eq(doc.rebuild(doc.parse("a\r\nb", "markdown")), "a\r\nb", "CRLF no final newline")
