@@ -9,6 +9,7 @@
 --   org_date.valid_date(year, month, day) -> bool
 --   org_date.weekday(year, month, day) -> 1..7 (Monday = 1)
 --   org_date.day_name(year, month, day) -> "Mon" .. "Sun"
+--   org_date.day_number(date) -> n, org_date.from_day_number(n) -> date   days as numbers
 --   org_date.add_days(date, n) -> date
 --   org_date.add_months(date, n) -> date   day overflows into the next month as Emacs does
 --   org_date.format_iso(date) -> "YYYY-MM-DD"
@@ -84,6 +85,14 @@ local function civil_from_days(z)
   local m = mp < 10 and mp + 3 or mp - 9
   if m <= 2 then y = y + 1 end
   return m, d, y
+end
+
+-- Days as numbers, for differences and steps.
+function M.day_number(t) return days_from_civil(t.year, t.month, t.day) end
+
+function M.from_day_number(n)
+  local m, d, y = civil_from_days(n)
+  return { year = y, month = m, day = d }
 end
 
 function M.weekday(y, m, d)

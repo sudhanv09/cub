@@ -1,0 +1,156 @@
+-- The agenda: which rows, in what order, moving through days, visiting, changing states.
+jit.off()
+local H = dofile("test/lua/helpers.lua")
+local core = require "core"
+local buffer = require "buffer"
+local edit = require "edit"
+local vars = require "vars"
+local view = require "view"
+local window = require "window"
+
+local dir = os.tmpname()
+os.remove(dir)
+assert(core.file.mkdir(dir, 448))
+local function path(name) return dir .. "/" .. name end
+local function write(name, text)
+  local f = assert(io.open(path(name), "wb"))
+  f:write(text)
+  f:close()
+end
+local function on_disk(name)
+  local f = assert(io.open(path(name), "rb"))
+  local s = f:read("*a")
+  f:close()
+  return s
+end
+
+local real_date = os.date
+os.date = function(fmt, t)
+  return real_date(fmt, t or os.time({ year = 2026, month = 12, day = 24, hour = 9, min = 5 }))
+end
+
+local function text() return buffer.current():text() end
+-- Puts point on the first line holding `s`.
+local function on(s)
+  local at = text():find(s, 1, true)
+  H.ok(at, "line with " .. s .. " in\n" .. text())
+  local buf = buffer.current()
+  view.current():set_point(buf:line_to_byte(buf:byte_to_line(at - 1)))
+end
+
+local ok, err = pcall(function()
+  vars.set("org_agenda_files", { dir })
+  write("work.org", "* TODO [#A] Report :office:\nDEADLINE: <2026-12-22 Tue>\n"
+    .. "* TODO Plants\nSCHEDULED: <2026-12-20 Sun ++1w>\n"
+    .. "* Meeting <2026-12-24 Thu 10:30-11:00>\n* DONE Old\nDEADLINE: <2026-12-24 Thu>\n"
+    .. "* TODO Rent\nDEADLINE: <2026-12-31 Thu>\n* TODO Someday\n")
+  write("20261224T100000--a-very-long-note-title-indeed__x.org", "#+title: Trip\n* Trip <2026-12-25 Fri>--<2026-12-26 Sat>\n")
+  write("plain.org", "no headings TODO\n")
+  write("skipped.txt", "* TODO Not Org\n")
+
+  -- The week: today first; late things, what is due soon, repetitions on later days.
+  H.keys("C-c a a")
+  local file = "  work              "
+  local note = "  a-very-long-not…  "
+  H.eq(text(), "Thursday 24 December 2026  today\n"
+    .. file .. "10:30-11:00     Meeting\n"
+    .. file .. "Due 2d ago      TODO [#A] Report  :office:\n"
+    .. file .. "Since 4d        TODO Plants\n"
+    .. file .. "Due in 7d       TODO Rent\n"
+    .. "\nFriday 25 December 2026\n" .. note .. "Day 1/2         Trip\n"
+    .. "\nSaturday 26 December 2026\n" .. note .. "Day 2/2         Trip\n"
+    .. "\nSunday 27 December 2026\n" .. file .. "Scheduled       TODO Plants\n"
+    .. "\nMonday 28 December 2026\n\nTuesday 29 December 2026\n\nWednesday 30 December 2026", "week")
+  H.keys("f")
+  H.ok(text():find("^Thursday 31 December 2026\n  work              Deadline        TODO Rent"), "next week")
+  H.keys("b b")
+  H.ok(text():find("^Thursday 17 December 2026\n"), "earlier")
+  H.keys("d")
+  H.eq(text(), "Thursday 17 December 2026", "one day")
+  H.keys(".")
+  H.ok(text():find("^Thursday 24 December 2026  today\n") and not text():find("Friday", 1, true), "today, still one day")
+  H.keys("w")
+  H.ok(text():find("Friday 25", 1, true), "week again")
+
+  -- Marking done: the file is changed and saved, the point stays with what is left.
+  on("Since 4d")
+  H.keys("t")
+  H.ok(on_disk("work.org"):find("* TODO Plants\nSCHEDULED: <2026-12-27 Sun ++1w>", 1, true), "repeating date moved on, on disk")
+  H.ok(H.echo():find("repeats on <2026-12-27", 1, true), "and says so")
+  H.ok(not text():find("Since 4d", 1, true), "no longer late")
+  on("Report")
+  H.keys("t")
+  H.ok(on_disk("work.org"):find("* DONE [#A] Report", 1, true) and on_disk("work.org"):find("CLOSED: [2026-12-24", 1, true), "done")
+  H.ok(not text():find("Report", 1, true), "gone from the agenda")
+  H.eq(buffer.current().name, "*Agenda*", "still in the agenda")
+
+  -- Unsaved changes in the file's buffer count, and are not saved behind the user's back.
+  local work = buffer.find_by_path(path("work.org"))
+  edit.insert(work, work:len(), "* TODO Typed <2026-12-24 Thu>\n")
+  H.keys("g")
+  on("Typed")
+  H.keys("t")
+  H.ok(work:text():find("* DONE Typed", 1, true) and work:is_dirty(), "changed in the buffer")
+  H.ok(not on_disk("work.org"):find("Typed", 1, true), "but not saved")
+  H.ok(H.echo():find("not saved", 1, true), "and says so")
+
+  -- The todo list: by priority, with the nearest date.
+  work:save()
+  write("other.org", "* TODO [#A] First\n* TODO [#C] Last\n#+TODO: TODO WAIT | GONE\n* WAIT Reply\n* GONE Never\n")
+  H.keys("C-c a t")
+  local function before(a, b) return text():find(a, 1, true) < text():find(b, 1, true) end
+  H.ok(before("First", "Reply") and before("Reply", "Rent") and before("Someday", "Last"), "by priority: " .. text())
+  H.ok(text():find("Due in 7d       TODO Rent", 1, true), "with its deadline")
+  H.ok(not text():find("Never", 1, true), "own done state is done")
+
+  -- Visiting.
+  on("Someday")
+  H.keys("enter")
+  H.eq(buffer.current(), work, "file shown")
+  H.eq(buffer.current():line_text(buffer.current():byte_to_line(view.current():point())), "* TODO Someday", "at the heading")
+
+  -- A file changed since the agenda was drawn is not touched at the wrong place.
+  H.keys("C-c a t")
+  write("other.org", "* TODO New\n* TODO [#A] First\n")
+  on("First")
+  H.keys("t")
+  H.eq(on_disk("other.org"), "* TODO New\n* TODO [#A] First\n", "file unchanged")
+  H.ok(H.echo():find("press g", 1, true), "asks to read again")
+
+  -- An autosave from a crash is left for the user to decide on.
+  write("crash.org", "* TODO Crash\n")
+  os.execute("touch -d '1 hour ago' '" .. path("crash.org") .. "'")
+  write("#crash.org#", "* TODO Crash, more typed\n")
+  H.keys("g")
+  on("TODO Crash")
+  H.keys("t")
+  H.eq(on_disk("crash.org"), "* TODO Crash\n", "file unchanged")
+  H.eq(on_disk("#crash.org#"), "* TODO Crash, more typed\n", "autosave kept")
+
+  -- Nothing to read.
+  H.keys("q")
+  H.ok(buffer.current().name ~= "*Agenda*", "closed")
+  vars.set("org_agenda_files", { path("missing.org") })
+  H.keys("C-c a a")
+  H.ok(text():find("Cannot read " .. path("missing.org"), 1, true) and text():find("No Org files", 1, true), "says why it is empty")
+  H.keys("enter")
+  H.ok(H.echo():find("No heading", 1, true), "no heading here")
+
+  -- A thousand notes: read once, then from memory.
+  local many = dir .. "/many"
+  assert(core.file.mkdir(many, 448))
+  for i = 1, 1000 do
+    write(string.format("many/%04d.org", i), "#+title: n\n\n* TODO Task " .. i .. "\nSCHEDULED: <2026-12-" .. 10 + i % 20 .. " Thu>\n" .. string.rep("Some text here.\n", 40))
+  end
+  vars.set("org_agenda_files", { many })
+  local t0 = core.sys.now()
+  H.keys("g")
+  local first = core.sys.now() - t0
+  t0 = core.sys.now()
+  H.keys("g")
+  print(string.format("agenda of 1000 files: %.0f ms, again %.0f ms", first, core.sys.now() - t0))
+end)
+os.date = real_date
+os.execute("rm -rf '" .. dir .. "'")
+if not ok then error(err, 0) end
+print("org agenda tests: ok")

@@ -410,18 +410,24 @@ local function load_file(buf, path)
   return true
 end
 
+-- The newest autosave of a file that is newer than the file itself, and the file's stat.
+function M.newer_autosave(path)
+  local fst = core.file.stat(path)
+  local apath, ast
+  for _, p in ipairs(autosave_paths(path)) do
+    local st = core.file.stat(p)
+    if st and not st.is_dir and (not fst or st.mtime_ns > fst.mtime_ns)
+        and (not ast or st.mtime_ns > ast.mtime_ns) then
+      apath, ast = p, st
+    end
+  end
+  return apath, fst
+end
+
 commands.define("recover_autosave", function()
   local buf = buffer.current()
   if not buf.path then return end
-  local fst = core.file.stat(buf.path)
-  local apath, ast
-  for _, path in ipairs(autosave_paths(buf.path)) do
-    local st = core.file.stat(path)
-    if st and not st.is_dir and (not fst or st.mtime_ns > fst.mtime_ns)
-        and (not ast or st.mtime_ns > ast.mtime_ns) then
-      apath, ast = path, st
-    end
-  end
+  local apath, fst = M.newer_autosave(buf.path)
   if not apath then return end
   if not prompt.yes_no("Recover autosave?") then
     state_of(buf).suspended = true

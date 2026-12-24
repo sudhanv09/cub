@@ -11,6 +11,10 @@
 -- Variables
 --   org_tags_column  column tags are aligned to (negative: right edge); default -77
 --   org_log_done     write CLOSED: [time] when a heading is marked done; default true
+--
+-- API
+--   org_todo.cycle(buf, line) -> message | nil   what org_todo does, on the heading at line of
+--                                                any Org buffer; nil after showing why not
 local core = require "core"
 local buffer = require "buffer"
 local view = require "view"
@@ -23,6 +27,7 @@ local prompt = require "prompt"
 local vars = require "vars"
 local doc = require "doc"
 local narrow = require "narrow"
+local org_agenda = require "org_agenda"
 local org_date = require "org_date"
 
 local M = {}
@@ -93,8 +98,8 @@ local function apply_edits(buf, edits)
 end
 
 -- The heading section containing point (or the enclosing one when point is in its body).
-local function current_heading(buf, tree)
-  local line = buf:byte_to_line(view.current():point())
+local function current_heading(buf, tree, line)
+  line = line or buf:byte_to_line(view.current():point())
   local h = tree:heading_at(line)
   if not h or not h._section then
     echo.error("Not on a heading")
@@ -379,33 +384,17 @@ local function rewrite_todo(core_line, next_state)
   return prefix .. body, state, target
 end
 
--- Active timestamps with a repeater in the heading's own section, where Org looks for them:
--- planning lines, properties and inline text, not comments, code or links. Offsets are relative to
--- the section. None when the first one is a "+0d", which as in Org turns repeating off.
-local function repeating_stamps(tree, h, sec)
-  local found, seen = {}, {}
-  local function scan(s, f)
-    for a, stamp in sec.text:sub(s + 1, f):gmatch("()(<%d%d%d%d%-%d%d%-%d%d [^>\n]*>)") do
+-- Active timestamps with a repeater in the heading's own section; offsets are relative to it.
+-- None when the first one is a "+0d", which as in Org turns repeating off.
+local function repeating_stamps(tree, sec)
+  local found = {}
+  for _, span in ipairs(org_agenda.stamp_spans(tree, sec)) do
+    for a, stamp in sec.text:sub(span.start + 1, span.finish):gmatch("()(<%d%d%d%d%-%d%d%-%d%d [^>\n]*>)") do
       local n = stamp:match("%+(%d+)[hdwmy]")
-      local at = s + a - 1
-      if n and not seen[at] then
-        seen[at] = true
-        found[#found + 1] = { start = at, finish = at + #stamp, text = stamp, n = tonumber(n) }
-      end
+      local at = span.start + a - 1
+      if n then found[#found + 1] = { start = at, finish = at + #stamp, text = stamp, n = tonumber(n) } end
     end
   end
-  local function walk(node)
-    for _, child in ipairs(node and node.children or {}) do
-      if child.kind == "timestamp" then scan(child.start, child.finish)
-      elseif child.kind ~= "link" then walk(child) end
-    end
-  end
-  walk(doc.inline(tree, h))
-  for _, b in ipairs(tree:blocks_sync(sec)) do
-    if b.kind == "planning" or b.kind == "property" then scan(b.start, b.finish)
-    elseif b.kind ~= "keyword" then walk(doc.inline(tree, b)) end
-  end
-  table.sort(found, function(a, b) return a.start < b.start end)
   if #found == 0 or found[1].n == 0 then return {} end
   local moving = {}
   for _, s in ipairs(found) do
@@ -447,18 +436,18 @@ end
 local CLOSED = "%f[%w]CLOSED: *%[[^%]]+%][ \t]*"
 local SCHEDULED = "%f[%w]SCHEDULED: +<[^>]+>[ \t]*"
 
-commands.define("org_todo", function()
-  local buf, v = buffer.current(), view.current()
+function M.cycle(buf, line)
+  local v = view.current()
   if not org_buffer(buf) then return end
   local tree = tree_of(buf)
-  local h, sec, sl, ls, le = current_heading(buf, tree)
+  local h, sec, sl, ls, le = current_heading(buf, tree, line)
   if not h then return end
   local line_text = buf:read(ls, le - ls)
   local body, tagstr = split_tags(line_text, h)
   local new_body, old_state, new_state = rewrite_todo(body)
   if not new_body then echo.error("Not on a heading") return end
   local now = os.date("*t")
-  local stamps = new_state == "DONE" and repeating_stamps(tree, h, sec) or {}
+  local stamps = new_state == "DONE" and repeating_stamps(tree, sec) or {}
   local repeats = #stamps > 0
   for _, s in ipairs(stamps) do
     local err
@@ -541,11 +530,20 @@ commands.define("org_todo", function()
     end
   end
   if #edits == 0 then return end
-  local old_line, old_col = point_line_col(v, buf)
+  local shown = v.buf == buf
+  local old_line, old_col
+  if shown then old_line, old_col = point_line_col(v, buf) end
   if not apply_edits(buf, edits) then return end
-  set_point_line_col(v, buf, old_line > sl and old_line + line_delta or old_line, old_col)
-  if repeats then echo.show("Done; repeats on " .. stamps[1].moved)
-  else echo.show(new_state and ("TODO state changed to " .. new_state) or "TODO state removed") end
+  if shown then
+    set_point_line_col(v, buf, old_line > sl and old_line + line_delta or old_line, old_col)
+  end
+  if repeats then return "Done; repeats on " .. stamps[1].moved end
+  return new_state and "TODO state changed to " .. new_state or "TODO state removed"
+end
+
+commands.define("org_todo", function()
+  local message = M.cycle(buffer.current())
+  if message then echo.show(message) end
 end, "Cycle the heading TODO state (none, TODO, DONE); a repeating date moves on instead")
 
 ---------------------------------------------------------------------------

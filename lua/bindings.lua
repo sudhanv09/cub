@@ -32,6 +32,7 @@ local MODULES = {
   "cmd.occur",
   "cmd.doc_edit",
   "cmd.org_todo",
+  "cmd.org_agenda", -- the agenda and todo list (C-c a)
   "cmd.search_lines",
   "cmd.grep",    -- rg and fd (M-s r, M-s f)
   "cmd.notes",   -- Denote-style notes (C-c n)
