@@ -389,4 +389,418 @@ function M.push(job, cb)
   end)
 end
 
+
+---------------------------------------------------------------------------
+-- History, commits, branches
+---------------------------------------------------------------------------
+
+local LOG_FMT = "%H%x00%h%x00%an%x00%ae%x00%at%x00%s%x00%B%x00"
+local DETA_FMT = "%H%x00%h%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%P%x00%B"
+local MAX_DIFF_BYTES = 300000
+
+local COMMIT_WORDS = {
+  M = "modified", T = "typechange", A = "new file", D = "deleted", R = "renamed", C = "copied",
+}
+
+local function relative_date(ts)
+  if not ts then return "" end
+  local d = os.time() - ts
+  if d < 0 then d = 0 end
+  local function unit(n, word) return n .. " " .. word .. (n == 1 and " ago" or "s ago") end
+  if d < 60 then return "just now" end
+  if d < 3600 then return unit(math.floor(d / 60), "minute") end
+  if d < 86400 then return unit(math.floor(d / 3600), "hour") end
+  if d < 604800 then return unit(math.floor(d / 86400), "day") end
+  if d < 2592000 then return unit(math.floor(d / 604800), "week") end
+  if d < 31536000 then return unit(math.floor(d / 2592000), "month") end
+  return unit(math.floor(d / 31536000), "year")
+end
+
+local function stop_job(job)
+  for p in pairs(job.procs) do p:kill() end
+end
+
+-- git's C-style quoting of a path in diff headers, with core.quotePath=false.
+local QESC = {
+  ["\a"] = "\\a", ["\b"] = "\\b", ["\t"] = "\\t", ["\n"] = "\\n", ["\v"] = "\\v",
+  ["\f"] = "\\f", ["\r"] = "\\r", ['"'] = '\\"', ["\\"] = "\\\\",
+}
+
+local function git_quote(s)
+  local need = false
+  for i = 1, #s do
+    local b = s:byte(i)
+    if b < 0x20 or b == 0x7f or b == 0x22 or b == 0x5c then need = true break end
+  end
+  if not need then return s end
+  local out = { '"' }
+  for i = 1, #s do
+    local c = s:sub(i, i)
+    local esc = QESC[c]
+    local b = s:byte(i)
+    if esc then out[#out + 1] = esc
+    elseif b < 0x20 or b == 0x7f then out[#out + 1] = string.format("\\%03o", b)
+    else out[#out + 1] = c end
+  end
+  out[#out + 1] = '"'
+  return table.concat(out)
+end
+
+local function find_header(text, header, from)
+  from = from or 1
+  while true do
+    local s = text:find(header, from, true)
+    if not s then return nil end
+    if s == 1 or text:byte(s - 1) == 10 then return s end
+    from = s + 1
+  end
+end
+
+local function split_sections(text, files, header_for)
+  local spans = {}
+  for _, f in ipairs(files) do
+    local h = header_for(f)
+    local s = find_header(text, h)
+    if s then spans[#spans + 1] = { pos = s, file = f } end
+  end
+  table.sort(spans, function(a, b) return a.pos < b.pos end)
+  local diffs = {}
+  for i = 1, #spans do
+    local stop = (spans[i + 1] and spans[i + 1].pos or #text + 1) - 1
+    local f = spans[i].file
+    local body = text:sub(spans[i].pos, stop)
+    if body:find("Binary files ", 1, true) or body:find("GIT binary patch", 1, true) then f.binary = true end
+    diffs[#diffs + 1] = { path = f.path, orig = f.orig, text = body }
+  end
+  return diffs
+end
+
+local function load_refs(job, cb)
+  job:run(read("for-each-ref", "--format=%(refname)%00%(objectname)%00%(*objectname)%00",
+    "refs/heads", "refs/tags", "refs/remotes"), PARSE, function(r)
+    if r.code ~= 0 then return cb(nil, failure(r)) end
+    local refs = {}
+    local function add(oid, label)
+      local list = refs[oid]
+      if not list then list = {}; refs[oid] = list end
+      list[#list + 1] = label
+    end
+    for line in r.out:gmatch("([^\n]*)\n") do
+      local name, oid, peeled = line:match("^([^%z]*)%z([^%z]*)%z([^%z]*)%z$")
+      if name then
+        if peeled ~= "" then oid = peeled end
+        local branch = name:match("^refs/heads/(.+)$")
+        local tag = name:match("^refs/tags/(.+)$")
+        local remote = name:match("^refs/remotes/(.+)$")
+        if branch then add(oid, branch)
+        elseif tag then add(oid, "tag: " .. tag)
+        elseif remote then add(oid, remote) end
+      end
+    end
+    job:run(read("symbolic-ref", "-q", "HEAD"), PARSE, function(h)
+      local branch = h.code == 0 and h.out:match("^refs/heads/(.-)\n?$") or nil
+      if branch then return cb(refs, branch, nil) end
+      job:run(read("rev-parse", "-q", "--verify", "HEAD"), PARSE, function(o)
+        cb(refs, nil, o.code == 0 and o.out:match("^(%x+)\n?$") or nil)
+      end)
+    end)
+  end)
+end
+
+function M.history(job, opts, emit, done)
+  opts = opts or {}
+  local skip, limit = opts.skip or 0, opts.limit or 100
+  local filter = opts.filter and opts.filter ~= "" and opts.filter:lower() or nil
+  local client_skip = filter ~= nil or opts.path ~= nil or opts.rev ~= nil
+  local function run(refs, head_branch, head_oid)
+    local argv = read("log", "--no-show-signature", "--no-color", "--date-order",
+      "--pretty=format:" .. LOG_FMT)
+    local server_limit = false
+    if opts.path then
+      argv[#argv + 1] = "--follow"
+      argv[#argv + 1] = "--find-renames"
+      if not filter then
+        argv[#argv + 1] = "-n"
+        argv[#argv + 1] = tostring(skip + limit)
+        server_limit = true
+      end
+    elseif opts.rev then
+      if not filter then
+        argv[#argv + 1] = "-n"
+        argv[#argv + 1] = tostring(skip + limit)
+        server_limit = true
+      end
+    else
+      argv[#argv + 1] = "--all"
+      if not filter then
+        argv[#argv + 1] = "--skip=" .. skip
+        argv[#argv + 1] = "-n"
+        argv[#argv + 1] = tostring(limit)
+        server_limit = true
+      end
+    end
+    if opts.rev then argv[#argv + 1] = opts.rev end
+    if opts.path then
+      argv[#argv + 1] = "--"
+      argv[#argv + 1] = opts.path
+    end
+    local fields, nfields = {}, 0
+    local matched, emitted, stopped = 0, 0, false
+    local function emit_record(f)
+      local author_key = (f[3] .. " " .. f[4]):lower()
+      local body = f[7]
+      if filter and not (author_key:find(filter, 1, true) or body:lower():find(filter, 1, true)) then
+        return
+      end
+      matched = matched + 1
+      if client_skip and matched <= skip then return end
+      if emitted >= limit then return end
+      emitted = emitted + 1
+      local labels = {}
+      local source = refs[f[1]]
+      if source then
+        for i = 1, #source do
+          local label = source[i]
+          if head_branch and label == head_branch then label = "HEAD -> " .. label end
+          labels[#labels + 1] = label
+        end
+      end
+      if not head_branch and head_oid == f[1] then table.insert(labels, 1, "HEAD") end
+      emit {
+        id = f[1], short = f[2], refs = labels, subject = f[6], author = f[3],
+        date = relative_date(tonumber(f[5])),
+      }
+      if filter and emitted >= limit then
+        stopped = true
+        stop_job(job)
+      end
+    end
+    local feed = vcs.records(function(data, from, to)
+      local value = data:sub(from, to)
+      if nfields == 0 and value:sub(1, 1) == "\n" then value = value:sub(2) end
+      nfields = nfields + 1
+      fields[nfields] = value
+      if nfields == 7 then
+        emit_record(fields)
+        fields, nfields = {}, 0
+      end
+    end)
+    job:run(argv, { parse = true, on_stdout = feed }, function(r)
+      if stopped or (r.code == 0) then return done(nil, emitted) end
+      if opts.path and not filter and (r.err:find("does not have any commits yet", 1, true)
+        or r.err:find("bad default revision", 1, true)) then
+        return done(nil, emitted)
+      end
+      done(failure(r), emitted)
+    end)
+  end
+  if opts.rev and not opts.path then
+    -- A branch preview needs no refs of the whole repository.
+    return run({}, nil, nil)
+  end
+  load_refs(job, function(refs, head_branch, head_oid)
+    if not refs then
+      if opts.rev then return run({}, nil, nil) end
+      return done("Could not read the references of the repository", 0)
+    end
+    run(refs, head_branch, head_oid)
+  end)
+end
+
+local function split_nul(s)
+  local out = {}
+  for field in (s .. "\0"):gmatch("([^%z]*)%z") do out[#out + 1] = field end
+  return out
+end
+
+local function read_bounded(job, argv, cb)
+  local parts, bytes, truncated = {}, 0, false
+  job:run(argv, { parse = true, on_stdout = function(chunk)
+    if truncated then return end
+    local room = MAX_DIFF_BYTES - bytes
+    if #chunk > room then
+      parts[#parts + 1] = chunk:sub(1, room)
+      bytes = bytes + room
+      truncated = true
+      stop_job(job)
+    else
+      parts[#parts + 1] = chunk
+      bytes = bytes + #chunk
+    end
+  end }, function(r)
+    if r.code ~= 0 and not truncated then return cb(nil, failure(r)) end
+    cb(table.concat(parts), truncated)
+  end)
+end
+
+local function parse_diff_tree(out)
+  local records = split_nul(out)
+  local files, by_key = {}, {}
+  local i = 1
+  while i <= #records and records[i]:sub(1, 1) == ":" do
+    local header = records[i]
+    local status = header:match("(%S+)$") or ""
+    local letter = status:sub(1, 1)
+    local orig, path
+    if letter == "R" or letter == "C" then
+      orig, path = records[i + 1], records[i + 2]
+      i = i + 3
+    else
+      path = records[i + 1]
+      i = i + 2
+    end
+    if path then
+      local f = { path = path, orig = orig, word = COMMIT_WORDS[letter] or "changed" }
+      files[#files + 1] = f
+      by_key[(orig or "") .. "\0" .. path] = f
+      if not orig then by_key[path] = f end
+    end
+  end
+  while i <= #records do
+    local rec = records[i]
+    if rec ~= "" then
+      local added, removed, path = rec:match("^(%-*%d*)\t(%-*%d*)\t(.*)$")
+      local orig
+      if added and path == "" then
+        orig, path = records[i + 1], records[i + 2]
+        i = i + 3
+      else
+        i = i + 1
+      end
+      if added then
+        local f = (orig and by_key[(orig or "") .. "\0" .. (path or "")]) or by_key[path or ""]
+        if f then
+          if added == "-" or removed == "-" then
+            f.binary = true
+            f.added, f.removed = 0, 0
+          else
+            f.added, f.removed = tonumber(added) or 0, tonumber(removed) or 0
+          end
+        end
+      end
+    else
+      i = i + 1
+    end
+  end
+  return files
+end
+
+function M.commit_detail(job, id, cb)
+  job:run(read("show", "-s", "--no-show-signature", "--no-color", "--format=" .. DETA_FMT, id, "--"),
+    PARSE, function(r)
+      if r.code ~= 0 then return cb(nil, failure(r)) end
+      local f = split_nul(r.out)
+      if #f < 10 then return cb(nil, "Could not read commit " .. id) end
+      local message = f[10]
+      local subject = message:match("^([^\n]*)") or ""
+      local parents = {}
+      for parent in f[9]:gmatch("%S+") do parents[#parents + 1] = parent end
+      local root = #parents == 0
+      local author = f[3] .. (f[4] ~= "" and (" <" .. f[4] .. ">") or "")
+      local committer = f[6] .. (f[7] ~= "" and (" <" .. f[7] .. ">") or "")
+      local detail = {
+        id = f[1], short = f[2], subject = subject, message = message,
+        author = author, author_date = f[5],
+        committer = committer, committer_date = f[8],
+        committer_differs = (f[3] ~= f[6] or f[4] ~= f[7]),
+        parents = parents, root = root, merge = #parents > 1,
+      }
+      local tree_argv = read("-c", "core.quotePath=false", "diff-tree", "-r", "--no-commit-id",
+        "--raw", "--numstat", "-z", "--find-renames", "--no-ext-diff", "--no-textconv",
+        "--submodule=short")
+      if root then
+        tree_argv[#tree_argv + 1] = "--root"
+      else
+        tree_argv[#tree_argv + 1] = parents[1]
+      end
+      tree_argv[#tree_argv + 1] = id
+      job:run(tree_argv, PARSE, function(t)
+        if t.code ~= 0 then return cb(nil, failure(t)) end
+        local files = parse_diff_tree(t.out)
+        detail.files = files
+        detail.empty = #files == 0
+        local diff_argv = read("-c", "core.quotePath=false", "diff-tree", "-r", "-p",
+          "--no-commit-id", "--find-renames", "--no-ext-diff", "--no-textconv", "--no-color",
+          "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/")
+        if root then
+          diff_argv[#diff_argv + 1] = "--root"
+        else
+          diff_argv[#diff_argv + 1] = parents[1]
+        end
+        diff_argv[#diff_argv + 1] = id
+        read_bounded(job, diff_argv, function(text, truncated)
+          if not text then return cb(nil, truncated) end
+          detail.truncated = truncated
+          detail.diffs = split_sections(text or "", files, function(file)
+            return "diff --git " .. git_quote("a/" .. (file.orig or file.path))
+              .. " " .. git_quote("b/" .. file.path)
+          end)
+          cb(detail)
+        end)
+      end)
+    end)
+end
+
+function M.branches(job, cb)
+  job:run(read("for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)%00%(HEAD)%00",
+    "refs/heads", "refs/remotes"), PARSE, function(r)
+    if r.code ~= 0 then return cb(nil, failure(r)) end
+    local list = {}
+    for line in r.out:gmatch("([^\n]*)\n") do
+      local refname, oid, symref, head = line:match("^([^%z]*)%z([^%z]*)%z([^%z]*)%z([^%z]*)%z$")
+      if refname and symref == "" then
+        local local_name = refname:match("^refs/heads/(.+)$")
+        if local_name then
+          list[#list + 1] = {
+            display = local_name, kind = "local", name = local_name, ref = refname,
+            id = oid, current = head == "*",
+          }
+        else
+          local remote_part = refname:match("^refs/remotes/(.+)$")
+          local remote, branch
+          if remote_part then remote, branch = remote_part:match("^([^/]+)/(.+)$") end
+          if remote and branch and branch ~= "HEAD" then
+            list[#list + 1] = {
+              display = remote .. "/" .. branch, kind = "remote", name = branch,
+              remote = remote, ref = refname, id = oid,
+            }
+          end
+        end
+      end
+    end
+    cb(list)
+  end)
+end
+
+local function verify_ref(job, ref, expected, what, cb)
+  job:run(read("rev-parse", "--verify", "--quiet", ref .. "^{commit}"), PARSE, function(r)
+    if r.code ~= 0 then
+      return cb({ code = 1, err = what .. " no longer exists" })
+    end
+    local oid = r.out:match("^(%x+)\n?$")
+    if oid ~= expected then
+      return cb({ code = 1, err = what .. " has changed since it was listed" })
+    end
+    cb(nil)
+  end)
+end
+
+function M.switch(job, choice, cb)
+  local what = (choice.kind == "remote" and choice.display or choice.name)
+  verify_ref(job, choice.ref, choice.id, "Branch " .. what, function(err)
+    if err then return cb(err) end
+    local argv
+    if choice.kind == "remote" then
+      argv = git("switch", "--track", "--", choice.remote .. "/" .. choice.name)
+    else
+      argv = git("switch", "--", choice.name)
+    end
+    job:run(argv, { log = true }, cb)
+  end)
+end
+
+function M.create_branch(job, name, cb)
+  job:run(git("switch", "-c", name), { log = true }, cb)
+end
+
 return M

@@ -42,6 +42,24 @@
 --                     by whoever changes it.
 --   vcs.subscribe(fn(repo, snapshot))
 --
+-- History, commit details and branches:
+--   history(job, opts, emit, done)       commits newest first; opts = { path? (repo-relative
+--       file; Git follows renames), skip = 0, limit = 100, filter? (text in message or
+--       author), rev? (a Git ref or jj revset, for a branch preview) }. emit(commit) with
+--       commit = { id, short, refs = { labels }, subject, author, date }; done(message | nil,
+--       count). At most limit records; the caller asks for limit + 1 to learn there is more.
+--   commit_detail(job, id, cb(detail | nil, message))
+--       detail = { id, short, change? (jj), subject, message, author, author_date, committer,
+--       committer_date, committer_differs, parents = { id }, root, merge, empty,
+--       files = { { path, orig?, word, added, removed, binary? } },
+--       diffs = { { path, orig?, text } }, truncated? }
+--   branches(job, cb(list | nil, message))
+--       list = { { display, kind = "local" | "remote", name, remote?, ref, id?, conflict?,
+--       current? } }; `ref` is what history's rev or switch uses.
+--   switch(job, choice, cb(r))           Git switch (a remote branch creates a local tracking
+--       branch); jj new on the bookmark. Re-checks the listed commit first.
+--   create_branch(job, name, cb(r))      starts at the current commit.
+--
 -- What a file of the working tree is, for Dired: model.tree
 --   vcs.tree() -> tree                    { flags = { path -> bits }, ignored = { path } }
 --   vcs.tree_add(tree, path, flag)        a changed file (vcs.STAGED, CHANGED, UNTRACKED,

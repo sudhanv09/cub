@@ -242,4 +242,270 @@ function M.push(job, cb)
   end)
 end
 
+
+---------------------------------------------------------------------------
+-- History, commits, branches
+---------------------------------------------------------------------------
+
+local MAX_DIFF_BYTES = 300000
+
+local LOG_T = [[commit_id ++ "\0" ++ commit_id.short(8) ++ "\0"
+  ++ bookmarks.map(|b| b.name() ++ if(b.remote(), "@" ++ b.remote(), "")
+    ++ if(b.conflict(), "?", "")).join(" ") ++ "\0"
+  ++ if(current_working_copy, "@") ++ "\0" ++ description.first_line() ++ "\0"
+  ++ author.name() ++ "\0" ++ author.email() ++ "\0" ++ author.timestamp().ago() ++ "\0"
+  ++ description ++ "\0"]]
+
+local DETA_T = [[commit_id ++ "\0" ++ change_id.short(8) ++ "\0" ++ commit_id.short(8) ++ "\0"
+  ++ description.first_line() ++ "\0" ++ description ++ "\0"
+  ++ author.name() ++ "\0" ++ author.email() ++ "\0" ++ author.timestamp() ++ "\0"
+  ++ committer.name() ++ "\0" ++ committer.email() ++ "\0" ++ committer.timestamp() ++ "\0"
+  ++ parents.map(|p| p.commit_id()).join(" ") ++ "\0"
+  ++ if(empty, "1") ++ "\0" ++ if(conflict, "1") ++ "\0"
+  ++ self.diff().stat().files().map(|f| f.path() ++ "\0" ++ f.lines_added() ++ "\0"
+    ++ f.lines_removed() ++ "\0").join("")]]
+
+local FILES_T = [[path ++ "\0" ++ source.path() ++ "\0" ++ status_char ++ "\0"]]
+
+local BRANCHES_T = [[if(remote,
+  "R\0" ++ name ++ "\0" ++ remote ++ "\0" ++ if(conflict, "1", "0") ++ "\0"
+    ++ if(normal_target, normal_target.commit_id(), "") ++ "\0"
+    ++ if(tracked, tracking_ahead_count.lower(), "0") ++ "\0"
+    ++ if(tracked, tracking_behind_count.lower(), "0") ++ "\0",
+  "L\0" ++ name ++ "\0" ++ if(conflict, "1", "0") ++ "\0" ++ if(present, "1", "0") ++ "\0"
+    ++ if(normal_target, normal_target.commit_id(), "") ++ "\0")]]
+
+local STATUS_WORDS = {
+  M = "modified", A = "new file", D = "deleted", R = "renamed", C = "copied",
+}
+
+local function stop_job(job)
+  for p in pairs(job.procs) do p:kill() end
+end
+
+local function rev_string(s)
+  return '"' .. s:gsub('[%c\\"]', function(c)
+    return ESCAPES[c] or string.format("\\x%02x", c:byte())
+  end) .. '"'
+end
+
+local function split_nul(s)
+  local out = {}
+  for field in (s .. "\0"):gmatch("([^%z]*)%z") do out[#out + 1] = field end
+  return out
+end
+
+local function find_header(text, header, from)
+  from = from or 1
+  while true do
+    local s = text:find(header, from, true)
+    if not s then return nil end
+    if s == 1 or text:byte(s - 1) == 10 then return s end
+    from = s + 1
+  end
+end
+
+local function split_sections(text, files)
+  local spans = {}
+  for _, f in ipairs(files) do
+    local header = "diff --git a/" .. (f.orig or f.path) .. " b/" .. f.path
+    local s = find_header(text, header)
+    if s then spans[#spans + 1] = { pos = s, file = f } end
+  end
+  table.sort(spans, function(a, b) return a.pos < b.pos end)
+  local diffs = {}
+  for i = 1, #spans do
+    local stop = (spans[i + 1] and spans[i + 1].pos or #text + 1) - 1
+    local f = spans[i].file
+    local body = text:sub(spans[i].pos, stop)
+    if body:find("Binary files ", 1, true) or body:find("GIT binary patch", 1, true) then f.binary = true end
+    diffs[#diffs + 1] = { path = f.path, orig = f.orig, text = body }
+  end
+  return diffs
+end
+
+local function read_bounded(job, argv, cb)
+  local parts, bytes, truncated = {}, 0, false
+  job:run(argv, { parse = true, on_stdout = function(chunk)
+    if truncated then return end
+    local room = MAX_DIFF_BYTES - bytes
+    if #chunk > room then
+      parts[#parts + 1] = chunk:sub(1, room)
+      bytes = bytes + room
+      truncated = true
+      stop_job(job)
+    else
+      parts[#parts + 1] = chunk
+      bytes = bytes + #chunk
+    end
+  end }, function(r)
+    if r.code ~= 0 and not truncated then return cb(nil, failure(r)) end
+    cb(table.concat(parts), truncated)
+  end)
+end
+
+function M.history(job, opts, emit, done)
+  opts = opts or {}
+  local skip, limit = opts.skip or 0, opts.limit or 100
+  local filter = opts.filter and opts.filter ~= "" and opts.filter:lower() or nil
+  local rev = opts.rev or "all() ~ root()"
+  local argv = read("log", "--no-graph", "-r", rev, "-T", LOG_T)
+  if not filter then
+    argv[#argv + 1] = "-n"
+    argv[#argv + 1] = tostring(skip + limit)
+  end
+  if opts.path then
+    argv[#argv + 1] = "--"
+    argv[#argv + 1] = fileset(opts.path)
+  end
+  local fields, nfields = {}, 0
+  local matched, emitted, stopped = 0, 0, false
+  local function emit_record(f)
+    local subject, author, email, description = f[5], f[6], f[7], f[9]
+    if filter then
+      local author_key = (author .. " " .. email):lower()
+      if not (author_key:find(filter, 1, true) or description:lower():find(filter, 1, true)) then
+        return
+      end
+    end
+    matched = matched + 1
+    if matched <= skip then return end
+    if emitted >= limit then return end
+    emitted = emitted + 1
+    local labels = {}
+    if f[4] == "@" then labels[#labels + 1] = "@" end
+    for name in f[3]:gmatch("%S+") do labels[#labels + 1] = name end
+    emit {
+      id = f[1], short = f[2], refs = labels, subject = subject, author = author, date = f[8],
+    }
+    if filter and emitted >= limit then
+      stopped = true
+      stop_job(job)
+    end
+  end
+  local feed = vcs.records(function(data, from, to)
+    nfields = nfields + 1
+    fields[nfields] = data:sub(from, to)
+    if nfields == 9 then
+      emit_record(fields)
+      fields, nfields = {}, 0
+    end
+  end)
+  job:run(argv, { parse = true, on_stdout = feed }, function(r)
+    if stopped or r.code == 0 then return done(nil, emitted) end
+    done(failure(r), emitted)
+  end)
+end
+
+function M.commit_detail(job, id, cb)
+  job:run(read("log", "--no-graph", "-r", id, "-T", DETA_T), PARSE, function(r)
+    if r.code ~= 0 then return cb(nil, failure(r)) end
+    local f = split_nul(r.out)
+    if #f < 14 then return cb(nil, "Could not read commit " .. id) end
+    local parents = {}
+    for parent in f[12]:gmatch("%S+") do
+      if not parent:match("^0+$") then parents[#parents + 1] = parent end
+    end
+    local root = #parents == 0
+    local stats = {}
+    local i = 15
+    while f[i] do
+      stats[f[i]] = { added = tonumber(f[i + 1]) or 0, removed = tonumber(f[i + 2]) or 0 }
+      i = i + 3
+    end
+    local from = root and "root()" or parents[1]
+    local detail = {
+      id = f[1], change = f[2], short = f[3], subject = f[4], message = f[5],
+      author = f[6] .. (f[7] ~= "" and (" <" .. f[7] .. ">") or ""), author_date = f[8],
+      committer = f[9] .. (f[10] ~= "" and (" <" .. f[10] .. ">") or ""), committer_date = f[11],
+      committer_differs = (f[9] ~= f[6] or f[10] ~= f[7]),
+      parents = parents, root = root, merge = #parents > 1,
+    }
+    job:run(read("diff", "--from", from, "--to", id, "-T", FILES_T), PARSE, function(d)
+      if d.code ~= 0 then return cb(nil, failure(d)) end
+      local records = split_nul(d.out)
+      local files = {}
+      local j = 1
+      while records[j] do
+        local path, source, char = records[j], records[j + 1], records[j + 2]
+        j = j + 3
+        if path and source and char then
+          local orig = (char == "R" or char == "C") and source ~= path and source or nil
+          local st = stats[path] or { added = 0, removed = 0 }
+          files[#files + 1] = {
+            path = path, orig = orig, word = STATUS_WORDS[char] or "changed",
+            added = st.added, removed = st.removed,
+          }
+        end
+      end
+      detail.files = files
+      detail.empty = #files == 0
+      local diff_argv = read("diff", "--git", "--from", from, "--to", id)
+      read_bounded(job, diff_argv, function(text, truncated)
+        if not text then return cb(nil, truncated) end
+        detail.truncated = truncated
+        detail.diffs = split_sections(text or "", files)
+        cb(detail)
+      end)
+    end)
+  end)
+end
+
+function M.branches(job, cb)
+  job:run(read("bookmark", "list", "--all-remotes", "-T", BRANCHES_T), PARSE, function(r)
+    if r.code ~= 0 then return cb(nil, failure(r)) end
+    local records = split_nul(r.out)
+    local list = {}
+    local i = 1
+    while records[i] do
+      local tag = records[i]
+      if tag == "L" then
+        local name, conflict, present, commit = records[i + 1], records[i + 2], records[i + 3], records[i + 4]
+        i = i + 5
+        if name and (present == "1" or conflict == "1") then
+          local conflicted = conflict == "1"
+          list[#list + 1] = {
+            display = name .. (conflicted and " (conflict)" or ""),
+            kind = "local", name = name,
+            ref = "bookmarks(exact:" .. rev_string(name) .. ")",
+            id = commit ~= "" and commit or nil, conflict = conflicted,
+          }
+        end
+      elseif tag == "R" then
+        local name, remote, conflict, commit = records[i + 1], records[i + 2], records[i + 3], records[i + 4]
+        i = i + 7
+        if name and remote then
+          list[#list + 1] = {
+            display = name .. "@" .. remote, kind = "remote", name = name, remote = remote,
+            ref = "remote_bookmarks(exact:" .. rev_string(name) .. ", exact:" .. rev_string(remote) .. ")",
+            id = commit ~= "" and commit or nil, conflict = conflict == "1",
+          }
+        end
+      else
+        i = i + 1
+      end
+    end
+    table.sort(list, function(a, b) return a.display < b.display end)
+    cb(list)
+  end)
+end
+
+function M.switch(job, choice, cb)
+  if choice.conflict then
+    return cb({ code = 1, err = "Bookmark " .. choice.name .. " is conflicted; resolve it before switching" })
+  end
+  job:run(read("log", "--no-graph", "-r", choice.ref, "-T", 'commit_id ++ "\\0"'), PARSE, function(r)
+    if r.code ~= 0 then return cb(r) end
+    local got = r.out:match("^([^%z]+)")
+    if got ~= choice.id then
+      return cb({ code = 1, err = "Bookmark " .. choice.name .. " has changed since it was listed" })
+    end
+    job:run(jj("new", "--", choice.ref), { log = true }, cb)
+  end)
+end
+
+function M.create_branch(job, name, cb)
+  job:run(jj("bookmark", "create", "-r", "@", "--", name), { log = true }, cb)
+end
+
 return M

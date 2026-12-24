@@ -205,6 +205,10 @@ function M.apply(map)
   bind("C-x d", "dired")
   bind("C-x C-j", "dired_jump")
   bind("C-x g", "vcs_status")
+  bind("C-x v l", "vcs_history")
+  bind("C-x v f", "vcs_file_history")
+  bind("C-x v b", "vcs_switch")
+  bind("C-x v c", "vcs_create_branch")
   bind("C-x 4 d", "dired_other_window")
 
   -- Projects.

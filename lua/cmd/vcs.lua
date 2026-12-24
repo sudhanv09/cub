@@ -828,6 +828,7 @@ for _, b in ipairs {
   { "S-s", "vcs_stage_all" }, { "S-u", "vcs_unstage_all" },
   { "c", "vcs_commit" }, { "S-f", "vcs_pull" }, { "S-p", "vcs_push" },
   { "k", "vcs_cancel" }, { "$", "vcs_log" },
+  { "l", "vcs_history" }, { "b", "vcs_switch" },
 } do
   keymap.bind(M.map, b[1], b[2])
 end

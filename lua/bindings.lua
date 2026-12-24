@@ -41,6 +41,8 @@ local MODULES = {
   "cmd.wrap",    -- soft wrap visual-line-mode
   "cmd.variable_pitch", -- variable_pitch_mode (proportional views)
   "cmd.vcs",     -- Git and jj: status, commit, pull, push
+  "cmd.vcs_log", -- Git and jj: history and commit views
+  "cmd.vcs_branches", -- Git and jj: switch and create branches/bookmarks
   "cmd.dired_vcs", -- Git and jj status column in Dired
   "fold",        -- code folding with provider interface
   "narrow",      -- narrowing (C-x n n / C-x n w)
