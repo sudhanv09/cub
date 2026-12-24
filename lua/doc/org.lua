@@ -205,17 +205,40 @@ end
 
 -- Does a line start an Org block element other than a paragraph?  Used to
 -- interrupt paragraph collection and to decide item continuation.
+local function block_begin_name(t)
+  local name = t:match("^[ \t]*#%+[Bb][Ee][Gg][Ii][Nn]_([%w%-_]+)")
+  return name and name:lower() or nil
+end
+
+local function block_end_name(t)
+  local name = t:match("^[ \t]*#%+[Ee][Nn][Dd]_([%w%-_]+)[ \t]*$")
+  return name and name:lower() or nil
+end
+
 local function line_starts_element(p, i)
   local line = p.lines[i]
   local t = line.text
+  -- A paragraph line starting with a byte that cannot begin any element is
+  -- the common case for large files; check that before the patterns.
+  local first = string.byte(t, 1)
+  if first then
+    local ws = first == 32 or first == 9
+    if not ws and first ~= 42 and first ~= 35 and first ~= 58 and first ~= 91
+        and first ~= 45 and first ~= 43 and first ~= 124
+        and not (first >= 48 and first <= 57)
+        and not (first >= 65 and first <= 90) then
+      return false
+    end
+  end
   if is_blank(t) then return true end
   if t:match("^%*+ ") or t:match("^%*\t") or t == "*" then return true end
-  local bname = t:lower():match("^[ \t]*#%+begin_([%w%-_]+)")
+  local bname = block_begin_name(t)
   if bname then
     for j = i + 1, p.n do
+      if p.tick and j % 128 == 0 then p.tick() end
       local tt = p.lines[j].text
       if tt:match("^%*+[ \t]") then break end
-      local en = tt:lower():match("^[ \t]*#%+end_([%w%-_]+)[ \t]*$")
+      local en = block_end_name(tt)
       if en and en == bname then return true end
     end
   end
@@ -225,6 +248,7 @@ local function line_starts_element(p, i)
   if not (p.in_drawer_depth and p.in_drawer_depth > 0)
       and t:match("^[ \t]*:[A-Za-z0-9_-]+:[ \t]*$") then
     for j = i + 1, p.n do
+      if p.tick and j % 128 == 0 then p.tick() end
       local tt = p.lines[j].text
       if tt:match("^%*+[ \t]") then break end
       if tt:match("^[ \t]*:END:[ \t]*$") then return true end
@@ -254,7 +278,7 @@ local function find_block_end(p, begin_idx, name)
     if p.tick and j % 32 == 0 then p.tick() end
     local t = p.lines[j].text
     if t:match("^%*+[ \t]") then return nil end
-    local ename = t:lower():match("^[ \t]*#%+end_([%w%-_]+)[ \t]*$")
+    local ename = block_end_name(t)
     if ename and ename == want then return j end
   end
   return nil
@@ -818,7 +842,7 @@ local function parse_list(p, i, parent, stop_line)
           break
         end
         if #items_lines > 0 then items_lines[#items_lines].last = i end
-        local bname = p.lines[i].text:lower():match("^[ \t]*#%+begin_([%w%-_]+)")
+        local bname = block_begin_name(p.lines[i].text)
         if bname then
           local e = find_block_end(p, i, bname)
           if e and e <= stop_line then active_block_end = e end
@@ -1042,7 +1066,7 @@ parse_one = function(p, i, stop_line, parent, opts)
   p.allow_property_drawer = false
 
   -- Block: #+begin_* ... #+end_* (case-insensitive)
-  local bname = t:lower():match("^[ \t]*#%+begin_([%w%-_]+)[ \t]*")
+  local bname = block_begin_name(t)
   local bparams = bname and t:match("^[ \t]*#%+[Bb][Ee][Gg][Ii][Nn]_[%w%-_]+[ \t]*(.*)$") or nil
   if bname then
     local b = bname
@@ -1448,46 +1472,174 @@ function M.inline_range(section, cs, ce)
   return root
 end
 
-local function tree_radio_targets(tree)
+-- Document-wide facts live per section so an edit only recomputes the
+-- sections it touched.  Radio target lists and link abbreviation maps are
+-- cached on the section; aggregates on the tree are updated incrementally.
+
+local EMPTY_RADIO = {}
+
+local function section_link_defs(sec)
+  if sec._link_defs then return sec._link_defs end
+  local map = {}
+  if sec.text:find("#+", 1, true) then
+    for line in (sec.text .. "\n"):gmatch("(.-)\n") do
+      local k, v = line:match("^[ \t]*#%+[Ll][Ii][Nn][Kk]:[ \t]*(%S+)[ \t]+(.*)$")
+      if k then map[k:lower()] = v:gsub("[ \t]+$", "") end
+    end
+  end
+  sec._link_defs = map
+  return map
+end
+
+local function node_inline_range(node)
+  if node.kind == "heading" then
+    return node.title_start, node.title_finish
+  elseif node.kind == "paragraph" or node.kind == "footnote_definition" then
+    return node.content_start, node.content_end
+  elseif node.kind == "table_cell" then
+    return node.content_start, node.content_end
+  elseif node.kind == "verse" then
+    return node.content_start, node.content_end
+  elseif node.kind == "keyword" then
+    return node.value_start, node.value_end
+  elseif node.kind == "property" then
+    return node.value_start, node.value_end
+  elseif node.kind == "item" and node.tag_start then
+    return node.tag_start, node.tag_finish
+  end
+end
+
+local function parse_node_inline(tree, node, radio)
+  local sec = node._section
+  if not sec then return nil end
+  local cs, ce = node_inline_range(node)
+  if cs == nil then return nil end
+  local root = org_inline({ text = sec.text, lines = {}, n = 0 }, cs, ce or cs, radio, false)
+  root._section = sec
+  return root
+end
+
+local function collect_radio(nodes, seen, list)
+  for _, nd in ipairs(nodes or {}) do
+    if nd.kind == "tag_target" and nd.radio and nd.value and not seen[nd.value] then
+      seen[nd.value] = true
+      list[#list + 1] = nd.value
+    end
+    if nd.children then collect_radio(nd.children, seen, list) end
+  end
+end
+
+local function section_radio_targets(tree, sec)
+  if sec._radio_list then return sec._radio_list end
+  local list = {}
+  if sec.text:find("<<<", 1, true) then
+    local seen = {}
+    local function scan(node)
+      local root = parse_node_inline(tree, node, EMPTY_RADIO)
+      if root then collect_radio(root.children, seen, list) end
+    end
+    if sec.heading then scan(sec.heading) end
+    if tree.blocks_sync then
+      local blocks = tree:blocks_sync(sec)
+      for _, b in ipairs(blocks or {}) do scan(b) end
+    else
+      for _, b in ipairs(sec.blocks or {}) do scan(b) end
+    end
+  end
+  sec._radio_list = list
+  return list
+end
+
+-- Returns the document's link abbreviation map, building and caching the
+-- per-section maps as needed.
+function M.link_defs(tree)
+  if tree._link_defs then return tree._link_defs end
+  local map = {}
+  for _, sec in ipairs(tree.sections or {}) do
+    for k, v in pairs(section_link_defs(sec)) do map[k] = v end
+  end
+  tree._link_defs = map
+  return map
+end
+
+-- Returns radio target strings ordered longest first, as Org does for
+-- matching.  The value is cached on the tree and refreshed from section
+-- caches only when an edit changes a section's targets.
+function M.radio_targets(tree)
   if tree._radio_targets then return tree._radio_targets end
   local seen, list = {}, {}
   for _, sec in ipairs(tree.sections or {}) do
-    for t in sec.text:gmatch("<<<([^<>\n]+)>>>") do
-      if not seen[t] then seen[t] = true; list[#list + 1] = t end
-    end
+    collect_radio(section_radio_targets(tree, sec), seen, list)
   end
   table.sort(list, function(a, b) return #a > #b end)
   tree._radio_targets = list
+  tree._radio_version = (tree._radio_version or 0) + 1
   return list
+end
+
+-- Call after tree.sections has been updated.  Recomputes only the changed
+-- sections' facts; if a document-wide fact actually changed, the aggregate is
+-- rebuilt from the per-section caches (which are all still valid) and the
+-- radio version bumps so stale inline caches reparse lazily.
+function M.sections_changed(tree, removed, added)
+  removed = removed or {}
+  added = added or {}
+  if tree._radio_targets then
+    local oldv, newv = {}, {}
+    for _, sec in ipairs(removed) do
+      for _, t in ipairs(section_radio_targets(tree, sec)) do oldv[t] = (oldv[t] or 0) + 1 end
+    end
+    for _, sec in ipairs(added) do
+      for _, t in ipairs(section_radio_targets(tree, sec)) do newv[t] = (newv[t] or 0) + 1 end
+    end
+    local changed = false
+    for t, c in pairs(oldv) do if newv[t] ~= c then changed = true break end end
+    if not changed then
+      for t, c in pairs(newv) do if oldv[t] ~= c then changed = true break end end
+    end
+    if changed then
+      local seen, list = {}, {}
+      for _, sec in ipairs(tree.sections or {}) do
+        collect_radio(section_radio_targets(tree, sec), seen, list)
+      end
+      table.sort(list, function(a, b) return #a > #b end)
+      tree._radio_targets = list
+      tree._radio_version = (tree._radio_version or 0) + 1
+    end
+  end
+  if tree._link_defs then
+    local oldm, newm = {}, {}
+    for _, sec in ipairs(removed) do
+      for k, v in pairs(section_link_defs(sec)) do oldm[k] = v end
+    end
+    for _, sec in ipairs(added) do
+      for k, v in pairs(section_link_defs(sec)) do newm[k] = v end
+    end
+    local changed = false
+    for k, v in pairs(oldm) do if newm[k] ~= v then changed = true break end end
+    if not changed then
+      for k, v in pairs(newm) do if oldm[k] ~= v then changed = true break end end
+    end
+    if changed then
+      local map = {}
+      for _, sec in ipairs(tree.sections or {}) do
+        for k, v in pairs(section_link_defs(sec)) do map[k] = v end
+      end
+      tree._link_defs = map
+    end
+  end
 end
 
 -- Inline entry point for a node.  Offsets are relative to the node's section.
 function M.inline(tree, node)
-  if node._inline then return node._inline end
+  local version = tree._radio_version
+  if node._inline and node._inline_version == version then return node._inline end
   local sec = node._section
   if not sec then return nil end
-  local cs, ce
-  if node.kind == "heading" then
-    cs, ce = node.title_start, node.title_finish
-  elseif node.kind == "paragraph" or node.kind == "footnote_definition" then
-    cs, ce = node.content_start, node.content_end
-  elseif node.kind == "table_cell" then
-    cs, ce = node.content_start, node.content_end
-  elseif node.kind == "verse" then
-    cs, ce = node.content_start, node.content_end
-  elseif node.kind == "keyword" then
-    cs, ce = node.value_start, node.value_end
-  elseif node.kind == "property" then
-    cs, ce = node.value_start, node.value_end
-  elseif node.kind == "item" and node.tag_start then
-    cs, ce = node.tag_start, node.tag_finish
-  else
-    return nil
-  end
-  local root = org_inline({ text = sec.text, lines = {}, n = 0 }, cs, ce or cs,
-    tree_radio_targets(tree), false)
-  root._section = sec
+  if node_inline_range(node) == nil then return nil end
+  local root = parse_node_inline(tree, node, M.radio_targets(tree))
   node._inline = root
+  node._inline_version = tree._radio_version
   return root
 end
 

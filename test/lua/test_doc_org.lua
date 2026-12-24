@@ -311,6 +311,128 @@ org.parse_body = saved_parse_body
 H.ok(not ok and tostring(err):find("intentional parser failure", 1, true), "parser errors surface")
 
 -- ---------------------------------------------------------------------------
+-- Edits with document-wide facts: radio targets and references in other
+-- sections, and #+LINK abbreviations, are maintained per section and inline
+-- objects after edits match a fresh parse.
+
+local fact_base = table.concat {
+  "* R1\n<<<alpha target>>> text alpha target here\n",
+  "* R2\nref alpha target and <<<beta>>> here\n",
+  "* L1\n#+LINK: gh https://github.com/%s\n[[gh:repo][desc]]\n",
+  "* L2\n#+LINK: gh http://old.example/%s\n[[gh:x]] plus *bold*\n",
+  "* R3\nplain text referencing beta and <<<gamma>>>\n",
+}
+local fact_bits = {
+  "<<<alpha target>>> ", "alpha target ", "<<<beta>>> ", "beta ",
+  "<<<gamma>>> ", "gamma ", "<<<delta>>> ", "delta ",
+  "#+LINK: gh https://example.org/%s\n", "#+LINK: gh http://a/%s\n",
+  "[[gh:foo][bar]] ", "[[gh:foo]] ", "*bold* ", "/it/ ",
+  "* New\n", "\n", "text ", "x", "", " ",
+}
+local fseed = 24680
+local function frnd(m)
+  fseed = (fseed * 1103515245 + 12345) % 2147483648
+  return fseed % m
+end
+local function node_scalar_shape(n)
+  local keys = {}
+  for k, v in pairs(n) do
+    local tk = type(v)
+    if (tk == "string" or tk == "number" or tk == "boolean")
+        and string.sub(k, 1, 1) ~= "_" and k ~= "parent"
+        and k ~= "section" and k ~= "tree" and k ~= "doc" then
+      keys[#keys + 1] = k
+    end
+  end
+  table.sort(keys)
+  local parts = {}
+  for _, k in ipairs(keys) do parts[#parts + 1] = k .. "=" .. tostring(n[k]) end
+  return table.concat(parts, ",")
+end
+local function inline_shape_of(root, out, depth)
+  if not root then return end
+  out[#out + 1] = string.format("%d:%s", depth, node_scalar_shape(root))
+  for _, c in ipairs(root.children or {}) do inline_shape_of(c, out, depth + 1) end
+end
+local function full_shape(tree)
+  local org = require "doc.org"
+  local out = {}
+  local ld = org.link_defs(tree)
+  local lkeys = {}
+  for k in pairs(ld) do lkeys[#lkeys + 1] = k end
+  table.sort(lkeys)
+  for _, k in ipairs(lkeys) do out[#out + 1] = "link:" .. k .. "=" .. ld[k] end
+  for _, t in ipairs(org.radio_targets(tree)) do out[#out + 1] = "radio:" .. t end
+  for si, sec in ipairs(tree.sections) do
+    out[#out + 1] = string.format("sec:%d:%q", si, sec.text)
+    if sec.heading then
+      out[#out + 1] = "h:" .. node_scalar_shape(sec.heading)
+      inline_shape_of(org.inline(tree, sec.heading), out, 1)
+    end
+    for bi, b in ipairs(tree:blocks_sync(sec)) do
+      out[#out + 1] = string.format("b:%d:%s", bi, node_scalar_shape(b))
+      inline_shape_of(org.inline(tree, b), out, 1)
+    end
+  end
+  return table.concat(out, "\n")
+end
+
+local ftext = fact_base
+local fkept = doc.parse(ftext, "org")
+local fact_edits = 3000
+local fact_checked = 0
+for iter = 1, fact_edits do
+  local len = #ftext
+  local start = frnd(len + 1)
+  local old_len = frnd(4) == 0 and frnd(math.min(24, len - start) + 1) or 0
+  local ins
+  local r = frnd(10)
+  if r == 0 then
+    ins = ""
+  elseif r <= 4 then
+    local b = frnd(#fact_bits) + 1
+    ins = fact_bits[b]
+  else
+    local c = string.sub("ab*[]:#<>LINK ", frnd(13) + 1, frnd(13) + 1)
+    ins = c
+  end
+  local fin = start + old_len
+  ftext = string.sub(ftext, 1, start) .. ins .. string.sub(ftext, fin + 1)
+  if #ftext > 2000 then
+    ftext = fact_base
+    fkept = doc.parse(ftext, "org")
+  else
+    local read = function(s, n) return ftext:sub(s + 1, s + n) end
+    fkept:apply_edit(start, start + #ins, old_len, read)
+  end
+  if iter % 3 == 0 or iter == fact_edits then
+    local fresh = doc.parse(ftext, "org")
+    local ok, why = same_doc(fkept, fresh)
+    if ok then
+      local a, b = full_shape(fkept), full_shape(fresh)
+      if a ~= b then
+        local al, bl = {}, {}
+        for line in (a .. "\n"):gmatch("(.-)\n") do al[#al + 1] = line end
+        for line in (b .. "\n"):gmatch("(.-)\n") do bl[#bl + 1] = line end
+        for i = 1, math.max(#al, #bl) do
+          if al[i] ~= bl[i] then
+            why = string.format("facts/inline line %d: kept=%q fresh=%q text=%q", i, al[i], bl[i], ftext)
+            break
+          end
+        end
+        ok = false
+      end
+    end
+    if not ok then
+      error(string.format("fact edit %d failed (%s): text=%q", iter, tostring(why), ftext))
+    end
+    fact_checked = fact_checked + 1
+  end
+end
+H.ok(fact_checked > 500, "document-wide fact edits checked")
+H.eq(doc.rebuild(fkept), ftext, "fact edit rebuild")
+
+-- ---------------------------------------------------------------------------
 -- Random documents from hostile Org fragments (broken blocks, NUL, invalid
 -- UTF-8, CRLF, half headings, TODO lines), edited through a real buffer.
 -- (Smaller rounds of build/orgcheck.lua's generator.)

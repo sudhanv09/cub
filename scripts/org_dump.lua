@@ -96,13 +96,9 @@ end
 
 function M.dump(tree)
   local out = {}
-  local link_defs = {}
-  for _, sec in ipairs(tree.sections or {}) do
-    for line in (sec.text .. "\n"):gmatch("(.-)\n") do
-      local k, v = line:match("^[ \t]*#%+[Ll][Ii][Nn][Kk]:[ \t]*(%S+)[ \t]+(.*)$")
-      if k then link_defs[k:lower()] = v:gsub("[ \t]+$", "") end
-    end
-  end
+  local org = require "doc.org"
+  local link_defs = org.link_defs(tree)
+  org.radio_targets(tree)
   local function emit(kind, begin, finish, parent, fields)
     local keys = {}
     for k in pairs(fields or {}) do keys[#keys + 1] = k end
@@ -230,41 +226,6 @@ function M.dump(tree)
 
   local sections = tree.sections or {}
   local n = #sections
-  -- Collect actual radio targets from parsed inline objects (not text inside
-  -- code blocks or examples), then reparse inline trees with that set.
-  if n > 0 then
-    local doc = require "doc"
-    local saved = tree._radio_targets
-    tree._radio_targets = {}
-    local seen, rlist = {}, {}
-    local function collect(nodes)
-      for _, nd in ipairs(nodes or {}) do
-        if nd.kind == "tag_target" and nd.radio and nd.value and not seen[nd.value] then
-          seen[nd.value] = true
-          rlist[#rlist + 1] = nd.value
-        end
-        if nd.children then collect(nd.children) end
-      end
-    end
-    local function collect_node(section, node)
-      local ok, r = pcall(doc.inline, tree, node)
-      if ok and r then collect(r.children) end
-    end
-    for i = 1, n do
-      local sec = sections[i]
-      if sec.heading then collect_node(sec, sec.heading) end
-      local blocks = tree:blocks_sync(sec)
-      for _, b in ipairs(blocks or {}) do collect_node(sec, b) end
-    end
-    for i = 1, n do
-      local sec = sections[i]
-      if sec.heading then sec.heading._inline = nil end
-      local blocks = tree:blocks_sync(sec)
-      for _, b in ipairs(blocks or {}) do b._inline = nil end
-    end
-    table.sort(rlist, function(a, b) return #a > #b end)
-    tree._radio_targets = rlist
-  end
   local function heading_end_index(idx)
     local sec = sections[idx]
     if not sec.heading then return idx end

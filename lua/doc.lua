@@ -622,6 +622,8 @@ function OrgTree:apply_edit(start, new_finish, old_len, read)
         self._ords[ns] = idx
         if idx <= self._prefix_n then self._prefix_n = idx end
         self._total_bytes = self._total_bytes + delta
+        local org = require "doc.org"
+        org.sections_changed(self, { fast_sec }, { ns })
         return self
       end
     end
@@ -696,6 +698,7 @@ function OrgTree:apply_edit(start, new_finish, old_len, read)
   self._total_bytes = self._total_bytes + delta
   self:_apply_todo_changes(removed, added)
   for i = 1, #added do org.reparse_heading(added[i], self._todo_set) end
+  org.sections_changed(self, removed, added)
   return self
 end
 
