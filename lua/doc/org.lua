@@ -1553,6 +1553,15 @@ function M.parse_body(section, todo_set, tick)
   end
   local first_line = section.body_line + 1
   if p.n >= first_line then parse_elements(p, first_line, p.n, nil, {}) end
+  -- A file that is only horizontal whitespace with no final newline is a
+  -- paragraph in Org.
+  if #p.blocks == 0 and #section.text > 0 and not section.text:find("\n", 1, true)
+      and section.text:match("^[ \t]+$") then
+    local z = { kind = "paragraph", start = 0, finish = #section.text,
+      line = 1, end_line = 1, children = {}, content_start = 0,
+      content_end = #section.text }
+    p.blocks[1] = z
+  end
   for i = 1, #p.blocks do p.blocks[i]._section = section end
   return p.blocks
 end
