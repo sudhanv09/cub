@@ -213,6 +213,7 @@ end
 local function find_block_end(p, begin_idx, name)
   local want = name:lower()
   for j = begin_idx + 1, p.n do
+    if p.tick and j % 32 == 0 then p.tick() end
     local t = p.lines[j].text
     if t:match("^%*+[ \t]") then return nil end
     local ename = t:match("^[ \t]*#%+end_([%w%-_]+)[ \t]*$")
@@ -699,6 +700,7 @@ parse_elements = function(p, l1, l2, parent, opts)
   local out = {}
   local i = l1
   while i <= l2 do
+    if p.tick and (i - l1) % 32 == 0 then p.tick() end
     local line = p.lines[i]
     local t = line.text
     if is_blank(t) then
@@ -946,6 +948,7 @@ parse_one = function(p, i, stop_line, parent, opts)
   local j = i
   while j + 1 <= stop_line and not line_starts_element(p, j + 1) do
     j = j + 1
+    if p.tick and j % 32 == 0 then p.tick() end
   end
   local cs, ce = line.start, p.lines[j].eol
   local node = add_node(p, "paragraph", i, j,
@@ -954,93 +957,172 @@ parse_one = function(p, i, stop_line, parent, opts)
   return node, j
 end
 
-function M.parse(text)
-  local p = new_parser(text, "org")
-  p.todo_set = collect_todos(text)
-  parse_elements(p, 1, p.n, nil, {})
-
-  -- Assign heading hierarchy, subtree ranges, and parents of elements that
-  -- appeared after a heading.
-  local stack = {}
-  local current_heading
-  local top_sections = {}
-  -- Re-scan flat blocks in order to attach paragraphs/elements to headings.
-  local top = {}
-  local blocks = p.blocks
-  -- First pass: heading nesting and subtree ends.  The flat array has a
-  -- heading node, then its section elements, then its child headings.
-  local hn = 0
-  for i = 1, #blocks do
-    local b = blocks[i]
-    if b.kind == "heading" then
-      while #stack > 0 and stack[#stack].level >= b.level do
-        local closed = table.remove(stack)
-        closed.finish = blocks[i].start
-        closed.end_line = blocks[i].line
-      end
-      b.parent = stack[#stack]
-      stack[#stack + 1] = b
-    end
-  end
-  -- close remaining headings at EOF
-  for k = #stack, 1, -1 do
-    local h = stack[k]
-    h.finish = #text
-    h.end_line = p.n
-  end
-  -- Parent of non-heading elements: the heading in force at their line.
-  local headings = {}
-  for i = 1, #blocks do
-    if blocks[i].kind == "heading" then headings[#headings + 1] = blocks[i] end
-  end
-  local hi = 0
-  local current
-  for i = 1, #blocks do
-    local b = blocks[i]
-    if b.kind == "heading" then
-      current = b
-      while hi < #headings and headings[hi + 1].line <= b.line do hi = hi + 1 end
-    elseif b.parent == nil then
-      -- only nodes the element parser left parentless are in a section
-      b.parent = current
-    end
-  end
-  -- Build children arrays for headings and containers that don't have them.
-  for i = 1, #blocks do
-    local b = blocks[i]
-    if b.parent then
-      if not b.parent.children then b.parent.children = {} end
-      local kids = b.parent.children
-      local dup = false
-      for k = 1, #kids do if kids[k] == b then dup = true break end end
-      if not dup then kids[#kids + 1] = b end
-    end
-  end
-
-  -- Top-level nodes are those with no parent; they must tile the file
-  -- outside gaps recorded as marks (blank lines, indentation between blocks).
-  local tree = {
-    format = "org", text = text, blocks = blocks, top = top,
-    marks = {}, _parser = p,
-  }
-  local sorted = {}
-  for i = 1, #blocks do
-    if not blocks[i].parent then sorted[#sorted + 1] = blocks[i] end
-  end
-  table.sort(sorted, function(a, b) return a.start < b.start end)
-  tree.top = sorted
-  local at = 0
-  for _, b in ipairs(sorted) do
-    if b.start > at then tree.marks[#tree.marks + 1] = { start = at, finish = b.start, kind = "gap" } end
-    if b.finish > at then at = b.finish end
-  end
-  if at < #text then tree.marks[#tree.marks + 1] = { start = at, finish = #text, kind = "gap" } end
-  return tree
+-- Heading fields parsed from one heading line (relative to the line start).
+local function parse_heading_fields(line_text, todo_set)
+  local pmini = { text = line_text, lines = { { start = 0, finish = #line_text, eol = #line_text, text = line_text } }, n = 1 }
+  local h = parse_heading_line(pmini, 1, todo_set)
+  if not h then return nil end
+  h.kind = "heading"
+  h.start = 0
+  h.line = 0
+  h.end_line = 1
+  h.content_start = h.title_start
+  h.content_end = h.title_finish
+  return h
 end
 
--- Inline entry point for a node.
+function M.reparse_heading(section, todo_set)
+  if not section.heading_line then section.heading = nil return end
+  local old = section.heading
+  local h = parse_heading_fields(section.heading_line, todo_set)
+  h.finish = section.heading_bytes
+  h.line_end = section.heading_bytes
+  h._section = section
+  section.heading = h
+end
+
+-- Splits an Org document into sections: the preamble (if non-empty), then one
+-- section per line matching ^%*+[ \t], whatever stands before it.  Bodies are
+-- not parsed here.  Returns sections and the document's TODO keyword set.
+function M.split(text)
+  local sections = {}
+  local n = #text
+  local pos = 1
+  local line_no = 0
+  local sec_start = 0
+  local sec_start_line = 0
+  local cur_heading_line, cur_heading_bytes = nil, 0
+  local cur_todos = nil
+  local function finalize(byte_end, line_end)
+    local line_count = line_end - sec_start_line
+    if byte_end > sec_start or cur_heading_line or (#sections == 0 and n == 0) then
+      local seg = text:sub(sec_start + 1, byte_end)
+      local sec = {
+        text = seg, length = #seg, lines = line_count,
+        heading_line = cur_heading_line, heading_bytes = cur_heading_bytes,
+        todo_words = cur_todos,
+        blocks = nil, ready = false, stale = false, parsing = false,
+      }
+      sections[#sections + 1] = sec
+    end
+  end
+  while pos <= n do
+    line_no = line_no + 1
+    local nl = string.find(text, "\n", pos, true)
+    local finish = nl or n
+    local eol
+    if nl then
+      eol = nl - 1
+      if string.byte(text, nl - 1) == 13 then eol = eol - 1 end
+    else
+      eol = n
+    end
+    local line_text = string.sub(text, pos, eol)
+    local line_start = pos - 1
+    local first_byte = string.byte(line_text, 1)
+    if first_byte == 42 and line_text:match("^%*+[ \t]") then
+      finalize(line_start, line_no - 1)
+      sec_start = line_start
+      sec_start_line = line_no - 1
+      cur_heading_line = line_text
+      cur_heading_bytes = finish - line_start
+      cur_todos = nil
+    elseif first_byte == 35 or first_byte == 32 or first_byte == 9 then
+      local hpos = string.find(line_text, "#+", 1, true)
+      if hpos then
+        local key, value = line_text:match("^[ \t]*#%+([A-Za-z0-9_-]+):[ \t]*(.*)$")
+        if key then
+          key = key:upper()
+          if key == "TODO" or key == "SEQ_TODO" or key == "TYP_TODO" then
+            cur_todos = cur_todos or {}
+            cur_todos[#cur_todos + 1] = value
+          end
+        end
+      end
+    end
+    pos = finish + 1
+  end
+  finalize(n, line_no)
+  -- The document TODO set comes from all keyword lines; default is TODO DONE.
+  local todo_set = nil
+  for i = 1, #sections do
+    local tw = sections[i].todo_words
+    if tw then
+      todo_set = todo_set or {}
+      for j = 1, #tw do add_todo_words(todo_set, tw[j]) end
+    end
+  end
+  todo_set = todo_set or TODO_DEFAULT
+  for i = 1, #sections do
+    local sec = sections[i]
+    if sec.heading_line then
+      local h = parse_heading_fields(sec.heading_line, todo_set)
+      h.finish = sec.heading_bytes
+      h.line_end = sec.heading_bytes
+      h._section = sec
+      sec.heading = h
+      sec.body_start = sec.heading_bytes
+      sec.body_line = 1
+    else
+      sec.body_start = 0
+      sec.body_line = 0
+    end
+  end
+  return sections, todo_set
+end
+
+local RANGE_FIELDS = {
+  "start", "finish", "content_start", "content_end", "title_start", "title_finish",
+  "value_start", "value_end", "target_start", "target_finish", "desc_start", "desc_finish",
+  "checkbox_start", "checkbox_finish", "tag_start", "tag_finish",
+}
+
+local function shift_node(n, boff, loff)
+  for i = 1, #RANGE_FIELDS do
+    local f = RANGE_FIELDS[i]
+    if n[f] then n[f] = n[f] + boff end
+  end
+  if n.tag_ranges then
+    for i = 1, #n.tag_ranges do
+      local r = n.tag_ranges[i]
+      r.start = r.start + boff
+      r.finish = r.finish + boff
+    end
+  end
+  for _, key in ipairs { "scheduled", "deadline", "closed" } do
+    local ts = n[key]
+    if type(ts) == "table" and ts.kind == "timestamp" then
+      ts.start = ts.start + boff
+      ts.finish = ts.finish + boff
+    end
+  end
+  if n.line then n.line = n.line + loff end
+  if n.end_line then n.end_line = n.end_line + loff end
+end
+
+-- Parses only the body of one section.  Block ranges are relative to the
+-- section start.  `tick` (optional) is called regularly so a coroutine can
+-- yield and slice a large section.
+function M.parse_body(section, todo_set, tick)
+  local body_text = string.sub(section.text, section.body_start + 1)
+  local p = new_parser(body_text, "org")
+  p.tick = tick
+  p.todo_set = todo_set or TODO_DEFAULT
+  if p.n > 0 then parse_elements(p, 1, p.n, nil, {}) end
+  local boff, loff = section.body_start, section.body_line
+  for i = 1, #p.blocks do
+    local n = p.blocks[i]
+    shift_node(n, boff, loff)
+    n._section = section
+  end
+  return p.blocks
+end
+
+-- Inline entry point for a node.  Offsets are relative to the node's section.
 function M.inline(tree, node)
   if node._inline then return node._inline end
+  local sec = node._section
+  if not sec then return nil end
   local cs, ce
   if node.kind == "heading" then
     cs, ce = node.title_start, node.title_finish
@@ -1057,9 +1139,8 @@ function M.inline(tree, node)
   else
     return nil
   end
-  local p = { text = tree.text or "", lines = {}, n = 0 }
-  -- org_inline only needs text and a parser table with text; use a fresh one.
-  local root = org_inline({ text = tree.text or "", lines = {}, n = 0 }, cs, ce or cs)
+  local root = org_inline({ text = sec.text, lines = {}, n = 0 }, cs, ce or cs)
+  root._section = sec
   node._inline = root
   return root
 end

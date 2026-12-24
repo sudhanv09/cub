@@ -476,35 +476,37 @@ Release 0.7.0 adds `lua/doc.lua`, one document model shared by Org and
 Markdown, with parsers in `lua/doc/org.lua`, `lua/doc/markdown.lua` and shared
 inline helpers in `lua/doc/inline.lua`.
 
-Positions are 0-based byte offsets, half-open (`start`, `finish`); lines are
-0-based with exclusive `end_line`.  Blocks form a flat `tree.blocks` array in
-document order, each with a `parent`; containers also keep `children`.  A
-node's full source extent is `start..finish`, while `content_start/content_end`
-(or `title_start/title_finish`, cell ranges, block value ranges) mark the
-semantic content.  Top-level nodes plus `tree.marks` tile the whole file, so
-`doc.rebuild(tree)` reproduces every byte, including CRLF, missing final
-newlines, invalid UTF-8 and NUL bytes.  Anything not understood is kept as a
-paragraph or an `unknown` block.
+For Org, a document is an array of sections: the preamble (when non-empty) and
+one section per line matching `^%*+[ \t]`.  Splitting is one context-free pass
+over lines starting with `*`; no section body is parsed when a file is opened.
+A section stores its exact source text, byte length, line count, heading fields
+(level, TODO keyword, priority, title range, tags) parsed from the heading line
+only, and a lazily parsed, cached `blocks` array.  Ranges inside a section
+(heading title/tag ranges, body blocks and their inline trees) are relative to
+the section start; `tree:start_of(section)` and the `tree:abs_start`/`abs_finish`
+helpers give document positions.  Prefix sums of byte and line lengths are valid
+up to `_prefix_n`; an edit lowers that to the first touched section and the sums
+are extended lazily.  Heading nesting (parent, children, siblings, subtree) is
+computed from the section array when asked.
+
+`tree:apply_edit` (driven by `doc.for_buffer`'s `after_change` hook) re-splits
+only the touched text plus one neighbouring section on each side, reusing old
+section tables whose source is unchanged; prefix sums and cached bodies of
+untouched sections stay intact.  Sections over 64 KB parse in coroutine slices
+driven by a 2 ms timer, returning the previous blocks with `section.stale` set
+until the new blocks are ready.  Parser errors are raised, never turned into an
+unknown block.  The completeness test checks every nonblank byte of every
+section against node ranges; only blank-line whitespace may be uncovered.
 
 Inline markup is parsed on demand for one block with `doc.inline(tree, node)`:
 bold, italic, underline, strike-through, code, verbatim, links, plain URLs,
 images, timestamps (dates, times, ranges, repeaters and warnings), footnote
 references, statistics cookies, tag/radio targets, line breaks, entities and
-math.  The inline tree uses the same byte ranges.
+math.  The inline tree uses the same section-relative byte positions.
 
-`doc.for_buffer(buf)` keeps a tree in step with `after_change` hooks.  Org uses
-heading subtrees as safe boundaries (parse from the nearest heading before a
-change to the end of its subtree); Markdown reparses the document.  This first
-version of `for_buffer` still falls back to a full parse for Org when the tree
-is read after an edit, and `parse_sliced` exposes the coroutine/timer hook for
-large files.  The final interface is documented at the top of `lua/doc.lua`.
-
-Org follows org-syntax: keyword-defined TODO sets, priority and tags,
-planning lines, blocks with `#+begin_`/`#+end_` (stars end a block), drawers
-and property drawers, lists with checkboxes, tags and nesting, tables with
-rules, fixed-width, comments, rules, footnotes, and inline markup with Org's
-emphasis border rules.  Markdown implements CommonMark 0.31.2 blocks and
-inlines plus GFM tables, task lists, strikethrough, extended autolinks,
+Markdown still uses the earlier flat tree for now; Stage 3 moves it onto the
+same sections model.  Org follows org-syntax and Markdown implements CommonMark
+0.31.2 plus GFM tables, task lists, strikethrough, extended autolinks,
 footnotes and YAML front matter.  `scripts/org_oracle.el` prints
 `org-element-parse-buffer` nodes for comparison, and
 `test/data/doc/commonmark_examples.json` stores the spec examples; the

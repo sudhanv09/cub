@@ -1,61 +1,147 @@
--- doc parse/slice/edit benchmark. Run from repo root after `c3c build`:
+-- doc benchmark (Org sections). Run from repo root after `c3c build`:
 --   ./build/cub --batch bench/doc.lua
 local doc = require "doc"
+local core = require "core"
+local edit = require "edit"
+local bufmod = require "buffer"
+local timer = require "timer"
 
 local function make_org(target_bytes, headings)
+  local unit = "Paragraph text with *bold* and /italic/ and [[https://example.org][a link]] "
+  local body = unit:rep(4):sub(1, 205) .. "\n"
   local parts, n = { "#+TITLE: Bench\n" }, 0
   for h = 1, headings do
-    local s = string.format("* Heading %d :tag:\n", h)
-    local body = ("Paragraph text with *bold* and /italic/ and [[https://example.org][a link]] "):rep(4) .. "\n"
-    local block = s .. body
-    n = n + #block
+    local block = string.format("* Heading %d :tag:\n", h) .. body
     parts[#parts + 1] = block
-    if n >= target_bytes then break end
+    n = n + #block
   end
-  local out = table.concat(parts)
-  while #out < target_bytes do out = out .. out end
-  return out:sub(1, target_bytes)
+  return table.concat(parts)
 end
 
 local text = make_org(1024 * 1024, 5000)
-local reps = 5
+assert(#text >= 1024 * 1024)
+
+-- 1. open (split only; no bodies parsed)
 local best = math.huge
-for _ = 1, reps do
+for _ = 1, 7 do
   local t = os.clock()
   local tree = doc.parse(text, "org")
   local ms = (os.clock() - t) * 1000
   if ms < best then best = ms end
-  assert(#tree.blocks > 0)
+  assert(#tree.sections == 5001, "sections " .. #tree.sections)
 end
-print(string.format("1 MB Org parse: %.3f ms (best of %d)", best, reps))
+print(string.format("open 1 MB / %d headings: %.3f ms (best of 7)", 5000, best))
 
+-- 2. sliced all-section parse: measure each event slice with a 2 ms budget
 local job = doc.parse_sliced(text, "org", {})
-local slices, max_slice, total = 0, 0, 0
+local slices, max_step, total = 0, 0, 0
 while not job.done do
   local t = os.clock()
-  job:step(4)
+  job:step(2)
   local ms = (os.clock() - t) * 1000
   slices = slices + 1
   total = total + ms
-  if ms > max_slice then max_slice = ms end
+  if ms > max_step then max_step = ms end
 end
-print(string.format("sliced parse: %.3f ms total, %d slices, max %.3f ms", total, slices, max_slice))
+print(string.format("sliced parse: %.3f ms total, %d events, max event %.3f ms", total, slices, max_step))
 
--- one typed letter in the middle of the file
-local bufmod = require "buffer"
+-- 3. one typed letter, including parsing its section again
 local b = bufmod.new("bench.org", { hidden = true })
-local core = require "core"
-local cbuf = core.buf
-cbuf.insert(b.id, 0, text)
+core.buf.insert(b.id, 0, text)
 local d = doc.for_buffer(b)
-d:tree()
+local tree = d:tree()
 local pos = math.floor(#text / 2)
-local N = 100
-local t = os.clock()
-for i = 1, N do
-  require("edit").insert(b, pos, "x")
-  -- for_buffer currently reparses on demand when the tree is asked for
-  d:tree()
+local N = 200
+local t0 = os.clock()
+for _ = 1, N do
+  edit.insert(b, pos, "x")
+  tree = d:tree()
+  local sec = tree:section_at(pos)
+  tree:blocks(sec) -- small section parses synchronously here
 end
-local ms = (os.clock() - t) * 1000 / N
-print(string.format("typed letter (full reparse fallback): %.3f ms/edit average over %d", ms, N))
+print(string.format("typed letter incl. section parse: %.4f ms/edit average (%d edits)", (os.clock() - t0) * 1000 / N, N))
+
+-- 4. Enter and heading-line deletion
+local function fresh_buf()
+  local bb = bufmod.new("bench2.org", { hidden = true })
+  core.buf.insert(bb.id, 0, text)
+  local dd = doc.for_buffer(bb)
+  dd:tree()
+  return bb, dd
+end
+local bb1, dd1 = fresh_buf()
+local N2 = 100
+local pos2 = math.floor(#text / 3)
+t0 = os.clock()
+for _ = 1, N2 do
+  edit.insert(bb1, pos2, "\n")
+  local tr = dd1:tree()
+  local sec = tr:section_at(pos2)
+  tr:blocks(sec)
+end
+print(string.format("Enter incl. section parse: %.4f ms/edit average (%d)", (os.clock() - t0) * 1000 / N2, N2))
+
+local bb2, dd2 = fresh_buf()
+local N3 = 50
+-- locate a heading line range near the middle
+local tr2 = dd2:tree()
+local target_sec = tr2:section_at(math.floor(#text / 2))
+local hs = tr2:start_of(target_sec)
+local he = hs + target_sec.heading_bytes
+t0 = os.clock()
+for i = 1, N3 do
+  -- insert a heading line, then time deleting it
+  edit.insert(bb2, hs, "* Temp\n")
+  local tr = dd2:tree()
+  local sec = tr:section_at(hs)
+  tr:blocks(sec)
+  local tdel = os.clock()
+  edit.delete(bb2, hs, hs + 7)
+  tr = dd2:tree()
+  sec = tr:section_at(hs)
+  tr:blocks(sec)
+  -- accumulate only deletion time outside loop? measured below simply overwritten
+  if i == N3 then end
+end
+print(string.format("heading delete + parse (%.0f cycles, incl. untimed setup): see per-delete below", N3))
+-- clean per-delete measurement
+local bb3, dd3 = fresh_buf()
+local tr3 = dd3:tree()
+local ts3 = tr3:section_at(math.floor(#text / 2))
+local hs3 = tr3:start_of(ts3)
+edit.insert(bb3, hs3, "* Temp\n")
+dd3:tree()
+local tdel0 = os.clock()
+for _ = 1, N3 do
+  edit.delete(bb3, hs3, hs3 + 7)
+  local tr = dd3:tree()
+  local sec = tr:section_at(hs3)
+  tr:blocks(sec)
+  edit.insert(bb3, hs3, "* Temp\n")
+  dd3:tree()
+end
+print(string.format("heading delete incl. section parse: %.4f ms average (%d)", (os.clock() - tdel0) * 1000 / N3, N3))
+
+-- 5. a single section over 64 KB parsed by 2 ms timer slices
+local big = { "* Big\n" }
+local line = ("Paragraph text with *bold* and a link https://example.org/x "):rep(2) .. "\n"
+for i = 1, 1200 do big[#big + 1] = line end
+local bigtext = table.concat(big)
+local btree = doc.parse(bigtext, "org")
+local bsec = btree.sections[1]
+assert(bsec.length > 65536)
+local prev, stale = btree:blocks(bsec)
+assert(prev == nil and bsec.parsing and not bsec.ready)
+local tslices, tmax, ttotal = 0, 0, 0
+local now = core.sys.now()
+while bsec.parsing do
+  local t = os.clock()
+  timer.fire(now + 100000)
+  local ms = (os.clock() - t) * 1000
+  tslices = tslices + 1
+  ttotal = ttotal + ms
+  if ms > tmax then tmax = ms end
+end
+assert(bsec.ready and #bsec.blocks > 0)
+print(string.format("large section (%d bytes) sliced: %.3f ms total, %d timer slices, max %.3f ms",
+  #bigtext, ttotal, tslices, tmax))
