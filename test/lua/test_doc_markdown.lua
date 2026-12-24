@@ -174,7 +174,6 @@ print(string.format("CommonMark 0.31.2 examples: %d/%d pass", pass, total))
 if os.getenv("FAILS") then local ff=io.open("/tmp/cfails.txt","w"); ff:write(table.concat(fails," ")); ff:close() end
 H.ok(pass >= 645, "CommonMark pass count regressed")
 -- Incremental Markdown edits: sections, fences, setext headings and link
--- reference definitions compared with a fresh parse, blocks and inline objects.-- Incremental Markdown edits: sections, fences, setext headings and link
 -- reference definitions compared with a fresh parse, blocks and inline objects.
 local function md_flat(v)
   return (tostring(v):gsub("\n", "\\n"):gsub("\r", "\\r"))
@@ -210,6 +209,7 @@ local function md_shape(tree)
   for si, sec in ipairs(tree.sections) do
     out[#out + 1] = string.format("sec:%d:%s", si, md_flat(sec.text))
     local blocks = tree:blocks_sync(sec)
+    H.eq(sec.has_heading, sec.heading ~= nil, "has_heading matches heading " .. si .. " " .. md_flat(sec.text):sub(1, 60))
     if sec.heading then
       out[#out + 1] = "head:" .. md_scalar_shape(sec.heading)
       md_inline_shape(tree, doc.inline(tree, sec.heading), out, 1)
@@ -253,6 +253,61 @@ do
   check_case("prepend", "# A\n", 0, 0, "\n")
   check_case("heading-eof-append", "# X\n# A", 7, 7, "!")
   check_case("heading-eof-replace-all", "# A\n# B\n", 0, 8, "x\n")
+end
+
+-- Leading-space headings: ATX with 1-3 spaces is a heading section with the
+-- indent included in the marker range; 4 spaces is indented code.  Setext
+-- headings with indented text and/or underline keep correct title ranges.
+do
+  local function check_heading(text, want_has, check)
+    local t = doc.parse(text, "markdown")
+    H.eq(#t.sections, 1, "heading case one section " .. string.format("%q", text))
+    local sec = t.sections[1]
+    local blocks = t:blocks_sync(sec)
+    H.eq(sec.has_heading, want_has, "has_heading " .. string.format("%q", text))
+    H.eq(sec.has_heading, sec.heading ~= nil, "heading promoted " .. string.format("%q", text))
+    if check then check(sec, blocks) end
+  end
+  for ind = 1, 3 do
+    local text = string.rep(" ", ind) .. "# A" .. string.rep(" ", ind) .. "\n"
+    check_heading(string.rep(" ", ind) .. "# A\n", true, function(sec)
+      local h = sec.heading
+      H.eq(h.kind, "heading", "atx kind " .. ind)
+      H.eq(h.level, 1, "atx level " .. ind)
+      H.eq(h.atx, true, "atx flag " .. ind)
+      H.eq(h.start, ind, "atx marker start includes indent " .. ind)
+      H.eq(h.title_start, ind + 2, "atx title start " .. ind)
+      H.eq(h.title_finish, ind + 3, "atx title finish " .. ind)
+      H.eq(h.title, "A", "atx title " .. ind)
+    end)
+  end
+  check_heading("    # C\n", false, function(sec, blocks)
+    H.eq(blocks[1].kind, "code_block", "four spaces is code")
+  end)
+  check_heading("  Title\n  ===\n", true, function(sec)
+    local h = sec.heading
+    H.eq(h.setext, true, "setext flag")
+    H.eq(h.level, 1, "setext level")
+    H.eq(h.title_start, 2, "setext title start")
+    H.eq(h.title_finish, 7, "setext title finish")
+    H.eq(h.title, "Title", "setext title")
+    H.eq(h.finish, #sec.text, "setext marker underline finish")
+  end)
+  check_heading("   Title\n   ---\n", true, function(sec)
+    local h = sec.heading
+    H.eq(h.setext, true, "setext2 flag")
+    H.eq(h.level, 2, "setext2 level")
+    H.eq(h.title_start, 3, "setext2 title start")
+    H.eq(h.title_finish, 8, "setext2 title finish")
+    H.eq(h.title, "Title", "setext2 title")
+    H.eq(h.finish, #sec.text, "setext2 finish")
+  end)
+  check_heading("Title\n  ===\n", true, function(sec)
+    local h = sec.heading
+    H.eq(h.title_start, 0, "setext3 title start")
+    H.eq(h.title_finish, 5, "setext3 title finish")
+    H.eq(h.finish, #sec.text, "setext3 finish")
+  end)
 end
 
 local md_base = table.concat {
