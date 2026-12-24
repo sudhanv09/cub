@@ -925,8 +925,18 @@ parse_one = function(p, i, stop_line, parent, opts)
           end
         end
       elseif endline > i + 1 then
+        -- A blank line right after a drawer header makes an empty paragraph.
+        if is_blank(p.lines[i + 1].text) then
+          local bpos = p.lines[i + 1].start
+          local z = { kind = "paragraph", start = bpos, finish = bpos,
+            line = i, end_line = i + 1, parent = node, children = {},
+            content_start = bpos, content_end = bpos }
+          p.blocks[#p.blocks + 1] = z
+          node.children[#node.children + 1] = z
+        end
         p.in_drawer_depth = (p.in_drawer_depth or 0) + 1
-        node.children = parse_elements(p, i + 1, endline - 1, node, opts)
+        local kids = parse_elements(p, i + 1, endline - 1, node, opts)
+        for k = 1, #kids do node.children[#node.children + 1] = kids[k] end
         p.in_drawer_depth = p.in_drawer_depth - 1
       end
       return node, endline
@@ -973,26 +983,53 @@ parse_one = function(p, i, stop_line, parent, opts)
     return node, i
   end
 
-  -- Footnote definition
+  -- Footnote definition: extends to the next heading (section boundary),
+  -- next definition, or two consecutive blank lines.
   local fnlabel, fnfirst = t:match("^[ \t]*%[fn:([^%]]+)%][ \t]*(.*)$")
   if fnlabel then
-    local j = i
-    while j + 1 <= stop_line and not is_blank(p.lines[j + 1].text)
-      and not p.lines[j + 1].text:match("^[ \t]*%[fn:") and not line_starts_element(p, j + 1) do
+    local extent = i
+    local blanks = 0
+    local j = i + 1
+    while j <= stop_line do
+      local tt = p.lines[j].text
+      if is_blank(tt) then
+        blanks = blanks + 1
+        if blanks >= 2 then break end
+      else
+        blanks = 0
+        if tt:match("^[ \t]*%[fn:") then break end
+      end
+      extent = j
       j = j + 1
     end
-    local node = add_node(p, "footnote_definition", i, j,
+    local first_para_last = i
+    while first_para_last + 1 <= extent do
+      local k = first_para_last + 1
+      local tt = p.lines[k].text
+      if is_blank(tt) or tt:match("^[ \t]*%[fn:") or line_starts_element(p, k) then break end
+      first_para_last = k
+    end
+    local node = add_node(p, "footnote_definition", i, extent,
       { label = fnlabel, content_start = line.start + #t - #fnfirst,
-        content_end = p.lines[j].eol }, parent)
+        content_end = p.lines[first_para_last].eol }, parent)
     node.children = {}
     if node.content_start < node.content_end then
-      local para = add_node(p, "paragraph", i, j,
-        { content_start = node.content_start, content_end = node.content_end }, node,
-        node.content_start, p.lines[j].finish)
+      local para = add_node(p, "paragraph", i, first_para_last,
+        { content_start = node.content_start,
+          content_end = p.lines[first_para_last].eol }, node,
+        node.content_start, p.lines[first_para_last].finish)
       para.children = {}
       node.children[1] = para
     end
-    return node, j
+    if first_para_last + 1 <= extent then
+      local before = #p.blocks
+      parse_elements(p, first_para_last + 1, extent, node, opts)
+      for k = before + 1, #p.blocks do
+        local b = p.blocks[k]
+        if b.parent == node then node.children[#node.children + 1] = b end
+      end
+    end
+    return node, extent
   end
 
   -- Comment line(s)

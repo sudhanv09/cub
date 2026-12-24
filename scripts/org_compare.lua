@@ -1,5 +1,8 @@
 -- org_compare.lua: compare our Org model with Emacs Org 9.7.
 -- Run from the repo root with:  ./build/cub --batch scripts/org_compare.lua
+-- Documents containing NUL bytes or invalid UTF-8 are skipped: Emacs and
+-- cub preserve those bytes differently, so they are not meaningful oracle
+-- input (the edit tests still exercise them).
 -- Environment: COUNT (default 200), SEED (default 1), BATCH (default 200),
 --   ORACLE (scripts/org_oracle.el), MODE=random|files|store|check,
 --   FILES (colon-separated paths for MODE=files).
@@ -15,7 +18,7 @@ local MODE = os.getenv("MODE") or "random"
 local bits = {
   "* A\n", "** TODO [#A] b :x:y:\n", "*** DONE c\n", "\n", "\n\n",
   "- item\n", "  - [ ] sub\n", "    - deep\n", "1. one\n", "2) two\n", "- term :: desc\n",
-  "  continuation\n", "x", "\t", "\r\n", "* crlf\r\n", "\0", "\255", "é",
+  "  continuation\n", "x", "\t", "\r\n", "* crlf\r\n", "é",
   "text here\n", "  indented\n",
   "Paragraph with *bold* /italic/ _under_ +strike+ ~code~ =verb~.\n",
   "a_b a_{bc} a^2 a^{bc} H_2O\n",
@@ -249,16 +252,41 @@ local function temp_dir()
   return base
 end
 
+local function valid_utf8(s)
+  if s:find("\0", 1, true) then return false end
+  local i, n = 1, #s
+  while i <= n do
+    local c = s:byte(i)
+    if c < 0x80 then
+      i = i + 1
+    else
+      local len = c >= 0xF0 and 4 or c >= 0xE0 and 3 or c >= 0xC0 and 2 or 0
+      if len == 0 then return false end
+      for k = 1, len - 1 do
+        local b = s:byte(i + k)
+        if not b or b < 0x80 or b > 0xBF then return false end
+      end
+      i = i + len
+    end
+  end
+  return true
+end
+
 local function run_docs(docs)
   local dir = temp_dir()
   local filemap, paths = {}, {}
+  local skipped = 0
   for i, d in ipairs(docs) do
-    local path = string.format("%s/d_%06d.org", dir, i)
-    local f = assert(io.open(path, "wb"))
-    f:write(d.text)
-    f:close()
-    paths[#paths + 1] = path
-    filemap[path] = d
+    if not valid_utf8(d.text) then
+      skipped = skipped + 1
+    else
+      local path = string.format("%s/d_%06d.org", dir, i)
+      local f = assert(io.open(path, "wb"))
+      f:write(d.text)
+      f:close()
+      paths[#paths + 1] = path
+      filemap[path] = d
+    end
   end
   local agree = 0
   local errors = 0
@@ -282,11 +310,12 @@ local function run_docs(docs)
     end
   end
   os.execute("rm -rf '" .. dir .. "'")
-  return agree, total, errors
+  return agree, total, errors, skipped
 end
 
-local function report(agree, total, errors)
-  print(string.format("documents: %d total, %d agree, %d differ, %d emacs errors", total, agree, total - agree, errors))
+local function report(agree, total, errors, skipped)
+  print(string.format("documents: %d total, %d agree, %d differ, %d emacs errors, %d skipped (NUL/invalid UTF-8)",
+    total, agree, total - agree, errors, skipped or 0))
   local cats_sorted = {}
   for c in pairs(cats) do cats_sorted[#cats_sorted + 1] = c end
   table.sort(cats_sorted, function(a, b) return cats[a] > cats[b] end)
@@ -307,8 +336,8 @@ if MODE == "files" then
     local f = assert(io.open(p, "rb")) local t = f:read("*a") f:close()
     docs[#docs + 1] = { path = p, text = t }
   end
-  local agree, total, errors = run_docs(docs)
-  report(agree, total, errors)
+  local agree, total, errors, skipped = run_docs(docs)
+  report(agree, total, errors, skipped)
 elseif MODE == "store" then
   local files = {}
   for p in (os.getenv("FILES") or ""):gmatch("[^:]+") do files[#files + 1] = p end
@@ -357,6 +386,6 @@ else
     text, s = gen_doc(s + i * 7919)
     docs[i] = { text = text }
   end
-  local agree, total, errors = run_docs(docs)
-  report(agree, total, errors)
+  local agree, total, errors, skipped = run_docs(docs)
+  report(agree, total, errors, skipped)
 end

@@ -105,7 +105,9 @@
              (not (memq (org-element-type e) '(plain-text org-data section))))
     (let* ((ty (org-element-type e))
            (kind (or-type e))
-           (begin (1- (position-bytes (org-element-property :begin e))))
+           (bpos (org-element-property :begin e))
+           (epos (or (org-element-property :end e) bpos))
+           (begin (1- (position-bytes bpos)))
            (finish (or-end-pos e))
            (parent (or-parent e))
            (fields nil))
@@ -137,10 +139,15 @@
           ('center-block (put "type" "center"))
           ('drawer
            (put "name" (or-field e :name))
-           (let ((nm (save-excursion
-                       (goto-char (1+ begin))
-                       (skip-chars-forward " \t")
-                       (and (looking-at ":\\([^:\n]+\\):") (match-string 1)))))
+           (let ((nm (let ((txt (buffer-substring-no-properties
+                                 bpos (min epos (+ bpos 400))))
+                           (lines nil) (res nil))
+                       (setq lines (split-string txt "\n"))
+                       (while (and lines (not res))
+                         (let ((m (string-match "^[ \t]*:\\([^:\n]+\\):" (car lines))))
+                           (when m (setq res (match-string 1 (car lines)))))
+                         (setq lines (cdr lines)))
+                       res)))
              (put "name" nm)))
           ('property-drawer (put "name" "PROPERTIES"))
           ('node-property
@@ -175,8 +182,10 @@
 
 (defun or-dump-file (path)
   (with-temp-buffer
-    (set-buffer-multibyte nil)
-    (insert-file-contents-literally path)
+    ;; Valid UTF-8 text is read as Emacs normally reads it; positions are
+    ;; converted to UTF-8 byte offsets with `position-bytes`.
+    (let ((coding-system-for-read 'utf-8))
+      (insert-file-contents path))
     ;; Treat CRLF as one line ending, as Emacs does when visiting a file.
     (goto-char (point-min))
     (while (search-forward "\r\n" nil t) (replace-match "\n" t t))
