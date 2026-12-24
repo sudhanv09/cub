@@ -507,6 +507,47 @@ test("markdown of the hover popup", function()
     .. "*no*\n──────── {shadow=────────}")
 end)
 
+test("hover popup shows the diagnostics at point above the documentation", function()
+  use()
+  local dir = project { ["a.txt"] = "an ERR x\n" }
+  local buf = ready(open(dir .. "/a.txt"))
+  counted(buf, 1)
+  at("ERR")
+  H.keys("C-c l h")
+  local s = pump(function()
+    dispatch(core.EV.TIMER)
+    local s = hover.state()
+    return s and s.rect and s
+  end, "the popup")
+  H.eq(s.lines[1].text, "error: ERR found by fake (fake c-err)")
+  local span = s.lines[1].spans[1]
+  H.eq(span.face, "diagnostic_error_text")
+  H.eq(span.s, 0)
+  H.eq(span.e, #s.lines[1].text)
+  H.eq(s.lines[2].text, "")
+  H.eq(s.lines[3].text, "ERR")
+  close_all()
+end)
+
+test("hover popup shows just the diagnostic when there is no documentation", function()
+  use(fake("nodoc", { "--no-ui-doc" }))
+  local dir = project { ["a.txt"] = "an WARN x\n" }
+  local buf = ready(open(dir .. "/a.txt"))
+  counted(buf, 1)
+  at("WARN")
+  H.keys("C-c l h")
+  local s = pump(function()
+    dispatch(core.EV.TIMER)
+    local s = hover.state()
+    return s and s.rect and s
+  end, "the popup")
+  H.eq(#s.lines, 1)
+  H.eq(s.lines[1].text, "warning: WARN found by nodoc (nodoc c-warn)")
+  H.eq(s.lines[1].spans[1].face, "diagnostic_warning_text")
+  H.eq(H.echo(), "", "not No documentation here")
+  close_all()
+end)
+
 test("hover popup at point, scrolled, closed by the next command", function()
   use()
   local dir = project { ["a.txt"] = "word\n" }

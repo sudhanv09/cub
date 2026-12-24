@@ -30,6 +30,7 @@ NO_HOVER = "--no-hover" in sys.argv
 CR_LINES = "--cr-lines" in sys.argv
 COMMAND_DELAY = float(option("--command-delay", "0")) / 1000
 STALL_FILE = option("--stall-file")
+NO_DOC = "--no-ui-doc" in sys.argv
 
 docs = {}  # uri -> [text, version]
 errors = []
@@ -254,6 +255,8 @@ def ui_answer(rid, method, params):
                     out.append({"name": name, "kind": 12, "location": {"uri": u, "range": where}})
         return out
     if method == "textDocument/hover":
+        if NO_DOC:
+            return None
         more = "".join("line %d\n\n" % i for i in range(1, 30))
         return {"contents": {"kind": "markdown", "value": "# %s\n```c\nint %s;\n```\nThe `%s` of **%s**, see [docs](http://x).\n\n%s" % (word, word, word, NAME, more)}}
     if method == "textDocument/signatureHelp":

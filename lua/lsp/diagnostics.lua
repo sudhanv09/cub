@@ -623,6 +623,16 @@ local function describe(d)
 end
 
 -- The diagnostic for point: the worst one containing it, else the worst on its line.
+function M.at_point(buf, pos)
+  local out = {}
+  for _, d in ipairs(shown[buf] or {}) do
+    if d.s <= pos and pos < math.max(d.e, d.s + 1) then
+      out[#out + 1] = { text = describe(d), face = TEXT_FACES[d.severity] }
+    end
+  end
+  return out
+end
+
 local function for_point(buf, pos)
   local list = shown[buf]
   if not list then return nil end
