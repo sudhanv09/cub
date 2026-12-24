@@ -182,18 +182,34 @@ local function add_node(p, kind, l1, l2, fields, parent, start_override, finish_
   return n
 end
 
+local function is_affiliated_line(text)
+  local key = text:match("^[ \t]*#%+([A-Za-z0-9_-]+):")
+  if not key then return false end
+  key = key:upper()
+  return key == "CAPTION" or key == "CAPTIONS" or key == "NAME" or key == "TBLNAME"
+    or key == "RESULTS" or key == "HEADER" or key == "HEADERS" or key == "PLOT"
+    or key == "DATA" or key == "LABEL" or key:sub(1, 5) == "ATTR_"
+end
+
 -- Does a line start an Org block element other than a paragraph?  Used to
 -- interrupt paragraph collection and to decide item continuation.
 local function line_starts_element(p, i)
   local line = p.lines[i]
   local t = line.text
   if is_blank(t) then return true end
-  if t:match("^%*+[ \t]") then return true end
-  if t:match("^[ \t]*#%+begin_") or t:match("^[ \t]*#%+end_") then return true end
+  if t:match("^%*+[ \t]") or t:match("^%*+$") then return true end
+  if t:match("^[ \t]*#%+begin_") or t:match("^[ \t]*#%+[Bb][Ee][Gg][Ii][Nn]_") then return true end
   if t:match("^[ \t]*#%+[A-Za-z0-9_-]+:") then return true end
   if t:match("^[ \t]*#+[ \t]") or t:match("^#%s*$") then return true end
   if (t:match("^[ \t]*:[ \t]") or t:match("^[ \t]*:$")) then return true end
-  if t:match("^[ \t]*:[A-Za-z0-9_-]+:[ \t]*$") then return true end
+  if not (p.in_drawer_depth and p.in_drawer_depth > 0)
+      and t:match("^[ \t]*:[A-Za-z0-9_-]+:[ \t]*$") then
+    for j = i + 1, p.n do
+      local tt = p.lines[j].text
+      if tt:match("^%*+[ \t]") then break end
+      if tt:match("^[ \t]*:END:[ \t]*$") then return true end
+    end
+  end
   if t:match("^[ \t]*%[fn:[^%]]+%]") then return true end
   if t:match("^[ \t]*%-%-%-%-%-") then
     if t:match("^[ \t]*-%-%-%-%-+[ \t]*$") then return true end
@@ -216,8 +232,8 @@ local function find_block_end(p, begin_idx, name)
     if p.tick and j % 32 == 0 then p.tick() end
     local t = p.lines[j].text
     if t:match("^%*+[ \t]") then return nil end
-    local ename = t:match("^[ \t]*#%+end_([%w%-_]+)[ \t]*$")
-    if ename and ename:lower() == want then return j end
+    local ename = t:lower():match("^[ \t]*#%+end_([%w%-_]+)[ \t]*$")
+    if ename and ename == want then return j end
   end
   return nil
 end
@@ -415,8 +431,44 @@ local function org_inline(p, cs, ce)
         end
       end
     end
-    if not consumed and (c == "*" or c == "/" or c == "_" or c == "+") then
-      local kind = c == "*" and "bold" or c == "/" and "italic" or c == "_" and "underline" or "strike"
+    if not consumed and (c == "_" or c == "^") then
+      local prev = pos > cs and ch(pos - 1) or ""
+      if prev ~= "" and not prev:match("%s") and prev ~= "_" and prev ~= "^" then
+        local finish, val
+        if ch(pos + 1) == "{" then
+          local close = string.find(text, "}", pos + 2, true)
+          if close then
+            local close0 = close - 1
+            local inner = sub(pos + 2, close0)
+            if inner ~= "" and not inner:find("\n") then
+              finish, val = close0 + 1, inner
+            end
+          end
+        else
+          local j = pos + 1
+          if ch(j) == "+" or ch(j) == "-" then j = j + 1 end
+          local start_arg = j
+          while j < ce and string.match(text, "^[%w]", j + 1) do j = j + 1 end
+          if j > start_arg then finish, val = j, sub(pos + 1, j) end
+        end
+        if finish then
+          text_node(pos, pos)
+          push { kind = c == "^" and "superscript" or "subscript", start = pos,
+            finish = finish, value = val }
+          consumed = finish
+        end
+      end
+      if not consumed and c == "_" then
+        local n = parse_emph(pos, c, "underline")
+        if n then
+          text_node(pos, pos)
+          push(n)
+          consumed = n.finish
+        end
+      end
+    end
+    if not consumed and (c == "*" or c == "/" or c == "+") then
+      local kind = c == "*" and "bold" or c == "/" and "italic" or "strike"
       local n = parse_emph(pos, c, kind)
       if n then
         text_node(pos, pos)
@@ -448,7 +500,8 @@ local function org_inline(p, cs, ce)
           local finish = inline.trim_url(text, pos, pos + #url)
           if finish > pos then
             text_node(pos, pos)
-            push { kind = "url", start = pos, finish = finish, value = sub(pos, finish) }
+            push { kind = "url", start = pos, finish = finish, value = sub(pos, finish),
+              target = sub(pos, finish), link_kind = "url" }
             consumed = finish
           end
         end
@@ -461,7 +514,7 @@ local function org_inline(p, cs, ce)
       while next_special < ce do
         local x = ch(next_special)
         if x == "\\" or x == "<" or x == "[" or x == "~" or x == "=" or x == "*" or x == "/"
-            or x == "_" or x == "+" or x == "$" or x == "h" or x == "f" or x == "m" then
+            or x == "_" or x == "^" or x == "+" or x == "$" or x == "h" or x == "f" or x == "m" then
           break
         end
         next_special = next_special + 1
@@ -504,7 +557,7 @@ local function parse_table(p, i, parent, stop_line)
       if ce < cs then ce = cs end
       local cell = add_node(p, "table_cell", i, i,
         { content_start = cs, content_end = ce, value = p.text:sub(cs + 1, ce), row = row }, row,
-        p.lines[i].start + seg_start, p.lines[i].start + seg_end)
+        p.lines[i].start + seg_start, p.lines[i].start + seg_end + 1)
       row.cells[#row.cells + 1] = cell
       if not bar then break end
       col = bar
@@ -567,7 +620,7 @@ local function parse_list(p, i, parent, stop_line)
   while i <= stop_line do
     local m = item_match(i)
     if m and m.indent == list_indent then
-      if list_ordered == nil then list_ordered = m.ordered end
+      if #items_lines == 0 then list_ordered = m.ordered == true end
       if not start_counter and m.ordered then start_counter = m.num end
       items_lines[#items_lines + 1] = { first = i, first_match = m, last = i }
       i = i + 1
@@ -637,7 +690,7 @@ local function parse_list(p, i, parent, stop_line)
       item.tag_start = cpos
       item.tag_finish = cpos + #tag_text
       cpos = line.eol - #after_tag
-      if not first_tag then first_tag = tag_text end
+      if #items == 1 then list.descriptive = true end
     end
     item.content_start = cpos
     -- paragraph on the first line, possibly continued on indented lines
@@ -682,7 +735,6 @@ local function parse_list(p, i, parent, stop_line)
     item.end_line = it_last
     prev_finish = item.finish
   end
-  if first_tag then list.descriptive = true end
   list.finish = last_line and p.lines[last_line].finish or list.finish
   list.end_line = last_line
   return list, last_line
@@ -700,11 +752,37 @@ parse_elements = function(p, l1, l2, parent, opts)
     local line = p.lines[i]
     local t = line.text
     if is_blank(t) then
+      p.allow_property_drawer = false
       i = i + 1
     else
+      -- Affiliated keywords attach to the next element instead of becoming
+      -- keyword nodes themselves.
+      local aff_start = i
+      local j = i
+      while j <= l2 and is_affiliated_line(p.lines[j].text) do j = j + 1 end
+      local absorb = false
+      if j > aff_start and j <= l2 and not is_blank(p.lines[j].text)
+          and not p.lines[j].text:match("^%*+[ \t]") then
+        absorb = true
+      end
       local before = #p.blocks
       local node, nxt
-      node, nxt = parse_one(p, i, l2, parent, opts)
+      if absorb then
+        local saved_allow = p.allow_property_drawer
+        p.allow_property_drawer = false
+        node, nxt = parse_one(p, j, l2, parent, opts)
+        p.allow_property_drawer = saved_allow
+        if node then
+          node.start = p.lines[aff_start].start
+          node.line = aff_start - 1
+        else
+          absorb = false
+        end
+      end
+      if not absorb then
+        node, nxt = parse_one(p, i, l2, parent, opts)
+      end
+      if node and node.kind ~= "planning" then p.allow_property_drawer = false end
       i = nxt + 1
       for k = before + 1, #p.blocks do
         local b = p.blocks[k]
@@ -741,10 +819,14 @@ parse_one = function(p, i, stop_line, parent, opts)
     end
   end
 
-  -- Block: #+begin_* ... #+end_*
-  local bname, bparams = t:match("^[ \t]*#%+begin_([%w%-_]+)[ \t]*(.*)$")
+  local allow_props = p.allow_property_drawer
+  p.allow_property_drawer = false
+
+  -- Block: #+begin_* ... #+end_* (case-insensitive)
+  local bname = t:lower():match("^[ \t]*#%+begin_([%w%-_]+)[ \t]*")
+  local bparams = bname and t:match("^[ \t]*#%+[Bb][Ee][Gg][Ii][Nn]_[%w%-_]+[ \t]*(.*)$") or nil
   if bname then
-    local b = bname:lower()
+    local b = bname
     local endline = find_block_end(p, i, b)
     if endline then
       local kind = "block"
@@ -786,7 +868,10 @@ parse_one = function(p, i, stop_line, parent, opts)
       local raw = sp:sub(node.content_start + 1, node.content_end)
       node.raw_value = raw
       if kind == "code_block" or kind == "example" or kind == "export" or kind == "comment_block" then
-        node.value = raw:gsub("(^|\n),([*#])", "%1%2")
+        local val = raw:gsub("^,([*])", "%1"):gsub("\n,([*])", "\n%1")
+        val = val:gsub("^,#%+", "#+"):gsub("\n,#%+", "\n#+")
+        if #raw > 0 then val = val .. "\n" end
+        node.value = val
       elseif kind == "verse" then
         node.value = raw
       end
@@ -817,14 +902,14 @@ parse_one = function(p, i, stop_line, parent, opts)
 
   -- Drawer :NAME: ... :END:
   local dname = t:match("^[ \t]*:([A-Za-z0-9_@#%%-]+):[ \t]*$")
-  if dname and dname ~= "END" then
+  if dname and not (p.in_drawer_depth and p.in_drawer_depth > 0) then
     local endline
     for j = i + 1, stop_line do
       if p.lines[j].text:match("^[ \t]*:END:[ \t]*$") then endline = j break end
       if p.lines[j].text:match("^%*+[ \t]") then break end
     end
     if endline then
-      local is_props = dname == "PROPERTIES"
+      local is_props = dname == "PROPERTIES" and allow_props
       local node = add_node(p, is_props and "properties" or "drawer", i, endline,
         { name = dname, content_start = i + 1 <= endline - 1 and p.lines[i + 1].start or p.lines[i].finish,
           content_end = i + 1 <= endline - 1 and p.lines[endline - 1].eol or p.lines[i].finish }, parent)
@@ -840,7 +925,9 @@ parse_one = function(p, i, stop_line, parent, opts)
           end
         end
       elseif endline > i + 1 then
+        p.in_drawer_depth = (p.in_drawer_depth or 0) + 1
         node.children = parse_elements(p, i + 1, endline - 1, node, opts)
+        p.in_drawer_depth = p.in_drawer_depth - 1
       end
       return node, endline
     end
@@ -869,6 +956,7 @@ parse_one = function(p, i, stop_line, parent, opts)
     if found then
       node.content_start = line.start
       node.content_end = line.eol
+      p.allow_property_drawer = allow_props
       return node, i
     end
     -- not actually a planning line: remove and fall through
@@ -1075,6 +1163,11 @@ function M.parse_body(section, todo_set, tick)
   local p = new_parser(section.text, "org", tick)
   p.tick = tick
   p.todo_set = todo_set or TODO_DEFAULT
+  p.allow_property_drawer = true
+  if section.heading then
+    p.current_heading = section.heading
+    p.current_heading_i = 1
+  end
   local first_line = section.body_line + 1
   if p.n >= first_line then parse_elements(p, first_line, p.n, nil, {}) end
   for i = 1, #p.blocks do p.blocks[i]._section = section end
