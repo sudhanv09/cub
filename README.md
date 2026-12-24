@@ -34,6 +34,11 @@ c3c test                                      # everything one after another, wi
 ```sh
 ./build/cub [files-or-dirs...]                # every argument opens; directories open in Dired
 ./build/cub +12 a.lua b.lua:30:5              # positions: +LINE[:COL] before a file, or FILE:LINE[:COL]
+git diff | ./build/cub -                      # open piped text, once all of it is there
+./build/cub -- --odd-name                     # after "--" everything is a file
+./build/cub --clean                           # without your init.lua and themes: is it cub or your configuration?
+./build/cub --init try.lua                    # with another file instead of ~/.config/cub/init.lua
+./build/cub --version                         # and --help
 ./build/cub --batch script.lua [args...]      # headless: run a Lua script, exit 0 or 1 (no init.lua; see cub.load_init)
 ```
 

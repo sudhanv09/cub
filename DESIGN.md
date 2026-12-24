@@ -89,6 +89,7 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | File | Role |
 | :--- | :--- |
 | `app.c3` | `main`: window mode and `--batch` headless mode, event loop, render |
+| `cli.c3` | Command-line options; `--version` and `--help` end before a window opens. The version is the one in `project.json` |
 | `events.c3` | Drains and normalizes gfx events into `CubEvent` (KEY/TEXT/mouse/scroll/resize/close/timer/focus) |
 | `desktop.c3` | Pointer shapes, the Wayland clipboard, primary selection, X11 `Xft.dpi`, and hooks into `platform.c3`, inside the `std::gfx` Wayland and X11 backends |
 | `platform.c3` | Wayland/X11 platform layer: fractional-scale/viewporter, display-scale live updates, XKB/Compose key translation, client-side key repeat, fullscreen and drop data sources |

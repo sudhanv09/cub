@@ -37,7 +37,7 @@ fn Duration state_wait_time(bool pending, double timer_ms, double repeat_ms, dou
   return wait_for;
 }
 
-fn int run_window(String[] args)
+fn int run_window(String[] args, Cli* cli)
 {
   if (catch err = gfx::init("cub"))
   {
@@ -74,7 +74,7 @@ fn int run_window(String[] args)
   defer rt.close();
   defer proc_shutdown();
   proc_set_gui();
-  (void)rt.init(args);
+  (void)rt.init(args, cli: cli);
 
   EventNorm norm;
   while (!sys_quit_requested())
@@ -181,7 +181,7 @@ fn int run_window(String[] args)
   return 0;
 }
 
-// cub [args...]          window mode; args become cub_args
+// cub [args...]          window mode, see cli.c3; the files become cub_args
 // cub --batch script.lua [args...]   headless: run the script, exit 0/1
 // cub --screen [--socket PATH] [args...]  headless live screen session
 fn int main(String[] args)
@@ -199,5 +199,5 @@ fn int main(String[] args)
   {
     return lua_run_screen_session(args[2..]);
   }
-  return run_window(args[1..]);
+  return cli_run(args[1..]);
 }

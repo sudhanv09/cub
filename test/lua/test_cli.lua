@@ -108,4 +108,20 @@ H.eq(H.text(), "recovered a.lua\n")
 H.eq(buffer.get("b.lua"):text(), "recovered b.lua\n")
 ]])
 
+-- What needs no window ends before there is one. No display, so that a mistake opens none.
+local function cli(args, stdin)
+  local p = io.popen("env -u WAYLAND_DISPLAY -u DISPLAY timeout 10 ./build/cub " .. args .. " 2>&1 "
+    .. (stdin or "</dev/null") .. "; echo \"[$?]\"")
+  local out = p:read("*a")
+  p:close()
+  return out
+end
+local version = io.open("project.json"):read("*a"):match('"version": "([^"]+)"')
+H.eq(cli("--version"), "cub " .. version .. "\n[0]\n")
+H.ok(cli("--help"):find("^usage: cub .*%[0%]\n$"), "help")
+H.ok(cli("--nope"):find("unknown option %-%-nope.*%[2%]\n$"), "unknown option")
+H.ok(cli("--clean --init x"):find("exclude each other.*%[2%]\n$"), "both")
+H.ok(cli("--init " .. dir .. "/none.lua"):find("no file .*none.lua\n%[1%]\n$"), "missing init file")
+H.ok(cli("--init " .. dir):find("no file .*%[1%]\n$"), "a folder is no init file")
+
 os.execute("rm -rf " .. dir)

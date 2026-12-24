@@ -32,6 +32,7 @@ extern fn void lua_insert(LuaState* l, int idx);
 extern fn void lua_remove(LuaState* l, int idx);
 extern fn void lua_getfield(LuaState* l, int idx, ZString key);
 extern fn void lua_setfield(LuaState* l, int idx, ZString key);
+extern fn void lua_pushboolean(LuaState* l, CInt b);
 extern fn void lua_pushlightuserdata(LuaState* l, void* p);
 extern fn void lua_pushlstring(LuaState* l, char* s, usz len);
 extern fn void lua_pushstring(LuaState* l, ZString s);
@@ -62,7 +63,8 @@ struct LuaRt
 // state stays open (and usable for run_file) so the caller must still close().
 // jit = false runs the interpreter only: the C3 test runner's tracking allocator
 // captures a backtrace on every allocation and cannot unwind through JIT frames.
-fn bool LuaRt.init(&self, String[] args, bool jit = true)
+// `cli` becomes the global cub_options: { clean, init, piped }, empty without it.
+fn bool LuaRt.init(&self, String[] args, bool jit = true, Cli* cli = null)
 {
   self.dispatch_ref = LUA_NOREF;
   self.traceback_ref = LUA_NOREF;
@@ -87,6 +89,24 @@ fn bool LuaRt.init(&self, String[] args, bool jit = true)
     lua_rawseti(self.l, -2, (int)i + 1);
   }
   lua_setglobal(self.l, "cub_args");
+
+  lua_createtable(self.l, 0, 3);
+  if (cli != null)
+  {
+    lua_pushboolean(self.l, (CInt)cli.clean);
+    lua_setfield(self.l, -2, "clean");
+    if (cli.init.len > 0)
+    {
+      lua_pushlstring(self.l, cli.init.ptr, cli.init.len);
+      lua_setfield(self.l, -2, "init");
+    }
+    if (cli.piped)
+    {
+      lua_pushlstring(self.l, cli.piped_text.ptr, cli.piped_text.len);
+      lua_setfield(self.l, -2, "piped");
+    }
+  }
+  lua_setglobal(self.l, "cub_options");
 
   if (!self.register_modules()) return false;
 

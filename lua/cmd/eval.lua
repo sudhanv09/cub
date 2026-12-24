@@ -153,11 +153,11 @@ end, "Evaluate the whole current buffer (or narrowed region) as Lua code")
 
 commands.define("reload_init", function()
   local init = require "init"
-  local home = os.getenv("HOME")
-  if home then
-    init.load_user(home .. "/.config/cub/init.lua")
+  local path, why = init.user_file()
+  if path then
+    init.load_user(path)
   else
-    echo.error("reload_init: HOME is not set")
+    echo.error("reload_init: " .. why)
   end
   local config = require "config"
   local ok, err = pcall(config.apply)

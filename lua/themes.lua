@@ -395,7 +395,7 @@ end
 local function theme_dir()
   local dir = vars.get("theme_dir")
   if dir then return require("buffer").normalize_path(dir) end
-  if core.sys.headless() and not headless_files then return nil end
+  if cub_options.clean or core.sys.headless() and not headless_files then return nil end
   local home = os.getenv("HOME")
   return home and home .. "/.config/cub/themes"
 end

@@ -3,7 +3,9 @@
 --
 -- Command line: files and directories, in order. "+LINE[:COL]" positions the next file. A
 -- path that does not exist but ends in ":LINE[:COL]" names that position in the file before
--- the suffix. LINE and COL are 1-based (COL is a display column) and clamped.
+-- the suffix. LINE and COL are 1-based (COL is a display column) and clamped. "-" is the text
+-- piped into cub, and after "--" everything is a file. src/cli.c3 has the options; what they
+-- say is in cub_options: { clean = bool, init = path?, piped = text? }.
 --
 -- Order
 --   1. buffer.new() + view.new(buf), both current
@@ -27,6 +29,7 @@
 -- Returns a module table:
 --   init.view         the view created at startup
 --   init.open(path)   loads path into the current buffer (same rules as step 3)
+--   init.user_file()      the user's init file, or nil and why there is none
 --   init.load_user(path)  runs the user init file at path with pcall; errors are echoed
 local config = require "config"
 local buffer = require "buffer"
@@ -96,14 +99,20 @@ function M.open(path)
   return nil, err
 end
 
--- The command line as { path, line?, col? } per file, in order.
+-- The command line as { path, line?, col? } per file, in order; piped text has .piped.
 local function parse_args(args)
   local files = {}
   local line, col
+  local literal = false
   for i = 1, #args do
     local arg = args[i]
     local l, c = arg:match("^%+(%d+):?(%d*)$")
-    if l then
+    if literal or (arg == "-" and cub_options.piped) then
+      files[#files + 1] = { path = arg, piped = not literal, line = line, col = col }
+      line, col = nil, nil
+    elseif arg == "--" then
+      literal = true
+    elseif l then
       line, col = tonumber(l), tonumber(c)
     elseif arg ~= "" then
       local path = arg
@@ -126,13 +135,26 @@ local function show(buf)
   buffer.set_current(buf)
 end
 
+-- The buffer of the piped text. It counts as unchanged: only edits are asked about on quitting.
+local function open_piped()
+  local buf = buffer.get("*stdin*")
+  if buf then return buf end
+  buf = buffer.new("*stdin*", { special = false })
+  show(buf)
+  if cub_options.piped ~= "" then require("edit").insert(buf, 0, cub_options.piped) end
+  require("undo").reset(buf)
+  view.current():set_point(0)
+  return buf
+end
+
 -- Opens `files`, one buffer each, and returns those opened as { buf, line, col }, and the
 -- files large enough to be asked about once a prompt can be shown.
 local function open_files(files)
   local startup = buffer.current()
   local opened, by_buf, large = {}, {}, {}
   for _, file in ipairs(files) do
-    local buf = buffer.find_by_path(file.path)
+    local buf
+    if file.piped then buf = open_piped() else buf = buffer.find_by_path(file.path) end
     if not buf and buffer.large_file(file.path) then
       large[#large + 1] = file
     elseif not buf then
@@ -195,6 +217,14 @@ cub = {
   commands = commands,
 }
 
+function M.user_file()
+  if cub_options.clean then return nil, "cub was started with --clean" end
+  if cub_options.init then return buffer.normalize_path(cub_options.init) end
+  local home = os.getenv("HOME")
+  if not home then return nil, "HOME is not set" end
+  return home .. "/.config/cub/init.lua"
+end
+
 -- Runs the user init file at `path` if there is one; returns the error message when it fails.
 function M.load_user(path)
   local f = io.open(path, "r")
@@ -210,11 +240,10 @@ end
 -- For --batch scripts, which skip the user's files: runs ~/.config/cub/init.lua, applies the
 -- configuration and reads the theme files. Returns the problems, as cub.themes.reload() does.
 function cub.load_init()
-  local home = os.getenv("HOME")
-  if not home then return { { message = "HOME is not set" } } end
+  local path, why = M.user_file()
+  if not path then return { { message = why } } end
   local themes = require "themes"
   themes.use_user_files()
-  local path = home .. "/.config/cub/init.lua"
   local err = M.load_user(path)
   local ok, apply_err = pcall(config.apply)
   if not ok then echo.error("config: " .. tostring(apply_err)) end
@@ -223,9 +252,9 @@ function cub.load_init()
   return problems
 end
 
-if not core.sys.headless() then
-  local home = os.getenv("HOME")
-  if home then M.load_user(home .. "/.config/cub/init.lua") end
+if cub_options.init or not core.sys.headless() then
+  local path = M.user_file()
+  if path then M.load_user(path) end
 end
 
 local ok, err = pcall(config.apply)
