@@ -1,0 +1,40 @@
+#+TITLE: Stage 2 constructs
+#+LINK: gh https://example.org/%s
+
+* Radio and links
+The /<<<shared target>>>/ appears here; shared target is referenced below.
+[[gh:item][item]]
+
+* Macros and exports
+Text with {{{macro}}} and @@html:<b>x</b>@@ and \alpha and \to and \foo{bar}.
+
+* Dynamic block
+#+BEGIN: clocktable :maxlevel 2 :scope file
+
+#+END:
+
+* Tables
+| name | value |
+|------+-------|
+| a    | 1     |
+#+TBLFM: $2=$1+1
+
+* Lists
+- =tag= ::
+- term :: description
+- [ ] todo
+- [X] done
+
+* Drawers
+:OUTER:
+:INNER:
+:KEY: value
+:END:
+:END:
+
+* Cookies and timestamps
+[1/2] [50%] [%] <2026-01-01 Thu 09:00-10:00 +1w -2d>
+
+* Other references
+shared target and gh link below.
+[[gh:other][other]]

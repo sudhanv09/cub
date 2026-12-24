@@ -8,6 +8,7 @@ local files = {
   "test/data/doc/emacs/doc1.org",
   "test/data/doc/emacs/doc2.org",
   "test/data/doc/emacs/doc3.org",
+  "test/data/doc/emacs/doc4.org",
 }
 local function read(path)
   local f = assert(io.open(path, "rb"))
