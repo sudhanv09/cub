@@ -526,6 +526,17 @@ test("hover popup shows the diagnostics at point above the documentation", funct
   H.eq(span.e, #s.lines[1].text)
   H.eq(s.lines[2].text, "")
   H.eq(s.lines[3].text, "ERR")
+  -- Elsewhere on the line: the same diagnostic as in the echo area.
+  H.keys("C-g")
+  at("x")
+  H.keys("C-c l h")
+  s = pump(function()
+    dispatch(core.EV.TIMER)
+    local s = hover.state()
+    return s and s.rect and s
+  end, "the popup elsewhere on the line")
+  H.eq(s.lines[1].text, "error: ERR found by fake (fake c-err)")
+  H.eq(s.lines[3].text, "x")
   close_all()
 end)
 
