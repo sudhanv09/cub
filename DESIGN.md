@@ -470,3 +470,42 @@ scripts/offscreen.sh --driver 'python3 my_ei_driver.py' -- README.md
 ```
 
 Runs `kwin_wayland --virtual` inside an isolated temporary `XDG_RUNTIME_DIR`, `HOME`, `XDG_CONFIG_HOME`, and `dbus-run-session` with `DISPLAY` unset, captures PNGs via KWin `ScreenShot2`, and cleans up processes and temporary files on exit.
+## Document model (doc)
+
+Release 0.7.0 adds `lua/doc.lua`, one document model shared by Org and
+Markdown, with parsers in `lua/doc/org.lua`, `lua/doc/markdown.lua` and shared
+inline helpers in `lua/doc/inline.lua`.
+
+Positions are 0-based byte offsets, half-open (`start`, `finish`); lines are
+0-based with exclusive `end_line`.  Blocks form a flat `tree.blocks` array in
+document order, each with a `parent`; containers also keep `children`.  A
+node's full source extent is `start..finish`, while `content_start/content_end`
+(or `title_start/title_finish`, cell ranges, block value ranges) mark the
+semantic content.  Top-level nodes plus `tree.marks` tile the whole file, so
+`doc.rebuild(tree)` reproduces every byte, including CRLF, missing final
+newlines, invalid UTF-8 and NUL bytes.  Anything not understood is kept as a
+paragraph or an `unknown` block.
+
+Inline markup is parsed on demand for one block with `doc.inline(tree, node)`:
+bold, italic, underline, strike-through, code, verbatim, links, plain URLs,
+images, timestamps (dates, times, ranges, repeaters and warnings), footnote
+references, statistics cookies, tag/radio targets, line breaks, entities and
+math.  The inline tree uses the same byte ranges.
+
+`doc.for_buffer(buf)` keeps a tree in step with `after_change` hooks.  Org uses
+heading subtrees as safe boundaries (parse from the nearest heading before a
+change to the end of its subtree); Markdown reparses the document.  This first
+version of `for_buffer` still falls back to a full parse for Org when the tree
+is read after an edit, and `parse_sliced` exposes the coroutine/timer hook for
+large files.  The final interface is documented at the top of `lua/doc.lua`.
+
+Org follows org-syntax: keyword-defined TODO sets, priority and tags,
+planning lines, blocks with `#+begin_`/`#+end_` (stars end a block), drawers
+and property drawers, lists with checkboxes, tags and nesting, tables with
+rules, fixed-width, comments, rules, footnotes, and inline markup with Org's
+emphasis border rules.  Markdown implements CommonMark 0.31.2 blocks and
+inlines plus GFM tables, task lists, strikethrough, extended autolinks,
+footnotes and YAML front matter.  `scripts/org_oracle.el` prints
+`org-element-parse-buffer` nodes for comparison, and
+`test/data/doc/commonmark_examples.json` stores the spec examples; the
+Markdown test renders the tree to HTML in Lua and reports the pass count.

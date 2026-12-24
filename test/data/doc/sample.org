@@ -1,0 +1,35 @@
+#+TITLE: Sample
+#+TODO: TODO NEXT | DONE CANCELLED
+
+* NEXT [#A] Heading :tag:two:
+SCHEDULED: <2024-01-01 Mon +1w -3d> DEADLINE: <2024-01-05 Fri 10:00>
+A paragraph with *bold*, /italic/, _underline_, +strike+, ~code~, =verbatim=,
+a [[https://example.org][link]], a plain https://example.org/x, <2024-01-01 Mon>,
+a [fn:1] and [50%] <<target>> <<<radio>>> \alpha.
+
+- item one
+  continuation
+- [ ] unchecked
+- [X] checked
+  + nested
+1. ordered
+
+| a | b |
+|---+---|
+| 1 | 2 |
+
+#+begin_src lua :tangle yes
+print(1)
+,* escaped
+#+end_src
+
+:PROPERTIES:
+:ID: abc
+:END:
+
+#+begin_quote
+quoted
+#+end_quote
+
+# a comment
+-----
