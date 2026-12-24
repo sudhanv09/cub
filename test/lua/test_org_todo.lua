@@ -104,6 +104,18 @@ reset("* TODO A\n[[https://x.y][<2027-01-05 Tue +1w>]]\n", 0)
 H.keys("C-c C-t")
 H.eq(H.text(), "* DONE A\n[[https://x.y][<2027-01-05 Tue +1w>]]\n", "a date in a link does not repeat")
 
+-- States of the file's own are left alone.
+reset("#+TODO: NEXT WAIT | FIN\n* NEXT Call\n* Plain\n", 1)
+before = H.text()
+H.keys("C-c C-t")
+H.eq(H.text(), before, "own state not changed")
+H.ok(H.echo():find("#+TODO", 1, true), "and says why")
+H.keys("C-c , a")
+H.eq(H.text(), "#+TODO: NEXT WAIT | FIN\n* NEXT [#A] Call\n* Plain\n", "priority goes after an own state")
+reset("#+TODO: TODO WAIT | DONE\n* TODO Call\n", 1)
+H.keys("C-c C-t")
+H.eq(H.text(), "#+TODO: TODO WAIT | DONE\n* DONE Call\n", "TODO and DONE beside others still work")
+
 -- Moving a stamp by its repeater, at a fixed time.
 do
   local now = { year = 2026, month = 12, day = 24, hour = 13, min = 45 }
@@ -126,6 +138,8 @@ do
   moved("<2026-12-01 Tue 09:00 +1w -3d>", "<2026-12-08 Tue 09:00 +1w -3d>")
   moved("<2026-12-01 Tue +1w --3d>", "<2026-12-08 Tue +1w>")
   moved("<2026-12-01 Tue +1h>", "Cannot repeat by hours without a time: <2026-12-01 Tue +1h>")
+  local huge = "<2026-12-01 Tue +" .. string.rep("9", 400) .. "d>"
+  moved(huge, "Date out of range: " .. huge)
   moved("<2026-02-31 Tue +1d>", "Invalid date in <2026-02-31 Tue +1d>")
 end
 

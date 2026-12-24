@@ -11,7 +11,9 @@
 --                        means notes_directory
 --
 -- Files open in a buffer are read from it, unsaved changes included; others from disk, again only
--- when they changed. t saves the file unless its buffer already had unsaved changes.
+-- when they changed. t works on files that may not be on screen, so it changes one only while its
+-- text is exactly what the list was made from, and saves it only when nothing speaks against it:
+-- unsaved changes, a kept autosave, write protection.
 local core = require "core"
 local buffer = require "buffer"
 local commands = require "commands"
@@ -23,6 +25,7 @@ local fold = require "fold"
 local hooks = require "hooks"
 local keymap = require "keymap"
 local modes = require "modes"
+local narrow = require "narrow"
 local notes = require "notes"
 local org_agenda = require "org_agenda"
 local org_date = require "org_date"
@@ -51,12 +54,16 @@ vars.define("org_agenda_files", {
 -- Reading
 ---------------------------------------------------------------------------
 
+local function real_path(path) return core.file.realpath(path) or path end
+
+-- { path, real } of each agenda file, one per file whatever its names, and what is missing.
 local function agenda_paths()
   local out, seen, missing = {}, {}, {}
   local function add(path)
-    if not seen[path] then
-      seen[path] = true
-      out[#out + 1] = path
+    local real = real_path(path)
+    if not seen[real] then
+      seen[real] = true
+      out[#out + 1] = { path = path, real = real }
     end
   end
   local wanted = vars.get("org_agenda_files")
@@ -67,7 +74,9 @@ local function agenda_paths()
     if not st then
       missing[#missing + 1] = path
     elseif st.is_dir then
-      local names = core.file.list(path) or {}
+      local names = core.file.list(path)
+      if not names then missing[#missing + 1] = path end
+      names = names or {}
       table.sort(names)
       for _, name in ipairs(names) do
         if name:find("^[^.#].*%.org$") then add((path == "/" and "" or path) .. "/" .. name) end
@@ -79,30 +88,44 @@ local function agenda_paths()
   return out, missing
 end
 
-local cache = {} -- path -> { mtime, size, entries }
+-- Text as the list compares it: a file and the buffer holding it differ in these two.
+local function plain(text)
+  return (text:gsub("^\239\187\191", ""):gsub("\r\n", "\n"))
+end
 
-local function read_entries(path)
-  local open = buffer.find_by_path(path)
-  if open and open.major_mode == "org-mode" then
+local function with_source(entries, text)
+  for _, e in ipairs(entries) do e.source = text end
+  return entries
+end
+
+local cache = {} -- path -> { mtime, ctime, size, entries }
+
+-- `open`: the Org buffer visiting the file, if any.
+local function read_entries(path, open)
+  if open then
     local tree = doc.for_buffer(open):tree()
     if tree.finish_pending then tree:finish_pending() end
-    return org_agenda.entries(tree)
+    return with_source(org_agenda.entries(tree), plain(open:text()))
   end
   local st = core.file.stat(path)
   local known = cache[path]
-  if known and st and known.mtime == st.mtime_ns and known.size == st.size then return known.entries end
+  if known and st and known.mtime == st.mtime_ns and known.ctime == st.ctime_ns and known.size == st.size then
+    return known.entries
+  end
   local f, err = io.open(path, "rb")
   if not f then return nil, err end
-  local text = (f:read("*a") or ""):gsub("\r\n", "\n")
+  local text = plain(f:read("*a") or "")
   f:close()
   local entries = {}
   -- Most notes have neither a date nor a todo; parsing them can be saved.
   if text:find("^%*+ ") or text:find("\n%*+ ") then
-    if text:find("TODO", 1, true) or text:find("<%d%d%d%d%-%d%d%-%d%d") then
-      entries = org_agenda.entries(doc.parse(text, "org"))
+    if text:find("[Tt][Oo][Dd][Oo]") or text:find("<%d%d%d%d%-%d%d%-%d%d") then
+      entries = with_source(org_agenda.entries(doc.parse(text, "org")), text)
     end
   end
-  if st then cache[path] = { mtime = st.mtime_ns, size = st.size, entries = entries } end
+  if st then
+    cache[path] = { mtime = st.mtime_ns, ctime = st.ctime_ns, size = st.size, entries = entries }
+  end
   return entries
 end
 
@@ -114,9 +137,13 @@ end
 
 local function all_entries()
   local paths, problems = agenda_paths()
-  local out = {}
-  for _, path in ipairs(paths) do
-    local entries, err = read_entries(path)
+  local out, open = {}, {}
+  for _, b in ipairs(buffer.list()) do
+    if b.alive and b.path and b.major_mode == "org-mode" then open[real_path(b.path)] = b end
+  end
+  for _, file_names in ipairs(paths) do
+    local path = file_names.path
+    local entries, err = read_entries(path, open[file_names.real])
     if not entries then
       problems[#problems + 1] = path .. ": " .. tostring(err)
     else
@@ -315,26 +342,22 @@ local function current_row(buf)
   return r
 end
 
--- The entry's line in buf, or nil with a message when the heading is not there any more.
-local function find_heading(buf, entry)
-  local function matches(line)
-    local ls, le = buf:line_bounds(line)
-    return buf:read(ls, le - ls) == entry.heading
-  end
-  if entry.line < buf:line_count() and matches(entry.line) then return entry.line end
-  echo.error("The heading has changed; press g to read the files again")
-end
-
 commands.define("org_agenda_open", function()
   local buf = agenda_buffer()
   local r = buf and current_row(buf)
   if not r then return end
   local target = require("cmd.files").visit(r.entry.path, true)
   if not target then return end
-  local line = find_heading(target, r.entry)
-  if not line then return end
+  local line = r.entry.line
+  if line >= target:line_count() or target:line_text(line) ~= r.entry.heading then
+    echo.error("The heading has changed; press g in the agenda to read the files again")
+    return
+  end
   local v = view.current()
-  v:set_point(target:line_to_byte(line))
+  local at = target:line_to_byte(line)
+  local lo, hi = narrow.bounds(target)
+  if at < lo or at > hi then narrow.widen(target) end
+  v:set_point(at)
   fold.reveal(v, v:point())
   v:ensure_visible()
 end, "Visit the heading on this line in another window")
@@ -343,7 +366,8 @@ end, "Visit the heading on this line in another window")
 local function background_buffer(path)
   local buf = buffer.find_by_path(path)
   if buf then return buf end
-  if require("cmd.files").newer_autosave(path) then
+  local files = require "cmd.files"
+  if files.newer_autosave(path) or files.newer_autosave(real_path(path)) then
     echo.error("There is an autosave of " .. path .. "; press RET to open it and decide")
     return nil
   end
@@ -369,17 +393,21 @@ commands.define("org_agenda_todo", function()
     echo.error("The file changed on disk; press RET to open it first")
     return
   end
-  local line = find_heading(target, r.entry)
-  if not line then return end
-  local dirty = target:is_dirty()
-  local message = require("cmd.org_todo").cycle(target, line)
-  if not message then return end
-  if dirty then
-    message = message .. "; not saved, the file had unsaved changes"
-  else
-    local ok, err = target:save()
-    if not ok then message = message .. "; not saved: " .. tostring(err) end
+  if plain(target:text()) ~= r.entry.source then
+    redraw(buf)
+    echo.error("The file had changed; the list is up to date now, press t again")
+    return
   end
+  local unsaved = target:is_dirty() and "the file had unsaved changes"
+    or require("cmd.files").autosave_declined(target) and "an autosave of the file is kept"
+    or not core.file.writable(target.path) and "the file is write-protected"
+  local message = require("cmd.org_todo").cycle(target, r.entry.line)
+  if not message then return end
+  if not unsaved then
+    local ok, err = target:save()
+    if not ok then unsaved = tostring(err) end
+  end
+  if unsaved then message = message .. "; not saved: " .. unsaved end
   redraw(buf)
   echo.show(message)
 end, "Change the todo state of the heading on this line")

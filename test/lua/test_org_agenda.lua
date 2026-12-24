@@ -115,7 +115,35 @@ local ok, err = pcall(function()
   on("First")
   H.keys("t")
   H.eq(on_disk("other.org"), "* TODO New\n* TODO [#A] First\n", "file unchanged")
-  H.ok(H.echo():find("press g", 1, true), "asks to read again")
+  H.ok(H.echo():find("press t again", 1, true), "asks to press again")
+  on("First")
+  H.keys("t")
+  H.eq(on_disk("other.org"):match("^[^\n]*\n[^\n]*"), "* TODO New\n* DONE [#A] First", "second time it is right")
+
+  -- Two headings with the same text that changed places.
+  local one, two = "* TODO Water\nSCHEDULED: <2026-12-20 Sun>\n", "* TODO Water\nSCHEDULED: <2026-12-22 Tue>\n"
+  write("twins.org", one .. two)
+  H.keys("C-c a a")
+  write("twins.org", two .. one)
+  on("Water")
+  H.keys("t")
+  H.eq(on_disk("twins.org"), two .. one, "neither is changed")
+
+  -- Write-protected, and a cursor of another window on the line.
+  local wp = require("cmd.files").visit(path("work.org"), true)
+  wp:save()
+  local other = view.current()
+  local rent = wp:text():find("Rent", 1, true) - 1
+  other:set_point(rent)
+  core.file.chmod(path("work.org"), 256)
+  wp.read_only = false
+  H.keys("C-c a t")
+  on("Rent")
+  H.keys("t")
+  H.ok(not on_disk("work.org"):find("DONE Rent", 1, true) and H.echo():find("write-protected", 1, true), "not written: " .. H.echo())
+  H.eq(wp:text():sub(other:point() + 1, other:point() + 4), "Rent", "the other window's cursor stays")
+  core.file.chmod(path("work.org"), 384)
+  wp:save()
 
   -- An autosave from a crash is left for the user to decide on.
   write("crash.org", "* TODO Crash\n")
@@ -126,6 +154,17 @@ local ok, err = pcall(function()
   H.keys("t")
   H.eq(on_disk("crash.org"), "* TODO Crash\n", "file unchanged")
   H.eq(on_disk("#crash.org#"), "* TODO Crash, more typed\n", "autosave kept")
+  -- Kept on request: the change stays in the buffer, the autosave on disk.
+  H.keys("enter n C-c a t")
+  on("TODO Crash")
+  H.keys("t")
+  H.eq(on_disk("#crash.org#"), "* TODO Crash, more typed\n", "kept autosave outlives t")
+  H.ok(H.echo():find("autosave of the file is kept", 1, true), "and says why it did not save")
+
+  -- Two names of one file are one file.
+  core.file.symlink(path("twins.org"), path("twins2.org"))
+  H.keys("g")
+  H.ok(not text():find("twins2", 1, true), "a link to a file in the list is not listed again")
 
   -- Nothing to read.
   H.keys("q")

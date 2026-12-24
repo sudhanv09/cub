@@ -159,6 +159,7 @@ function M.repeat_stamp(stamp, now)
   local kind, n, unit = rest:match("([.+]?)%+(%d+)([hdwmy])")
   n = tonumber(n)
   if not n or n == 0 then return nil, "No repeater in " .. stamp end
+  if n > 1e8 then return nil, "Date out of range: " .. stamp end
   local t = { year = tonumber(y), month = tonumber(mo), day = tonumber(d) }
   if not M.valid_date(t.year, t.month, t.day) then return nil, "Invalid date in " .. stamp end
   rest = rest:gsub("^ +[^%]+0-9>\r\n .%-][^%]+0-9>\r\n %-]*", "", 1) -- the day's name
