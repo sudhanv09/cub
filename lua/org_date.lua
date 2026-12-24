@@ -17,9 +17,16 @@
 --   org_date.parse(text, now, default_date?) -> date | nil, error
 --       Accepts: YYYY-MM-DD, a bare day, month and day ("jan 5"),
 --       a weekday ("fri"), relative "±Nd/w/m/y", "tomorrow", "today", and
---       an optional trailing time "HH:MM" (also alone).  `default_date`
+--       an optional trailing time "HH:MM", "HH:MM-HH:MM" or "HH:MM+H:MM" (also alone);
+--       `time` is then "HH:MM" or "HH:MM-HH:MM".  `default_date`
 --       (the timestamp being edited) supplies the date for a time alone
 --       and the base of a weekday, as Emacs' date prompt does.
+--   org_date.shift_stamp(stamp, column, n) -> stamp
+--       A timestamp with the part at byte `column` changed by n: the year, month, day, hour or
+--       minute (in steps of 5), also of the end of a time range; the day anywhere else.
+--       column nil: the day.
+--   org_date.month(date, today) -> lines
+--       The month of `date` as { text, spans = { { s, e, face } } } lines, weeks from Monday.
 --   org_date.repeat_stamp(stamp, now) -> stamp | nil, error
 --       Moves an active timestamp by its repeater, as Org does when a heading is marked
 --       done: "+1w" once, "++1w" until it lies in the future, ".+1w" counted from now.
@@ -210,6 +217,100 @@ function M.format_stamp(t)
   return s .. ">"
 end
 
+-- { first byte, last byte, what } of the parts of a timestamp S-up and S-down change.
+local function stamp_parts(stamp)
+  local parts = { { 1, 4, "year" }, { 6, 7, "month" }, { 9, 10, "day" } }
+  local h, mi, after = stamp:match("^.%d%d%d%d%-%d%d%-%d%d[^%d>%]]* ()%d%d?:()%d%d()")
+  if h then
+    parts[4], parts[5] = { h - 1, mi - 3, "hour" }, { mi - 1, mi, "minute" }
+    local eh, em = stamp:match("^%-()%d%d?:()%d%d", after)
+    if eh then parts[6], parts[7] = { eh - 1, em - 3, "end_hour" }, { em - 1, em, "end_minute" } end
+  end
+  return parts
+end
+
+local function shift_clock(h, mi, what, n)
+  if what:find("hour", 1, true) then return (h * 60 + mi + 60 * n) end
+  -- To the next multiple of five first.
+  local rem = mi % 5
+  if rem ~= 0 then mi = n > 0 and mi - rem or mi + 5 - rem end
+  return h * 60 + mi + 5 * n
+end
+
+function M.shift_stamp(stamp, column, n)
+  local open, y, mo, d, rest, close = stamp:match("^([<%[])(%d%d%d%d)%-(%d%d)%-(%d%d)(.*)([>%]])$")
+  if not open then return stamp end
+  local what = "day"
+  for _, part in ipairs(stamp_parts(stamp)) do
+    -- The character after a part still belongs to it.
+    if column and column >= part[1] and column <= part[2] + 1 then
+      what = part[3]
+      break
+    end
+  end
+  local t = { year = tonumber(y), month = tonumber(mo), day = tonumber(d) }
+  local h, mi, tail = rest:match("^[^%d>%]]* (%d%d?):(%d%d)(.*)$")
+  local eh, em, after
+  if h then
+    h, mi = tonumber(h), tonumber(mi)
+    eh, em, after = tail:match("^%-(%d%d?):(%d%d)(.*)$")
+    if eh then eh, em, tail = tonumber(eh), tonumber(em), after end
+  else
+    tail = rest:match("^ +[^%]+0-9>\r\n .%-][^%]+0-9>\r\n %-]*(.*)$") or rest
+  end
+  if what == "year" then
+    t = M.add_months(t, 12 * n)
+  elseif what == "month" then
+    t = M.add_months(t, n)
+  elseif what == "day" then
+    t = M.add_days(t, n)
+  elseif what == "hour" or what == "minute" then
+    local total = shift_clock(h, mi, what, n)
+    t = M.add_days(t, floor(total / 1440))
+    if eh then -- the end moves along, to a multiple of five of its own
+      local moved = shift_clock(eh, em, what, n) % 1440
+      eh, em = floor(moved / 60), moved % 60
+    end
+    total = total % 1440
+    h, mi = floor(total / 60), total % 60
+  else
+    local total = shift_clock(eh, em, what, n) % 1440
+    eh, em = floor(total / 60), total % 60
+  end
+  if not M.valid_date(t.year, t.month, t.day) then return stamp end
+  return string.format("%s%04d-%02d-%02d %s%s%s%s%s", open, t.year, t.month, t.day,
+    M.day_name(t.year, t.month, t.day), h and string.format(" %02d:%02d", h, mi) or "",
+    eh and string.format("-%02d:%02d", eh, em) or "", tail, close)
+end
+
+function M.month(date, today)
+  local title = MONTH_LABELS[date.month] .. " " .. date.year
+  local lines = {
+    { text = string.rep(" ", floor((20 - #title) / 2)) .. title, spans = {} },
+    { text = "Mo Tu We Th Fr Sa Su", spans = { { s = 0, e = 20, face = "shadow" } } },
+  }
+  lines[1].spans[1] = { s = 0, e = #lines[1].text, face = "strong" }
+  local at = M.weekday(date.year, date.month, 1) - 1
+  local text, spans = string.rep("   ", at), {}
+  for day = 1, M.days_in_month(date.year, date.month) do
+    local s = #text
+    text = text .. string.format("%2d", day)
+    if day == date.day then
+      spans[#spans + 1] = { s = s, e = s + 2, face = "completions_highlight" }
+    elseif day == today.day and date.month == today.month and date.year == today.year then
+      spans[#spans + 1] = { s = s, e = s + 2, face = "warning" }
+    end
+    at = at + 1
+    if at == 7 or day == M.days_in_month(date.year, date.month) then
+      lines[#lines + 1] = { text = text, spans = spans }
+      text, spans, at = "", {}, 0
+    else
+      text = text .. " "
+    end
+  end
+  return lines
+end
+
 local function month_number(name)
   return MONTHS[name:lower():gsub("%.$", "")]
 end
@@ -235,14 +336,31 @@ local function check_date(y, m, d)
   return true
 end
 
-local function parse_time_token(text)
-  local h, mi = text:match("^(%d%d?):(%d%d)$")
-  if not h then return nil end
+local function clock(h, mi)
   h, mi = tonumber(h), tonumber(mi)
-  if h > 23 or mi > 59 then
-    return nil, "time must be between 00:00 and 23:59"
-  end
+  if h > 23 or mi > 59 then return nil, "time must be between 00:00 and 23:59" end
   return string.format("%02d:%02d", h, mi)
+end
+
+-- "9:30", "9:30-11:00", or "9:30+1:30" and "9:30+2" with a duration. nil, reason for others.
+local function parse_time_token(text)
+  local h, mi, rest = text:match("^(%d%d?):(%d%d)(.*)$")
+  if not h then return nil end
+  local from, err = clock(h, mi)
+  if not from or rest == "" then return from, err end
+  local eh, em = rest:match("^%-%-?(%d%d?):(%d%d)$")
+  if not eh then
+    local dh, dm = rest:match("^%+(%d%d?):(%d%d)$")
+    dh = dh or rest:match("^%+(%d%d?)$")
+    if not dh then return nil, "a time looks like 14:30, 14:30-16:00 or 14:30+1:30" end
+    local total = tonumber(h) * 60 + tonumber(mi) + tonumber(dh) * 60 + tonumber(dm or 0)
+    if total >= 24 * 60 then return nil, "a time range ends on its own day" end
+    eh, em = floor(total / 60), total % 60
+  end
+  local to
+  to, err = clock(eh, em)
+  if not to then return nil, err end
+  return from .. "-" .. to
 end
 
 -- Resolve a month/day with Emacs' "prefer the future" rule for a missing year.
@@ -270,14 +388,15 @@ function M.parse(text, now, default_date)
   end
 
   local date_part, time
-  local only_time = parse_time_token(s)
+  local only_time, time_err = parse_time_token(s)
+  if time_err then return nil, time_err end
   if only_time then
     time = only_time
     local d = date_only(base)
     d.time = time
     return d
   end
-  local prefix, hhmm = s:match("^(.-)%s+(%d%d?:%d%d)$")
+  local prefix, hhmm = s:match("^(.-)%s+(%d%d?:%d%d%S*)$")
   if prefix and prefix ~= "" then
     local t, terr = parse_time_token(hhmm)
     if not t then
@@ -287,13 +406,7 @@ function M.parse(text, now, default_date)
     end
   end
   if not date_part then date_part = s end
-  -- A stray colon (for example a time range) is not a date we accept.
-  if date_part:find(":", 1, true) then
-    if date_part:match("%d%d?:%d%d.*:") then
-      return nil, "time ranges are not supported"
-    end
-    return nil, "time must be HH:MM"
-  end
+  if date_part:find(":", 1, true) then return nil, "time must be HH:MM" end
 
   local low = date_part:lower()
 

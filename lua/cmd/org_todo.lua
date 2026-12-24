@@ -23,6 +23,7 @@ local commands = require "commands"
 local keymap = require "keymap"
 local modes = require "modes"
 local echo = require "echo"
+local popup = require "popup"
 local prompt = require "prompt"
 local vars = require "vars"
 local doc = require "doc"
@@ -216,9 +217,11 @@ local function parse_ts_body(body)
   if not y then return nil end
   y, mo, d = tonumber(y), tonumber(mo), tonumber(d)
   if not org_date.valid_date(y, mo, d) then return nil end
-  local h, mi = rest:match("^%s+%a+%.?%s+(%d%d?):(%d%d)")
-  if not h then h, mi = rest:match("^%s+(%d%d?):(%d%d)") end
+  local h, mi, after = rest:match("^%s+%a+%.?%s+(%d%d?):(%d%d)(.*)$")
+  if not h then h, mi, after = rest:match("^%s+(%d%d?):(%d%d)(.*)$") end
   local time = h and string.format("%02d:%02d", tonumber(h), tonumber(mi)) or nil
+  local eh, em = (after or ""):match("^%-(%d%d?):(%d%d)")
+  if eh then time = string.format("%s-%02d:%02d", time, tonumber(eh), tonumber(em)) end
   return { year = y, month = mo, day = d }, time
 end
 
@@ -230,14 +233,16 @@ local function planning_entry(name, date, time, suffix)
   return name .. ": <" .. body .. ">"
 end
 
--- Builds the prompt used by C-c C-s / C-c C-d and returns the parsed date.
-local function read_planning_date(buf, label, default_date, initial)
+-- The prompt of C-c C-s and C-c C-d, with a month beside `pos` that follows what is typed and
+-- S-arrows (days, weeks) and M-S-left, M-S-right (months) move in. Returns the date.
+local function read_planning_date(pos, label, default_date, initial)
   local now = os.date("*t")
   local result, reason
   local function update(text, state)
     local r, err = org_date.parse(text, now, default_date)
     result, reason = r, err
     if r then
+      popup.update(org_date.month(r, now))
       state.error = false
       state.label = label .. " [" .. org_date.format_iso(r) .. (r.time and (" " .. r.time) or "") .. "]"
     else
@@ -245,11 +250,24 @@ local function read_planning_date(buf, label, default_date, initial)
       state.label = "Invalid date (" .. err .. ")"
     end
   end
-  local text = prompt.read(label, {
+  local function move(step, n)
+    return function(state)
+      local d = org_date.parse(state.text, now, default_date)
+      if not d then return end
+      local to = step(d, n)
+      if not org_date.valid_date(to.year, to.month, to.day) then return end
+      state.text = org_date.format_iso(to) .. (d.time and " " .. d.time or "")
+    end
+  end
+  popup.open { pos = pos, source = org_date.month(default_date or now, now), fixed = true, max_cols = 20 }
+  local called, text = pcall(prompt.read, label, {
     initial = initial,
     history = "Org " .. label:lower(),
     on_change = function(t, state) update(t, state) end,
     keys = {
+      ["S-left"] = move(org_date.add_days, -1), ["S-right"] = move(org_date.add_days, 1),
+      ["S-up"] = move(org_date.add_days, -7), ["S-down"] = move(org_date.add_days, 7),
+      ["M-S-left"] = move(org_date.add_months, -1), ["M-S-right"] = move(org_date.add_months, 1),
       enter = function(state)
         update(state.text, state)
         if not result then
@@ -260,6 +278,8 @@ local function read_planning_date(buf, label, default_date, initial)
       end,
     },
   })
+  popup.close()
+  if not called then error(text, 0) end
   if text == nil then return nil end
   local r, err = org_date.parse(text, now, default_date)
   if not r then echo.error(err or "Invalid date") return nil end
@@ -295,7 +315,7 @@ local function set_planning(what)
     end
   end
   local label = what == "SCHEDULED" and "Scheduled" or "Deadline"
-  local date = read_planning_date(buf, label, default_date, initial or "")
+  local date = read_planning_date(ls, label, default_date, initial or "")
   if not date then return end
   local suffix = target and body_suffix(target.body) or nil
   local entry = planning_entry(what, date, date.time, suffix)
@@ -330,6 +350,34 @@ commands.define("org_schedule", function() set_planning("SCHEDULED") end,
   "Set or edit the SCHEDULED date of the current heading")
 commands.define("org_deadline", function() set_planning("DEADLINE") end,
   "Set or edit the DEADLINE date of the current heading")
+
+-- The timestamp point is on: its start, finish and text.
+local function stamp_at(buf, pos)
+  local ls, le = buf:line_bounds(buf:byte_to_line(pos))
+  local text = buf:read(ls, le - ls)
+  for s, stamp, e in text:gmatch("()([<%[]%d%d%d%d%-%d%d%-%d%d[^<>%[%]\n]*[>%]])()") do
+    if pos - ls >= s - 1 and pos - ls < e - 1 then return ls + s - 1, ls + e - 1, stamp end
+  end
+end
+
+-- S-arrows: change the date at point, elsewhere move and select as in other modes.
+local function shift_command(name, n, by_part, otherwise, description)
+  commands.define(name, function()
+    local buf, v = buffer.current(), view.current()
+    local pos = v:point()
+    local s, e, stamp = stamp_at(buf, pos)
+    if not s then return commands.run(otherwise) end
+    local new = org_date.shift_stamp(stamp, by_part and pos - s or nil, n)
+    if new == stamp then return end
+    edit.replace(buf, s, e, new)
+    v:set_point(math.min(pos, s + #new - 1))
+    v:deactivate_mark()
+  end, description)
+end
+shift_command("org_shift_left", -1, false, "backward_char", "The date at point a day earlier; else select backward")
+shift_command("org_shift_right", 1, false, "forward_char", "The date at point a day later; else select forward")
+shift_command("org_shift_up", 1, true, "previous_line", "The part of the date at point one up; else select upward")
+shift_command("org_shift_down", -1, true, "next_line", "The part of the date at point one down; else select downward")
 
 ---------------------------------------------------------------------------
 -- TODO states and statistic cookies
@@ -776,6 +824,10 @@ if org_spec and org_spec.keymap then
   keymap.bind(map, "C-c C-q", "org_set_tags")
   keymap.bind(map, "C-c C-s", "org_schedule")
   keymap.bind(map, "C-c C-d", "org_deadline")
+  keymap.bind(map, "S-left", "org_shift_left")
+  keymap.bind(map, "S-right", "org_shift_right")
+  keymap.bind(map, "S-up", "org_shift_up")
+  keymap.bind(map, "S-down", "org_shift_down")
 end
 
 return M

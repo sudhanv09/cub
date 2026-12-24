@@ -447,4 +447,42 @@ end
 H.ok(seen.org_done_heading, "done heading face present")
 H.ok(seen.org_scheduled, "scheduled timestamp face present")
 
+-- Time ranges, typed and kept; the month beside the prompt.
+do
+  local popup = require "popup"
+  reset("* A\n", 0)
+  H.keys("C-c C-s"); H.type("2027-01-05 9:30-11:00")
+  view.current():sync()
+  H.eq(popup.active(), true, "month shown")
+  H.keys("enter")
+  H.eq(popup.active(), false, "and gone")
+  H.eq(H.text(), "* A\nSCHEDULED: <2027-01-05 Tue 09:30-11:00>\n")
+  H.keys("C-c C-s enter")
+  H.eq(H.text(), "* A\nSCHEDULED: <2027-01-05 Tue 09:30-11:00>\n", "editing keeps the end")
+  H.keys("C-c C-s S-right S-down M-S-right enter")
+  H.eq(H.text(), "* A\nSCHEDULED: <2027-02-13 Sat 09:30-11:00>\n", "a day, a week, a month")
+  H.keys("C-c C-s C-g")
+  H.eq(popup.active(), false, "gone when cancelled")
+  H.eq(H.text(), "* A\nSCHEDULED: <2027-02-13 Sat 09:30-11:00>\n")
+  H.keys("C-c C-s C-a C-k"); H.type("fri 25:00-26:00"); H.keys("enter")
+  H.eq(require("prompt").active(), true, "an impossible time is not taken")
+  H.keys("C-g")
+
+  -- S-arrows change the date point is on and select elsewhere.
+  local v = view.current()
+  v:set_point(H.text():find("<", 1, true) + 9)
+  H.keys("S-right S-right")
+  H.eq(H.text(), "* A\nSCHEDULED: <2027-02-15 Mon 09:30-11:00>\n")
+  H.keys("C-/ C-/")
+  H.eq(H.text(), "* A\nSCHEDULED: <2027-02-13 Sat 09:30-11:00>\n", "undone")
+  v:set_point(0)
+  H.keys("S-right S-right")
+  local a, b = v:selection()
+  H.eq(a .. "-" .. b, "0-2", "selects")
+  local lines = org_date.month({ year = 2026, month = 2, day = 3 }, { year = 2026, month = 2, day = 28 })
+  H.eq(#lines, 7, "February 2026 starts on a Sunday")
+  H.eq(lines[3].text, "                   1")
+  H.eq(lines[7].text, "23 24 25 26 27 28")
+end
+
 print("org todo tests: ok")

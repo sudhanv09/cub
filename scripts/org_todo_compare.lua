@@ -286,6 +286,10 @@ for i = 1, DATES do
   else
     s = string.format("%02d:%02d", rnd(24), rnd(60))
   end
+  if k >= 5 and rnd(2) == 0 then
+    s = s .. (rnd(2) == 0 and string.format("-%02d:%02d", rnd(24), rnd(60)) or "+" .. rnd(3) .. (rnd(2) == 0 and ":30" or ""))
+  end
+  if s:find("+", 6, true) and tonumber(s:match("(%d%d):%d%d%+")) > 20 then s = s:gsub("%d%d(:%d%d%+)", "10%1") end
   inputs[i] = s
 end
 local inf = assert(io.open(tmp .. "/dates.txt", "w"))
@@ -317,5 +321,44 @@ for _, s in ipairs(inputs) do
 end
 if bad > 0 then error(string.format("%d/%d date inputs differ from Emacs", bad, DATES)) end
 print(string.format("date inputs: %d/%d match Emacs org-read-date", DATES, DATES))
+
+-- 3. S-arrows on a timestamp.
+local shifts, sf = {}, assert(io.open(tmp .. "/shifts.txt", "w"))
+for i = 1, DATES * 5 do
+  local d = org_date.from_day_number(20000 + rnd(1500))
+  if rnd(4) == 0 then d = { year = 2025 + rnd(4), month = 1 + 2 * rnd(4), day = 31 } end
+  local s = org_date.format_iso(d) .. " " .. org_date.day_name(d.year, d.month, d.day)
+  local parts = #s
+  if rnd(2) == 0 then
+    s = s .. string.format(" %02d:%02d", rnd(24), rnd(60))
+    parts = #s
+    if rnd(2) == 0 then
+      s = s .. string.format("-%02d:%02d", rnd(24), rnd(60))
+      parts = #s - 2 -- Emacs changes the end's minutes one by one, cub in steps of five as elsewhere
+    end
+  end
+  if rnd(3) == 0 then s = s .. ({ " +1w", " ++2d -3d", " .+1m" })[rnd(3) + 1] end
+  s = rnd(4) == 0 and "[" .. s .. "]" or "<" .. s .. ">"
+  -- In Emacs the bracket and the repeater have changes of their own.
+  local c = { column = 1 + rnd(parts), key = ({ "left", "right", "up", "down" })[rnd(4) + 1], stamp = s }
+  shifts[i] = c
+  sf:write(c.column, "\t", c.key, "\t", c.stamp, "\n")
+end
+sf:close()
+os.execute(string.format("TZ=UTC emacs --batch -Q -l scripts/org_shift_oracle.el -- '%s/shifts.txt' '%s/shifts_out.txt' >/dev/null 2>&1", tmp, tmp))
+local at, wrong = 0, 0
+for want in io.lines(tmp .. "/shifts_out.txt") do
+  at = at + 1
+  local c = shifts[at]
+  H.set_text(c.stamp, 0)
+  view.current():set_point(c.column)
+  H.keys("S-" .. c.key)
+  if buf:text() ~= want then
+    wrong = wrong + 1
+    if wrong <= 8 then print(string.format("SHIFT %s at %d of %s: emacs=%s cub=%s", c.key, c.column, c.stamp, want, buf:text())) end
+  end
+end
+if wrong > 0 or at ~= #shifts then error(string.format("%d of %d date changes differ from Emacs", wrong, at)) end
+print(string.format("date changes: %d/%d match Emacs", at, at))
 
 os.execute("rm -rf '" .. tmp .. "'")

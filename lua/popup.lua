@@ -6,7 +6,9 @@
 -- API
 --   popup.open(opts) -> bool
 --     opts: { view, pos, source, keep = fn(command_name), max_rows?, max_cols?,
---             ns = "popup", name = " *popup*" }
+--             ns = "popup", name = " *popup*", fixed = false }
+--     fixed: only the opener closes it, and it takes no keys; for a panel beside a prompt
+--   popup.update(source)             replaces what a fixed popup shows
 --   popup.close(), popup.active() -> bool
 --   popup.state() -> { lines (all, wrapped), top, rows, rect } | nil
 --   popup.contains(x, y) -> bool     popup.scroll(rows)
@@ -46,8 +48,9 @@ end
 
 function M.close()
   if not current then return end
+  local fixed = current.fixed
   current = nil
-  keymap.pop(map)
+  if not fixed then keymap.pop(map) end
   window.panel_changed()
 end
 
@@ -156,11 +159,17 @@ function M.open(opts)
     view = v, buf = v.buf, pos = opts.pos, gen = v.buf.gen, point = v:point(),
     source = opts.source, top = 1, ns = opts.ns or "popup",
     max_rows = opts.max_rows or MAX_ROWS, max_cols = opts.max_cols or MAX_COLS,
-    keep = opts.keep,
+    keep = opts.keep, fixed = opts.fixed,
   }
-  keymap.push(map)
+  if not opts.fixed then keymap.push(map) end
   window.panel_changed()
   return true
+end
+
+function M.update(source)
+  if not current or not current.fixed then return end
+  current.source, current.cols = source, nil
+  window.panel_changed()
 end
 
 function M.state()
@@ -192,18 +201,18 @@ local function kept(name)
 end
 
 hooks.add("post_command", function(name)
-  if current and not kept(name) then M.close() end
+  if current and not current.fixed and not kept(name) then M.close() end
 end)
 
 hooks.add("post_event", function()
   local p = current
-  if p and (view.current() ~= p.view or p.view.buf ~= p.buf or p.buf.gen ~= p.gen or p.view:point() ~= p.point) then
+  if p and not p.fixed and (view.current() ~= p.view or p.view.buf ~= p.buf or p.buf.gen ~= p.gen or p.view:point() ~= p.point) then
     M.close()
   end
 end)
 
 hooks.add("pre_event", function(ev)
-  if not current then return end
+  if not current or current.fixed then return end
   if ev.kind == core.EV.FOCUS and ev.button == 0 then
     M.close()
   elseif ev.kind == core.EV.MOUSE_DOWN and not M.contains(ev.x, ev.y) then
