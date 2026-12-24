@@ -1,0 +1,305 @@
+-- Org todos: TODO states, parent cookies, priority, tags, schedule/deadline and dates.
+jit.off()
+local H = dofile("test/lua/helpers.lua")
+local core = require "core"
+local buffer = require "buffer"
+local view = require "view"
+local modes = require "modes"
+local fold = require "fold"
+local narrow = require "narrow"
+local echo = require "echo"
+local faces = require "faces"
+local decor = require "decor"
+local org_date = require "org_date"
+
+local buf = H.buf()
+buf.name = "test.org"
+
+local function reset(src, point_line, point_col)
+  H.set_text(src, 0)
+  modes.set_major(buf, "org-mode")
+  fold.open_all(view.current())
+  if point_line then
+    local ls = buf:line_to_byte(point_line)
+    local le = select(2, buf:line_bounds(point_line))
+    view.current():set_point(math.min(ls + (point_col or 0), le))
+  end
+end
+
+local function undo_restores(before, msg)
+  H.keys("C-/")
+  H.eq(H.text(), before, (msg or "undo") .. ": undo restores exactly")
+end
+
+-- TODO cycle: none -> TODO -> DONE -> none, with other words untouched.
+reset("* A\n", 0)
+H.keys("C-c C-t")
+H.eq(H.text(), "* TODO A\n", "none -> TODO")
+H.keys("C-c C-t")
+H.eq(H.text(), "* DONE A\n", "TODO -> DONE")
+H.keys("C-c C-t")
+H.eq(H.text(), "* A\n", "DONE -> none")
+
+reset("* A\n", 0)
+local before = H.text()
+H.keys("C-c C-t")
+undo_restores(before, "todo change")
+
+reset("** WAIT NEXT\n", 0)
+H.keys("C-c C-t")
+H.eq(H.text(), "** TODO WAIT NEXT\n", "unknown state word stays title text")
+
+-- Heading without title and file without final newline.
+reset("* ", 0)
+H.keys("C-c C-t")
+H.eq(H.text(), "* TODO ", "heading without title gets TODO")
+reset("* TODO", 0)
+H.keys("C-c C-t")
+H.eq(H.text(), "* DONE ", "heading without title and no final newline")
+
+-- Parent statistics cookies update with child headings, counts and percent, same undo step.
+reset("* P [0/2]\n** TODO A\n** B\n", 1)
+before = H.text()
+H.keys("C-c C-t")
+H.eq(H.text(), "* P [1/1]\n** DONE A\n** B\n", "parent count cookie")
+undo_restores(before, "parent cookie undo")
+
+reset("* P [0%]\n** TODO A\n** B\n", 1)
+H.keys("C-c C-t")
+H.eq(H.text(), "* P [100%]\n** DONE A\n** B\n", "parent percent cookie")
+
+reset("* P [0/2]\n** TODO A\n** DONE B\n", 1)
+H.keys("C-c C-t")
+H.eq(H.text(), "* P [2/2]\n** DONE A\n** DONE B\n", "second child done")
+
+reset("* P [0/2]\n** DONE A\n** B\n", 1)
+H.keys("C-c C-t")
+H.eq(H.text(), "* P [0/0]\n** A\n** B\n", "done -> none removes from total")
+
+-- Repeaters on a heading: marking DONE is refused, scheduling edits keep them.
+reset("* TODO A\nSCHEDULED: <2027-01-05 Tue +1w -3d>\n", 0)
+before = H.text()
+H.keys("C-c C-t")
+H.eq(H.text(), before, "repeater refusal changes nothing")
+H.ok(H.echo():lower():find("repeat", 1, true), "repeater refusal explains why")
+reset("* A\nSCHEDULED: <2027-01-05 Tue +1w -3d>\n", 0)
+H.keys("C-c C-s C-a C-k")
+H.type("2027-02-03")
+H.keys("enter")
+H.eq(H.text(), "* A\nSCHEDULED: <2027-02-03 Wed +1w -3d>\n", "edit keeps repeater and warning")
+
+-- Priority: set, replace, remove, tags realigned, prompt is single-key.
+reset("* A\n", 0)
+H.keys("C-c ,")
+H.type("A")
+H.eq(H.text(), "* [#A] A\n", "priority set A")
+reset("* TODO [#B] A :x:\n", 0)
+before = H.text()
+H.keys("C-c ,")
+H.type("A")
+H.eq(H.text(), "* TODO [#A] A" .. string.rep(" ", 61) .. ":x:\n", "priority replace aligns tags")
+undo_restores(before, "priority undo")
+H.keys("C-c ,")
+H.type(" ")
+H.eq(H.text(), "* TODO A" .. string.rep(" ", 66) .. ":x:\n", "priority removed keeps aligned tags")
+reset("* A\n", 0)
+H.keys("C-c ,")
+H.type(" ")
+H.set_text("* :x:\n", 0)
+H.keys("C-c ,")
+H.type("A")
+H.ok(H.text():find("^%* %[#A%] +:x:\n$"), "a heading with tags only stays a heading")
+H.keys("C-/")
+H.eq(H.text(), "* :x:\n", "priority on tags only undone")
+H.set_text("* A\n", 0)
+H.keys("C-c ,")
+H.keys("space")
+H.ok(H.echo():find("No priority", 1, true), "removing absent priority says why")
+H.eq(H.text(), "* A\n", "absent priority unchanged")
+
+-- Tags with completion from headings and #+TAGS, alignment, multibyte.
+reset("#+TAGS: work(home) urgent\n* A :alpha:\n* B\n", 1)
+H.keys("C-c C-q")
+H.ok(H.completions() and H.completions():find("alpha", 1, true), "tags from the file complete")
+H.ok(H.completions():find("work", 1, true), "tags from #+TAGS complete")
+H.ok(H.completions():find("urgent", 1, true), "all #+TAGS tags complete")
+H.keys("C-a C-k")
+H.type("beta:gamma")
+H.keys("enter")
+H.eq(H.text(), "#+TAGS: work(home) urgent\n* A" .. string.rep(" ", 77 - 3 - 12) .. ":beta:gamma:\n* B\n",
+  "tags aligned to 77 and other headings untouched")
+H.eq(core.text.width(buf:line_text(1)), 77, "aligned tags end at column 77")
+reset("* A\n", 0)
+H.keys("C-c C-q")
+H.type("é:日本")
+H.keys("enter")
+local w = core.text.width(buf:line_text(0))
+H.eq(w, 77, "multibyte tags aligned by display width")
+H.eq(buf:line_text(0):match(":é:日本:$"), ":é:日本:", "multibyte tags kept byte for byte")
+reset("* A :x:y:\n", 0)
+H.keys("C-c C-q C-a C-k enter")
+H.eq(H.text(), "* A\n", "empty tags remove them")
+reset("* :x:\n", 0)
+H.keys("C-c C-q C-a C-k enter")
+H.eq(H.text(), "* \n", "removing tags from untitled heading keeps one space")
+
+-- Schedule and deadline: placement, order, editing, time, no final newline, drawer.
+reset("* A\nbody\n", 0)
+H.keys("C-c C-s")
+H.eq(H.minibuffer():find("2026%-12%-2%d"), nil)
+H.type("2027-01-05")
+H.ok(H.minibuffer():find("2027-01-05", 1, true), "prompt shows the resulting date")
+H.keys("enter")
+H.eq(H.text(), "* A\nSCHEDULED: <2027-01-05 Tue>\nbody\n", "schedule inserted under heading")
+reset("* A\n:PROPERTIES:\n:X: y\n:END:\n", 0)
+H.keys("C-c C-d")
+H.type("2027-01-05")
+H.keys("enter")
+H.eq(H.text(), "* A\nDEADLINE: <2027-01-05 Tue>\n:PROPERTIES:\n:X: y\n:END:\n",
+  "deadline goes before drawer")
+reset("* A\nSCHEDULED: <2027-01-05 Tue>\n", 0)
+before = H.text()
+H.keys("C-c C-s")
+H.keys("C-a C-k")
+H.type("2027-01-06")
+H.keys("enter")
+H.eq(H.text(), "* A\nSCHEDULED: <2027-01-06 Wed>\n", "schedule edits existing")
+undo_restores(before, "schedule edit undo")
+reset("* A\nSCHEDULED: <2027-01-05 Tue> DEADLINE: <2027-01-06 Wed>\n", 0)
+H.keys("C-c C-d")
+H.keys("C-a C-k")
+H.type("2027-01-07")
+H.keys("enter")
+H.eq(H.text(), "* A\nDEADLINE: <2027-01-07 Thu> SCHEDULED: <2027-01-05 Tue>\n",
+  "edited entry goes first, others keep order")
+reset("* A\n", 0)
+H.keys("C-c C-s")
+H.type("2027-01-05 14:30")
+H.keys("enter")
+H.eq(H.text(), "* A\nSCHEDULED: <2027-01-05 Tue 14:30>\n", "time included")
+reset("* A\nbody", 0)
+H.keys("C-c C-s")
+H.type("2027-01-05")
+H.keys("enter")
+H.eq(H.text(), "* A\nSCHEDULED: <2027-01-05 Tue>\nbody", "no final newline stays absent")
+reset("* ", 0)
+H.keys("C-c C-s")
+H.type("2027-01-05")
+H.keys("enter")
+H.eq(H.text(), "* \nSCHEDULED: <2027-01-05 Tue>", "heading without title")
+
+-- Date prompt: formats, invalid refused, relative and leap/year dates.
+-- Fixed-date parser checks for every accepted form.
+local now = { year = 2026, month = 12, day = 24 }
+local fixed = {
+  { "2027-01-05", "2027-01-05" }, { "5", "2027-01-05" }, { "jan 5", "2027-01-05" },
+  { "fri", "2026-12-25" }, { "+3d", "2026-12-27" }, { "+2w", "2027-01-07" },
+  { "+1m", "2027-01-24" }, { "tomorrow", "2026-12-25" }, { "14:30", "2026-12-24" },
+  { "2027-01-05 14:30", "2027-01-05" },
+}
+for _, case in ipairs(fixed) do
+  local r, err = org_date.parse(case[1], now)
+  H.ok(r, case[1] .. ": " .. tostring(err))
+  H.eq(org_date.format_iso(r), case[2], "parse " .. case[1])
+end
+H.eq(org_date.parse("14:30", now).time, "14:30", "parse time")
+H.eq(org_date.parse("2027-01-05 14:30", now).time, "14:30", "parse date and time")
+-- Through the real prompt, with today's date.
+for _, input in ipairs { "2027-01-05", "5", "jan 5", "fri", "+3d", "+2w", "+1m", "tomorrow", "14:30" } do
+  reset("* A\n", 0)
+  H.keys("C-c C-s")
+  H.type(input)
+  H.ok(H.minibuffer():find(org_date.format_iso(org_date.parse(input, os.date("*t"))), 1, true),
+    "prompt shows resulting date for " .. input)
+  H.keys("enter")
+  local got = H.text():match("SCHEDULED: <(%d%d%d%d%-%d%d%-%d%d)")
+  H.eq(got, org_date.format_iso(org_date.parse(input, os.date("*t"))), "prompt inserts " .. input)
+end
+reset("* A\n", 0)
+H.keys("C-c C-s")
+H.type("14:30")
+H.keys("enter")
+H.eq(H.text():match("SCHEDULED: <[^>]+>"), "SCHEDULED: <" .. os.date("%Y-%m-%d") .. " " ..
+  org_date.day_name(tonumber(os.date("%Y")), tonumber(os.date("%m")), tonumber(os.date("%d"))) .. " 14:30>",
+  "time-only prompt inserts today with time")
+-- Fixed-date parser checks: leap day, year change, month end, invalid.
+H.eq(org_date.format_iso(org_date.parse("2028-02-29", now)), "2028-02-29", "leap day accepted")
+H.eq(org_date.format_iso(org_date.parse("+1d", { year = 2027, month = 12, day = 31 })), "2028-01-01", "year change")
+H.eq(org_date.format_iso(org_date.parse("+1m", { year = 2027, month = 1, day = 31 })), "2027-03-03", "month overflow like Emacs")
+local bad, why = org_date.parse("2027-02-29", now)
+H.ok(bad == nil and why:find("does not exist", 1, true), "invalid date explains why")
+bad, why = org_date.parse("nonsense", now)
+H.ok(bad == nil and why ~= nil, "unrecognised date explains why")
+reset("* A\n", 0)
+H.keys("C-c C-s")
+H.type("2027-02-29")
+H.ok(H.minibuffer_error(), "invalid date marks the prompt")
+H.keys("enter")
+H.ok(H.echo():find("does not exist", 1, true), "invalid date refused with reason")
+H.ok(H.minibuffer() ~= nil, "invalid date keeps the prompt open")
+H.eq(buf:text(), "* A\n", "invalid date changes nothing")
+H.keys("escape")
+H.eq(H.minibuffer(), nil, "prompt closed")
+reset("* A\n", 0)
+H.keys("C-c C-s")
+H.type("2028-02-29")
+H.keys("enter")
+H.eq(H.text(), "* A\nSCHEDULED: <2028-02-29 Tue>\n", "leap day scheduled")
+reset("* A\n", 0)
+H.keys("C-c C-s")
+H.type("2027-12-31")
+H.keys("enter")
+H.eq(H.text(), "* A\nSCHEDULED: <2027-12-31 Fri>\n", "year end scheduled")
+
+-- Read-only and narrowed buffers.
+reset("* A\n", 0)
+buf.read_only = true
+H.keys("C-c C-t")
+H.eq(H.text(), "* A\n", "read-only unchanged")
+H.eq(H.echo(), "Buffer is read-only", "read-only explained")
+buf.read_only = false
+
+reset("* P [0/1]\n** A\n* Q\n", 1)
+local pls = buf:line_to_byte(1)
+local ple = buf:line_to_byte(2)
+narrow.narrow(buf, pls, ple)
+view.current():set_point(pls)
+H.keys("C-c C-t")
+H.eq(H.text(), "* P [0/1]\n** TODO A\n* Q\n", "narrowed heading edits inside, parent outside untouched")
+narrow.widen(buf)
+reset("* P [0/1]\n** A\n* Q\n", 2)
+pls = buf:line_to_byte(2)
+ple = buf:len()
+narrow.narrow(buf, pls, ple)
+view.current():set_point(pls)
+H.keys("C-c C-t")
+H.eq(H.text(), "* P [0/1]\n** A\n* TODO Q\n", "narrowed heading outside parent leaves parent untouched")
+narrow.widen(buf)
+reset("* A\n", 0)
+pls = buf:line_to_byte(0)
+narrow.narrow(buf, pls, pls + 1)
+H.keys("C-c C-t")
+H.ok(H.echo():find("narrow", 1, true), "heading outside narrowed region refused")
+narrow.widen(buf)
+H.eq(H.text(), "* A\n", "outside narrow unchanged")
+
+-- Folding does not break commands and undo restores folded state's text.
+reset("* A\nbody\n** B\n", 0)
+local v = view.current()
+fold.close(v, 0, 2)
+H.keys("C-c C-t")
+H.eq(H.text(), "* TODO A\nbody\n** B\n", "folded heading still gets TODO")
+undo_restores("* A\nbody\n** B\n", "folded undo")
+
+-- Faces: done heading and scheduled timestamp are highlighted in the visible range.
+reset("* DONE A\n* B\nSCHEDULED: <2027-01-05 Tue>\n", 0)
+v:sync()
+local seen = {}
+for _, sp in ipairs(decor.spans(v, "org")) do
+  local rec = faces.get_by_id(sp.face)
+  if rec then seen[rec.name] = true end
+end
+H.ok(seen.org_done_heading, "done heading face present")
+H.ok(seen.org_scheduled, "scheduled timestamp face present")
+
+print("org todo tests: ok")

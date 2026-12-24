@@ -1,0 +1,631 @@
+-- cmd.org_todo: Org TODO states, statistics cookies, priorities, tags and planning dates.
+--
+-- Commands (Org-mode keys)
+--   org_todo       C-c C-t  none -> TODO -> DONE -> none; refuses DONE on a repeater
+--   org_priority   C-c ,    set [#A]-[#C] or remove with SPC
+--   org_set_tags   C-c C-q  edit tags with completion and align them
+--   org_schedule   C-c C-s  set or edit SCHEDULED
+--   org_deadline   C-c C-d  set or edit DEADLINE
+--
+-- Variables
+--   org_tags_column  column tags are aligned to (negative: right edge); default -77
+local core = require "core"
+local buffer = require "buffer"
+local view = require "view"
+local edit = require "edit"
+local commands = require "commands"
+local keymap = require "keymap"
+local modes = require "modes"
+local echo = require "echo"
+local prompt = require "prompt"
+local vars = require "vars"
+local doc = require "doc"
+local narrow = require "narrow"
+local org_date = require "org_date"
+
+local M = {}
+
+vars.define("org_tags_column", {
+  default = -77,
+  type = "integer",
+  buffer_local = true,
+  doc = "Column Org tags are aligned to; negative aligns their right edge at its absolute value.",
+})
+
+local function tree_of(buf)
+  local tree = doc.for_buffer(buf):tree()
+  if tree.finish_pending then tree:finish_pending() end
+  return tree
+end
+
+local function org_buffer(buf)
+  if buf.major_mode ~= "org-mode" then
+    echo.show("Org documents only")
+    return false
+  end
+  if buf.read_only then
+    echo.error("Buffer is read-only")
+    return false
+  end
+  return true
+end
+
+local function point_line_col(v, buf)
+  local pos = v:point()
+  local line = buf:byte_to_line(pos)
+  local ls = buf:line_to_byte(line)
+  return line, pos - ls
+end
+
+local function set_point_line_col(v, buf, line, col)
+  local lc = buf:line_count()
+  if line < 0 then line = 0 end
+  if line >= lc then line = lc - 1 end
+  local ls = buf:line_to_byte(line)
+  local le = select(2, buf:line_bounds(line))
+  v:set_point(math.min(ls + col, le))
+end
+
+local function apply_edits(buf, edits)
+  if #edits == 0 then return true end
+  table.sort(edits, function(a, b)
+    if a[1] ~= b[1] then return a[1] > b[1] end
+    return a[2] > b[2]
+  end)
+  local lo, hi = narrow.bounds(buf)
+  for _, e in ipairs(edits) do
+    if e[1] < lo or e[2] > hi then
+      echo.error("Outside narrowed region")
+      return false
+    end
+  end
+  for _, e in ipairs(edits) do edit.replace(buf, e[1], e[2], e[3]) end
+  return true
+end
+
+-- The heading section containing point (or the enclosing one when point is in its body).
+local function current_heading(buf, tree)
+  local line = buf:byte_to_line(view.current():point())
+  local h = tree:heading_at(line)
+  if not h or not h._section then
+    echo.error("Not on a heading")
+    return nil
+  end
+  local sec = h._section
+  local sl = tree:line_start_of(sec)
+  local ls, le = buf:line_bounds(sl)
+  local lo, hi = narrow.bounds(buf)
+  if ls < lo or le > hi then
+    echo.error("Outside narrowed region")
+    return nil
+  end
+  return h, sec, sl, ls, le
+end
+
+-- Splits a heading line into the text before its tags and the tag group itself.
+local function split_tags(line_text, h)
+  if h and h.tag_ranges and #h.tag_ranges > 0 then
+    local gs = math.max(0, h.tag_ranges[1].start - 1)
+    local ge = math.min(#line_text, h.tag_ranges[#h.tag_ranges].finish + 1)
+    local tagstr = line_text:sub(gs + 1, ge)
+    local body = line_text:sub(1, gs)
+    body = body:gsub("[ \t]+$", "")
+    return body, tagstr
+  end
+  -- The document model's tag scanner is ASCII-only; accept multibyte tags here too.
+  local body, tagstr = line_text:match("^(.-)[ \t]+(:[^ \t]+:)[ \t]*$")
+  if tagstr then
+    body = body:gsub("[ \t]+$", "")
+    return body, tagstr
+  end
+  return line_text, nil
+end
+
+local function align_tags(body, tagstr, col)
+  local cw = core.text.width(body)
+  local tw = core.text.width(tagstr)
+  local start_col = col < 0 and (-col - tw) or col
+  local min_col = cw + 1
+  if start_col < min_col then start_col = min_col end
+  local spaces = start_col - cw
+  if spaces < 1 then spaces = 1 end
+  return body .. string.rep(" ", spaces) .. tagstr
+end
+
+local function apply_line(buf, v, old_line, old_col, ls, le, old_text, new_text)
+  if new_text == old_text then return true end
+  local edits = { { ls, le, new_text } }
+  if not apply_edits(buf, edits) then return false end
+  set_point_line_col(v, buf, old_line, old_col)
+  return true
+end
+
+---------------------------------------------------------------------------
+-- Planning lines
+---------------------------------------------------------------------------
+
+local PLANNING_KEYS = { "SCHEDULED", "DEADLINE", "CLOSED" }
+
+-- Parses a planning line (optional indent then KEY: <timestamp> entries).  Returns nil when
+-- the line has anything else in it, so a malformed line is left as body text.
+local function parse_planning_line(text)
+  local indent, rest = text:match("^([ \t]*)(.*)$")
+  local entries = {}
+  local n = #rest
+  local pos = 1
+  while pos <= n do
+    local ws = rest:match("^[ \t]*", pos)
+    pos = pos + #ws
+    if pos > n then break end
+    local name, after
+    for _, k in ipairs(PLANNING_KEYS) do
+      if rest:sub(pos, pos + #k - 1) == k and rest:sub(pos + #k, pos + #k) == ":" then
+        name = k
+        after = pos + #k + 1
+        break
+      end
+    end
+    if not name then return nil end
+    local p = after
+    while p <= n and rest:sub(p, p):match("[ \t]") do p = p + 1 end
+    local open = rest:sub(p, p)
+    local close = open == "<" and ">" or (open == "[" and "]" or nil)
+    if not close then return nil end
+    local e = rest:find(close, p + 1, true)
+    if not e then return nil end
+    entries[#entries + 1] = {
+      name = name, raw = rest:sub(pos, e), body = rest:sub(p + 1, e - 1),
+    }
+    pos = e + 1
+  end
+  if #entries == 0 then return nil end
+  return { indent = indent, entries = entries }
+end
+
+local function planning_at(buf, tree, sec, sl)
+  local line = sl + 1
+  if line >= buf:line_count() then return nil end
+  local ls, le = buf:line_bounds(line)
+  local text = buf:read(ls, le - ls)
+  local info = parse_planning_line(text)
+  if not info then return nil end
+  info.line, info.ls, info.le, info.text = line, ls, le, text
+  return info
+end
+
+local function has_repeater(body)
+  for tok in body:gmatch("%S+") do
+    if tok:match("^%.?%+%+?%d*[hdwmy]") then return true end
+  end
+  return false
+end
+
+local function body_suffix(body)
+  local s = body:find("[%.%+%-]+%d+[hdwmy]")
+  if not s then return nil end
+  local suffix = body:sub(s)
+  suffix = suffix:gsub("[ \t]+$", "")
+  return suffix ~= "" and suffix or nil
+end
+
+local function parse_ts_body(body)
+  local y, mo, d, rest = body:match("^(%d%d%d%d)%-(%d%d?)%-(%d%d?)(.*)$")
+  if not y then return nil end
+  y, mo, d = tonumber(y), tonumber(mo), tonumber(d)
+  if not org_date.valid_date(y, mo, d) then return nil end
+  local h, mi = rest:match("^%s+%a+%.?%s+(%d%d?):(%d%d)")
+  if not h then h, mi = rest:match("^%s+(%d%d?):(%d%d)") end
+  local time = h and string.format("%02d:%02d", tonumber(h), tonumber(mi)) or nil
+  return { year = y, month = mo, day = d }, time
+end
+
+local function planning_entry(name, date, time, suffix)
+  local body = string.format("%04d-%02d-%02d %s", date.year, date.month, date.day,
+    org_date.day_name(date.year, date.month, date.day))
+  if time then body = body .. " " .. time end
+  if suffix and suffix ~= "" then body = body .. " " .. suffix end
+  return name .. ": <" .. body .. ">"
+end
+
+-- Builds the prompt used by C-c C-s / C-c C-d and returns the parsed date.
+local function read_planning_date(buf, label, default_date, initial)
+  local now = os.date("*t")
+  local result, reason
+  local function update(text, state)
+    local r, err = org_date.parse(text, now, default_date)
+    result, reason = r, err
+    if r then
+      state.error = false
+      state.label = label .. " [" .. org_date.format_iso(r) .. (r.time and (" " .. r.time) or "") .. "]"
+    else
+      state.error = true
+      state.label = "Invalid date (" .. err .. ")"
+    end
+  end
+  local text = prompt.read(label, {
+    initial = initial,
+    history = "Org " .. label:lower(),
+    on_change = function(t, state) update(t, state) end,
+    keys = {
+      enter = function(state)
+        update(state.text, state)
+        if not result then
+          echo.error(reason or "Invalid date")
+          return
+        end
+        state.accept()
+      end,
+    },
+  })
+  if text == nil then return nil end
+  local r, err = org_date.parse(text, now, default_date)
+  if not r then echo.error(err or "Invalid date") return nil end
+  return r
+end
+
+local function set_planning(what)
+  local buf, v = buffer.current(), view.current()
+  if not org_buffer(buf) then return end
+  local tree = tree_of(buf)
+  local h, sec, sl, ls, le = current_heading(buf, tree)
+  if not h then return end
+  local pinfo = planning_at(buf, tree, sec, sl)
+  local lo, hi = narrow.bounds(buf)
+  if pinfo then
+    if pinfo.ls < lo or pinfo.le > hi then
+      echo.error("Outside narrowed region")
+      return
+    end
+  end
+  local target, default_date, initial
+  if pinfo then
+    for _, e in ipairs(pinfo.entries) do
+      if e.name == what then target = e break end
+    end
+  end
+  if target then
+    local od, ot = parse_ts_body(target.body)
+    if od then
+      default_date = od
+      initial = org_date.format_iso(od)
+      if ot then initial = initial .. " " .. ot end
+    end
+  end
+  local label = what == "SCHEDULED" and "Scheduled" or "Deadline"
+  local date = read_planning_date(buf, label, default_date, initial or "")
+  if not date then return end
+  local suffix = target and body_suffix(target.body) or nil
+  local entry = planning_entry(what, date, date.time, suffix)
+  local old_line, old_col = point_line_col(v, buf)
+  local edits = {}
+  if pinfo then
+    local others = {}
+    for _, e in ipairs(pinfo.entries) do
+      if e.name ~= what then others[#others + 1] = e.raw end
+    end
+    local new_text = pinfo.indent .. entry
+    if #others > 0 then new_text = new_text .. " " .. table.concat(others, " ") end
+    if new_text ~= pinfo.text then edits[1] = { pinfo.ls, pinfo.le, new_text } end
+  else
+    if le < lo or le > hi then
+      echo.error("Outside narrowed region")
+      return
+    end
+    edits[1] = { le, le, "\n" .. entry }
+  end
+  if #edits == 0 then return end
+  if not apply_edits(buf, edits) then return end
+  if not pinfo and old_line > sl then
+    set_point_line_col(v, buf, old_line + 1, old_col)
+  else
+    set_point_line_col(v, buf, old_line, old_col)
+  end
+  echo.show(label .. " " .. org_date.format_stamp(date):gsub("^<", "on <"))
+end
+
+commands.define("org_schedule", function() set_planning("SCHEDULED") end,
+  "Set or edit the SCHEDULED date of the current heading")
+commands.define("org_deadline", function() set_planning("DEADLINE") end,
+  "Set or edit the DEADLINE date of the current heading")
+
+---------------------------------------------------------------------------
+-- TODO states and statistic cookies
+---------------------------------------------------------------------------
+
+local function next_cookie(text, from)
+  local a = text:find("%[%d+/%d+%]", from)
+  local b = text:find("%[%d+%%%]", from)
+  if a and b then return a < b and a or b end
+  return a or b
+end
+
+local function replace_cookies(text, done, total)
+  local out, pos = {}, 1
+  while true do
+    local s = next_cookie(text, pos)
+    if not s then out[#out + 1] = text:sub(pos) break end
+    local e = text:find("]", s, true)
+    if not e then out[#out + 1] = text:sub(pos) break end
+    local sub = text:sub(s, e)
+    local repl = sub
+    local a = sub:match("^%[(%d+)/(%d+)%]$")
+    if a then
+      repl = string.format("[%d/%d]", done, total)
+    else
+      local p = sub:match("^%[(%d+)%%%]$")
+      if p then repl = string.format("[%d%%]", math.floor(done * 100 / math.max(1, total))) end
+    end
+    out[#out + 1] = text:sub(pos, s - 1) .. repl
+    pos = e + 1
+  end
+  return table.concat(out)
+end
+
+local function rewrite_todo(core_line, next_state)
+  local stars, rest = core_line:match("^(%*+)(.*)$")
+  if not stars then return nil end
+  if rest == "" or not rest:match("^[ \t]") then return nil end
+  local body = rest:match("^[ \t]+(.*)$") or ""
+  local word, after = body:match("^(%S+)(.*)$")
+  local state
+  if (word == "TODO" or word == "DONE") and (after == "" or after:match("^[ \t]")) then
+    state = word
+    body = after:match("^[ \t]*(.*)$")
+  end
+  local target
+  if state == nil then target = "TODO"
+  elseif state == "TODO" then target = "DONE"
+  else target = nil end
+  local prefix = stars .. " "
+  if target then prefix = prefix .. target .. " " end
+  return prefix .. body, state, target
+end
+
+commands.define("org_todo", function()
+  local buf, v = buffer.current(), view.current()
+  if not org_buffer(buf) then return end
+  local tree = tree_of(buf)
+  local h, sec, sl, ls, le = current_heading(buf, tree)
+  if not h then return end
+  local line_text = buf:read(ls, le - ls)
+  local body, tagstr = split_tags(line_text, h)
+  local new_body, old_state, new_state = rewrite_todo(body)
+  if not new_body then echo.error("Not on a heading") return end
+  if new_state == "DONE" then
+    local pinfo = planning_at(buf, tree, sec, sl)
+    if pinfo then
+      for _, e in ipairs(pinfo.entries) do
+        if (e.name == "SCHEDULED" or e.name == "DEADLINE") and has_repeater(e.body) then
+          echo.error("Repeating dates are not supported yet")
+          return
+        end
+      end
+    end
+  end
+  local new_line = new_body
+  if tagstr then
+    new_line = align_tags(new_body, tagstr, vars.get("org_tags_column", buf))
+  end
+  local edits = {}
+  if new_line ~= line_text then edits[#edits + 1] = { ls, le, new_line } end
+  -- Update the direct parent heading's statistics cookie in the same undo step.
+  local parent = tree:parent(h)
+  if parent and parent._section then
+    local psec = parent._section
+    local pline = tree:line_start_of(psec)
+    local pls, ple = buf:line_bounds(pline)
+    local ptext = buf:read(pls, ple - pls)
+    if next_cookie(ptext, 1) then
+      local total, done = 0, 0
+      for _, c in ipairs(tree:children(parent)) do
+        local st
+        if c == h then st = new_state else st = c.todo end
+        if st then
+          total = total + 1
+          if st == "DONE" then done = done + 1 end
+        end
+      end
+      local new_ptext = replace_cookies(ptext, done, total)
+      if new_ptext ~= ptext then
+        local lo, hi = narrow.bounds(buf)
+        if pls >= lo and ple <= hi then
+          edits[#edits + 1] = { pls, ple, new_ptext }
+        end
+      end
+    end
+  end
+  if #edits == 0 then return end
+  local old_line, old_col = point_line_col(v, buf)
+  if not apply_edits(buf, edits) then return end
+  set_point_line_col(v, buf, old_line, old_col)
+  echo.show(new_state and ("TODO state changed to " .. new_state) or "TODO state removed")
+end, "Cycle the heading TODO state (none, TODO, DONE) and update parent cookies")
+
+---------------------------------------------------------------------------
+-- Priority
+---------------------------------------------------------------------------
+
+commands.define("org_priority", function()
+  local buf, v = buffer.current(), view.current()
+  if not org_buffer(buf) then return end
+  local tree = tree_of(buf)
+  local h, sec, sl, ls, le = current_heading(buf, tree)
+  if not h then return end
+  local line_text = buf:read(ls, le - ls)
+  local choice
+  local label = "Priority A-C, SPC to remove"
+  local function pick(ch) return function(state) choice = ch; state.accept() end end
+  prompt.read(label, {
+    exclusive = true,
+    keys = {
+      a = pick("A"), ["S-a"] = pick("A"), b = pick("B"), ["S-b"] = pick("B"),
+      c = pick("C"), ["S-c"] = pick("C"), space = pick("remove"),
+      enter = function(state) state.cancel() end,
+    },
+  })
+  if not choice then return end
+  local body, tagstr = split_tags(line_text, h)
+  local pstart, pend, pr = body:find("%[#([A-Z0-9]+)%]")
+  local new_body
+  if pr then
+    local close = body:find("]", pstart, true)
+    if choice == "remove" then
+      local after = close
+      if body:sub(after + 1, after + 1) == " " then after = after + 1 end
+      new_body = body:sub(1, pstart - 1) .. body:sub(after + 1)
+    else
+      new_body = body:sub(1, pstart - 1) .. "[#" .. choice .. "]" .. body:sub(close + 1)
+    end
+  else
+    if choice == "remove" then
+      echo.error("No priority cookie found in line")
+      return
+    end
+    local stars = body:match("^(%*+)")
+    if not stars then echo.error("Not on a heading") return end
+    local rest_start = #stars + 1
+    local ws = body:match("^[ \t]*", rest_start)
+    local content = rest_start + #ws
+    local word = body:match("^%S+", content)
+    local kw_end
+    if word == "TODO" or word == "DONE" then
+      local ch = body:sub(content + #word, content + #word)
+      if ch == "" or ch:match("[ \t]") then kw_end = content + #word - 1 end
+    end
+    if kw_end then
+      new_body = body:sub(1, kw_end) .. " [#" .. choice .. "]" .. body:sub(kw_end + 1)
+    else
+      -- A heading with tags only has lost the space after its stars to split_tags.
+      local gap = ws == "" and " " or ""
+      new_body = body:sub(1, content - 1) .. gap .. "[#" .. choice .. "] " .. body:sub(content)
+    end
+  end
+  local new_line = new_body
+  if tagstr then
+    new_line = align_tags(new_body, tagstr, vars.get("org_tags_column", buf))
+  end
+  local old_line, old_col = point_line_col(v, buf)
+  if apply_line(buf, v, old_line, old_col, ls, le, line_text, new_line) then
+    if choice == "remove" then echo.show("Priority removed")
+    else echo.show("Priority of current item set to " .. choice) end
+  end
+end, "Set or remove the priority of the current heading")
+
+---------------------------------------------------------------------------
+-- Tags
+---------------------------------------------------------------------------
+
+local function collect_tags(buf, tree)
+  local seen, list = {}, {}
+  local function add(tag)
+    if tag and tag ~= "" and not seen[tag] then
+      seen[tag] = true
+      list[#list + 1] = tag
+    end
+  end
+  for _, sec in ipairs(tree.sections) do
+    local h = sec.heading
+    if h then
+      if h.tag_ranges and #h.tag_ranges > 0 then
+        for _, t in ipairs(h.tags) do add(t) end
+      elseif sec.heading_line then
+        local _, tagstr = split_tags(sec.heading_line, h)
+        if tagstr then
+          for t in tagstr:gmatch(":([^:]+):") do add(t) end
+        end
+      end
+    end
+  end
+  local text = buf:text()
+  local pos = 1
+  while true do
+    local p = text:find("#+", pos, true)
+    if not p then break end
+    local ls = 0
+    for i = p - 1, 1, -1 do if text:byte(i) == 10 then ls = i break end end
+    local le = text:find("\n", p, true) or (#text + 1)
+    local val = text:sub(ls + 1, le - 1):match("^[ \t]*#%+[Tt][Aa][Gg][Ss]:[ \t]*(.*)$")
+    if val then
+      for tok in val:gmatch("%S+") do
+        local name = tok:gsub("%([^%)]*%)", "")
+        if name ~= "" and name ~= "|" then add(name) end
+      end
+    end
+    pos = le + 1
+  end
+  return list
+end
+
+local function tag_boundary(input)
+  local last = 0
+  for i = 1, #input do
+    local c = input:sub(i, i)
+    if c == ":" or c == " " or c == "\t" then last = i end
+  end
+  return last
+end
+
+local function parse_tag_input(text)
+  local tags = {}
+  for tok in text:gmatch("[^: \t]+") do tags[#tags + 1] = tok end
+  return tags
+end
+
+commands.define("org_set_tags", function()
+  local buf, v = buffer.current(), view.current()
+  if not org_buffer(buf) then return end
+  local tree = tree_of(buf)
+  local h, sec, sl, ls, le = current_heading(buf, tree)
+  if not h then return end
+  local line_text = buf:read(ls, le - ls)
+  local current = h.tags or {}
+  local candidates = collect_tags(buf, tree)
+  local source = {
+    category = "name",
+    sort = "alpha",
+    boundary = tag_boundary,
+    candidates = function()
+      local out = {}
+      for i, t in ipairs(candidates) do out[i] = { text = t } end
+      return out
+    end,
+  }
+  local initial = #current > 0 and (":" .. table.concat(current, ":") .. ":") or ""
+  local text = prompt.read("Tags", {
+    initial = initial,
+    history = "Org tags",
+    source = source,
+  })
+  if text == nil then return end
+  local tags = parse_tag_input(text)
+  local old_str = #current > 0 and (":" .. table.concat(current, ":") .. ":") or nil
+  local new_line
+  if #tags == 0 then
+    if not old_str then return end
+    local body = split_tags(line_text, h)
+    new_line = body
+    if new_line:match("^%*+$") then new_line = new_line .. " " end
+  else
+    local body = split_tags(line_text, h)
+    local tagstr = ":" .. table.concat(tags, ":") .. ":"
+    new_line = align_tags(body, tagstr, vars.get("org_tags_column", buf))
+  end
+  local old_line, old_col = point_line_col(v, buf)
+  apply_line(buf, v, old_line, old_col, ls, le, line_text, new_line)
+end, "Edit the tags of the current heading")
+
+---------------------------------------------------------------------------
+-- Keymap
+---------------------------------------------------------------------------
+
+local org_spec = modes.get_major("org-mode")
+if org_spec and org_spec.keymap then
+  local map = org_spec.keymap
+  keymap.bind(map, "C-c C-t", "org_todo")
+  keymap.bind(map, "C-c ,", "org_priority")
+  keymap.bind(map, "C-c C-q", "org_set_tags")
+  keymap.bind(map, "C-c C-s", "org_schedule")
+  keymap.bind(map, "C-c C-d", "org_deadline")
+end
+
+return M

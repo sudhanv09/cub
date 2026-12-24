@@ -31,6 +31,7 @@ local MODULES = {
   "cmd.sexp",
   "cmd.occur",
   "cmd.doc_edit",
+  "cmd.org_todo",
   "cmd.search_lines",
   "cmd.grep",    -- rg and fd (M-s r, M-s f)
   "cmd.notes",   -- Denote-style notes (C-c n)

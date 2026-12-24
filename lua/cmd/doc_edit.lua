@@ -808,6 +808,9 @@ local function compute_spans(buf, tree, first_line, last_line)
               if ts then
                 add(ls + ts - 1, ls + ts - 1 + #h.todo, "org_todo_keyword", 1)
               end
+              if h.todo == "DONE" and h.title_finish > h.title_start then
+                add(ls + h.title_start, ls + h.title_finish, "org_done_heading", 0)
+              end
             end
             if h.tag_ranges and #h.tag_ranges > 0 then
               local first_tag = h.tag_ranges[1]
@@ -837,6 +840,12 @@ local function compute_spans(buf, tree, first_line, last_line)
               add(bs, bf, "org_comment", 0)
             elseif kind == "drawer" or kind == "properties" then
               add(bs, bf, "org_drawer", 0)
+            elseif kind == "planning" then
+              local ptext = buf:read(bs, bf - bs)
+              for _, pattern in ipairs({ "SCHEDULED:%s*<[^>]*>", "DEADLINE:%s*<[^>]*>" }) do
+                local ps, pe = ptext:find(pattern)
+                if ps then add(bs + ps - 1, bs + pe, "org_scheduled", 0) end
+              end
             end
             if fmt.block_marker_kinds[kind] then
               local l1s, l1e = buf:line_bounds(bl)

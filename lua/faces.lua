@@ -357,5 +357,7 @@ M.define("org_block_body", { inherit = "code" }, "Org source/example block body:
 M.define("org_drawer", { inherit = "syntax_label" }, "Org drawers.")
 M.define("org_comment", { inherit = "syntax_comment" }, "Org comments.")
 M.define("org_checkbox", { inherit = "syntax_constant" }, "Org checkboxes.")
+M.define("org_scheduled", { inherit = "syntax_constant" }, "Org SCHEDULED and DEADLINE timestamps.")
+M.define("org_done_heading", { inherit = "shadow", italic = true }, "Org heading marked DONE.")
 
 return M
