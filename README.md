@@ -103,7 +103,7 @@ as one character.
 | Indent / dedent / newline with auto-indent | `Tab` / `S-Tab` / `Enter` or `C-j` |
 | Indent region / shift region | `C-M-\` / `C-x Tab` |
 | Comment region or line end / comment line | `M-;` / `C-x C-;` |
-| First non-blank / one space, none, original / delete spaces / delete blank lines | `M-m` / `M-SPC` / `M-\` / `C-x C-o` |
+| First non-blank (again: column 0) / one space, none, original / delete spaces / delete blank lines | `M-m` / `M-SPC` / `M-\` / `C-x C-o` |
 | Transpose characters / words / lines | `C-t` / `M-t` / `C-x C-t` |
 | Kill up to and including a character | `M-z` |
 | Fill paragraph / upcase, downcase region | `M-q` / `C-x C-u`, `C-x C-l` |

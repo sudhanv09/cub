@@ -10,7 +10,8 @@
 --                   fill_paragraph does (one undo step with the typed character)
 --
 -- Commands
---   back_to_indentation      M-m       move to the first non-whitespace character of the line
+--   back_to_indentation      M-m       move to the first non-whitespace character of the line;
+--                                      already there, to column 0
 --   cycle_spacing            M-SPC     cycle spacing around point: one space, no horizontal
 --                                      space, original spacing
 --   just_one_space           unbound   replace surrounding horizontal whitespace with one space
@@ -214,8 +215,10 @@ commands.define("back_to_indentation", function()
   e = math.min(e, hi)
   local lead = buf:read(s, e - s):match("^[ \t]*")
   -- a space carrying a combining mark is a character of its own, not indentation
-  v:set_point(buf:cluster_start(s + #lead), { extend = keymap.shift_held() })
-end, "Move to the first non-whitespace character on the line")
+  local target = buf:cluster_start(s + #lead)
+  if v:point() == target then target = s end
+  v:set_point(target, { extend = keymap.shift_held() })
+end, "Move to the first non-whitespace character on the line, or from there to column 0")
 
 local function apply_just_one_space(n)
   local buf, v = buffer.current(), view.current()
