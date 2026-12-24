@@ -36,6 +36,7 @@ local kill = require "cmd.kill"
 local files = require "cmd.files"
 
 local M = {}
+local histories = {} -- the open history buffers
 
 local PAGE = 100
 local FLUSH = 32
@@ -502,6 +503,7 @@ end
 
 local function new_history(repo, path)
   local buf = buffer.new(fresh_name("vcs-history", repo.name), { special = true, read_only = true })
+  histories[buf] = true
   buf.vcs_repo = repo
   buf.vcs_history = {
     repo = repo, path = path, filter = "", commits = {}, lines = {},
@@ -726,6 +728,7 @@ hooks.add("view_set_point", function(v, pos)
   end
 end)
 hooks.add("post_command", function()
+  if not next(histories) then return end
   local ok, list = pcall(window.list)
   if not ok then return end
   for _, w in ipairs(list) do
@@ -734,6 +737,7 @@ hooks.add("post_command", function()
 end)
 hooks.add("window_buffer_hidden", function(buf) stop_if_hidden(buf) end)
 hooks.add("buffer_killed", function(buf)
+  histories[buf] = nil
   local st = buf.vcs_history
   if st then stop_job_state(st) end
   local cs = buf.vcs_commit_view

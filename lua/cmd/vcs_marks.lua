@@ -103,6 +103,12 @@ local function push_view(view)
     end
     return
   end
+  -- An edit within a line leaves the same lines in view: nothing to ask or to push.
+  if last and last.buf_id == buf.id and last.gen == st.gen and last.text_gen ~= buf.gen
+    and last.scroll_line == view.scroll_line and last.line_count == buf:line_count() then
+    last.text_gen = buf.gen
+    return
+  end
   local vr
   local ok, res = pcall(core.ui.visible_range, view.id)
   if ok then vr = res end
@@ -116,9 +122,9 @@ local function push_view(view)
   local page = view:visible_lines() or 0
   local lo = math.max(0, first_line - page)
   local hi = math.min(buf:line_count() - 1, last_line + page)
-  if last and last.buf_id == buf.id and last.lo == lo and last.hi == hi
-    and last.gen == st.gen then
-    return
+  if last then
+    last.text_gen, last.scroll_line, last.line_count = buf.gen, view.scroll_line, buf:line_count()
+    if last.buf_id == buf.id and last.lo == lo and last.hi == hi and last.gen == st.gen then return end
   end
   local n = 0
   local ranges = st.ranges
@@ -312,10 +318,18 @@ end
 local function schedule_diff(buf, st, delay)
   cancel_diff(st)
   local seq = st.seq
-  st.edit_timer = timer.after(delay or PAUSE_MS, function()
+  st.edited = false
+  local function due()
     st.edit_timer = nil
-    start_diff(buf, st, seq)
-  end)
+    -- Typed since: another pause, instead of a new timer for every letter.
+    if st.edited then
+      st.edited = false
+      st.edit_timer = timer.after(PAUSE_MS, due)
+    else
+      start_diff(buf, st, seq)
+    end
+  end
+  st.edit_timer = timer.after(delay, due)
 end
 
 local function load_base(buf, st, force)
@@ -486,11 +500,17 @@ hooks.add("after_change", function(buf, start, new_finish, old_len)
   clear_inline(buf)
   if st.pre_lines then
     local dl = buf:line_count() - st.pre_lines
-    shift_ranges(st, st.pre_line, st.pre_col, dl, buf:line_count())
+    if dl ~= 0 then
+      shift_ranges(st, st.pre_line, st.pre_col, dl, buf:line_count())
+      bump(st)
+    end
     st.pre_lines, st.pre_line, st.pre_col = nil, nil, nil
-    bump(st)
   end
-  schedule_diff(buf, st, PAUSE_MS)
+  if st.edit_timer then
+    st.edited = true
+  else
+    schedule_diff(buf, st, PAUSE_MS)
+  end
 end)
 
 ---------------------------------------------------------------------------
