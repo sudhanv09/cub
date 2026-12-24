@@ -111,6 +111,9 @@ function M.apply(map)
   bind("M-=", "count_words")
   bind("C-x 8 enter", "insert_char")
   bind("M-(", "insert_parentheses")
+  bind("C-c s c", "change_pair")
+  bind("C-c s d", "delete_pair")
+  bind("C-c s w", "wrap_pair")
 
   -- Indentation & comments.
   bind("C-M-\\", "indent_region")

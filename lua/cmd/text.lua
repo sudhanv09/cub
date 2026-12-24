@@ -49,7 +49,11 @@
 --                                      the line (0 = top, negative from bottom)
 --   insert_char              C-x 8 enter  insert a character by hex code point (prefix repeats)
 --   reverse_region           unbound   reverse the order of the full lines in the region
---   delete_pair              unbound   delete the pair around or right after point
+--   change_pair              C-c s c   change the brackets or quotes around point: reads the new
+--                                      one (C-u N: the Nth ones out)
+--   delete_pair              C-c s d   delete the pair around or right after point (C-u N too)
+--   wrap_pair                C-c s w   put brackets or quotes around the region or the word at
+--                                      point
 --   insert_parentheses       M-(       wrap the region or the next N sexps in parentheses, else
 --                                      insert an empty pair
 --   auto_fill_mode           unbound   toggle automatic line filling while typing space or RET
@@ -1498,59 +1502,114 @@ local function pair_map(buf)
   return spec and spec.pairs or vars.get("electric_pairs", buf)
 end
 
-commands.define("delete_pair", function()
-  local buf, v = buffer.current(), view.current()
+local BRACKETS = { ["("] = ")", ["["] = "]", ["{"] = "}" }
+
+-- The pair to act on, as the positions of its two characters: the empty one around pos, the
+-- string pos is in, the brackets that start at pos, else those around it. Each of the `levels`
+-- after the first is the brackets around the one before. nil, and an error when brackets do not
+-- match.
+local function find_pair(buf, pos, levels)
   local lo, hi = narrow_bounds(buf)
-  local pos = v:point()
   local map = pair_map(buf)
-  local function delete_both(open_pos, close_pos)
-    edit.delete(buf, close_pos, close_pos + 1)
-    edit.delete(buf, open_pos, open_pos + 1)
+  local function closes(open_pos, close_pos)
+    local open = buf:read(open_pos, 1)
+    return (map[open] or BRACKETS[open]) == buf:read(close_pos, 1)
   end
-  if pos > lo and pos < hi then
-    local open = buf:read(pos - 1, 1)
-    local close = map[open]
-    if close and buf:read(pos, 1) == close then
-      edit.delete(buf, pos - 1, pos + 1)
-      v:set_point(pos - 1)
-      return
+  local function around(at)
+    local open, close = sexp.enclosing_bracket(buf, at)
+    if open and close and open >= lo and close < hi and close >= at and closes(open, close) then return open, close end
+  end
+  local function first()
+    if pos > lo and pos < hi and closes(pos - 1, pos) then return pos - 1, pos end
+    local st, en, closed = sexp.string_bounds(buf, pos)
+    if st and closed and st >= lo and en <= hi then return st, en - 1 end
+    if pos < hi and (map[buf:read(pos, 1)] or BRACKETS[buf:read(pos, 1)]) then
+      local after, err = sexp.move(buf, pos, 1)
+      if err then return nil, err end
+      if after and after > pos + 1 and after <= hi and closes(pos, after - 1) then return pos, after - 1 end
     end
+    return around(pos)
   end
-  local st, en, closed = sexp.string_bounds(buf, pos)
-  if st and en and closed and en > st and pos >= st and pos < en and st >= lo and en <= hi then
-    local newp = pos > st and pos - 1 or st
-    delete_both(st, en - 1)
-    v:set_point(math.max(lo, math.min(newp, buf:len())))
+  local open, close = first()
+  for _ = 2, levels do
+    if not open then break end
+    open, close = around(open)
+  end
+  return open, close
+end
+
+local function pair_at_point(buf, pos)
+  local open, close = find_pair(buf, pos, math.max(1, commands.numeric_prefix(1)))
+  if open then return open, close end
+  if close then echo.error(close) else echo.show("No pair at point") end
+end
+
+-- Asks for a character and returns the pair it stands for: either bracket gives both, any other
+-- punctuation is on both sides. nil when cancelled.
+local function read_pair(buf, label)
+  echo.show(label)
+  local key = keymap.read_key()
+  if not key or key == "escape" then
+    echo.show("Quit")
     return
   end
-  if pos < hi then
-    local open = buf:read(pos, 1)
-    local close = map[open]
-    if close then
-      local after, err = sexp.move(buf, pos, 1)
-      if err then
-        echo.error(err)
-        return
-      end
-      if after and after > pos + 1 and after <= hi and buf:read(after - 1, 1) == close then
-        delete_both(pos, after - 1)
-        v:set_point(pos)
-        return
+  local map = pair_map(buf)
+  for _, pairs_known in ipairs { map, BRACKETS, { ["<"] = ">" } } do
+    for open, close in pairs(pairs_known) do
+      if key == open or key == close then
+        echo.clear()
+        return open, close
       end
     end
   end
-  local at, close_pos = sexp.enclosing_bracket(buf, pos)
-  if at and close_pos and at >= lo and close_pos + 1 <= hi then
-    local open = buf:read(at, 1)
-    local close = map[open]
-    if close and close_pos >= pos and buf:read(close_pos, 1) == close then
-      delete_both(at, close_pos)
-      v:set_point(pos - 1)
-      return
-    end
+  if key:match("^%p$") then
+    echo.clear()
+    return key, key
   end
-  echo.show("No pair at point")
-end, "Delete the pair around or right after point")
+  echo.show("Not a bracket or quote: " .. key)
+end
+
+commands.define("delete_pair", function()
+  local buf, v = buffer.current(), view.current()
+  local pos = v:point()
+  local open, close = pair_at_point(buf, pos)
+  if not open then return end
+  edit.delete(buf, close, close + 1)
+  edit.delete(buf, open, open + 1)
+  v:set_point(pos > open and pos - 1 or pos)
+end, "Delete the pair around or right after point; with C-u N the Nth one out")
+
+commands.define("change_pair", function()
+  local buf, v = buffer.current(), view.current()
+  local pos = v:point()
+  local open, close = pair_at_point(buf, pos)
+  if not open then return end
+  local old = buf:read(open, 1)
+  local new_open, new_close = read_pair(buf, "Change " .. old .. " to: ")
+  if not new_open then return end
+  edit.replace(buf, close, close + 1, new_close)
+  edit.replace(buf, open, open + 1, new_open)
+  v:set_point(pos)
+end, "Change the brackets or quotes around point to others; with C-u N the Nth ones out")
+
+commands.define("wrap_pair", function()
+  local buf, v = buffer.current(), view.current()
+  local pos = v:point()
+  local s, e = v:selection()
+  local selected = s ~= nil
+  if not selected then
+    local lo, hi = narrow_bounds(buf)
+    s, e = pos, pos
+    while s > lo and config.word_char(buf:read(buf:prev_char(s), s - buf:prev_char(s))) do s = buf:prev_char(s) end
+    while e < hi and config.word_char(buf:read(e, buf:next_char(e) - e)) do e = buf:next_char(e) end
+  end
+  local open, close = read_pair(buf, "Wrap in: ")
+  if not open then return end
+  edit.insert(buf, e, close)
+  edit.insert(buf, s, open)
+  v:deactivate_mark()
+  v:set_point(selected and e + 2 or pos + 1)
+end, "Put brackets or quotes around the region, or the word at point")
 
 commands.define("insert_parentheses", function()
   local buf, v = buffer.current(), view.current()

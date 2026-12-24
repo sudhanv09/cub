@@ -129,6 +129,8 @@ as one character.
 | Highlight symbol / text / remove | `M-s h .` / `M-s h r` / `M-s h u` |
 | Edit the lines of `*Occur*`: start / apply / discard | `e` / `C-c C-c` / `C-c C-k` |
 | Top, middle, bottom of the window | `M-r` |
+| Change / delete the brackets or quotes around the cursor | `C-c s c` / `C-c s d` (`M-2` first for the next ones out) |
+| Put brackets or quotes around the selection or word | `C-c s w` |
 | Wrap in parentheses / insert character by code | `M-(` / `C-x 8 Enter` |
 | Join next kill to the last one | `C-M-w` |
 | Fold at point: toggle / close / open | `C-c f f` or `C-c Tab` / `C-c f c` / `C-c f o` |
