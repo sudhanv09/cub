@@ -130,6 +130,7 @@ as one character.
 | Undo / redo a change of the window layout | `C-c Left` / `C-c Right` |
 | Next command in another window / kill buffer and window | `C-x 4 4` / `C-x 4 0` |
 | Highlight symbol (again: off) / text / remove | `M-s h .` / `M-s h r` / `M-s h u` |
+| Merge conflicts: next / previous; keep ours / theirs / both / base | `C-c ^ n` / `C-c ^ p`; `C-c ^ m` / `o` / `a` / `b` (in files with markers) |
 | Next / previous occurrence of the symbol at point | `M-s h n` / `M-s h p` |
 | Edit the lines of `*Occur*`: start / apply / discard | `e` / `C-c C-c` / `C-c C-k` |
 | Top, middle, bottom of the window | `M-r` |
@@ -280,6 +281,7 @@ Denote-style notes in `notes_directory` (default `~/notes`), named
 On by default; turn one off with `M-x electric_pair_mode`, or in `init.lua` with `cub.modes.disable_minor(nil, "electric_pair_mode")`.
 
 - `electric_pair_mode`: typing `(` inserts `()`, typing `)` steps over it, and an opener wraps the active region.
+- `merge_mode`: on by itself in an opened file with `<<<<<<<` conflict markers; colours the sides and gives the `C-c ^` keys. jj's own markers are coloured but not resolved.
 - `hl_todo_mode` (off until `M-x hl_todo_mode`, or `require("modes").enable_minor(nil, "hl_todo_mode")` in init.lua): TODO, FIXME, HACK, NOTE and XXX stand out, in comments where a grammar knows them, elsewhere as whole words. Words and faces: `hl_todo_words`, faces `hl_todo`, `hl_fixme`, `hl_note`.
 - `electric_indent_mode`: `Enter` indents after an opener or a block keyword, and closers return to their opener's level.
 - `show_paren_mode`: highlights the bracket matching the one at point.

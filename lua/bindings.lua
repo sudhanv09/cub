@@ -14,6 +14,7 @@ local MODULES = {
   "cmd.search",  -- search, query-replace
   "cmd.hi_lock", -- persistent highlights (M-s h)
   "cmd.hl_todo",  -- TODO, FIXME in comments
+  "cmd.merge",    -- merge conflicts (merge_mode)
   "cmd.nav",     -- go to line, brackets, paragraphs, mark ring, recenter
   "cmd.files",   -- save, save as, open, revert, autosave, quit
   "cmd.project", -- project roots, switching, project buffers and files (C-x p)

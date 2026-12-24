@@ -99,6 +99,7 @@ const LuaModule[*] LUA_MODULES = {
   { "cmd.search", $embed("../lua/cmd/search.lua") },
   { "cmd.hi_lock", $embed("../lua/cmd/hi_lock.lua") },
   { "cmd.hl_todo", $embed("../lua/cmd/hl_todo.lua") },
+  { "cmd.merge", $embed("../lua/cmd/merge.lua") },
   { "cmd.files", $embed("../lua/cmd/files.lua") },
   { "cmd.word", $embed("../lua/cmd/word.lua") },
   { "cmd.dabbrev", $embed("../lua/cmd/dabbrev.lua") },

@@ -30,7 +30,8 @@ Layer.__index = Layer
 local function visible(buf)
   local ranges, parts = {}, {}
   local line_count = buf:line_count()
-  for _, w in ipairs(window.list()) do
+  -- No windows yet while files named on the command line are opened.
+  for _, w in ipairs(window.current() and window.list() or {}) do
     local v = w.view
     if v.buf == buf then
       local vis = math.max(v:visible_lines(), 1)
