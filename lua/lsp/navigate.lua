@@ -21,6 +21,7 @@ local echo = require "echo"
 local json = require "json"
 local lsp = require "lsp"
 local minibuffer = require "minibuffer"
+local orderless = require "orderless"
 local text = require "lsp.text"
 local timer = require "timer"
 local view = require "view"
@@ -201,7 +202,9 @@ local function document_symbols_job(buf, answers, err)
             failed(err, "No symbols in this file")
           else
             local places = job.places
-            timer.after(0, function() later(function() xref.pick("symbol", places) end) end)
+            timer.after(0, function() later(function()
+              xref.pick("symbol", places, { source = { styles = { "symbol" } } })
+            end) end)
           end
           return true
         end
@@ -255,6 +258,15 @@ end, "pick a symbol of this file from a list, with preview")
 
 -- The servers filter; every answer of theirs is a match.
 completion.styles.server = function() return true end
+
+local symbol_field, symbol_matcher
+completion.styles.symbol = function(field, text)
+  if field == "" then return true end
+  if field ~= symbol_field then
+    symbol_field, symbol_matcher = field, orderless.compile(field)
+  end
+  return symbol_matcher:match(text)
+end
 
 commands.define("lsp_workspace_symbols", function()
   local buf = buffer.current()

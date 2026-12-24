@@ -144,8 +144,12 @@ test("twenty thousand symbols are built in timer slices", function()
     end
     decoding = 0
   end
+  local xref = require "xref"
+  local real_pick, picked = xref.pick, nil
+  xref.pick = function(_, places) picked = places end
   commands.run("lsp_symbols")
-  pump(function() return require("completion_list").state() ~= nil end, "the symbols", 10000, on_event)
+  pump(function() return picked and #picked == 20000 end, "the symbols", 10000, on_event)
+  xref.pick = real_pick
   json.decode = real_decode
   H.ok(max_work <= 8, ("processing a message took %.1f ms beyond decoding"):format(max_work))
   H.ok(max_timer <= 8, ("a timer event took %.1f ms"):format(max_timer))
