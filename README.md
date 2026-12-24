@@ -165,6 +165,10 @@ Each language needs its grammar, a library named `libtree-sitter-<language>.so`.
 | `C-c C-l` / `C-c C-o` | Insert or edit a link / follow the link at point |
 | `C-c C-x C-f` | Follow with `*`, `/`, `_`, `=`, `~` or `+` to wrap or unwrap the selection |
 | `C-c C-j`, `M-g i` | Pick a heading with preview |
+| `C-c C-t` | Cycle a heading between no state, `TODO` and `DONE`; update parent `[2/5]` / `[40%]` cookies (refuses `DONE` while a scheduled/deadline repeater is present: repeating dates are not supported yet) |
+| `C-c ,` | Set the priority `[#A]`-`[#C]`, or remove it with `Space` |
+| `C-c C-q` | Edit the heading tags, with completion from the file and `#+TAGS` |
+| `C-c C-s` / `C-c C-d` | Set or edit `SCHEDULED` / `DEADLINE`; the prompt takes `2027-01-05`, `5`, `jan 5`, `fri`, `+3d`, `+2w`, `+1m`, `tomorrow` and an optional `14:30` |
 
 Headings fold through the `doc` fold provider (`cub.config.fold_provider = "doc"` selects it explicitly); Markdown headings fold on their underline for setext headings, and fenced code blocks fold on their first line. Markdown structure commands check the heading structure they would produce before changing any text: if a move, indent or insertion would create, remove or alter headings by accident (for example an unclosed fence swallowing a heading), nothing is changed and the echo area says why; a heading requested inside a closed code block is placed after the block. Ordered lists renumber after list commands; Org respects `[@N]` counters, and Markdown continuation lines and fenced code bodies follow the marker width when `9.` becomes `10.`. Org links follow web links with `cub.config.org_link_opener` (default `xdg-open`), file links with `::line` and `::*Heading` inside cub, and internal heading, `CUSTOM_ID` and `<<target>>` links; `shell:` and `elisp:` links are refused. Markdown links use `[text](url)` (URLs with spaces or parentheses are written `<...>`), follow file links relative to the file and GitHub-style `#heading` anchors, and resolve reference links through the document model; `C-c C-x C-f` accepts `b`, `i`, `c`, `s` for bold, italic, code and strike, and raw `~` / `` ` `` where unambiguous. Markdown headings are levels 1-6 (promoting/demoting changes the setext underline or `#` run and its closing sequence; demoting past 6 does nothing and says so). `Tab`, `S-Tab`, `M-Up`, `M-Down` and `M-g i` keep their global meanings outside these buffers.
 
@@ -473,6 +477,7 @@ cub.hook("after_save", function(buf) cub.echo.show("wrote " .. buf.path) end)
 | `whitespace_style` | `{ "tabs", "trailing" }` | What `whitespace_mode` shows; also `"spaces"` |
 | `fold_provider` | `nil` | How folds are found: `"marker"`, `"delimiter"`, `"indent"`, `"doc"` or `"treesit"` (`nil`: try providers by priority) |
 | `org_link_opener` | `nil` | Program that opens web links (`nil`: `xdg-open`) |
+| `org_tags_column` | `-77` | Column Org tags are aligned to (negative: right edge) |
 | `ui.pad_x` / `ui.pad_y` | `16` / `12` | Text padding in pixels |
 | `ui.tab_width` | `2` | Columns per tab stop |
 | `ui.line_numbers`, `ui.cursor_style` | `"relative"`, `"bar"` | Gutter and cursor |
