@@ -1,5 +1,8 @@
 -- Org editing commands: colours, folding, headings, lists, links, emphasis, picker,
 -- read-only/narrow/CRLF/UTF-8 handling, a random structure fuzz and undo.
+-- Like the rest of the Lua suite this runs on the interpreter path: no trace warm-up in
+-- short one-shot tests, and one code path for random operations.  The tests were also
+-- checked with the JIT on (removing this line) and pass there too.
 jit.off()
 local H = dofile("test/lua/helpers.lua")
 local core = require "core"
