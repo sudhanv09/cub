@@ -24,6 +24,7 @@ const LuaModule[*] LUA_MODULES = {
   { "lsp.hover", $embed("../lua/lsp/hover.lua") },
   { "lsp.refactor", $embed("../lua/lsp/refactor.lua") },
   { "xref", $embed("../lua/xref.lua") },
+  { "view_spans", $embed("../lua/view_spans.lua") },
   { "hooks", $embed("../lua/hooks.lua") },
   { "proc", $embed("../lua/proc.lua") },
   { "echo", $embed("../lua/echo.lua") },
