@@ -5,6 +5,9 @@
 --   edit.insert(buf, pos, text, opts?) -> end_pos
 --   edit.delete(buf, start, finish, opts?) -> removed_text
 --   edit.replace(buf, start, finish, text, opts?) -> end_pos
+--   edit.replace_changed(buf, start, finish, text, opts?)
+--       as replace, but touches only what differs between its first and last changed character,
+--       so that points and markers in the rest stay where they are
 --   opts.undo == false skips undo recording (used by the undo module itself)
 --   edit.marker(buf, pos, advance?) -> m      m.pos follows every edit; with advance=true an
 --                                              insertion exactly at m.pos moves it to the end
@@ -185,6 +188,23 @@ function M.replace(buf, s, e, text, opts)
   end
   M.delete(buf, s, e, opts)
   return M.insert(buf, s, text, opts)
+end
+
+function M.replace_changed(buf, s, e, text, opts)
+  local old = buf:read(s, e - s)
+  if old == text then return end
+  local most = math.min(#old, #text)
+  local head, tail = 0, 0
+  while head < most and old:byte(head + 1) == text:byte(head + 1) do head = head + 1 end
+  while tail < most - head and old:byte(#old - tail) == text:byte(#text - tail) do tail = tail + 1 end
+  -- Never through the middle of a character.
+  local function inside(str, at)
+    local b = str:byte(at)
+    return b ~= nil and b >= 0x80 and b < 0xC0
+  end
+  while head > 0 and (inside(old, head + 1) or inside(text, head + 1)) do head = head - 1 end
+  while tail > 0 and (inside(old, #old - tail + 1) or inside(text, #text - tail + 1)) do tail = tail - 1 end
+  M.replace(buf, s + head, e - tail, text:sub(head + 1, #text - tail), opts)
 end
 
 function M.marker(buf, pos, advance)

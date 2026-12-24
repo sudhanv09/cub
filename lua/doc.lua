@@ -835,6 +835,15 @@ end
 local buffer_states = setmetatable({}, { __mode = "k" })
 local hooks_installed = false
 
+local function format_from_buf(buf)
+  local mode = buf.major_mode or ""
+  if type(mode) == "table" then mode = mode.name or "" end
+  mode = mode:lower()
+  if mode:find("markdown") then return "markdown" end
+  if mode ~= "org-mode" and buf.path and buf.path:lower():match("%.md$") then return "markdown" end
+  return "org"
+end
+
 local function install_hooks()
   if hooks_installed then return end
   hooks_installed = true
@@ -847,6 +856,14 @@ local function install_hooks()
     local d = buffer_states[buf]
     if d then d:dirty_all() end
   end)
+  hooks.add("major_mode_changed", function(buf)
+    local d = buffer_states[buf]
+    local format = d and (d.opts.format or format_from_buf(buf))
+    if d and format ~= d.format then
+      d:dirty_all()
+      d.format = format
+    end
+  end)
   hooks.add("buffer_killed", function(buf)
     buffer_states[buf] = nil
   end)
@@ -854,14 +871,6 @@ end
 
 local BufDoc = {}
 BufDoc.__index = BufDoc
-
-local function format_from_buf(buf)
-  local mode = buf.major_mode or ""
-  if type(mode) == "table" then mode = mode.name or "" end
-  if mode:lower():find("markdown") then return "markdown" end
-  if buf.path and buf.path:lower():match("%.md$") then return "markdown" end
-  return "org"
-end
 
 function BufDoc:refresh()
   local text = self.buf:text()

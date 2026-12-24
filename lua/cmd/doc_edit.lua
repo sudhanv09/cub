@@ -22,6 +22,8 @@
 --   doc_emphasize          C-c C-x C-f  followed by * / _ = ~ +: wrap or unwrap
 --   doc_headings           C-c C-j, M-g i  pick a heading with preview
 --
+-- In a table TAB, S-TAB, the Meta-arrows and C-c C-c work on its cells: see cmd.doc_table.
+--
 -- Variables
 --   org_link_opener   program used for web links (nil: xdg-open)
 local core = require "core"
@@ -42,6 +44,7 @@ local narrow = require "narrow"
 local xref = require "xref"
 local config = require "config"
 local proc = require "proc"
+local doc_table = require "cmd.doc_table"
 
 local M = {}
 
@@ -1128,6 +1131,7 @@ local function global_cycle_ranges(buf, tree, kind)
 end
 
 commands.define("doc_global_cycle", function()
+  if doc_table.run("previous_cell") then return end
   local v = view.current()
   local buf = v.buf
   local tree = tree_of(buf)
@@ -1162,6 +1166,7 @@ local function block_at_line(buf, tree, sec, line)
 end
 
 commands.define("doc_cycle", function()
+  if doc_table.run("next_cell") then return end
   local v = view.current()
   local buf = v.buf
   local line = buf:byte_to_line(v:point())
@@ -1495,6 +1500,7 @@ local function item_shift_cmd(buf, v, tree, fmt, line, delta)
 end
 
 commands.define("doc_promote", function()
+  if doc_table.run("column_left") then return end
   local buf, v = buffer.current(), view.current()
   if read_only(buf) then return end
   local tree = tree_of(buf)
@@ -1509,6 +1515,7 @@ commands.define("doc_promote", function()
 end, "Promote a heading, or outdent a list item with its children")
 
 commands.define("doc_demote", function()
+  if doc_table.run("column_right") then return end
   local buf, v = buffer.current(), view.current()
   if read_only(buf) then return end
   local tree = tree_of(buf)
@@ -1612,12 +1619,14 @@ local function subtree_shift(v, line, delta)
 end
 
 commands.define("doc_promote_subtree", function()
+  if doc_table.run("delete_column") then return end
   local buf, v = buffer.current(), view.current()
   if read_only(buf) then return end
   subtree_shift(v, buf:byte_to_line(v:point()), -1)
 end, "Promote every heading in the current subtree")
 
 commands.define("doc_demote_subtree", function()
+  if doc_table.run("insert_column") then return end
   local buf, v = buffer.current(), view.current()
   if read_only(buf) then return end
   subtree_shift(v, buf:byte_to_line(v:point()), 1)
@@ -2057,6 +2066,7 @@ local function move_item(v, line, delta)
 end
 
 commands.define("doc_move_subtree_up", function()
+  if doc_table.run("row_up") then return end
   local buf, v = buffer.current(), view.current()
   if read_only(buf) then return end
   local line = buf:byte_to_line(v:point())
@@ -2069,6 +2079,7 @@ commands.define("doc_move_subtree_up", function()
 end, "Move the current heading subtree or list item up past its sibling")
 
 commands.define("doc_move_subtree_down", function()
+  if doc_table.run("row_down") then return end
   local buf, v = buffer.current(), view.current()
   if read_only(buf) then return end
   local line = buf:byte_to_line(v:point())
@@ -2179,6 +2190,7 @@ collect_parent_updates = function(buf, tree, sec, item, edits)
 end
 
 commands.define("doc_toggle_checkbox", function()
+  if doc_table.run("align") then return end
   local buf, v = buffer.current(), view.current()
   if read_only(buf) then return end
   local line = buf:byte_to_line(v:point())
@@ -2885,6 +2897,9 @@ local DOC_KEYS = {
   { "M-S-right", "doc_demote_subtree" },
   { "M-up", "doc_move_subtree_up" },
   { "M-down", "doc_move_subtree_down" },
+  { "M-S-up", "doc_table_delete_row" },
+  { "M-S-down", "doc_table_insert_row" },
+  { "C-c -", "doc_table_insert_rule" },
   { "C-c C-c", "doc_toggle_checkbox" },
   { "C-c C-l", "doc_insert_link" },
   { "C-c C-o", "doc_open_link" },

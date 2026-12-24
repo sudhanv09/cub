@@ -331,12 +331,6 @@ local function parse_table(p, views, i, parent)
   local function split_row(v)
     local t = vtext(p, v)
     local cells = {}
-    local s = t
-    local trimmed = s:match("^ *|?(.*)|? *$") or s
-    local cstart = #t - #trimmed
-    -- walk chars splitting on unescaped |
-    local cur_start = nil
-    local pos = 1
     local bars = {}
     -- find unescaped pipes positions (1-based in t)
     local esc = false
@@ -346,25 +340,14 @@ local function parse_table(p, views, i, parent)
       elseif ch == "\\" then esc = true
       elseif ch == "|" then bars[#bars + 1] = k end
     end
-    -- skip leading pipe at indentation start
-    local first = bars[1]
-    local content_start = first and (first + 1) or 1
-    local last = bars[#bars]
-    local content_end = (last and last > first) and (last - 1) or #t
-    local prev = content_start
+    -- The bars around a row are optional.
+    local prev = 1
     local bounds = {}
-    for bi = 1, #bars do
-      local b = bars[bi]
-      if bi == 1 and t:sub(1, b - 1):match("^ *$") then
-        prev = b + 1
-      elseif bi == #bars and t:sub(b + 1, #t):match("^ *$") then
-        bounds[#bounds + 1] = { prev, b - 1 }
-      else
-        bounds[#bounds + 1] = { prev, b - 1 }
-        prev = b + 1
-      end
+    for bi, b in ipairs(bars) do
+      if bi > 1 or not t:sub(1, b - 1):match("^ *$") then bounds[#bounds + 1] = { prev, b - 1 } end
+      prev = b + 1
     end
-    if #bounds == 0 then bounds[1] = { 1, #t } end
+    if #bounds == 0 or t:find("%S", prev) then bounds[#bounds + 1] = { prev, #t } end
     for _, b in ipairs(bounds) do
       local raw = t:sub(b[1], b[2])
       local lead = #raw:match("^ *")
@@ -391,8 +374,8 @@ local function parse_table(p, views, i, parent)
     dcells[1] = ds
   end
   for _, c in ipairs(dcells) do
-    local x = c:match("^ *(.*) *$")
-    if not x or not x:match("^:?%-+:?$") then return nil end
+    local x = c:match("^[ \t]*(.-)[ \t]*$")
+    if not x:match("^:?%-+:?$") then return nil end
     local left = x:sub(1, 1) == ":"
     local right = x:sub(-1) == ":"
     align[#align + 1] = (left and right and "center") or (left and "left") or (right and "right") or "none"
@@ -411,14 +394,9 @@ local function parse_table(p, views, i, parent)
   local function add_row(v, cells, row_type)
     local row = mk(p, "table_row", table_node, view_abs_start(p, v), view_abs_end(p, v), v.li, v.li,
       { cells = {}, row_type = row_type })
-    -- skip leading/trailing pipes for cell absolute ranges
-    local t = vtext(p, v)
-    local bar_indices = {}
-    for k = 1, #t do if t:sub(k, k) == "|" and (k == 1 or t:sub(k - 1, k - 1) ~= "\\") then bar_indices[#bar_indices + 1] = k end end
-    for ci, c in ipairs(cells) do
+    for _, c in ipairs(cells) do
       -- map cell bounds back to column offsets in exp
       local base_col = v.c1
-      local lead_pipe = (bar_indices[1] and t:sub(1, bar_indices[1] - 1):match("^ *$")) and 1 or 0
       local col_start = base_col + c.cs
       local col_end = base_col + c.ce
       local cell = mk(p, "table_cell", row, abs_col(p, v.li, col_start), abs_col(p, v.li, col_end), v.li, v.li,

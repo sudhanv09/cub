@@ -914,6 +914,7 @@ end
 
 local function auto_fill_after_space(buf, v)
   local pos = v:point()
+  if require("cmd.doc_table").in_table(buf, buf:byte_to_line(pos)) then return end
   auto_fill_line(buf, v, buf:byte_to_line(pos), v:column(pos), pos, true)
 end
 
@@ -921,6 +922,7 @@ local function auto_fill_after_ret(info)
   local buf = info.buf
   if buf ~= buffer.current() then return end
   local v = view.current()
+  if require("cmd.doc_table").in_table(buf, info.line) then return end
   auto_fill_line(buf, v, info.line, info.col, v:point(), false)
 end
 

@@ -300,6 +300,7 @@ end
 
 commands.define("newline_and_indent", function()
   local buf, v = buffer.current(), view.current()
+  if hooks.run_filter("newline", false, buf, v) then return end
   if electric(buf) then return electric_newline(buf, v) end
   local from = v:selection() or v:point()
   local start = buf:line_to_byte(buf:byte_to_line(from))

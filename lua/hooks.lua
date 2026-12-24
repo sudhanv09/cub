@@ -16,6 +16,8 @@
 --   before_change(buf, start, finish)          text in [start, finish) is about to change
 --   after_change(buf, start, new_finish, old_len)
 --   pre_command(name) / post_command(name)
+--   newline(false, buf, view)                  a filter: true when RET did something else than
+--                                              inserting a newline
 --   pre_event(ev)                              every dispatched event, before it is handled; ev is
 --                                              valid only during the call
 --   post_event()                               every dispatched event (keys, mouse motion,

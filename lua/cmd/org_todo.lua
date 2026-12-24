@@ -93,22 +93,7 @@ local function apply_edits(buf, edits)
       return false
     end
   end
-  for _, e in ipairs(edits) do
-    -- Only what differs, so that points of other windows in the rest of the line stay.
-    local old, new = buf:read(e[1], e[2] - e[1]), e[3]
-    local most = math.min(#old, #new)
-    local head, tail = 0, 0
-    while head < most and old:byte(head + 1) == new:byte(head + 1) do head = head + 1 end
-    while tail < most - head and old:byte(#old - tail) == new:byte(#new - tail) do tail = tail + 1 end
-    -- Never through the middle of a character.
-    local function inside(s, at)
-      local b = s:byte(at)
-      return b ~= nil and b >= 0x80 and b < 0xC0
-    end
-    while head > 0 and (inside(old, head + 1) or inside(new, head + 1)) do head = head - 1 end
-    while tail > 0 and (inside(old, #old - tail + 1) or inside(new, #new - tail + 1)) do tail = tail - 1 end
-    edit.replace(buf, e[1] + head, e[2] - tail, new:sub(head + 1, #new - tail))
-  end
+  for _, e in ipairs(edits) do edit.replace_changed(buf, e[1], e[2], e[3]) end
   return true
 end
 
