@@ -611,10 +611,6 @@ local function parse_list(p, i, parent, stop_line)
     -- trailing blanks belong to the gap, not the item
     while it_last > lfirst and is_blank(p.lines[it_last].text) do it_last = it_last - 1 end
     local content_start = line.start + m.ws + #m.bullet
-    if m.after == "" then
-      -- "- " had a trailing space consumed in bullet? content starts at eol
-      content_start = line.start + #m.ws + #m.bullet
-    end
     while content_start < line.eol and (p.text:sub(content_start + 1, content_start + 1) == " " or p.text:sub(content_start + 1, content_start + 1) == "\t") do
       content_start = content_start + 1
     end
