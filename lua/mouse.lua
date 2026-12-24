@@ -29,7 +29,7 @@
 --   the line with its newline, a fourth starts over; a drag then extends by that unit.
 --   Shift+press extends the region from point. A drag sets the mark once the pointer leaves
 --   the anchor and moves point in the same view, clamped to its text when outside it.
---   A click (release without having moved) on a link in *Help* follows it, and on a row of
+--   A click (release without having moved) on a link in *Help* or *Compile* follows it, and on a row of
 --   the completion list accepts that candidate as Enter does (which does not select the
 --   window); the list takes every event over its rectangle, never the window under it. The
 --   completion popup (completion_popup) does the same: a click takes the row, the wheel scrolls.
@@ -164,9 +164,10 @@ end
 local function link_at(win, x, y)
   local v = win.view
   local buf = v.buf
-  if minibuffer.active() or not buf._help_links then return nil end
+  local links = buf._help_links or buf._links
+  if minibuffer.active() or not links then return nil end
   local pos = char_pos(v, x, y)
-  for _, link in ipairs(buf._help_links) do
+  for _, link in ipairs(links) do
     if pos >= link.start and pos < link.finish then return "follow", pos end
   end
 end
@@ -182,7 +183,7 @@ local function activate(link)
     if win.deleted then return end
     window.select(win)
     win.view:set_point(link[2])
-    commands.run("help_follow")
+    commands.run(win.view.buf._follow or "help_follow")
   end
 end
 

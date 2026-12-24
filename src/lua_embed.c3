@@ -26,6 +26,7 @@ const LuaModule[*] LUA_MODULES = {
   { "xref", $embed("../lua/xref.lua") },
   { "view_spans", $embed("../lua/view_spans.lua") },
   { "places", $embed("../lua/places.lua") },
+  { "cmd.compile", $embed("../lua/cmd/compile.lua") },
   { "hooks", $embed("../lua/hooks.lua") },
   { "proc", $embed("../lua/proc.lua") },
   { "echo", $embed("../lua/echo.lua") },

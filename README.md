@@ -130,6 +130,7 @@ as one character.
 | Undo / redo a change of the window layout | `C-c Left` / `C-c Right` |
 | Next command in another window / kill buffer and window | `C-x 4 4` / `C-x 4 0` |
 | Highlight symbol (again: off) / text / remove | `M-s h .` / `M-s h r` / `M-s h u` |
+| Compile: run a shell command in the project root (remembered per project); in *Compile* stop / run again | `C-c c` (also `M-x recompile`, `compile_stop`); `C-c C-k` / `g` |
 | Next / previous place of the last *Grep* / *Occur* / *Compile* list | `M-g M-n` or ``C-x ` `` / `M-g M-p` |
 | Merge conflicts: next / previous; keep ours / theirs / both / base | `C-c ^ n` / `C-c ^ p`; `C-c ^ m` / `o` / `a` / `b` (in files with markers) |
 | Next / previous occurrence of the symbol at point | `M-s h n` / `M-s h p` |

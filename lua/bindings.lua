@@ -39,6 +39,7 @@ local MODULES = {
   "cmd.org_refile", -- moving headings to other files, the archive
   "cmd.search_lines",
   "cmd.grep",    -- rg and fd (M-s r, M-s f)
+  "cmd.compile",  -- shell commands and their places (C-c c)
   "cmd.notes",   -- Denote-style notes (C-c n)
   "cmd.macro",
   "cmd.register",
