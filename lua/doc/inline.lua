@@ -10,13 +10,14 @@
 --   looks_like_image(target) -> bool
 local M = {}
 
-function M.split_lines(text)
+function M.split_lines(text, tick)
   local lines, starts = {}, {}
   local n = #text
   local pos = 1
   local i = 0
   while pos <= n do
     i = i + 1
+    if tick and i % 256 == 0 then tick() end
     local nl = string.find(text, "\n", pos, true)
     local finish = nl or n
     local eol

@@ -122,14 +122,24 @@ for _ = 1, N3 do
 end
 print(string.format("heading delete incl. section parse: %.4f ms average (%d)", (os.clock() - tdel0) * 1000 / N3, N3))
 
--- 5. a single section over 64 KB parsed by 2 ms timer slices
-local big = { "* Big\n" }
-local line = ("Paragraph text with *bold* and a link https://example.org/x "):rep(2) .. "\n"
-for i = 1, 1200 do big[#big + 1] = line end
-local bigtext = table.concat(big)
-local btree = doc.parse(bigtext, "org")
+-- 5. a single 2 MB section: timer slices and a typed letter must be <= 4 ms
+local bigparts = { "* Big\n" }
+local blen = #bigparts[1]
+local bi = 0
+local bigunit = "A paragraph line with *bold* and a link https://example.org/x.\n"
+while blen < 2 * 1024 * 1024 do
+  bi = bi + 1
+  local l = bi .. " " .. bigunit
+  bigparts[#bigparts + 1] = l
+  blen = blen + #l
+end
+local bigtext = table.concat(bigparts)
+local bb = bufmod.new("big.org", { hidden = true })
+core.buf.insert(bb.id, 0, bigtext)
+local dbig = doc.for_buffer(bb)
+local btree = dbig:tree()
 local bsec = btree.sections[1]
-assert(bsec.length > 65536)
+assert(bsec.length > 2 * 1024 * 1024)
 local prev, stale = btree:blocks(bsec)
 assert(prev == nil and bsec.parsing and not bsec.ready)
 local tslices, tmax, ttotal = 0, 0, 0
@@ -141,7 +151,34 @@ while bsec.parsing do
   tslices = tslices + 1
   ttotal = ttotal + ms
   if ms > tmax then tmax = ms end
+  assert(ms <= 4, "timer slice over 4 ms: " .. ms)
 end
 assert(bsec.ready and #bsec.blocks > 0)
-print(string.format("large section (%d bytes) sliced: %.3f ms total, %d timer slices, max %.3f ms",
-  #bigtext, ttotal, tslices, tmax))
+local oldblocks = bsec.blocks
+print(string.format("2 MB single section parsed: %.3f ms total, %d timer slices, max %.3f ms",
+  ttotal, tslices, tmax))
+
+local bpos = math.floor(#bigtext / 2)
+local tedit = os.clock()
+edit.insert(bb, bpos, "x")
+local edit_ms = (os.clock() - tedit) * 1000
+assert(edit_ms <= 4, "letter event over 4 ms: " .. edit_ms)
+local tedge = dbig:tree()
+local nsec = tedge:section_at(bpos)
+local pblocks, pstale = tedge:blocks(nsec)
+assert(pblocks == oldblocks and pstale == true and nsec.parsing, "previous blocks + flag after edit")
+print(string.format("letter typed in 2 MB section: %.3f ms event", edit_ms))
+local rslices, rmax, rtotal = 0, 0, 0
+now = core.sys.now()
+while nsec.parsing do
+  local t = os.clock()
+  timer.fire(now + 100000)
+  local ms = (os.clock() - t) * 1000
+  rslices = rslices + 1
+  rtotal = rtotal + ms
+  if ms > rmax then rmax = ms end
+  assert(ms <= 4, "reparse timer slice over 4 ms: " .. ms)
+end
+assert(nsec.ready and nsec.blocks ~= nil)
+print(string.format("2 MB section reparse after letter: %.3f ms total, %d slices, max %.3f ms",
+  rtotal, rslices, rmax))

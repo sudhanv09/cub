@@ -158,8 +158,8 @@ end
 -- Finds the end of a list, item body, or heading section.  The helpers below
 -- assume lines are indexed 1..n (0-based line numbers stored on nodes).
 
-local function new_parser(text, format)
-  local lines, starts = inline.split_lines(text)
+local function new_parser(text, format, tick)
+  local lines, starts = inline.split_lines(text, tick)
   local p = {
     text = text, lines = lines, starts = starts, n = #lines,
     format = format or "org", blocks = {}, marks = {},
@@ -1067,50 +1067,17 @@ function M.split(text)
   return sections, todo_set
 end
 
-local RANGE_FIELDS = {
-  "start", "finish", "content_start", "content_end", "title_start", "title_finish",
-  "value_start", "value_end", "target_start", "target_finish", "desc_start", "desc_finish",
-  "checkbox_start", "checkbox_finish", "tag_start", "tag_finish",
-}
-
-local function shift_node(n, boff, loff)
-  for i = 1, #RANGE_FIELDS do
-    local f = RANGE_FIELDS[i]
-    if n[f] then n[f] = n[f] + boff end
-  end
-  if n.tag_ranges then
-    for i = 1, #n.tag_ranges do
-      local r = n.tag_ranges[i]
-      r.start = r.start + boff
-      r.finish = r.finish + boff
-    end
-  end
-  for _, key in ipairs { "scheduled", "deadline", "closed" } do
-    local ts = n[key]
-    if type(ts) == "table" and ts.kind == "timestamp" then
-      ts.start = ts.start + boff
-      ts.finish = ts.finish + boff
-    end
-  end
-  if n.line then n.line = n.line + loff end
-  if n.end_line then n.end_line = n.end_line + loff end
-end
-
 -- Parses only the body of one section.  Block ranges are relative to the
 -- section start.  `tick` (optional) is called regularly so a coroutine can
--- yield and slice a large section.
+-- yield and slice a large section.  The full section text is parsed directly
+-- (no body substring copy) and the heading line is skipped.
 function M.parse_body(section, todo_set, tick)
-  local body_text = string.sub(section.text, section.body_start + 1)
-  local p = new_parser(body_text, "org")
+  local p = new_parser(section.text, "org", tick)
   p.tick = tick
   p.todo_set = todo_set or TODO_DEFAULT
-  if p.n > 0 then parse_elements(p, 1, p.n, nil, {}) end
-  local boff, loff = section.body_start, section.body_line
-  for i = 1, #p.blocks do
-    local n = p.blocks[i]
-    shift_node(n, boff, loff)
-    n._section = section
-  end
+  local first_line = section.body_line + 1
+  if p.n >= first_line then parse_elements(p, first_line, p.n, nil, {}) end
+  for i = 1, #p.blocks do p.blocks[i]._section = section end
   return p.blocks
 end
 

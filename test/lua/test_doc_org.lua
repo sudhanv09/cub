@@ -1,5 +1,6 @@
 local H = dofile("test/lua/helpers.lua")
 local doc = require "doc"
+local core = require "core"
 
 -- ---------------------------------------------------------------------------
 -- Section splitting, lazy bodies, heading fields, reloading after edits
@@ -240,8 +241,16 @@ for iter = 1, 20000 do
   local fresh = doc.parse(text, "org")
   local ok, why = same_doc(kept, fresh)
   if not ok then
-    error(string.format("random edit %d failed (%s): start=%d old_len=%d ins=%q\ntext=%q\nkept=%q\nfresh=%q",
-      iter, why, start, old_len, ins, text, doc.rebuild(kept), doc.rebuild(fresh)))
+    local kr, fr = doc.rebuild(kept), doc.rebuild(fresh)
+    local dp = 1
+    while dp <= #kr and dp <= #fr and kr:sub(dp, dp) == fr:sub(dp, dp) do dp = dp + 1 end
+    local function secs(t)
+      local o = {}
+      for ii, sc in ipairs(t.sections) do o[#o+1] = ii .. ":" .. #sc.text .. (sc.heading and ("h" .. sc.heading.level) or "-") .. ":" .. string.format("%q", sc.text) end
+      return table.concat(o, "\n")
+    end
+    error(string.format("random edit %d failed (%s): start=%d old_len=%d ins=%q\nold=%q\ntext=%q\nkept=%q (len %d)\nfresh=%q (len %d)\nfirst diff %d kept=%q fresh=%q\nKEPT SECS:\n%s\nFRESH SECS:\n%s",
+      iter, why, start, old_len, ins, old_text, text, kr, #kr, fr, #fr, dp, kr:sub(dp, dp + 20), fr:sub(dp, dp + 20), secs(kept), secs(fresh)))
   end
   -- if the section count did not change, every old section outside the byte
   -- range touched by the edit must still be the same table at the same index
@@ -298,3 +307,133 @@ local job = doc.parse_sliced("* H\nbody\n", "org", {})
 local ok, err = pcall(function() job:step(2) end)
 org.parse_body = saved_parse_body
 H.ok(not ok and tostring(err):find("intentional parser failure", 1, true), "parser errors surface")
+
+-- ---------------------------------------------------------------------------
+-- Random documents from hostile Org fragments (broken blocks, NUL, invalid
+-- UTF-8, CRLF, half headings, TODO lines), edited through a real buffer.
+-- (Smaller rounds of build/orgcheck.lua's generator.)
+
+local bits = {
+  "* A\n", "** TODO [#A] b :x:y:\n", "*** DONE c\n", "*bold*\n", "\n", "\n\n",
+  "- item\n", "  - [ ] sub\n", "1. one\n", "#+begin_src lua\n", "#+end_src\n",
+  "#+BEGIN_QUOTE\n", "#+END_QUOTE\n", ":PROPERTIES:\n", ":ID: 1\n", ":END:\n",
+  "| a | b |\n", "|---+---|\n", "text here\n", "* ", "*", " ", "\n* ", "x",
+  "\t", "#+TODO: NEXT | GONE\n", "* NEXT z\n",
+  "SCHEDULED: <2026-12-24 Thu +1w>\n", "\r\n", "* crlf\r\n", "\0", "\255",
+  "é", "[fn:1] note\n", "# comment\n", ": fixed\n", "-----\n", "#+TODO:",
+  ":END", "*\n", "**\n",
+}
+local brnd = math.random
+math.randomseed(4242)
+local function rnd_doc(maxn)
+  local o = {}
+  for i = 1, brnd(0, maxn) do o[i] = bits[brnd(#bits)] end
+  return table.concat(o)
+end
+local function dump(v, seen, depth)
+  if type(v) ~= "table" then return type(v) == "string" and ("%q"):format(v) or tostring(v) end
+  if seen[v] then return "<ref>" end
+  seen[v] = true
+  local keys = {}
+  for k in pairs(v) do
+    if type(k) == "number" or (type(k) == "string" and k:sub(1, 1) ~= "_" and k ~= "parent"
+        and k ~= "gen" and k ~= "stale" and k ~= "tree" and k ~= "doc") then
+      keys[#keys + 1] = k
+    end
+  end
+  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  local out = {}
+  for i, k in ipairs(keys) do
+    if type(v[k]) ~= "function" then out[#out + 1] = tostring(k) .. "=" .. dump(v[k], seen, depth + 1) end
+  end
+  return "{" .. table.concat(out, ",") .. "}"
+end
+local function show(t)
+  local out = {}
+  for i, sec in ipairs(t.sections) do
+    if t.blocks_sync then t:blocks_sync(sec) end
+    out[i] = t:start_of(sec) .. "/" .. t:line_start_of(sec) .. " " .. dump(sec, {}, 0)
+  end
+  return out
+end
+local rounds, hostile_edits = 80, 0
+for round = 1, rounds do
+  local b = require("buffer").new("hostile" .. round .. ".org")
+  H.view():set_buffer(b)
+  require("buffer").set_current(b)
+  edit.replace(b, 0, 0, rnd_doc(40))
+  local d = doc.for_buffer(b, { format = "org" })
+  d:tree()
+  for _ = 1, 30 do
+    local len = b:len()
+    local st = brnd(0, len)
+    local fin = math.min(len, st + (brnd() < 0.4 and 0 or brnd(0, brnd() < 0.2 and 80 or 12)))
+    edit.replace(b, st, fin, brnd() < 0.3 and "" or rnd_doc(brnd() < 0.8 and 1 or 5))
+    hostile_edits = hostile_edits + 1
+    if brnd() < 0.5 then
+      local tr = d:tree()
+      local a, f = show(tr), show(doc.parse(b:text(), "org"))
+      local bad = #a ~= #f and ("sections " .. #a .. " vs " .. #f)
+      for i = 1, #f do
+        if not bad and a[i] ~= f[i] then bad = "section " .. i end
+      end
+      if bad then error(string.format("hostile edit %d (round %d): %s", hostile_edits, round, bad)) end
+    end
+  end
+  require("buffer").kill(b, { force = true })
+end
+H.ok(hostile_edits > 0, "hostile edits ran")
+
+-- A replaced section's parse job is cancelled.
+local ctree = doc.parse(bigtext, "org")
+local csec = ctree.sections[1]
+ctree:blocks(csec)
+H.ok(csec.parsing, "job started")
+local cnew = bigtext:sub(1, 200) .. "y" .. bigtext:sub(201)
+ctree:apply_edit(200, 201, 0, function(s, n) return cnew:sub(s + 1, s + n) end)
+H.ok(csec._job == nil and not csec.parsing, "replaced section job cancelled")
+
+-- 2 MB in one section: no timer event over 4 ms, and a typed letter event is
+-- also under 4 ms.
+local mbparts = { "* Big\n" }
+local mblen = #mbparts[1]
+local mbi = 0
+local mbunit = "A paragraph line with *bold* and a link https://example.org/x.\n"
+while mblen < 2 * 1024 * 1024 do
+  mbi = mbi + 1
+  local l = mbi .. " " .. mbunit
+  mbparts[#mbparts + 1] = l
+  mblen = mblen + #l
+end
+local mbtext = table.concat(mbparts)
+local mbuf = require("buffer").new("two-meg.org", { hidden = true })
+core.buf.insert(mbuf.id, 0, mbtext)
+local mdoc = doc.for_buffer(mbuf)
+local mtree = mdoc:tree()
+local msec = mtree.sections[1]
+mtree:blocks(msec)
+local mtimer = require("timer")
+local mnow = core.sys.now()
+local mcount = 0
+while msec.parsing do
+  local t = os.clock()
+  mtimer.fire(mnow + 100000)
+  local ms = (os.clock() - t) * 1000
+  mcount = mcount + 1
+  H.ok(ms <= 4, "2 MB timer slice <= 4 ms (got " .. ms .. ")")
+end
+H.ok(mcount >= 1 and msec.ready, "2 MB section parsed in timer slices")
+local mpos = math.floor(#mbtext / 2)
+local t0 = os.clock()
+edit.insert(mbuf, mpos, "x")
+local ems = (os.clock() - t0) * 1000
+H.ok(ems <= 4, "letter in 2 MB section <= 4 ms (got " .. ems .. ")")
+local mt2 = mdoc:tree()
+local ms2 = mt2:section_at(mpos)
+local pblocks, pstale = mt2:blocks(ms2)
+while ms2.parsing do
+  local t = os.clock()
+  mtimer.fire(core.sys.now() + 100000)
+  H.ok((os.clock() - t) * 1000 <= 4, "2 MB reparse slice <= 4 ms")
+end
+require("buffer").kill(mbuf, { force = true })

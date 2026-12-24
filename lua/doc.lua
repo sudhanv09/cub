@@ -274,8 +274,23 @@ function OrgTree:abs_range(node)
   return self:abs_start(node), self:abs_finish(node)
 end
 
+local function cancel_section_job(section)
+  local job = section._job
+  if job then
+    job.cancelled = true
+    if job.handle then
+      require("timer").cancel(job.handle)
+      job.handle = nil
+    end
+    section._job = nil
+    section.parsing = false
+  end
+end
+M.cancel_section_job = cancel_section_job
+
 local function start_section_job(tree, section, prev_blocks)
   local org = require "doc.org"
+  cancel_section_job(section)
   section.blocks = prev_blocks
   section.stale = prev_blocks ~= nil
   section.ready = false
@@ -288,8 +303,8 @@ local function start_section_job(tree, section, prev_blocks)
   local timer = require "timer"
   local function step()
     local job = section._job
-    if not job then return end
-    local deadline = os.clock() + 0.002
+    if not job or job.cancelled then return end
+    local deadline = os.clock() + 0.0015
     while coroutine.status(job.co) ~= "dead" do
       local ok, res = coroutine.resume(job.co)
       if not ok then
@@ -307,9 +322,10 @@ local function start_section_job(tree, section, prev_blocks)
       end
       if os.clock() >= deadline then break end
     end
-    if section._job then timer.after(0, step) end
+    if section._job and not job.cancelled then job.handle = timer.after(0, step) end
   end
-  timer.after(0, step)
+  local j0 = section._job
+  if j0 then j0.handle = timer.after(0, step) end
 end
 
 function OrgTree:blocks(section, opts)
@@ -330,11 +346,16 @@ end
 function OrgTree:blocks_sync(section)
   if section._job then
     local job = section._job
+    if job.handle then
+      require("timer").cancel(job.handle)
+      job.handle = nil
+    end
     while coroutine.status(job.co) ~= "dead" do
       local ok, res = coroutine.resume(job.co)
       if not ok then
         section._job = nil
         section.parsing = false
+        section._needs_parse = false
         error("doc: section parse: " .. tostring(res), 0)
       end
       if coroutine.status(job.co) == "dead" then
@@ -534,9 +555,79 @@ function OrgTree:_apply_todo_changes(removed, added)
 end
 
 function OrgTree:apply_edit(start, new_finish, old_len, read)
-  local old_text = new_finish - start
-  local delta = old_text - old_len
+  local new_len = new_finish - start
+  local delta = new_len - old_len
   local n = #self.sections
+  -- Fast path: an edit wholly inside one section's body that cannot create or
+  -- remove a heading or a TODO keyword line keeps section boundaries.  This
+  -- avoids re-splitting large sections for an ordinary typed letter.
+  local fast_sec = self:section_at(start)
+  local fast_sec2 = old_len > 0 and self:section_at(start + old_len - 1) or fast_sec
+  if fast_sec == fast_sec2 and n > 0 then
+    local idx = self._ords[fast_sec]
+    local sec_start = self:start_of(fast_sec)
+    local rel_start = start - sec_start
+    local rel_end = rel_start + old_len
+    if (not fast_sec.heading) or rel_start >= fast_sec.heading_bytes then
+      local old_sec_text = fast_sec.text
+      local ls = rel_start
+      while ls > 0 and string.sub(old_sec_text, ls, ls) ~= "\n" do ls = ls - 1 end
+      local le = rel_end
+      while le < #old_sec_text and string.sub(old_sec_text, le + 1, le + 1) ~= "\n" do le = le + 1 end
+      local ins = read(start, new_len)
+      local old_block = string.sub(old_sec_text, ls + 1, le)
+      local new_block = string.sub(old_sec_text, ls + 1, rel_start) .. ins .. string.sub(old_sec_text, rel_end + 1, le)
+      local has_heading = false
+      for line in (new_block .. "\n"):gmatch("([^\n]*)\n") do
+        if line:match("^%*+[ \t]") then has_heading = true break end
+      end
+      local todo_hit = (old_block:lower():find("#+todo", 1, true) ~= nil)
+        or (new_block:lower():find("#+todo", 1, true) ~= nil)
+        or (new_block:lower():find("#+seq_todo", 1, true) ~= nil)
+        or (new_block:lower():find("#+typ_todo", 1, true) ~= nil)
+      local new_text
+      if not has_heading and not todo_hit then
+        new_text = read(sec_start, #old_sec_text + delta)
+        -- The newline before the next heading must survive, or the next
+        -- heading stops being a heading line (sections merge).
+        if idx < n and string.sub(old_sec_text, -1) == "\n" and string.sub(new_text, -1) ~= "\n" then
+          has_heading = true
+        end
+      end
+      if not has_heading and not todo_hit then
+        local old_nl = select(2, old_block:gsub("\n", ""))
+        local new_nl = select(2, new_block:gsub("\n", ""))
+        local old_tail = (#old_sec_text > 0 and string.sub(old_sec_text, -1) ~= "\n") and 1 or 0
+        local new_tail = (#new_text > 0 and string.sub(new_text, -1) ~= "\n") and 1 or 0
+        local new_lines = fast_sec.lines + new_nl - old_nl + new_tail - old_tail
+        local ns = {
+          text = new_text, length = #new_text, lines = new_lines,
+          heading_line = fast_sec.heading_line, heading_bytes = fast_sec.heading_bytes,
+          todo_words = fast_sec.todo_words,
+          body_start = fast_sec.body_start, body_line = fast_sec.body_line,
+          blocks = nil, ready = false, stale = false, parsing = false,
+        }
+        if fast_sec.heading then
+          local h = fast_sec.heading
+          h._section = ns
+          ns.heading = h
+        end
+        cancel_section_job(fast_sec)
+        if #new_text - ns.body_start > 65536 and fast_sec.blocks ~= nil then
+          ns.blocks = fast_sec.blocks
+          ns.stale = true
+          ns._needs_parse = true
+        end
+        self.sections[idx] = ns
+        self._ords[ns] = idx
+        if idx <= self._prefix_n then self._prefix_n = idx end
+        self._total_bytes = self._total_bytes + delta
+        return self
+      end
+    end
+  end
+  local old_text = new_len
+  -- (old_text is the inserted byte length; kept for the general path below)
   local sec1 = self:section_at(start)
   local old_end = start + old_len
   local sec2 = old_len > 0 and self:section_at(old_end - 1) or sec1
@@ -575,6 +666,7 @@ function OrgTree:apply_edit(start, new_finish, old_len, read)
       if #new_secs == #olds then
         local os = olds[i]
         if os and os.blocks ~= nil and (os.ready or os.parsing or os._needs_parse) and os.length > 65536 then
+          cancel_section_job(os)
           ns.blocks = os.blocks
           ns.ready = false
           ns.parsing = false
@@ -585,7 +677,10 @@ function OrgTree:apply_edit(start, new_finish, old_len, read)
     end
   end
   for j = 1, #olds do
-    if not used[j] then removed[#removed + 1] = olds[j] end
+    if not used[j] then
+      cancel_section_job(olds[j])
+      removed[#removed + 1] = olds[j]
+    end
   end
   local count_old = k2 - k1 + 1
   local count_new = #new_secs
@@ -756,6 +851,10 @@ function BufDoc:refresh()
 end
 
 function BufDoc:dirty_all()
+  local t = rawget(self, "_tree")
+  if t and t.sections then
+    for i = 1, #t.sections do cancel_section_job(t.sections[i]) end
+  end
   self._tree = nil
   self.dirty = true
 end
