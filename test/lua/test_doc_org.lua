@@ -210,7 +210,8 @@ end
 
 -- ---------------------------------------------------------------------------
 -- 20,000 random edits: kept document equals a fresh parse, untouched section
--- tables stay identicallocal seed = 987654321
+-- tables stay identical
+local seed = 987654321
 local function rnd(m)
   seed = (seed * 1103515245 + 12345) % 2147483648
   return seed % m
