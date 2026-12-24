@@ -99,6 +99,10 @@ local function parse_heading_line(p, idx, todo_set)
     pos = pos + 4
     while pos < eol and p.text:sub(pos + 1, pos + 1):match("[ \t]") do pos = pos + 1 end
   end
+  if p.text:sub(pos + 1, eol):match("^COMMENT[ \t]") then
+    pos = pos + 7
+    while pos < eol and p.text:sub(pos + 1, pos + 1):match("[ \t]") do pos = pos + 1 end
+  end
   local title_start = pos
   local title_finish = eol
   local tags = {}
@@ -259,7 +263,7 @@ end
 -- Parses inline Org markup in [cs, ce) of the source and returns a root node.
 -- All offsets in this function are 0-based; ch(off) is the byte at off and
 -- sub(s, e) is [s, e).
-local function org_inline(p, cs, ce)
+local function org_inline(p, cs, ce, radio, inside_link)
   local text = p.text
   local root = { kind = "root", start = cs, finish = ce, children = {} }
   local out = root.children
@@ -269,7 +273,7 @@ local function org_inline(p, cs, ce)
     out[#out + 1] = node
     return node
   end
-  local function text_node(s, e)
+  local function raw_text(s, e)
     if e <= s then return end
     local last = out[#out]
     if last and last.kind == "text" and last.finish == s then
@@ -279,32 +283,93 @@ local function org_inline(p, cs, ce)
     end
     push { kind = "text", start = s, finish = e, value = sub(s, e) }
   end
+  local function text_node(s, e)
+    if e <= s then return end
+    if inside_link or not radio or #radio == 0 then raw_text(s, e) return end
+    local p0 = s
+    while p0 < e do
+      local best_start, best_target
+      for ri = 1, #radio do
+        local t = radio[ri]
+        local found = string.find(text, t, p0 + 1, true)
+        if found then
+          local off = found - 1
+          local ok = off < e and off >= s and (off + #t) <= e
+          if ok then
+            local function isword(b)
+              return b and ((b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95)
+            end
+            if off > cs and isword(string.byte(text, off)) then ok = false end
+            if off + #t < ce and isword(string.byte(text, off + #t + 1)) then ok = false end
+          end
+          if ok and (not best_start or off < best_start) then
+            best_start, best_target = off, t
+          end
+        end
+      end
+      if not best_start then raw_text(p0, e) break end
+      if best_start > p0 then raw_text(p0, best_start) end
+      push { kind = "url", start = best_start, finish = best_start + #best_target,
+        value = best_target, target = best_target, radio_target = true }
+      p0 = best_start + #best_target
+    end
+  end
 
-  local PRE = { [" "] = true, ["\t"] = true, ["\n"] = true, ["\r"] = true, ["-"] = true, ["("] = true, ["'"] = true, ['"'] = true, ["{"] = true }
-  local POST = { [" "] = true, ["\t"] = true, ["\n"] = true, ["\r"] = true, ["-"] = true, ["."] = true, [","] = true, [":"] = true,
-    ["!"] = true, ["?"] = true, [";"] = true, ["'"] = true, [")"] = true, ["}"] = true, ["]"] = true, ["["] = true, ['"'] = true, ["\\"] = true }
+  local PRE = { ["-"] = true, ["("] = true, ["'"] = true, ['"'] = true, ["{"] = true }
+  local POST = { ["-"] = true, ["."] = true, [","] = true, [":"] = true,
+    ["!"] = true, ["?"] = true, [";"] = true, ["'"] = true, [")"] = true,
+    ["}"] = true, ["["] = true, ['"'] = true, ["\\"] = true }
+  local function is_org_ws(c)
+    if c == "" then return true end
+    if c:match("%s") then return true end
+    return c == "\194\160" or c == "\226\128\128" or c == "\226\128\129" or c == "\226\128\130"
+      or c == "\226\128\131" or c == "\226\128\132" or c == "\226\128\133" or c == "\226\128\134"
+      or c == "\226\128\135" or c == "\226\128\136" or c == "\226\128\137" or c == "\226\128\138"
+      or c == "\226\128\139" or c == "\226\128\175" or c == "\226\129\159" or c == "\227\128\128"
+  end
+  local function prev_char_at(off)
+    if off <= cs then return "" end
+    local e = off -- 1-based index of last byte of previous char
+    local s = e
+    while s > cs + 1 do
+      local b = string.byte(text, s)
+      if b and b >= 0x80 and b < 0xC0 then s = s - 1 else break end
+    end
+    return string.sub(text, s, e)
+  end
+  local function next_char_at(off)
+    if off >= ce then return "" end
+    local b = string.byte(text, off + 1)
+    local len = 1
+    if b and b >= 0xF0 then len = 4 elseif b and b >= 0xE0 then len = 3 elseif b and b >= 0xC0 then len = 2 end
+    return string.sub(text, off + 1, math.min(ce, off + len))
+  end
   local function pre_ok(off)
-    if off < 0 then return true end
-    return PRE[ch(off)] == true
+    if off < cs then return true end
+    local c = prev_char_at(off + 1)
+    if is_org_ws(c) then return true end
+    return PRE[c] == true
   end
   local function post_ok(off)
     if off >= ce then return true end
-    return POST[ch(off)] == true
+    local c = next_char_at(off)
+    if is_org_ws(c) then return true end
+    return POST[c] == true
   end
 
   local function parse_emph(start, marker, kind)
     if not pre_ok(start - 1) then return nil end
     local i = start + 1
     local newlines = 0
-    local first = ch(i)
-    if first == "" or first:match("%s") then return nil end
+    local first = next_char_at(i)
+    if first == "" or is_org_ws(first) then return nil end
     while i < ce do
       local c = ch(i)
       if c == "\n" then
         newlines = newlines + 1
       elseif c == marker and i > start + 1 then
-        if not ch(i - 1):match("%s") and post_ok(i + 1) then
-          local inner = org_inline(p, start + 1, i)
+        if not is_org_ws(prev_char_at(i)) and post_ok(i + 1) then
+          local inner = org_inline(p, start + 1, i, radio, inside_link)
           return { kind = kind, start = start, finish = i + 1,
             value = sub(start + 1, i), children = inner.children }
         end
@@ -323,18 +388,40 @@ local function org_inline(p, cs, ce)
         local after = pos + 2
         if after >= ce or ch(after) == "\n" or (ch(after) == "\r" and ch(after + 1) == "\n") then
           text_node(pos, pos)
-          push { kind = "line_break", start = pos, finish = math.min(ce, pos + 2) }
-          consumed = math.min(ce, pos + 2)
+          local finish = pos + 2
+          if ch(finish) == "\r" and ch(finish + 1) == "\n" then finish = finish + 2
+          elseif ch(finish) == "\n" then finish = finish + 1 end
+          finish = math.min(ce, finish)
+          push { kind = "line_break", start = pos, finish = finish }
+          consumed = finish
+        end
+      end
+      if not consumed and ch(pos + 1) == "_" then
+        local j = pos + 2
+        while j < ce and ch(j) == " " do j = j + 1 end
+        local spaces = j - (pos + 2)
+        if spaces >= 1 and spaces <= 20 then
+          local name = "_" .. string.rep(" ", spaces)
+          text_node(pos, pos)
+          push { kind = "entity", start = pos, finish = j, name = name, value = sub(pos, j) }
+          consumed = j
         end
       end
       if not consumed then
-        local name = string.match(text, "^\\([A-Za-z]+)", pos + 1)
+        local name = string.match(text, "^\\([A-Za-z][A-Za-z0-9]*)", pos + 1)
         if name and inline.entity(name) then
           local finish = pos + 1 + #name
           if sub(finish, finish + 2) == "{}" then finish = finish + 2 end
           if finish > ce then finish = ce end
           text_node(pos, pos)
           push { kind = "entity", start = pos, finish = finish, name = name, value = sub(pos, finish) }
+          consumed = finish
+        elseif name then
+          local finish = pos + 1 + #name
+          if sub(finish, finish + 2) == "{}" then finish = finish + 2 end
+          if finish > ce then finish = ce end
+          text_node(pos, pos)
+          push { kind = "math", start = pos, finish = finish, value = sub(pos, finish) }
           consumed = finish
         end
       end
@@ -370,7 +457,7 @@ local function org_inline(p, cs, ce)
             local desc_text, children
             if desc_start then
               desc_text = sub(desc_start, desc_finish)
-              children = org_inline(p, desc_start, desc_finish).children
+              children = org_inline(p, desc_start, desc_finish, radio, true).children
             end
             local lk = link_kind(target)
             push { kind = "link", start = pos, finish = finish, target = target,
@@ -383,15 +470,27 @@ local function org_inline(p, cs, ce)
         end
       end
       if not consumed then
-        local close = string.find(text, "]", pos + 2, true)
-        if close and close - 1 <= ce then
-          local close0 = close - 1
+        local close0 = scan_bracket(text, pos + 1, ce)
+        if not close0 then
+          local close = string.find(text, "]", pos + 2, true)
+          if close and close - 1 <= ce then close0 = close - 1 end
+        end
+        if close0 and close0 < ce then
           local body = sub(pos + 1, close0)
-          local label = body:match("^fn:([^:%]]+)(.*)$")
-          if label then
-            local def = body:match("^fn:[^:%]]+:(.*)$")
+          local is_fn = body:match("^fn:")
+          local label, def
+          if is_fn then
+            local rest = body:sub(4)
+            label, def = rest:match("^([^:]*):(.*)$")
+            if not label then label, def = rest, nil end
+            if label == "" then label = nil end
+          end
+          if is_fn then
             text_node(pos, pos)
-            push { kind = "footnote_ref", start = pos, finish = close0 + 1, label = label, definition = def }
+            local def_start
+            if def then def_start = pos + 5 + #(label or "") end
+            push { kind = "footnote_ref", start = pos, finish = close0 + 1, label = label,
+              definition = def, definition_start = def_start, definition_finish = close0 }
             consumed = close0 + 1
           elseif body:match("^%d+%%$") or body:match("^%d+/%d+$") or body == "/" or body == "%%" then
             text_node(pos, pos)
@@ -454,8 +553,7 @@ local function org_inline(p, cs, ce)
         local i = pos + 1
         while i < ce do
           local x = ch(i)
-          if x == "\n" then break end
-          if x == marker and i > pos + 1 and not ch(i - 1):match("%s") and post_ok(i + 1) then
+          if x == marker and i > pos + 1 and not is_org_ws(prev_char_at(i)) and post_ok(i + 1) then
             text_node(pos, pos)
             push { kind = marker == "~" and "code" or "verbatim", start = pos, finish = i + 1, value = sub(pos + 1, i) }
             consumed = i + 1
@@ -510,6 +608,37 @@ local function org_inline(p, cs, ce)
         consumed = n.finish
       end
     end
+    if not consumed and c == "\\" then
+      local open = sub(pos, pos + 2)
+      if open == "\\(" or open == "\\[" then
+        local close = open == "\\(" and "\\)" or "\\]"
+        local found = string.find(text, close, pos + 3, true)
+        if found then
+          local close0 = found - 1
+          text_node(pos, pos)
+          push { kind = "math", start = pos, finish = close0 + 2, value = sub(pos, close0 + 2) }
+          consumed = close0 + 2
+        end
+      end
+    end
+    if not consumed and c == "{" and sub(pos, pos + 3) == "{{{" then
+      local found = string.find(text, "}}}", pos + 4, true)
+      if found then
+        local close0 = found - 1
+        text_node(pos, pos)
+        push { kind = "macro", start = pos, finish = close0 + 3, value = sub(pos, close0 + 3) }
+        consumed = close0 + 3
+      end
+    end
+    if not consumed and c == "@" and sub(pos, pos + 2) == "@@" then
+      local found = string.find(text, "@@", pos + 3, true)
+      if found then
+        local close0 = found - 1
+        text_node(pos, pos)
+        push { kind = "export_snippet", start = pos, finish = close0 + 2, value = sub(pos, close0 + 2) }
+        consumed = close0 + 2
+      end
+    end
     if not consumed and c == "$" then
       local close = string.find(text, "$", pos + 2, true)
       if close then
@@ -518,16 +647,17 @@ local function org_inline(p, cs, ce)
           local inner = sub(pos + 1, close0)
           if inner ~= "" and not inner:find("\n") and not inner:match("^%s") and not inner:match("%s$") then
             text_node(pos, pos)
-            push { kind = "math", start = pos, finish = close0 + 1, value = inner }
+            push { kind = "math", start = pos, finish = close0 + 1, value = sub(pos, close0 + 1) }
             consumed = close0 + 1
           end
         end
       end
     end
-    if not consumed and (c == "h" or c == "f" or c == "m") then
+    if not consumed and not inside_link and (c == "h" or c == "f" or c == "m") then
       local url = string.match(text, "^(https?://[^%s<>%(%)%[%]\"']+)", pos + 1)
       if not url then url = string.match(text, "^(ftp://[^%s<>%(%)%[%]\"']+)", pos + 1) end
       if not url then url = string.match(text, "^(mailto:[^%s<>%(%)%[%]\"']+)", pos + 1) end
+      if not url then url = string.match(text, "^(file:[^%s<>%(%)%[%]\"']+)", pos + 1) end
       if url then
         local before = pos > 0 and ch(pos - 1) or ""
         if pos == cs or before:match("^%s$") or before:match("^[%({\\[]$") then
@@ -548,7 +678,8 @@ local function org_inline(p, cs, ce)
       while next_special < ce do
         local x = ch(next_special)
         if x == "\\" or x == "<" or x == "[" or x == "~" or x == "=" or x == "*" or x == "/"
-            or x == "_" or x == "^" or x == "+" or x == "$" or x == "h" or x == "f" or x == "m" then
+            or x == "_" or x == "^" or x == "+" or x == "$" or x == "h" or x == "f" or x == "m"
+            or x == "{" or x == "@" then
           break
         end
         next_special = next_special + 1
@@ -956,8 +1087,8 @@ parse_one = function(p, i, stop_line, parent, opts)
       local raw = sp:sub(node.content_start + 1, node.content_end)
       node.raw_value = raw
       if kind == "code_block" or kind == "example" or kind == "export" or kind == "comment_block" then
-        local val = raw:gsub("^,([*])", "%1"):gsub("\n,([*])", "\n%1")
-        val = val:gsub("^,#%+", "#+"):gsub("\n,#%+", "\n#+")
+        local val = raw:gsub("^([ \t]*),([*])", "%1%2"):gsub("\n([ \t]*),([*])", "\n%1%2")
+        val = val:gsub("^([ \t]*),#%+", "%1#+"):gsub("\n([ \t]*),#%+", "\n%1#+")
         if #raw > 0 then val = val .. "\n" end
         node.value = val
       elseif kind == "verse" then
@@ -1008,7 +1139,7 @@ parse_one = function(p, i, stop_line, parent, opts)
           if key then
             local vs = p.lines[j].start + #p.lines[j].text - #val
             local prop = add_node(p, "property", j, j,
-              { key = key:upper(), value = val, value_start = vs, value_end = vs + #val }, node)
+              { key = key, value = val, value_start = vs, value_end = vs + #val }, node)
             node.children[#node.children + 1] = prop
           end
         end
@@ -1311,6 +1442,25 @@ function M.parse_body(section, todo_set, tick)
   return p.blocks
 end
 
+function M.inline_range(section, cs, ce)
+  local root = org_inline({ text = section.text, lines = {}, n = 0 }, cs, ce)
+  root._section = section
+  return root
+end
+
+local function tree_radio_targets(tree)
+  if tree._radio_targets then return tree._radio_targets end
+  local seen, list = {}, {}
+  for _, sec in ipairs(tree.sections or {}) do
+    for t in sec.text:gmatch("<<<([^<>\n]+)>>>") do
+      if not seen[t] then seen[t] = true; list[#list + 1] = t end
+    end
+  end
+  table.sort(list, function(a, b) return #a > #b end)
+  tree._radio_targets = list
+  return list
+end
+
 -- Inline entry point for a node.  Offsets are relative to the node's section.
 function M.inline(tree, node)
   if node._inline then return node._inline end
@@ -1329,10 +1479,13 @@ function M.inline(tree, node)
     cs, ce = node.value_start, node.value_end
   elseif node.kind == "property" then
     cs, ce = node.value_start, node.value_end
+  elseif node.kind == "item" and node.tag_start then
+    cs, ce = node.tag_start, node.tag_finish
   else
     return nil
   end
-  local root = org_inline({ text = sec.text, lines = {}, n = 0 }, cs, ce or cs)
+  local root = org_inline({ text = sec.text, lines = {}, n = 0 }, cs, ce or cs,
+    tree_radio_targets(tree), false)
   root._section = sec
   node._inline = root
   return root

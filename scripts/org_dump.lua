@@ -51,7 +51,11 @@ local function ts_summary(ts, raw)
   }, "|")
 end
 
-local function derive_type_path(target, link_kind)
+local KNOWN_LINK = {
+  http = true, https = true, ftp = true, file = true, mailto = true, news = true,
+  shell = true, elisp = true, doi = true, help = true, id = true, attachment = true,
+}
+local function derive_type_path(target, link_kind, link_defs)
   local t = target or ""
   local typ, path
   if t:sub(1, 1) == "#" then
@@ -60,20 +64,45 @@ local function derive_type_path(target, link_kind)
     typ, path = "fuzzy", t
   else
     local scheme, rest = t:match("^([A-Za-z][A-Za-z0-9+.-]*):(.*)$")
-    if scheme then
+    if scheme and link_defs and link_defs[scheme:lower()] then
+      local fmt = link_defs[scheme:lower()]
+      if rest:sub(1, 1) == ":" then rest = rest:sub(2) end
+      local expanded = fmt:gsub("%%s", function() return rest end)
+      local s2, r2 = expanded:match("^([A-Za-z][A-Za-z0-9+.-]*):(.*)$")
+      if s2 and KNOWN_LINK[s2:lower()] then
+        typ, path = s2:lower(), r2
+        if typ == "file" then path = r2:match("^(.-)::") or r2 end
+      else
+        typ, path = "fuzzy", expanded
+      end
+    elseif scheme and KNOWN_LINK[scheme:lower()] then
       typ = scheme:lower()
       path = rest
       if typ == "file" then path = rest:match("^(.-)::") or rest end
+    elseif t:match("^[~./]") or t:find("/", 1, true) or t:match("%.[A-Za-z0-9]+$") then
+      typ, path = "file", t
     else
-      typ = link_kind or "fuzzy"
+      typ = "fuzzy"
       path = t
     end
+  end
+  if typ == "fuzzy" then
+    path = path:gsub("\r?\n[ \t]*", " ")
+    path = path:gsub("\n[ \t]*", " ")
+    path = path:gsub("\r\n", " ")
   end
   return typ, path
 end
 
 function M.dump(tree)
   local out = {}
+  local link_defs = {}
+  for _, sec in ipairs(tree.sections or {}) do
+    for line in (sec.text .. "\n"):gmatch("(.-)\n") do
+      local k, v = line:match("^[ \t]*#%+[Ll][Ii][Nn][Kk]:[ \t]*(%S+)[ \t]+(.*)$")
+      if k then link_defs[k:lower()] = v:gsub("[ \t]+$", "") end
+    end
+  end
   local function emit(kind, begin, finish, parent, fields)
     local keys = {}
     for k in pairs(fields or {}) do keys[#keys + 1] = k end
@@ -97,10 +126,16 @@ function M.dump(tree)
     local kind = node.kind
     local fields = {}
     if kind == "link" or kind == "url" then
-      local typ, path = derive_type_path(node.target or node.value, node.link_kind)
-      fields.type = typ
-      fields.path = path
-      fields.format = node.format or (kind == "url" and "plain" or "bracket")
+      if node.radio_target then
+        fields.type = "radio"
+        fields.path = node.value
+        fields.format = "plain"
+      else
+        local typ, path = derive_type_path(node.target or node.value, node.link_kind, link_defs)
+        fields.type = typ
+        fields.path = path
+        fields.format = node.format or (kind == "url" and "plain" or "bracket")
+      end
       -- Keep children parsed, but link description objects are not emitted by
       -- the oracle inside link text in the same way; inline children below.
       kind = kind
@@ -116,6 +151,13 @@ function M.dump(tree)
     elseif kind == "math" then fields.value = node.value
     end
     emit(kind, begin, finish, parent_kind, fields)
+    if node.kind == "footnote_ref" and node.definition_start and node.definition_finish > node.definition_start then
+      local org = require "doc.org"
+      local r = org.inline_range(sec, node.definition_start, node.definition_finish)
+      if r then
+        for _, c in ipairs(r.children) do emit_inline(c, sec, sec_start, kind) end
+      end
+    end
     -- Inline children (emphasis etc.) follow; link children are description
     -- objects in the oracle only when description is parsed as objects.
     if node.children and kind ~= "link" then
@@ -175,8 +217,10 @@ function M.dump(tree)
       fields.label = node.label
     end
     emit(kind, begin, finish, parent_kind, fields)
-    local inline_kinds = { paragraph = true, table_cell = true }
-    if inline_kinds[kind] then
+    local inline_kinds = { paragraph = true, table_cell = true, item = true }
+    if kind == "item" and not (node.tag and node.tag ~= "") then
+      -- no inline objects for items without a description tag
+    elseif inline_kinds[kind] then
       local r = require("doc").inline(tree, node)
       if r then emit_inline(r, sec, sec_start, kind) end
     elseif kind == "heading" then
@@ -186,6 +230,41 @@ function M.dump(tree)
 
   local sections = tree.sections or {}
   local n = #sections
+  -- Collect actual radio targets from parsed inline objects (not text inside
+  -- code blocks or examples), then reparse inline trees with that set.
+  if n > 0 then
+    local doc = require "doc"
+    local saved = tree._radio_targets
+    tree._radio_targets = {}
+    local seen, rlist = {}, {}
+    local function collect(nodes)
+      for _, nd in ipairs(nodes or {}) do
+        if nd.kind == "tag_target" and nd.radio and nd.value and not seen[nd.value] then
+          seen[nd.value] = true
+          rlist[#rlist + 1] = nd.value
+        end
+        if nd.children then collect(nd.children) end
+      end
+    end
+    local function collect_node(section, node)
+      local ok, r = pcall(doc.inline, tree, node)
+      if ok and r then collect(r.children) end
+    end
+    for i = 1, n do
+      local sec = sections[i]
+      if sec.heading then collect_node(sec, sec.heading) end
+      local blocks = tree:blocks_sync(sec)
+      for _, b in ipairs(blocks or {}) do collect_node(sec, b) end
+    end
+    for i = 1, n do
+      local sec = sections[i]
+      if sec.heading then sec.heading._inline = nil end
+      local blocks = tree:blocks_sync(sec)
+      for _, b in ipairs(blocks or {}) do b._inline = nil end
+    end
+    table.sort(rlist, function(a, b) return #a > #b end)
+    tree._radio_targets = rlist
+  end
   local function heading_end_index(idx)
     local sec = sections[idx]
     if not sec.heading then return idx end

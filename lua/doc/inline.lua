@@ -166,6 +166,7 @@ for _, name in ipairs { "nbsp", "space", "quad", "ensp", "emsp", "thinsp", "hyph
   "sup", "nsub", "sube", "supe", "oplus", "otimes", "perp", "sdot", "lceil", "rceil", "lfloor", "rfloor",
   "lang", "rang", "loz", "spades", "clubs", "hearts", "diams" } do entities[name] = true end
 
+for i = 1, 20 do entities["_" .. string.rep(" ", i)] = true end
 function M.entity(name) return entities[name] end
 
 return M

@@ -28,7 +28,7 @@
     (statistics-cookie . "stat_cookie") (radio-target . "tag_target")
     (target . "tag_target") (line-break . "line_break")
     (latex-fragment . "math") (subscript . "subscript")
-    (superscript . "superscript")))
+    (superscript . "superscript") (export-snippet . "export_snippet")))
 
 (defconst or-objects
   '(bold italic underline strike-through code verbatim link
