@@ -35,7 +35,8 @@
           (forward-line (1- ln))
           (condition-case nil
               (cond
-               ((string= op "todo") (org-todo 'right))
+               ((string= op "todo") (let ((org-use-fast-todo-selection nil)) (org-todo)))
+               ((string= op "state") (org-todo (if (string= arg "") 'none arg)))
                ((string= op "priority")
                 (if (string= arg "remove") (org-priority 'remove)
                   (org-priority (string-to-char arg))))

@@ -39,6 +39,7 @@ local vars = require "vars"
 local hooks = require "hooks"
 local doc = require "doc"
 local fold = require "fold"
+local org_agenda = require "org_agenda"
 local decor = require "decor"
 local narrow = require "narrow"
 local xref = require "xref"
@@ -86,7 +87,7 @@ local ORG = {
     counter_pattern = "^[ \t]*%d+[.)][ \t]*%[@(%d+)%]",
   },
   checkbox = { off = "[ ]", on = "[X]", trans = "[-]" },
-  todo_keyword = "TODO",
+  todo_keyword = true,
   cookies = {
     find_count = "%[%d+/%d+%]",
     find_percent = "%[%d+%%%]",
@@ -769,6 +770,7 @@ end
 
 local function compute_spans(buf, tree, first_line, last_line)
   local fmt = format_for_tree(tree)
+  local done_states = fmt == ORG and org_agenda.todo_states(tree).done
   local spans = {}
   local ws = buf:line_to_byte(first_line)
   local we = last_line + 1 < buf:line_count() and buf:line_to_byte(last_line + 1) or buf:len()
@@ -811,7 +813,7 @@ local function compute_spans(buf, tree, first_line, last_line)
               if ts then
                 add(ls + ts - 1, ls + ts - 1 + #h.todo, "org_todo_keyword", 1)
               end
-              if h.todo == "DONE" and h.title_finish > h.title_start then
+              if done_states[h.todo] and h.title_finish > h.title_start then
                 add(ls + h.title_start, ls + h.title_finish, "org_done_heading", 0)
               end
             end
@@ -1208,7 +1210,7 @@ end, "Cycle an Org fold at point, or indent")
 
 local function heading_new_text(fmt, level, todo)
   if todo and fmt.todo_keyword then
-    return fmt.heading.prefix(level) .. fmt.todo_keyword .. " "
+    return fmt.heading.prefix(level) .. todo .. " "
   end
   return fmt.heading.prefix(level)
 end
@@ -1429,7 +1431,7 @@ commands.define("doc_meta_return_checked", function()
   end
   local pos = line_after(buf, ins_line)
   if not in_narrow(buf, pos, pos) then echo.error("Outside narrowed region"); return end
-  local text = heading_new_text(fmt, level, true)
+  local text = heading_new_text(fmt, level, org_agenda.todo_states(tree).words[1])
   if not guard_line_insert(buf, tree, fmt, ins_line, text,
       { kind = "insert", after_line = ins_line, level = level, title = "" }, "Not inserted") then return end
   local start = insert_line_after(buf, ins_line, text)

@@ -11,6 +11,12 @@
 --       state that is not done. stamp = { kind = "scheduled" | "deadline" | "plain", day,
 --       time?, end_time?, last_day?, every?, unit?, warn? }; days are org_date day numbers,
 --       times minutes into the day.
+--   org_agenda.todo_states(tree) -> states
+--       The document's todo words, from its #+TODO lines (SEQ_TODO, TYP_TODO), else TODO and
+--       DONE: { words = in order, done = set, seq_of = word -> { words } (its line), key =
+--       word -> the character of "WORD(c)", keyed = whether any has one }
+--   org_agenda.parse_states(values) -> states   the same from the values of such lines
+--   org_agenda.next_state(states, word | nil) -> word | nil   what follows in the word's line
 --   org_agenda.day_rows(entries, day, today) -> row[]
 --       row = { entry, kind, date, time?, end_time?, days, part?, parts? } sorted for display;
 --       date is the day of the stamp, days how far it lies ahead of the day shown (negative:
@@ -52,26 +58,57 @@ function M.stamp_spans(tree, sec)
   return spans
 end
 
--- The words after "|" (or the last one) in #+TODO lines; DONE when there are none.
-local function done_words(tree)
-  local custom = false
-  for word in pairs(tree._todo_set) do
-    if word ~= "TODO" and word ~= "DONE" then custom = true end
-  end
-  if not custom then return { DONE = true } end
-  local done = {}
-  for _, sec in ipairs(tree.sections) do
-    for line in sec.text:gmatch("[^\n]+") do
-      local key, value = line:match("^[ \t]*#%+(%a[%w_]*):[ \t]*(.*)$")
-      key = key and key:upper()
-      if key == "TODO" or key == "SEQ_TODO" or key == "TYP_TODO" then
-        for word in (value:match("|(.*)$") or value:match("(%S+)%s*$") or ""):gmatch("%S+") do
-          done[word:match("^[^%(]+") or word] = true
-        end
+local default_states
+
+-- "TODO(t) NEXT(n@/!) | DONE(d)" as a sequence: words, those that end it, and their keys.
+local function read_sequence(states, value)
+  local seq, ended, any_done = { words = {} }, false, false
+  for token in value:gmatch("%S+") do
+    if token == "|" then
+      ended = true
+    else
+      local word, key = token:match("^([^%(|]+)%(([^%)]*)%)")
+      word = word or token:match("^([^%(|]+)") or token
+      if not states.seq_of[word] then
+        seq.words[#seq.words + 1] = word
+        states.words[#states.words + 1] = word
+        states.seq_of[word] = seq
+        states.key[word] = key and key:match("^[^@!]")
+        states.keyed = states.keyed or states.key[word] ~= nil
+        if ended then states.done[word], any_done = true, true end
       end
     end
   end
-  return done
+  -- As in Org, the last word when none follows the bar.
+  if not any_done and seq.words[1] then states.done[seq.words[#seq.words]] = true end
+end
+
+function M.todo_states(tree)
+  local lines = {}
+  for _, sec in ipairs(tree.sections) do
+    if sec.todo_words then
+      for _, value in ipairs(sec.todo_words) do lines[#lines + 1] = value end
+    end
+  end
+  if not lines[1] then
+    default_states = default_states or M.parse_states({ "TODO | DONE" })
+    return default_states
+  end
+  return M.parse_states(lines)
+end
+
+function M.parse_states(lines)
+  local states = { words = {}, seq_of = {}, done = {}, key = {}, keyed = false }
+  for _, value in ipairs(lines) do read_sequence(states, value) end
+  return states
+end
+
+function M.next_state(states, word)
+  if not word then return states.words[1] end
+  local words = states.seq_of[word] and states.seq_of[word].words or {}
+  for i, w in ipairs(words) do
+    if w == word then return words[i + 1] end
+  end
 end
 
 local WARN_UNIT = { h = 0, d = 1, w = 7, m = 30.4, y = 365.25 }
@@ -129,7 +166,7 @@ end
 
 function M.entries(tree)
   local out = {}
-  local done = done_words(tree)
+  local done = M.todo_states(tree).done
   local hidden -- level of a commented or archived heading: its subtree is left out
   for _, sec in ipairs(tree.sections) do
     local h = sec.heading

@@ -364,24 +364,61 @@ local function replace_cookies(text, done, total)
   return table.concat(out)
 end
 
-local function rewrite_todo(core_line, next_state)
+-- The heading line (without tags) with its todo word replaced by `target`, or without one.
+local function rewrite_todo(core_line, state, target)
   local stars, rest = core_line:match("^(%*+)(.*)$")
   if not stars then return nil end
   if rest == "" or not rest:match("^[ \t]") then return nil end
   local body = rest:match("^[ \t]+(.*)$") or ""
   local word, after = body:match("^(%S+)(.*)$")
-  local state
-  if (word == "TODO" or word == "DONE") and (after == "" or after:match("^[ \t]")) then
-    state = word
-    body = after:match("^[ \t]*(.*)$")
+  if state and word == state then body = after:match("^[ \t]*(.*)$") end
+  return stars .. " " .. (target and target .. " " or "") .. body
+end
+
+-- The states with a key each: their own from "WORD(k)", else a free letter of the word.
+local function state_keys(states)
+  local taken, keys = {}, {}
+  for _, word in ipairs(states.words) do
+    local key = states.key[word]
+    if key and not taken[key] then taken[key], keys[word] = word, key end
   end
-  local target
-  if state == nil then target = "TODO"
-  elseif state == "TODO" then target = "DONE"
-  else target = nil end
-  local prefix = stars .. " "
-  if target then prefix = prefix .. target .. " " end
-  return prefix .. body, state, target
+  for _, word in ipairs(states.words) do
+    if not keys[word] then
+      for c in (word:lower() .. "abcdefghijklmnopqrstuvwxyz0123456789"):gmatch("%w") do
+        if not taken[c] then
+          taken[c], keys[word] = word, c
+          break
+        end
+      end
+    end
+  end
+  return keys
+end
+
+-- Asks for a state with one key: the word, false for none, nil when cancelled.
+local function pick_state(states)
+  local choice
+  local keys = {
+    enter = function(st) st.cancel() end,
+    space = function(st) choice = false; st.accept() end,
+  }
+  local label = {}
+  local by_word = state_keys(states)
+  for _, word in ipairs(states.words) do
+    local key = by_word[word]
+    if key then
+      label[#label + 1] = key .. " " .. word
+      local function pick(st) choice = word; st.accept() end
+      local lower = key:lower()
+      if key ~= lower then
+        keys["S-" .. lower] = pick
+      else
+        keys[key] = pick
+      end
+    end
+  end
+  prompt.read("State: " .. table.concat(label, ", ") .. ", SPC none", { exclusive = true, keys = keys })
+  return choice
 end
 
 -- Active timestamps with a repeater in the heading's own section; offsets are relative to it.
@@ -436,23 +473,34 @@ end
 local CLOSED = "%f[%w]CLOSED: *%[[^%]]+%][ \t]*"
 local SCHEDULED = "%f[%w]SCHEDULED: +<[^>]+>[ \t]*"
 
-function M.cycle(buf, line)
+-- Moves the heading at `line` (point's without one) to its next state, or to the one chosen
+-- when the document gives its states keys or `ask` is set. Returns what to say, nil when
+-- nothing changed.
+function M.cycle(buf, line, ask)
   local v = view.current()
   if not org_buffer(buf) then return end
   local tree = tree_of(buf)
+  local states = org_agenda.todo_states(tree)
+  local new_state
+  if ask or states.keyed then
+    if not current_heading(buf, tree, line) then return end
+    new_state = pick_state(states)
+    if new_state == nil then return end
+    tree = tree_of(buf)
+  end
   local h, sec, sl, ls, le = current_heading(buf, tree, line)
   if not h then return end
-  local states = tree._todo_set
-  if not (states.TODO and states.DONE) or h.todo and h.todo ~= "TODO" and h.todo ~= "DONE" then
-    echo.error("This file has todo states of its own (#+TODO); cub can only change TODO and DONE")
-    return
-  end
+  local old_state, done = h.todo, states.done
+  if new_state == nil then new_state = org_agenda.next_state(states, old_state) end
+  new_state = new_state or nil
   local line_text = buf:read(ls, le - ls)
   local body, tagstr = split_tags(line_text, h)
-  local new_body, old_state, new_state = rewrite_todo(body)
+  local new_body = rewrite_todo(body, old_state, new_state)
   if not new_body then echo.error("Not on a heading") return end
   local now = os.date("*t")
-  local stamps = new_state == "DONE" and repeating_stamps(tree, sec) or {}
+  local was_open = old_state and not done[old_state]
+  local finishes = new_state and done[new_state] and not (old_state and done[old_state])
+  local stamps = finishes and repeating_stamps(tree, sec) or {}
   local repeats = #stamps > 0
   for _, s in ipairs(stamps) do
     local err
@@ -460,8 +508,9 @@ function M.cycle(buf, line)
     if not s.moved then echo.error(err) return end
   end
   if repeats then
-    new_state = "TODO"
-    new_body = with_moved(body, 0, stamps)
+    -- As in Org, back to the first state of its line.
+    new_state = old_state and states.seq_of[old_state].words[1] or nil
+    new_body = rewrite_todo(with_moved(body, 0, stamps), old_state, new_state)
   end
   local new_line = new_body
   if tagstr then
@@ -470,7 +519,7 @@ function M.cycle(buf, line)
   local edits = {}
   if new_line ~= line_text then edits[#edits + 1] = { ls, le, new_line } end
   local log = vars.get("org_log_done", buf)
-  local closed = new_state == "DONE" and log and string.format("CLOSED: [%s %s %02d:%02d]",
+  local closed = finishes and not repeats and log and string.format("CLOSED: [%s %s %02d:%02d]",
     org_date.format_iso(now), org_date.day_name(now.year, now.month, now.day), now.hour, now.min)
   local plan = planning_line(buf, sl)
   local line_delta = 0
@@ -482,7 +531,9 @@ function M.cycle(buf, line)
       local scheduled = text:match(SCHEDULED)
       if scheduled and not scheduled:find("%+%d+[hdwmy]") then text = without(text, SCHEDULED) end
     end
-    if repeats or log then text = without(text, CLOSED) end
+    -- It goes when the heading is opened again, and stays from one done state to another.
+    local reopened = not new_state or not done[new_state] and not was_open
+    if repeats or log and (closed or reopened) then text = without(text, CLOSED) end
     if closed then
       local indent, rest = text:match("^([ \t]*)(.*)$")
       text = indent .. closed .. (rest ~= "" and " " .. rest or "")
@@ -511,20 +562,20 @@ function M.cycle(buf, line)
     local pls, ple = buf:line_bounds(pline)
     local ptext = buf:read(pls, ple - pls)
     if next_cookie(ptext, 1) then
-      local total, done = 0, 0
+      local total, finished = 0, 0
       for _, c in ipairs(tree:children(parent)) do
         local st
         if c == h then st = new_state else st = c.todo end
         if st then
           total = total + 1
-          if st == "DONE" then done = done + 1 end
+          if done[st] then finished = finished + 1 end
         end
       end
-      local new_ptext = replace_cookies(ptext, done, total)
+      local new_ptext = replace_cookies(ptext, finished, total)
       if new_ptext ~= ptext then
         local _, ptags = split_tags(ptext, parent)
         if ptags then
-          local pbody = replace_cookies(split_tags(ptext, parent), done, total)
+          local pbody = replace_cookies(split_tags(ptext, parent), finished, total)
           new_ptext = align_tags(pbody, ptags, vars.get("org_tags_column", buf))
         end
         local lo, hi = narrow.bounds(buf)
@@ -547,9 +598,9 @@ function M.cycle(buf, line)
 end
 
 commands.define("org_todo", function()
-  local message = M.cycle(buffer.current())
+  local message = M.cycle(buffer.current(), nil, commands.prefix_arg ~= nil)
   if message then echo.show(message) end
-end, "Cycle the heading TODO state (none, TODO, DONE); a repeating date moves on instead")
+end, "Change the heading's todo state (C-u: choose it); a repeating date moves on instead")
 
 ---------------------------------------------------------------------------
 -- Priority

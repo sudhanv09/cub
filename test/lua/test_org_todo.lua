@@ -12,6 +12,7 @@ local faces = require "faces"
 local decor = require "decor"
 local org_date = require "org_date"
 local vars = require "vars"
+local edit = require "edit"
 
 local buf = H.buf()
 buf.name = "test.org"
@@ -104,17 +105,39 @@ reset("* TODO A\n[[https://x.y][<2027-01-05 Tue +1w>]]\n", 0)
 H.keys("C-c C-t")
 H.eq(H.text(), "* DONE A\n[[https://x.y][<2027-01-05 Tue +1w>]]\n", "a date in a link does not repeat")
 
--- States of the file's own are left alone.
+-- States of the file's own.
 reset("#+TODO: NEXT WAIT | FIN\n* NEXT Call\n* Plain\n", 1)
-before = H.text()
 H.keys("C-c C-t")
-H.eq(H.text(), before, "own state not changed")
-H.ok(H.echo():find("#+TODO", 1, true), "and says why")
+H.eq(H.text(), "#+TODO: NEXT WAIT | FIN\n* WAIT Call\n* Plain\n", "the next one of its line")
 H.keys("C-c , a")
-H.eq(H.text(), "#+TODO: NEXT WAIT | FIN\n* NEXT [#A] Call\n* Plain\n", "priority goes after an own state")
+H.eq(H.text(), "#+TODO: NEXT WAIT | FIN\n* WAIT [#A] Call\n* Plain\n", "priority goes after an own state")
 reset("#+TODO: TODO WAIT | DONE\n* TODO Call\n", 1)
 H.keys("C-c C-t")
-H.eq(H.text(), "#+TODO: TODO WAIT | DONE\n* DONE Call\n", "TODO and DONE beside others still work")
+H.eq(H.text(), "#+TODO: TODO WAIT | DONE\n* WAIT Call\n", "beside TODO and DONE")
+
+-- With keys: one key chooses; those without get a free letter; C-g changes nothing.
+reset("#+TODO: TODO(t) NEXT WAIT(W@/!) | DONE(d!)\n* TODO Call\n", 1)
+H.keys("C-c C-t")
+H.eq(require("prompt").active(), true, "asks first")
+H.keys("S-w")
+H.ok(H.text():find("* WAIT Call\n", 1, true), H.text())
+H.keys("C-c C-t n")
+H.ok(H.text():find("* NEXT Call\n", 1, true), H.text())
+H.keys("C-c C-t C-g")
+H.ok(H.text():find("* NEXT Call\n", 1, true), "cancelled")
+H.keys("C-c C-t d")
+H.ok(H.text():find("* DONE Call\nCLOSED: [", 1, true), H.text())
+H.keys("C-c C-t space")
+H.ok(H.text():find("\n* Call\n$"), H.text())
+-- C-u asks also where no keys are given.
+reset("* Call\n", 0)
+H.keys("C-u C-c C-t d")
+H.ok(H.text():find("* DONE Call\n", 1, true), H.text())
+-- A line of words added while editing counts at once.
+reset("* TODO Call\n", 0)
+edit.insert(buf, 0, "#+TODO: TODO LATER | DONE\n")
+H.keys("C-c C-t")
+H.ok(H.text():find("* LATER Call\n", 1, true), H.text())
 
 -- Moving a stamp by its repeater, at a fixed time.
 do

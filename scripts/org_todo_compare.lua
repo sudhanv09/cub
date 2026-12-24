@@ -128,8 +128,44 @@ local function heading_lines(text)
   return out
 end
 
+-- Words of the document's own, in one or two lines, in place of TODO and DONE.
+local OWN = {
+  { { "TODO NEXT | DONE" }, { "TODO", "NEXT" }, { "DONE" } },
+  { { "ASK WAIT FIN" }, { "ASK", "WAIT" }, { "FIN" } },
+  { { "TODO | DONE GONE" }, { "TODO" }, { "DONE", "GONE" } },
+  { { "TODO | DONE", "BUG KNOWN | SOLVED" }, { "TODO", "BUG", "KNOWN" }, { "DONE", "SOLVED" } },
+  { { "OPEN |" }, { "OPEN" }, {} },
+}
+local function own_states(c)
+  local own = OWN[rnd(#OWN) + 1]
+  local open, done = own[2], own[3]
+  c.text = c.text:gsub("TODO ", function() return open[rnd(#open) + 1] .. " " end)
+    :gsub("DONE ", function() return done[1] and done[rnd(#done) + 1] .. " " or "" end)
+  for _, line in ipairs(own[1]) do
+    c.text = "#+TODO: " .. line .. "\n" .. c.text
+    c.line = c.line + 1
+  end
+  if #own[1] == 2 then -- in the order written above
+    c.text = c.text:gsub("^([^\n]*\n)([^\n]*\n)", "%2%1")
+  end
+  if c.op == "todo" and rnd(2) == 0 then
+    c.op = "state"
+    local all = {}
+    for _, w in ipairs(open) do all[#all + 1] = w end
+    for _, w in ipairs(done) do all[#all + 1] = w end
+    c.arg = all[rnd(#all + 1) + 1] or ""
+  end
+  return c
+end
+
 local OPS = { "todo", "priority", "tags", "schedule", "deadline" }
+local make_plain_case
 local function make_case()
+  local c = make_plain_case()
+  return rnd(3) == 0 and own_states(c) or c
+end
+
+function make_plain_case()
   local text, heads, info
   if rnd(2) == 0 then return { text = repeat_doc(), op = "todo", line = 2, arg = "" } end
   -- Ensure at least one heading and, sometimes, a parent with a cookie and children.
@@ -164,6 +200,9 @@ local function cub_apply(c)
   view.current():set_point(ls)
   if c.op == "todo" then
     H.keys("C-c C-t")
+  elseif c.op == "state" then
+    H.keys("C-u C-c C-t")
+    H.keys(c.arg == "" and "space" or c.arg:sub(1, 1):lower())
   elseif c.op == "priority" then
     H.keys("C-c ,")
     if c.arg == "remove" then H.type(" ") else H.type(c.arg) end
