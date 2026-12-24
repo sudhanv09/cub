@@ -100,7 +100,8 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | `api_proc.c3`, `csource/cub_proc.c` | Background programs (§12): reader thread, bounded output, stdin queue, kills; spawn, pipes, reaping and signals |
 | `rope.c3`, `utf8.c3`, `grapheme.c3`, `unicode_tables.c3` | `TextBuf` SumTree, UTF-8 helpers, grapheme clusters and display width, generated Unicode tables |
 | `spans.c3` | `SpanSet`, overlap validation (`<= 32`), `SpanCursor` boundary-only face composition |
-| `inline.c3` | `InlineSet`: a view's text that is not in the buffer (§19); measured and drawn by `render.c3` |
+| `inline.c3` | `InlineSet`: a view's text that is not in the buffer, hidden ranges, pictures (§19); measured and drawn by `render.c3` |
+| `image.c3`, `csource/stb_image.h` | Picture files: read, decoded and shrunk on a thread each; handles, limits, EXIF orientation |
 | `fileio.c3` | Atomic write (`mkstemp` + `fsync` + `rename` + dir `fsync`, symlinks resolved, mode kept or set) |
 | `render.c3`, `fonts.c3`, `ui.c3` | Software renderer (BGRA8, glyph cache, rect-clipped multi-view drawing, spans, underlines, dividers, prompts, per-view mode lines), SFNT-validated fonts, `UiConfig` & `UiLayout` |
 
@@ -155,6 +156,7 @@ Measured for `0.4` (10 MB document, JIT on): `Right` **1.5 µs/op**, `Down` **2.
 - **`0.7.2` (`v0.7.2`):** repeating dates move on when a heading is marked done, with Org's rules for `+`, `++` and `.+` (`org_date.repeat_stamp`), but without Org's log of past repetitions; `CLOSED` (`org_log_done`, on by default, unlike in Org); renaming a note changes the file name first and the title after it, and takes the name back when saving fails; tags in any script. The comparison with Emacs runs both sides at the same fixed time.
 - **`0.7.3` (`v0.7.3`):** the agenda: `lua/org_agenda.lua` turns documents into entries and entries into days, without files or a clock, compared with Emacs' agenda (`scripts/org_agenda_compare.lua`: the same headings on the same days); `lua/cmd/org_agenda.lua` reads the files (open buffers as they are, others again only when they changed), draws the list and changes states in the files through `org_todo.cycle`. It never writes at a heading that is not where the list saw it, nor to a file with a newer autosave.
 - **`0.7.4` (`v0.7.4`):** tables: `lua/doc/table.lua` reads the lines of a table into rows of cells, changes them and draws them aligned, for Org and Markdown alike; `lua/cmd/doc_table.lua` finds the table through the document model, writes back only what differs and shares the keys of `doc_edit`. Text and point after each command are compared with Emacs (`scripts/org_table_compare.lua`). The Markdown parser reads tables with spaces around the dashes and without outer bars; the document model follows a change of major mode.
+- **`0.7.5` (`v0.7.5`):** looks: hidden ranges and pictures as inline items (§19), a slant for italic text without an italic font, `lua/cmd/doc_looks.lua` keeps the items of each section of the document model, so an edit makes only its own again. Notes: capture, backlinks, names after the front matter. Todos: `org_agenda.parse_states` reads `#+TODO` lines; time ranges, a month beside the prompt, `org_date.shift_stamp`; refile and archive (`lua/cmd/org_refile.lua`). `lua/background.lua` is the one way to change a file that is not on screen: it saves the other file before anything is taken out of this one. States, dates and agenda are compared with Emacs (`scripts/org_todo_compare.lua`, `scripts/org_agenda_compare.lua`).
 
 ---
 
@@ -413,6 +415,8 @@ Text a view shows but the buffer does not have: type hints and messages. Point, 
 - **`END` text** takes no part in any measurement and never wraps: it starts one cell after the line's end (after the fold marker on a fold header) and is cut with an ellipsis at the window edge. A click on it gives the item's pos.
 - **Fonts**: the view's base family with the face's family, bold and italic; the face's scale is ignored, so inline text never changes a row's height.
 - **Caches**: the set has a revision, 0 when empty and never reused, in `MeasureKey` with the width cap; every measuring cache validates against it.
+- **`HIDE` ranges (0.7.5)**: clusters starting in one take no width and are not drawn; `LineIter` steps over them like any other, so everything that measures agrees. A view with hidden text lays out as if the text were deleted (`test_inline_hidden_like_deleted`), except that the hidden end of a line stays on the row before it and hidden spaces are no place to wrap. An `AT` item inside shows in the text's place (bullets) and is selected with it. Line breaks are never hidden.
+- **`IMAGE` items (0.7.5)**: a picture below the last row of its line; its height is part of that row's `height` and also in `below`, which text, cursor and selection leave out. Fold headers show none.
 - **Lua** (`lua/inline.lua`): named groups per buffer or view, like decoration namespaces. Items of buffer groups stay with their character (an insert at pos moves them, deleting the character removes them; undo does not bring them back). Only the visible lines and a page on either side are pushed. Vertical motion keeps the column seen (`View:visual_column`), except in a rectangle, which is made of buffer columns.
 
 ---

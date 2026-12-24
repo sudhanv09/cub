@@ -4,7 +4,7 @@ A spiritual successor to Emacs built around **simplicity**, **performance**, and
 
 **cub** pairs a small, fast **C3 core** (text storage, files, window, multi-view rendering, faces/spans) with a hackable **LuaJIT layer** that owns everything with a name: buffers, windows, modes, keymaps, commands, the minibuffer, undo, the kill ring, hooks, variables, faces and configuration.
 
-> **Status:** `v0.7.4`: tables in Org and Markdown that align themselves as you move through them; an agenda of the coming days and all open todos (`C-c a`); notes with a journal, search, links and renaming (`C-c n`); todos in Org with priorities, tags, scheduled dates, deadlines, repeating dates and the time they were done; writing in Org and Markdown (folding, moving sections, lists, checkboxes, links, heading list); Git and jj (`C-x g`, `C-x v`): stage or choose single changes and lines, commit, pull, push, history, branches and bookmarks, blame, changed lines marked beside the text; language servers, several per file (completion, errors, documentation, definitions, symbols, rename, formatting); searching files with `rg` and `fd` as you type; projects (`C-x p`); files changed outside are merged into your edits; Dired runs shell commands, compares, compresses and replaces across files; actions on any candidate (`C-.`); completions at the cursor while you type; search lines, switch buffers and go to a line with a preview; every prompt lists its candidates while you type, words in any order, with notes; syntax highlighting with Tree-sitter for Lua, C3, C, JSON, TOML, YAML, Markdown, Python, Rust and Go, with folding and selection by syntax; sharp text at any display scale, keyboard layouts and dead keys, emoji and wide characters, `F11` fullscreen, file drops; prose mode with proportional fonts, larger headings and monospace code; smooth scrolling, soft wrap, code folding, narrowing, follow and scroll-all modes, fill-column ruler and visible whitespace; themes (Gruber Darker, Doom One, Catppuccin, Gruvbox and your own), font families with bold, italic and fallback fonts, tabs, window layout undo, header lines, full mouse support; keyboard macros, registers, bookmarks, rectangles, themes, safe saving and quitting, auto-revert, `.editorconfig`, remembered positions and history; auto pairs, indentation, comments, bracket motion, `occur`, live Lua eval and which-key; classic minibuffer completion with `*Completions*`, `dabbrev` (`M-/`), native **Dired** and **wdired** (`C-x d`, `C-x C-j`, `C-x C-q` inline batch file renaming), true multi-buffer `find-file` (`C-x C-f`, `C-x 4 f/b/d`), live font zoom (`C-x C-+`/`C--`/`C-0`), basic mouse support (click-to-focus/place point, drag-to-select, shift-click, wheel scroll on hovered window), Wayland + X11 windowing, plus all `0.3` Emacs fundamentals (splits, nestable minibuffer, major/minor modes, faces & decorations, `M-x`, `C-h` introspection, isearch/query-replace, autosave/recovery).
+> **Status:** `v0.7.5`: Org and Markdown show text without its markers, with bullets and pictures; quick capture; todo states of your own; headings that move between files and into an archive; tables in Org and Markdown that align themselves as you move through them; an agenda of the coming days and all open todos (`C-c a`); notes with a journal, search, links and renaming (`C-c n`); todos in Org with priorities, tags, scheduled dates, deadlines, repeating dates and the time they were done; writing in Org and Markdown (folding, moving sections, lists, checkboxes, links, heading list); Git and jj (`C-x g`, `C-x v`): stage or choose single changes and lines, commit, pull, push, history, branches and bookmarks, blame, changed lines marked beside the text; language servers, several per file (completion, errors, documentation, definitions, symbols, rename, formatting); searching files with `rg` and `fd` as you type; projects (`C-x p`); files changed outside are merged into your edits; Dired runs shell commands, compares, compresses and replaces across files; actions on any candidate (`C-.`); completions at the cursor while you type; search lines, switch buffers and go to a line with a preview; every prompt lists its candidates while you type, words in any order, with notes; syntax highlighting with Tree-sitter for Lua, C3, C, JSON, TOML, YAML, Markdown, Python, Rust and Go, with folding and selection by syntax; sharp text at any display scale, keyboard layouts and dead keys, emoji and wide characters, `F11` fullscreen, file drops; prose mode with proportional fonts, larger headings and monospace code; smooth scrolling, soft wrap, code folding, narrowing, follow and scroll-all modes, fill-column ruler and visible whitespace; themes (Gruber Darker, Doom One, Catppuccin, Gruvbox and your own), font families with bold, italic and fallback fonts, tabs, window layout undo, header lines, full mouse support; keyboard macros, registers, bookmarks, rectangles, themes, safe saving and quitting, auto-revert, `.editorconfig`, remembered positions and history; auto pairs, indentation, comments, bracket motion, `occur`, live Lua eval and which-key; classic minibuffer completion with `*Completions*`, `dabbrev` (`M-/`), native **Dired** and **wdired** (`C-x d`, `C-x C-j`, `C-x C-q` inline batch file renaming), true multi-buffer `find-file` (`C-x C-f`, `C-x 4 f/b/d`), live font zoom (`C-x C-+`/`C--`/`C-0`), basic mouse support (click-to-focus/place point, drag-to-select, shift-click, wheel scroll on hovered window), Wayland + X11 windowing, plus all `0.3` Emacs fundamentals (splits, nestable minibuffer, major/minor modes, faces & decorations, `M-x`, `C-h` introspection, isearch/query-replace, autosave/recovery).
 
 See [DESIGN.md](DESIGN.md) for the architecture, the C3 ↔ Lua boundary and the roadmap.
 
@@ -27,7 +27,7 @@ for f in test/lua/test_*.lua; do ./build/cub --batch "$f" || echo "FAIL $f"; don
 
 The font is `cub.config.font_family` (default `monospace`, resolved with `fc-match`), or the file
 `cub.config.font_path`; `M-x set_font` picks an installed family. Bold and italic faces use the
-family's real variants, and glyphs the font lacks come from fallback fonts. Faces take `bold`,
+family's real variants (without an italic one the letters are slanted), and glyphs the font lacks come from fallback fonts. Faces take `bold`,
 `italic`, `family` and `scale` (a number; the face's glyphs are that many times the base size),
 where extra families are defined with
 `require("fonts").define("serif", { family = "Noto Serif" })`. In a monospace view every grapheme
@@ -165,10 +165,28 @@ Each language needs its grammar, a library named `libtree-sitter-<language>.so`.
 | `C-c C-l` / `C-c C-o` | Insert or edit a link / follow the link at point |
 | `C-c C-x C-f` | Follow with `*`, `/`, `_`, `=`, `~` or `+` to wrap or unwrap the selection |
 | `C-c C-j`, `M-g i` | Pick a heading with preview |
-| `C-c C-t` | Cycle a heading between no state, `TODO` and `DONE`; update parent `[2/5]` / `[40%]` cookies. `DONE` records the time as `CLOSED` (`org_log_done`). A heading with a repeating date stays open and its dates move on instead: `+1w` by one week, `++1w` to the next one in the future, `.+1w` to a week from today |
+| `C-c C-t` | Change the todo state: none, `TODO`, `DONE`, or the file's own (below); `C-u` asks for one; update parent `[2/5]` / `[40%]` cookies. `DONE` records the time as `CLOSED` (`org_log_done`). A heading with a repeating date stays open and its dates move on instead: `+1w` by one week, `++1w` to the next one in the future, `.+1w` to a week from today |
 | `C-c ,` | Set the priority `[#A]`-`[#C]`, or remove it with `Space` |
 | `C-c C-q` | Edit the heading tags, with completion from the file and `#+TAGS` |
-| `C-c C-s` / `C-c C-d` | Set or edit `SCHEDULED` / `DEADLINE`; the prompt takes `2027-01-05`, `5`, `jan 5`, `fri`, `+3d`, `+2w`, `+1m`, `tomorrow` and an optional `14:30` |
+| `C-c C-s` / `C-c C-d` | Set or edit `SCHEDULED` / `DEADLINE`; the prompt takes `2027-01-05`, `5`, `jan 5`, `fri`, `+3d`, `+2w`, `+1m`, `tomorrow` and an optional `14:30`, `14:30-16:00` or `14:30+1:30`. It shows the month; `S-Left` / `S-Right` move a day, `S-Up` / `S-Down` a week, `M-S-Left` / `M-S-Right` a month |
+| `S-Left` / `S-Right` | On a date: a day earlier / later. Elsewhere they select, as everywhere |
+| `S-Up` / `S-Down` | On a date: change the year, month, day, hour or minutes at point |
+| `C-c C-w` | Move the heading and everything below it under another heading of this file or of the agenda files |
+| `C-c $`, `C-c C-x C-s` | Move it to the archive, `FILE_archive` (or a file named by `#+ARCHIVE: %s_old::`), with where it came from as properties, as Org does |
+
+**Own todo states.** `#+TODO: TODO(t) NEXT(n) | DONE(d) GONE(g)` in a file gives it states of its own; those after `|` (else the
+last one) mean done. Several lines are separate sequences. With keys in brackets `C-c C-t` asks for one key, `Space` for none;
+without them it goes to the next state. Notes and times for single states (`@`, `!`) are not recorded.
+
+**Moving to another file** writes the other file first and takes the heading out here only when that worked. A file with unsaved
+changes of its own is changed in its buffer and left for you to save.
+
+#### How text is shown
+Org and Markdown hide `*`, `/`, `` ` ``, `#`, link addresses and other markers and show stars and list signs as bullets, except on the
+line of the cursor, where the text is as it is in the file. Tables and code are left as they are. A link to a PNG, JPEG, GIF or BMP
+file without a description (`[[file:plan.png]]`), or `![text](plan.png)`, shows the picture below its line; web addresses are never loaded.
+`M-x doc_toggle_markers` and `M-x doc_toggle_pictures` switch this for a buffer, `cub.config.doc_hide_markers = false` and
+`cub.config.doc_show_pictures = false` for all.
 
 Headings fold through the `doc` fold provider (`cub.config.fold_provider = "doc"` selects it explicitly); Markdown headings fold on their underline for setext headings, and fenced code blocks fold on their first line. Markdown structure commands check the heading structure they would produce before changing any text: if a move, indent or insertion would create, remove or alter headings by accident (for example an unclosed fence swallowing a heading), nothing is changed and the echo area says why; a heading requested inside a closed code block is placed after the block. Ordered lists renumber after list commands; Org respects `[@N]` counters, and Markdown continuation lines and fenced code bodies follow the marker width when `9.` becomes `10.`. Org links follow web links with `cub.config.org_link_opener` (default `xdg-open`), file links with `::line` and `::*Heading` inside cub, and internal heading, `CUSTOM_ID` and `<<target>>` links; `shell:` and `elisp:` links are refused. Markdown links use `[text](url)` (URLs with spaces or parentheses are written `<...>`), follow file links relative to the file and GitHub-style `#heading` anchors, and resolve reference links through the document model; `C-c C-x C-f` accepts `b`, `i`, `c`, `s` for bold, italic, code and strike, and raw `~` / `` ` `` where unambiguous. Markdown headings are levels 1-6 (promoting/demoting changes the setext underline or `#` run and its closing sequence; demoting past 6 does nothing and says so). `Tab`, `S-Tab`, `M-Up`, `M-Down` and `M-g i` keep their global meanings outside these buffers.
 
@@ -192,7 +210,8 @@ adjust the formulas.
 ### Agenda (`C-c a`)
 What the Org files in `org_agenda_files` hold for the coming days: a list of files and directories (their `.org` files), or, when
 empty, `notes_directory`. Late scheduled dates and deadlines show today until they are done, deadlines from 14 days before (or
-their own `-3d`), repeating dates on every day they fall on.
+their own `-3d`), repeating dates on every day they fall on. `SCHEDULED: <2027-01-05 Tue -2d>` shows two days later. Tags include
+those of the headings above and of `#+filetags`.
 
 | Key | Action |
 | :--- | :--- |
@@ -207,7 +226,7 @@ their own `-3d`), repeating dates on every day they fall on.
 ### Notes (`C-c n`)
 Denote-style notes in `notes_directory` (default `~/notes`), named
 `YYYYMMDDTHHMMSS--title__tag1_tag2.org` (or `.md`; `notes_format` is `org` or `markdown`).
-`notes_journal_title` sets the title of a new journal note. Front matter follows Denote: Org
+`notes_journal_title` and `notes_inbox_title` set the titles of a new journal and inbox note. Dired colours the title and tags in note names. Front matter follows Denote: Org
 `#+title:`, `#+date:`, `#+filetags:`, `#+identifier:`; Markdown YAML `title`, `date`, `tags`,
 `identifier`.
 
@@ -215,10 +234,13 @@ Denote-style notes in `notes_directory` (default `~/notes`), named
 | :--- | :--- |
 | `C-c n n` | New note: prompts for title and tags (completion from existing names); `C-u` asks for the format. Opens an unsaved buffer with front matter; nothing is written until you save. Asks before creating a missing directory. |
 | `C-c n j` | Open today's journal note (tag `journal`), creating it if needed; another call the same day adds a time heading. |
+| `C-c n c` | Capture: type a line, and it is added to your inbox note (tag `inbox`, created when missing) and saved, without leaving where you are. Start it with `TODO` for a todo. |
 | `C-c n f` | Find a note over titles, tags and dates from the file names, newest first, with preview. |
 | `C-c n s` | Search note contents with `rg`, using the same search UI as `search_files`. |
 | `C-c n l` | Insert a link to a note at point: `[[denote:ID][title]]` in Org, `[title](denote:ID)` in Markdown. |
 | `C-c n r` | Rename the current note: the file name and the title inside change together and the note is saved. If either cannot change, neither does. Links to it keep working; their text stays as written. |
+| `C-c n u` | After editing the title or tags inside a note: show the file name they give and, once you confirm, rename the file. |
+| `C-c n b` | List the lines of other notes that link to this one, with preview. |
 | `C-c C-o` | Follow a `denote:` link at point (also with `::*Heading` or `::#custom_id`); the identifier is looked up in the note names, so links survive renaming. |
 
 ### Typing aids
@@ -528,6 +550,8 @@ cub.hook("after_save", function(buf) cub.echo.show("wrote " .. buf.path) end)
 | `org_link_opener` | `nil` | Program that opens web links (`nil`: `xdg-open`) |
 | `org_tags_column` | `-77` | Column Org tags are aligned to (negative: right edge) |
 | `org_log_done` | `true` | Record `CLOSED: [time]` when an Org heading is marked done; opening it again removes it |
+| `doc_hide_markers` | `true` | Hide Org and Markdown markers and show bullets, except on the cursor's line |
+| `doc_show_pictures` | `true` | Show linked picture files below their line in Org and Markdown |
 | `org_agenda_files` | `{}` | Org files and directories the agenda reads; empty: `notes_directory` |
 | `ui.pad_x` / `ui.pad_y` | `16` / `12` | Text padding in pixels |
 | `ui.tab_width` | `2` | Columns per tab stop |
