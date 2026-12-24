@@ -35,7 +35,22 @@ local window = require "window"
 local M = {}
 
 local NS = "preview"
+-- Preview highlights must win over document faces (syntax, Org headings, ...); their own
+-- relative priorities are kept above this base.
+local PREVIEW_PRIORITY = 100
 local open -- the preview on screen
+
+local function above_document_spans(spans)
+  local out = {}
+  for i = 1, #(spans or {}) do
+    local src = spans[i]
+    local copy = {}
+    for k, v in pairs(src) do copy[k] = v end
+    copy.priority = PREVIEW_PRIORITY + (src.priority or 0)
+    out[i] = copy
+  end
+  return out
+end
 
 local MAX_FILE_BYTES = 2 * 1024 * 1024
 
@@ -121,7 +136,7 @@ function M.start()
         shown:set_anchor({ line = math.max(0, line - math.floor(lines / 2)) })
       end
     end
-    decor.set(shown, NS, spans or {})
+    decor.set(shown, NS, above_document_spans(spans), { priority = PREVIEW_PRIORITY })
   end
 
   function p.show_file(path, pos, spans, name)

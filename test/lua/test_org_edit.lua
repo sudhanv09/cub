@@ -534,6 +534,16 @@ reset("* Alpha\nbody\n** Beta\n* Gamma\n", 0, 2)
 H.keys("C-c C-j")
 H.ok(prompt.active(), "heading prompt open")
 H.eq(H.minibuffer(), "heading: ")
+-- The preview highlight must override the heading face's foreground.
+local pv = require("window").current().view
+local pv_prio, org_prio = -1, -1
+for _, sp in ipairs(decor.spans(pv, "preview")) do
+  if (sp.priority or 0) > pv_prio then pv_prio = sp.priority or 0 end
+end
+for _, sp in ipairs(decor.spans(pv, "org")) do
+  if (sp.priority or 0) > org_prio then org_prio = sp.priority or 0 end
+end
+H.ok(pv_prio > org_prio, "preview highlight outranks document faces")
 H.type("Gamma")
 H.keys("enter")
 H.ok(not prompt.active(), "heading prompt closed")
