@@ -271,30 +271,36 @@ local function agenda_buffer()
   echo.error("Not in the agenda")
 end
 
--- Draws again and stays on the same heading: same file, text, kind of date and date. When that is
--- gone or there are several, point stays on its line, or with `sure` goes to the top, off every
--- heading. Returns whether the heading was found.
+-- The line nearest to `line` whose row looks like `row`: same file, heading, kind of date and
+-- date. nil when there is none, or when more than one heading looks like that.
+local function line_of(rows, row, line)
+  local entry, at
+  for l, r in pairs(rows) do
+    if r.entry.path == row.entry.path and r.entry.heading == row.entry.heading
+        and r.kind == row.kind and r.date == row.date then
+      if entry and entry ~= r.entry then return nil end
+      entry = r.entry
+      -- One heading can stand on several days.
+      if not at or math.abs(l - line) < math.abs(at - line) then at = l end
+    end
+  end
+  return at
+end
+
+-- Draws again and stays on the same heading. When it cannot be told for sure which one that is,
+-- point stays on its line, or with `sure` goes to the top, off every heading. Returns whether the
+-- heading was found.
 local function redraw(buf, sure)
   local v = view.current()
   local line = buf:byte_to_line(v:point())
   local old = buf.rows[line]
+  local unique = old and line_of(buf.rows, old, line)
   draw(buf)
-  local found, at
-  if old then
-    for l, r in pairs(buf.rows) do
-      if r.entry.path == old.entry.path and r.entry.heading == old.entry.heading
-          and r.kind == old.kind and r.date == old.date then
-        if found and found ~= r.entry then found = nil break end
-        -- One entry can stand on several days; the nearest line is the one meant.
-        if not at or math.abs(l - line) < math.abs(at - line) then at = l end
-        found = r.entry
-      end
-    end
-  end
-  if found then line = at elseif sure then line = 0 end
+  local at = unique and line_of(buf.rows, old, line)
+  line = at or sure and 0 or line
   v:set_point(buf:line_to_byte(math.min(line, buf:line_count() - 1)))
   v:ensure_visible()
-  return found ~= nil
+  return at ~= nil
 end
 
 local function show(state)

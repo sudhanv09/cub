@@ -154,6 +154,13 @@ local ok, err = pcall(function()
   H.keys("t t")
   H.eq(on_disk("twins.org"), "# note\n" .. one .. one, "two of the same: neither")
   H.eq(view.current():point(), 0, "point off every heading again")
+  -- Alike, and the chosen one is deleted.
+  H.keys("g")
+  on("twins ")
+  buffer.kill(buffer.find_by_path(path("twins.org")))
+  write("twins.org", one .. "second\n")
+  H.keys("t t")
+  H.eq(on_disk("twins.org"), one .. "second\n", "the other one is not taken for it")
   os.remove(path("twin3.org"))
 
   -- Write-protected, and a cursor of another window on the line.
