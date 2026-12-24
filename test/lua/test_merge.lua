@@ -77,6 +77,7 @@ for _, broken in ipairs {
   "<<<<<<< a\n1\n=======\n2\n",
   "<<<<<<< a\n1\n>>>>>>> a\n",
   "<<<<<<< a\n1\n=======\n2\n=======\n>>>>>>> a\n",
+  "<<<<<<< a\n1\n=======\n2\n||||||| x\n3\n>>>>>>> a\n",
 } do
   open(broken)
   if not on() then commands.run("merge_mode") end
@@ -95,6 +96,18 @@ H.eq(#decor.spans(H.buf(), "merge"), 6)
 H.keys("C-c ^ m")
 H.eq(H.text(), jj)
 H.ok(H.echo():find("jj resolve", 1, true), H.echo())
+
+-- A ======= line in the text does not make it Git's.
+local titled = jj:gsub("other\n", "Title\n=======\nother\n")
+open(titled)
+H.keys("C-c ^ m")
+H.eq(H.text(), titled)
+H.ok(H.echo():find("jj resolve", 1, true), H.echo())
+-- And a ------- underline does not make Git's jj's.
+open("<<<<<<< a\nTitle\n-------\n=======\nx\n>>>>>>> b\n")
+H.view():set_point(0)
+H.keys("C-c ^ m")
+H.eq(H.text(), "Title\n-------\n")
 
 open("")
 H.ok(not on(), "empty file")

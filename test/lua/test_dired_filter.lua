@@ -49,6 +49,21 @@ H.eq(names(), "apple.lua banana.lua cherry.txt", "empty removes")
 goto_name("cherry.txt")
 H.eq(dired.marked(buf)[1].name, "cherry.txt", "the mark survived")
 
+-- With every marked file hidden, a file operation must not take the one at point instead.
+H.keys("/")
+H.type("lua")
+H.keys("enter")
+goto_name("banana.lua")
+for _, cmd in ipairs { "dired_do_delete", "dired_do_kill_lines" } do
+  commands.run(cmd)
+  H.ok(H.echo():find("hidden (1)", 1, true), cmd .. ": " .. H.echo())
+  H.eq(names(), "apple.lua banana.lua", cmd .. " did nothing")
+end
+H.ok(core.file.stat(dir .. "/banana.lua"), "still there")
+H.keys("/")
+for _ = 1, 3 do H.keys("backspace") end
+H.keys("enter")
+
 H.keys("/")
 H.type("zzz")
 H.eq(names(), "", "nothing matches")

@@ -91,7 +91,12 @@ local function targets(buf)
       for i = 1, math.floor(#out / 2) do out[i], out[#out - i + 1] = out[#out - i + 1], out[i] end
     end
   else
-    out = dired.marked(buf)
+    local hidden
+    out, hidden = dired.marked(buf)
+    if hidden then
+      echo.show("The marked files are hidden (" .. hidden .. "): show them or unmark them first")
+      return nil
+    end
   end
   if #out == 0 then
     echo.show("No file on this line")

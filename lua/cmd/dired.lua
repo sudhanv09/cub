@@ -186,9 +186,10 @@ local function dired_command(name, fn, doc, dbg)
 end
 
 local function marked_targets(buf, char, opts, empty_message)
-  local targets = dired.marked(buf, char, opts)
+  local targets, hidden = dired.marked(buf, char, opts)
   if #targets == 0 then
-    echo.show(empty_message or "No file on this line")
+    echo.show(hidden and "The marked files are hidden (" .. hidden .. "): show them or unmark them first"
+      or empty_message or "No file on this line")
     return nil
   end
   return targets
@@ -964,8 +965,8 @@ dired_command("dired_do_flagged_delete", function(buf)
 end, "Delete all entries flagged with 'D'")
 
 dired_command("dired_do_delete", function(buf)
-  local targets = dired.marked(buf)
-  perform_deletes(buf, targets)
+  local targets = marked_targets(buf)
+  if targets then perform_deletes(buf, targets) end
 end, "Delete marked entries (or the entry at point)")
 
 ---------------------------------------------------------------------------

@@ -67,6 +67,10 @@ local function parse(buf)
   for _, m in ipairs(markers(buf)) do
     if not c then
       if m.kind == "<" then c, depth = { s = m.s, open = m, marks = { m } }, 0 end
+    elseif #c.marks == 1 and m.s == c.open.e and m.size == c.open.size and m.kind:find("[%%+-]") then
+      -- jj's own markers start right below the first line; ======= is then plain text.
+      c.jj = true
+      c.marks[2] = m
     elseif m.size == c.open.size then
       local kind = m.kind
       c.marks[#c.marks + 1] = m
@@ -81,22 +85,20 @@ local function parse(buf)
         c = nil
       elseif depth > 0 then
         -- inside the inner conflict
+      elseif c.jj then
+        -- which side a line belongs to does not matter: these are not resolved here
       elseif kind == "=" then
         if c.sep then c.bad = c.bad or "Broken conflict: two ======= lines" end
         c.sep = m
       elseif kind == "|" then
+        if c.base or c.sep then c.bad = c.bad or "Broken conflict: ||||||| line out of place" end
         c.base = c.base or m
-      elseif not c.sep then
-        c.jj = true
       end
     end
   end
   if c then
     c.e, c.bad = buf:len(), "Broken conflict: no >>>>>>> line"
     out[#out + 1] = c
-  end
-  for _, b in ipairs(out) do
-    if b.sep then b.jj = false end
   end
   return out
 end

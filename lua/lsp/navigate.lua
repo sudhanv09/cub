@@ -221,6 +221,7 @@ local function search_definition()
     cwd = dir,
   }
   if not r then return echo.error(message) end
+  if buffer.current() ~= buf or view.current():point() ~= pos then return end
   if r.code > 1 and r.out == "" then return echo.error((r.err:match("[^\n]*"))) end
   local defs, uses = {}, {}
   for path, line, col, content in r.out:gmatch("(%Z+)%z(%d+):(%d+):([^\n]*)\n") do

@@ -792,6 +792,12 @@ function M.marked(buf, char, opts)
   end
   local fallback = not (opts and opts.fallback == false)
   if #out == 0 and fallback then
+    -- Marks on files that are not shown: the file at point is not what was meant.
+    local hidden = 0
+    for name, mark in pairs(state.marks) do
+      if mark == char and not state.hidden[name] then hidden = hidden + 1 end
+    end
+    if hidden > 0 then return out, hidden end
     local entry = M.entry_at(buf)
     if entry then out[1] = entry end
   end
