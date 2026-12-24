@@ -45,7 +45,7 @@ local proc = require "proc"
 
 local M = {}
 
-local item_ctx_at, parse_bullet, renumber_lists, change_item_indent
+local item_ctx_at, parse_bullet, renumber_lists, change_item_indent, collect_parent_updates
 
 vars.define("org_link_opener", {
   default = nil,
@@ -55,6 +55,8 @@ vars.define("org_link_opener", {
 
 -- Format-specific syntax: inline faces and foldable blocks.
 local ORG = {
+  checkbox_off = "[ ]",
+  todo_keyword = "TODO",
   foldable_blocks = {
     code_block = true, example = true, export = true, block = true,
     quote = true, verse = true, comment_block = true,
@@ -679,6 +681,52 @@ commands.define("org_ctrl_return", function()
   v:deactivate_mark()
 end, "Insert a new Org heading after the current subtree")
 
+commands.define("org_meta_return_checked", function()
+  local buf, v = buffer.current(), view.current()
+  if read_only(buf) then return end
+  local tree = tree_of(buf)
+  local line = buf:byte_to_line(v:point())
+  local item = item_ctx_at(tree, line)
+  if item then
+    local p = parse_bullet(buf:line_text(item.first))
+    local check = ORG.checkbox_off .. " "
+    local text
+    if p and p.ordered then
+      text = p.indent .. tostring((item.item.counter or 1) + 1) .. p.delim .. " " .. check
+    elseif p then
+      text = p.indent .. p.marker .. " " .. check
+    else
+      text = check
+    end
+    local pos = line_after(buf, item.last)
+    if not in_narrow(buf, pos, pos) then echo.error("Outside narrowed region"); return end
+    local _, newline = insert_line_after(buf, item.last, text)
+    local tree2 = tree_of(buf)
+    local sec2 = tree2:section_at_line(newline)
+    if sec2 then
+      renumber_lists(buf, tree2, sec2)
+      local tree3 = tree_of(buf)
+      local sec3 = tree3:section_at_line(newline)
+      local ctx3 = item_ctx_at(tree3, newline)
+      local edits = {}
+      if sec3 and ctx3 then collect_parent_updates(buf, tree3, sec3, ctx3.item, edits) end
+      if #edits > 0 then apply_edits(buf, edits, { skip_outside = true }) end
+    end
+    local le = select(2, buf:line_bounds(newline))
+    v:set_point(le)
+    v:deactivate_mark()
+    return
+  end
+  local sec = current_heading(tree, line)
+  local level = sec and sec.heading.level or 1
+  local pos = line_after(buf, line)
+  if not in_narrow(buf, pos, pos) then echo.error("Outside narrowed region"); return end
+  local text = string.rep("*", level) .. " " .. ORG.todo_keyword .. " "
+  local start = insert_line_after(buf, line, text)
+  v:set_point(start + #text)
+  v:deactivate_mark()
+end, "Insert a checked Org list item, or a TODO heading")
+
 local function list_item_children(sec, item, tree)
   local out = {}
   for _, ch in ipairs(item.children or {}) do
@@ -1175,6 +1223,33 @@ local function count_heading_items(sec, tree)
   return done, total
 end
 
+collect_parent_updates = function(buf, tree, sec, item, edits)
+  local sec_start = tree:start_of(sec)
+  local ancestor = item and item.parent and item.parent.parent
+  while ancestor and ancestor.kind == "item" do
+    local done, total = count_children(sec, ancestor)
+    if total > 0 then
+      if ancestor.checkbox then
+        local want = done == total and "[X]" or (done == 0 and "[ ]" or "[-]")
+        local as = sec_start + ancestor.checkbox_start
+        local ae = sec_start + ancestor.checkbox_finish
+        if buf:read(as, ae - as) ~= want then
+          edits[#edits + 1] = { as, ae, want }
+        end
+      end
+      local aline = tree:line_start_of(sec) + ancestor.line
+      cookie_edits_on_line(buf, aline, done, total, edits)
+    end
+    ancestor = ancestor.parent and ancestor.parent.parent
+  end
+  if sec.heading then
+    local done, total = count_heading_items(sec, tree)
+    if total > 0 then
+      cookie_edits_on_line(buf, tree:line_start_of(sec), done, total, edits)
+    end
+  end
+end
+
 commands.define("org_toggle_checkbox", function()
   local buf, v = buffer.current(), view.current()
   if read_only(buf) then return end
@@ -1195,37 +1270,14 @@ commands.define("org_toggle_checkbox", function()
   end
   local old_line, old_col = point_line_col(v, buf)
   local cur = buf:read(cb_s, cb_e - cb_s)
-  local new = cur == "[ ]" and "[X]" or "[ ]"
+  local new = cur == ORG.checkbox_off and "[X]" or ORG.checkbox_off
   edit.replace(buf, cb_s, cb_e, new)
 
   local tree2 = tree_of(buf)
   local sec2 = tree2:section_at_line(line)
   local ctx2 = item_ctx_at(tree2, line)
   local edits = {}
-  local sec_start2 = tree2:start_of(sec2)
-  local ancestor = ctx2 and ctx2.list and ctx2.list.parent
-  while ancestor and ancestor.kind == "item" do
-    local done, total = count_children(sec2, ancestor)
-    if total > 0 then
-      if ancestor.checkbox then
-        local want = done == total and "[X]" or (done == 0 and "[ ]" or "[-]")
-        local as = sec_start2 + ancestor.checkbox_start
-        local ae = sec_start2 + ancestor.checkbox_finish
-        if buf:read(as, ae - as) ~= want then
-          edits[#edits + 1] = { as, ae, want }
-        end
-      end
-      local aline = tree2:line_start_of(sec2) + ancestor.line
-      cookie_edits_on_line(buf, aline, done, total, edits)
-    end
-    ancestor = ancestor.parent and ancestor.parent.parent
-  end
-  if sec2 and sec2.heading then
-    local done, total = count_heading_items(sec2, tree2)
-    if total > 0 then
-      cookie_edits_on_line(buf, tree2:line_start_of(sec2), done, total, edits)
-    end
-  end
+  if sec2 and ctx2 then collect_parent_updates(buf, tree2, sec2, ctx2.item, edits) end
   if #edits > 0 then apply_edits(buf, edits, { skip_outside = true }) end
   set_point_line_col(v, buf, old_line, old_col)
   v:deactivate_mark()
@@ -1648,6 +1700,7 @@ local org_map = keymap.new()
 keymap.bind(org_map, "tab", "org_cycle")
 keymap.bind(org_map, "S-tab", "org_global_cycle")
 keymap.bind(org_map, "M-enter", "org_meta_return")
+keymap.bind(org_map, "M-S-enter", "org_meta_return_checked")
 keymap.bind(org_map, "C-enter", "org_ctrl_return")
 keymap.bind(org_map, "M-left", "org_promote")
 keymap.bind(org_map, "M-right", "org_demote")

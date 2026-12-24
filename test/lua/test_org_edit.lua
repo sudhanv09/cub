@@ -379,6 +379,28 @@ reset("* H [0/2]\n- [ ] a\n- [X] b\n", 1, 2)
 H.keys("C-c C-c")
 H.eq(H.text(), "* H [2/2]\n- [X] a\n- [X] b\n", "heading cookie updates to [2/2]")
 
+-- M-S-RET: checkbox item with cookies updated in the same undo step.
+reset("* H [1/2]\n- [ ] a\n- [X] b\n", 1, 2)
+before = H.text()
+H.keys("M-S-enter")
+H.eq(H.text(), "* H [1/3]\n- [ ] a\n- [ ] \n- [X] b\n",
+  "M-S-RET inserts a checkbox item and updates the heading cookie")
+H.eq(buf:byte_to_line(H.point()), 2, "cursor on new checkbox item")
+undo_restores(before, "M-S-RET checkbox item")
+reset("- [-] p [1/2]\n  - [ ] a\n  - [X] b\n", 1, 4)
+H.keys("M-S-enter")
+H.eq(H.text(), "- [-] p [1/3]\n  - [ ] a\n  - [ ] \n  - [X] b\n",
+  "M-S-RET updates a parent item cookie")
+reset("1. [ ] a\n", 0, 3)
+H.keys("M-S-enter")
+H.eq(H.text(), "1. [ ] a\n2. [ ] \n", "M-S-RET renumbers an ordered list")
+reset("* A\nbody\n", 0, 3)
+before = H.text()
+H.keys("M-S-enter")
+H.eq(H.text(), "* A\n* TODO \nbody\n", "M-S-RET outside lists inserts a TODO heading")
+H.eq(H.point() - buf:line_to_byte(1), 7, "cursor after TODO heading prefix")
+undo_restores(before, "M-S-RET TODO heading")
+
 reset("* H [0%]\n- [ ] a\n- [X] b\n- [ ] c\n", 1, 3)
 H.keys("C-c C-c")
 H.eq(H.text(), "* H [66%]\n- [X] a\n- [X] b\n- [ ] c\n", "percentage cookie updates")
