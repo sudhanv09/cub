@@ -1,0 +1,31 @@
+# Pushing a tag like v0.7.6 builds cub for Linux and publishes it as a release with that name.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag is the version in project.json
+        run: test "v$(jq -r .version project.json)" = "$GITHUB_REF_NAME"
+      - name: C3 compiler
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/c3.tar.gz" https://github.com/c3lang/c3c/releases/download/v0.8.7/c3-linux-static.tar.gz
+          echo "97b06a58b980da272911ced271660174b61a712644fdf725f83e5d1d74c22a5b  $RUNNER_TEMP/c3.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/c3.tar.gz" -C "$RUNNER_TEMP"
+      # An old system on purpose: the program then also starts on newer ones.
+      - name: Build
+        run: >
+          docker run --rm -v "$PWD:/cub" -v "$RUNNER_TEMP/c3:/c3:ro" -w /cub ubuntu:22.04
+          sh -ec 'apt-get update -qq;
+          apt-get install -y -qq --no-install-recommends gcc libc6-dev make libwayland-dev libxkbcommon-dev
+          libx11-dev libxext-dev libxrandr-dev libgl-dev libegl-dev;
+          PATH=/c3:$PATH scripts/package.sh'
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" cub-linux-x86_64.tar.gz cub-linux-x86_64.tar.gz.sha256 --title "$GITHUB_REF_NAME" --generate-notes

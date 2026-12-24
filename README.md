@@ -8,6 +8,17 @@ A spiritual successor to Emacs built around **simplicity**, **performance**, and
 
 See [DESIGN.md](DESIGN.md) for the architecture, the C3 ↔ Lua boundary and the roadmap.
 
+## Install
+The newest release for 64-bit Linux (glibc 2.34 or newer, with the usual Wayland, X11 and OpenGL libraries of a desktop):
+
+```sh
+mkdir -p ~/.local/bin
+curl -fsSL https://github.com/sudhanv09/cub/releases/latest/download/cub-linux-x86_64.tar.gz | tar -xz -C ~/.local/bin --strip-components=1 cub-linux-x86_64/cub
+```
+
+For one version, replace `latest/download` with `download/v0.7.6`. `scripts/build_grammars.sh` builds the tree-sitter
+grammars for more languages.
+
 ## Build & Test
 Requires the C3 compiler (`c3c`), a C compiler, `make`, and Wayland/X11 client dev libraries (`wayland-client`, `wayland-cursor`, `wayland-egl`, `xkbcommon`, `X11`). LuaJIT is vendored in `vendor/luajit` and linked statically.
 

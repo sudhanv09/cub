@@ -45,7 +45,8 @@
     "-Wl,--export-dynamic"
   ],
   "c-include-dirs": [
-    "vendor/tree-sitter/lib/include"
+    "vendor/tree-sitter/lib/include",
+    "vendor/tree-sitter/lib/src"
   ],
   "cflags": "-D_DEFAULT_SOURCE"
 }
