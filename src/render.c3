@@ -1478,6 +1478,7 @@ fn void Renderer.draw_underline(&self, UlStyle style, int x, int w, int y_top, c
 // ============================================================================
 
 const sz WRAP_SEG_BYTES       = 4096;
+const sz WRAP_SEG_HIDDEN_MAX  = 65536;
 const sz WRAP_SEG_BACKTRACK   = 256;
 const sz WRAP_CHECKPOINT_STEP = 1024;
 
@@ -1905,9 +1906,19 @@ fn sz wrap_seg_bound(TextBuf* text, sz line_start, sz line_end, sz k)
   return snapped;
 }
 
+// Whether a segment may end at `pos`: not inside hidden text, which would leave an empty row.
+// Longer hidden text is still cut, to keep the walk over one segment short.
+fn bool wrap_seg_ends_at(UiConfig* cfg, sz pos)
+{
+  if (cfg.inl == null) return true;
+  HideRange[] hides = cfg.inl.hides;
+  sz i = first_hide_from(hides, pos);
+  return i >= hides.len || hides[i].start >= pos || hides[i].end - hides[i].start > WRAP_SEG_HIDDEN_MAX;
+}
+
 // Returns the canonical segment [seg_start, seg_end) containing `pos` inside [line_start, line_end].
-// Segment boundaries depend ONLY on (line_start, line_end, text), never on the query position.
-fn void wrap_segment_for(TextBuf* text, sz line_start, sz line_end, sz pos, sz* seg_start, sz* seg_end)
+// Segment boundaries depend ONLY on (line_start, line_end, text, hidden text), never on the query position.
+fn void wrap_segment_for(TextBuf* text, sz line_start, sz line_end, sz pos, UiConfig* cfg, sz* seg_start, sz* seg_end)
 {
   if (line_end - line_start <= WRAP_SEG_BYTES)
   {
@@ -1918,18 +1929,27 @@ fn void wrap_segment_for(TextBuf* text, sz line_start, sz line_end, sz pos, sz* 
   pos = clamp_sz((long)pos, line_start, line_end);
   sz k = (pos - line_start) / WRAP_SEG_BYTES;
   sz s = wrap_seg_bound(text, line_start, line_end, k);
-  sz e = wrap_seg_bound(text, line_start, line_end, k + 1);
-  while (pos >= e && e < line_end)
+  while (k > 0 && !wrap_seg_ends_at(cfg, s)) s = wrap_seg_bound(text, line_start, line_end, --k);
+  sz next = k + 1;
+  sz e = wrap_seg_bound(text, line_start, line_end, next);
+  while (e < line_end)
   {
-    k += 1;
-    s = e;
-    e = wrap_seg_bound(text, line_start, line_end, k + 1);
+    if (wrap_seg_ends_at(cfg, e))
+    {
+      if (pos < e) break;
+      k = next;
+      s = e;
+    }
+    e = wrap_seg_bound(text, line_start, line_end, ++next);
   }
-  if (s == line_end && s > line_start && k > 0)
+  if (s == line_end && k > 0)
   {
-    k -= 1;
     e = s;
-    s = wrap_seg_bound(text, line_start, line_end, k);
+    do
+    {
+      s = wrap_seg_bound(text, line_start, line_end, --k);
+    }
+    while (k > 0 && (s == line_end || !wrap_seg_ends_at(cfg, s)));
   }
   *seg_start = s;
   *seg_end = e;
@@ -2033,7 +2053,7 @@ fn void Renderer.find_wrap_row_containing(&self, TextBuf* text, sz line_start, s
   }
 
   sz seg_start, seg_end;
-  wrap_segment_for(text, line_start, line_end, pos, &seg_start, &seg_end);
+  wrap_segment_for(text, line_start, line_end, pos, cfg, &seg_start, &seg_end);
 
   sz cur = seg_start;
   sz cp;

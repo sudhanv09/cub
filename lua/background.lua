@@ -11,7 +11,7 @@
 --       Inserts text and saves the file. place(buf) -> pos, text, or nil and a reason, decides
 --       on the buffer as it is then. A missing file is created with new_text, or refused. A
 --       file open with reasons to keep it unsaved is changed in its buffer only: "unsaved".
---       On nil nothing has changed, in the file or in its buffer.
+--       On nil the file is as it was and the text is not in its buffer.
 local buffer = require "buffer"
 local core = require "core"
 local edit = require "edit"
@@ -20,13 +20,18 @@ local undo = require "undo"
 
 local M = {}
 
+local function waiting_autosave(path)
+  local files = require "cmd.files"
+  if files.newer_autosave(path) or files.newer_autosave(core.file.realpath(path) or path) then
+    return "there is an autosave of " .. path .. "; open the file and decide first"
+  end
+end
+
 function M.open(path)
   local buf = buffer.find_by_path(path)
   if buf then return buf, false end
-  local files = require "cmd.files"
-  if files.newer_autosave(path) or files.newer_autosave(core.file.realpath(path) or path) then
-    return nil, "there is an autosave of " .. path .. "; open the file and decide first"
-  end
+  local waiting = waiting_autosave(path)
+  if waiting then return nil, waiting end
   buf = buffer.new()
   local ok, err = buf:load(path)
   if not ok then
@@ -50,6 +55,8 @@ function M.insert(path, place, new_text)
     buf, opened = M.open(path)
     if not buf then return nil, opened end
   elseif new_text then
+    local waiting = waiting_autosave(path)
+    if waiting then return nil, waiting end
     buf, opened = buffer.new(path:match("([^/]+)$")), true
     buf:visit_new(path)
     edit.insert(buf, 0, new_text, { undo = false })
@@ -62,6 +69,7 @@ function M.insert(path, place, new_text)
     if opened then buffer.kill(buf) end
     return nil, reason
   end
+  if buf.binary then return refuse(buf.name .. " is not a text file") end
   if buf.read_only and not buf.file_locked then return refuse(buf.name .. " is read-only") end
   if buf:disk_state() ~= "same" then return refuse(buf.name .. " changed on disk; open and revert it first") end
   local created = opened and new_text and not core.file.lstat(path)
@@ -73,6 +81,8 @@ function M.insert(path, place, new_text)
   undo.boundary(buf)
   edit.insert(buf, pos, text, { allow_outside_narrow = true })
   undo.boundary(buf)
+  -- Save hooks may change the text above, or the inserted text itself.
+  local from, to = edit.marker(buf, pos, true), edit.marker(buf, pos + #text)
   if keep then return "unsaved", keep end
   local called, ok, err = pcall(buf.save, buf)
   if called and ok then
@@ -80,9 +90,7 @@ function M.insert(path, place, new_text)
     return "saved"
   end
   if not called then err = ok end
-  if not opened and buf:read(pos, #text) == text then
-    edit.delete(buf, pos, pos + #text, { allow_outside_narrow = true })
-  end
+  if not opened then edit.delete(buf, from.pos, to.pos, { allow_outside_narrow = true }) end
   return refuse("cannot save " .. path .. ": " .. tostring(err))
 end
 

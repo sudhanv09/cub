@@ -11,8 +11,9 @@ import std::thread;
 extern fn char* stbi_load_from_memory(char* data, CInt len, CInt* w, CInt* h, CInt* channels, CInt want);
 extern fn CInt stbi_info_from_memory(char* data, CInt len, CInt* w, CInt* h, CInt* channels);
 extern fn void stbi_image_free(void* pixels);
+extern fn CFile cub_fopen_regular(char* path);
 
-const int MAX_IMAGES        = 128;
+const int MAX_IMAGES        = 255; // the slot takes 8 bits of a handle
 const long IMAGE_FILE_MAX   = 64 * 1024 * 1024;
 const long IMAGE_PIXELS_MAX = 64 * 1024 * 1024; // checked before decoding
 const int IMAGE_SIDE_MAX    = 16384;
@@ -180,7 +181,7 @@ fn bool Image.shrink(&self, char* rgba, sz w, sz h, int orientation)
 // Runs on the picture's thread: libc's allocator only.
 fn bool Image.decode(&self)
 {
-  CFile file = libc::fopen((ZString)self.path, "rb");
+  CFile file = cub_fopen_regular(self.path);
   if (file == null) return false;
   defer libc::fclose(file);
   if (libc::fseek(file, 0, libc::SEEK_END) != 0) return false;
@@ -256,11 +257,13 @@ fn int cub_image_free(int id) @export("cub_image_free")
   return CUB_OK;
 }
 
+// At exit. A picture still loading is left to its thread: a slow disk must not hold up the exit.
 fn void images_free()
 {
   foreach (i, &s : g_images)
   {
-    if (s.image != null) cub_image_free(s.gen << 8 | ((int)i + 1));
+    if (s.image == null || s.image.state.load() == ImageState.LOADING.ordinal) continue;
+    cub_image_free(s.gen << 8 | ((int)i + 1));
   }
 }
 

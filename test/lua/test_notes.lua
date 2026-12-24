@@ -348,6 +348,19 @@ local ok_run, err_run = pcall(function()
     edit.replace(n, 9, 18, "Three")
     H.keys("C-c n u y")
     H.ok(file(id .. "--two-words__b_c.org"), "an existing name is refused")
+    -- Tags only in the name stay; YAML may give them one below the other.
+    for from, case in pairs {
+      ["20250202T100000--old__work_home.org"] = { "#+title: New\n", "20250202T100000--new__work_home.org" },
+      ["20250203T100000--old__work.org"] = { "#+title: New\n#+filetags:\n", "20250203T100000--new.org" },
+      ["20250204T100000--old__x.md"] =
+        { "---\ntitle: New\ntags:\n  - work\n  - \"home\"\ndate: 2025\n---\n", "20250204T100000--new__work_home.md" },
+      ["20250205T100000--old__work.md"] = { "---\ntitle: New\n---\n", "20250205T100000--new__work.md" },
+    } do
+      write_file(notesdir .. "/" .. from, case[1])
+      require("cmd.files").visit(notesdir .. "/" .. from)
+      H.keys("C-c n u y")
+      H.ok(file(case[2]), case[2] .. ": " .. H.echo())
+    end
   end
 
   -- Capture: into the note tagged inbox, from any buffer.

@@ -4,6 +4,7 @@
 #include <limits.h>
 #include <stdint.h>
 #include <pwd.h>
+#include <stdio.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <time.h>
@@ -52,6 +53,17 @@ int cub_fs_stat(const char* path, int* is_dir, int* mode, long* size, long* mtim
     id[2] = (long)st.st_ino;
   }
   return 0;
+}
+
+// fopen(path, "rb") for regular files only: never waits for the other end of a FIFO.
+FILE* cub_fopen_regular(const char* path)
+{
+  int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0) return NULL;
+  struct stat st;
+  FILE* file = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) ? fdopen(fd, "rb") : NULL;
+  if (file == NULL) close(fd);
+  return file;
 }
 
 // unlink(path). Returns 0, 1 when missing, 2 when it is a directory, -1 otherwise.

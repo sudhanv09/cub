@@ -54,6 +54,12 @@ shows(MD, "A **b** __b__ *i* _i_ ~~s~~ `c` ``d`e``\n", "A b b i i s c d`e\n")
 shows(MD, "***both***\n", "both\n")
 shows(MD, "[the **site**](https://a.b \"t\") <https://c.d> [ref][r]\n\n[r]: http://x\n",
   "the site https://c.d ref\n\n[r]: http://x\n")
+-- Markup that ends its line, with more lines below.
+shows(MD, "[a](http://x)\nSome text\nmore\n", "a\nSome text\nmore\n")
+shows(MD, "**Host:** `alpha`\nThe *second* line has **words**\nend\n", "Host: alpha\nThe second line has words\nend\n")
+shows(MD, "> **a**\n> b `c`\n> d\n", "> a\n> b c\n> d\n")
+shows(MD, "**a**\r\nb *c*\r\nd\r\n", "a\r\nb c\r\nd\r\n")
+shows(ORG, "* H <id:x>\nsee <https://e.org> *b* <mailto:a@b.c>\n", "● H id:x\nsee https://e.org b mailto:a@b.c\n")
 shows(MD, "- a\n  * b\n1. n\n", "• a\n  ◦ b\n1. n\n")
 shows(MD, "```\n**a**\n- x\n```\n", "```\n**a**\n- x\n```\n")
 shows(MD, "| **a** |\n| ----- |\n", "| **a** |\n| ----- |\n")
@@ -133,7 +139,8 @@ H.eq(image_lines(), "1 5", "only links that are files, without a description")
 view.current():set_point(3)
 H.eq((settle() or image_lines()), "1 5", "also on the line of point")
 local loaded = 0
-local function get() return pictures.get(root .. "turned.jpg", 400, 80, function() loaded = loaded + 1 end) end
+local user = pictures.user(function() loaded = loaded + 1 end)
+local function get() return pictures.get(user, root .. "turned.jpg", 400, 80) end
 H.eq(get(), nil, "another size has to load")
 settle()
 H.eq(loaded, 1, "and says when it has")
@@ -147,3 +154,79 @@ modes.set_major(buf, MD)
 H.set_text("\n![a *b*](" .. root .. "small.png) x\n![gone](" .. root .. "none.png)\n", 0)
 settle()
 H.eq(seen(), "\na b x\n![gone](" .. root .. "none.png)\n", "the description stands for the link")
+
+-- Any number of pictures in use stay; the others are forgotten. A FIFO is never waited for.
+do
+  local dir = os.tmpname()
+  os.remove(dir)
+  assert(core.file.mkdir(dir, 448))
+  os.execute("for i in $(seq 120); do cp '" .. root .. "small.png' '" .. dir .. "'/$i.png; done; mkfifo '"
+    .. dir .. "/fifo'; ln -s fifo '" .. dir .. "/link.png'")
+  local function ask(who, first, last)
+    local ids = {}
+    for i = first, last do ids[#ids + 1] = pictures.get(who, dir .. "/" .. i .. ".png", 100, 100) end
+    return ids
+  end
+  local one, two = pictures.user(function() end), pictures.user(function() end)
+  ask(one, 1, 60)
+  settle()
+  local ids = ask(one, 1, 60)
+  H.eq(#ids, 60, "more than are kept without a use")
+  pictures.done(one)
+  ask(two, 61, 120)
+  settle()
+  H.eq(#ask(two, 61, 120), 60)
+  pictures.done(two)
+  for _, id in ipairs(ids) do H.ok(core.ui.image_size(id), "still there for the first") end
+  pictures.done(one)
+  pictures.get(two, dir .. "/link.png", 100, 100)
+  settle()
+  local left = 0
+  for _, id in ipairs(ids) do left = left + (core.ui.image_size(id) and 1 or 0) end
+  H.ok(left < 60, "no longer in use: " .. left)
+  os.execute("rm -r '" .. dir .. "'")
+end
+
+-- A link definition that goes, in another section.
+H.set_text("\nSee [the text][r]\n\n# Links\n\n[r]: http://x.y\n", 0)
+H.eq(seen(), "\nSee the text\n\nLinks\n\n[r]: http://x.y\n")
+edit.delete(buf, buf:text():find("[r]:", 1, true) - 1, buf:len())
+H.eq(seen(), "\nSee [the text][r]\n\nLinks\n\n", "not a link any more")
+
+-- While a large section is parsed again, what was hidden stays so and moves with the text.
+for mode, line in pairs { [ORG] = "Some *bold* text and =code= here\n\n", [MD] = "Some **bold** text and `code` here\n\n" } do
+  H.set_text("\n" .. line:rep(3000), 0)
+  modes.set_major(buf, mode)
+  settle()
+  local before = seen()
+  local shown_line = "\nSome bold text and code here\n"
+  H.ok(before:sub(1, #shown_line) == shown_line, mode)
+  edit.insert(buf, 0, "xy")
+  H.eq(seen():sub(1, 2000), "xy" .. before:sub(1, 1998), mode .. ": at once")
+  settle()
+  H.eq(seen():sub(1, 2000), "xy" .. before:sub(1, 1998), mode .. ": and when parsed")
+  -- An edit across a marker drops that one only.
+  local at = buf:text():find("bold", 1, true) - 2
+  edit.delete(buf, at, at + 1)
+  local now = seen()
+  settle()
+  H.ok(now:find("code here\n\nSome bold text and code here\n", 1, true), now:sub(1, 200))
+end
+
+-- A long hidden target takes no rows of its own when the line wraps.
+for _, size in ipairs { 3000, 12000, 40000 } do
+  H.set_text("\nintro [[https://e.org/" .. ("a"):rep(size) .. "][the link]] and tail\nnext\n", 0)
+  modes.set_major(buf, ORG)
+  local v = view.current()
+  if not v.wrap then commands.run("visual_line_mode") end
+  settle()
+  local _, intro = core.ui.pos_rect(v.id, 1)
+  local _, tail = core.ui.pos_rect(v.id, buf:text():find("tail", 1, true) - 1)
+  local _, next_line = core.ui.pos_rect(v.id, buf:text():find("next", 1, true) - 1)
+  H.eq(tail, intro, "one row, target of " .. size)
+  H.ok(next_line > intro, "and the next line below")
+  -- The other way around: each row is found from any position in the line.
+  v:set_point(buf:text():find("next", 1, true) - 1)
+  H.keys("up up")
+  H.eq(v:point(), 0, "up over it")
+end

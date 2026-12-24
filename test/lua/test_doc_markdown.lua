@@ -465,5 +465,21 @@ do
   H.eq(md_shape(kept), md_shape(doc.parse(text, "markdown")), "pending finish shape")
 end
 
+-- Inline nodes that end their line end before the line break, whatever starts the next line.
+for _, text in ipairs { "a [b](c)\nd\ne\n", "**b**\n  d\n", "> `b`\n> d\n", "- *b*\n  d\n", "**b**\r\nd\r\n" } do
+  local tree = doc.parse(text, "markdown")
+  local found = 0
+  for _, b in ipairs(tree:blocks_sync(tree.sections[1])) do
+    local root = b.kind == "paragraph" and doc.inline(tree, b)
+    for _, n in ipairs(root and root.children or {}) do
+      if n.kind ~= "text" and n.kind ~= "softbreak" and n.finish > n.start then
+        found = found + 1
+        H.ok(not text:sub(n.start + 1, n.finish):find("[\r\n]"), string.format("%q %s", text, n.kind))
+      end
+    end
+  end
+  H.ok(found > 0, "no inline node in " .. text)
+end
+
 H.eq(doc.rebuild(doc.parse("", "markdown")), "", "empty markdown")
 H.eq(doc.rebuild(doc.parse("a\r\nb", "markdown")), "a\r\nb", "CRLF no final newline")

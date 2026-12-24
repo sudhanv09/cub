@@ -24,7 +24,7 @@
 --     Denote's Org and Markdown YAML front matter (fields: title, date or timestamp,
 --     tags, identifier); ends with a blank line.
 --   notes.parse_front_matter(text, format) -> fields | nil
---     fields = { title, date, tags, identifier, format }
+--     fields = { title, date, tags, identifier, format }; tags is nil without a line for them
 --   notes.retitle(text, title, format) -> start, finish, line | nil, reason
 --     The edit that puts title into the front matter: its title line [start, finish) and
 --     the new one. nil alone when there is no title line; with a reason when the title
@@ -466,7 +466,7 @@ local function between_keywords(line)
 end
 
 local function parse_org_front(lines)
-  local fields = { tags = {} }
+  local fields = {}
   local any = false
   local i = 1
   while i <= #lines do
@@ -542,7 +542,7 @@ local function parse_markdown_front(lines)
     if lines[i]:find("^%-%-%-[ \t]*$") or lines[i]:find("^%.%.%.[ \t]*$") then endi = i; break end
   end
   if not endi then return nil end
-  local fields = { tags = {} }
+  local fields = {}
   local any = false
   for i = 2, endi - 1 do
     local key, value = lines[i]:match("^([%w_%-]+)[ \t]*:%s*(.-)%s*$")
@@ -550,7 +550,16 @@ local function parse_markdown_front(lines)
       key = key:lower()
       if key == "title" then fields.title = yaml_unquote(value); any = true
       elseif key == "date" then fields.date = yaml_unquote(value); any = true
-      elseif key == "tags" then fields.tags = parse_tags_yaml(value); any = true
+      elseif key == "tags" then
+        fields.tags = parse_tags_yaml(value)
+        any = true
+        -- Or one "- tag" below the other.
+        for j = i + 1, value == "" and endi - 1 or i do
+          local item = lines[j]:match("^[ \t]*%-[ \t]+(.-)[ \t]*$")
+          if not item then break end
+          item = yaml_unquote(item)
+          if item ~= "" then fields.tags[#fields.tags + 1] = item end
+        end
       elseif key == "identifier" then fields.identifier = yaml_unquote(value); any = true
       end
     end

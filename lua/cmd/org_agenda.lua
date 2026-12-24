@@ -399,6 +399,8 @@ commands.define("org_agenda_todo", function()
   local unsaved = background.keep_unsaved(target)
   local message = require("cmd.org_todo").cycle(target, r.entry.line)
   if not message then return end
+  -- Another program may have written the file while the state was being chosen.
+  if not unsaved and target:disk_state() ~= "same" then unsaved = "the file changed on disk" end
   if not unsaved then
     local ok, err = target:save()
     if not ok then unsaved = tostring(err) end

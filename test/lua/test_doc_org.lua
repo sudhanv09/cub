@@ -184,6 +184,38 @@ local function same_doc(kept, fresh)
   return true
 end
 
+-- TODO keywords count outside of verbatim blocks only, also when an edit opens or closes one.
+do
+  local function words(tree)
+    local out = {}
+    for _, sec in ipairs(tree.sections) do
+      for i, value in ipairs(sec.todo_words or {}) do
+        out[#out + 1] = value .. (sec.todo_words.typ[i] and "!" or "")
+      end
+    end
+    return table.concat(out, ";")
+  end
+  H.eq(words(doc.parse("#+TODO: A | B\n#+begin_example\n#+TODO: C\n#+end_example\n#+BEGIN_SRC org\n#+TODO: D\n"
+    .. "* H\n#+begin_quote\n#+TYP_TODO: E\n#+end_quote\n#+begin_src\n#+begin_example\n#+todo: F\n#+end_example\n", "org")),
+    "A | B;D;E!", "verbatim, unclosed, quote, closed inside unclosed")
+  local pieces = { "#+TODO: A | B\n", "#+TYP_TODO: C | D\n", "#+begin_example\n", "#+end_example\n", "#+begin_src x\n",
+    "#+end_src\n", "* A one\n", "* C two\n", "*\tstars\n", "text\n", "#+", "\n", "e", "" }
+  local random = math.random
+  math.randomseed(75)
+  local text = "#+TODO: A | B\n* A one\n#+begin_example\n#+TODO: C\n#+end_example\n"
+  local kept = doc.parse(text, "org")
+  for n = 1, 3000 do
+    local s = random(0, #text)
+    local f = math.min(#text, s + random(0, #text > 400 and 60 or 12))
+    local ins = pieces[random(#pieces)]
+    text = text:sub(1, s) .. ins .. text:sub(f + 1)
+    kept:apply_edit(s, s + #ins, f - s, function(st, len) return text:sub(st + 1, st + len) end)
+    local fresh = doc.parse(text, "org")
+    H.eq(words(kept), words(fresh), "todo keywords after edit " .. n)
+    H.ok(same_doc(kept, fresh), "tree after edit " .. n)
+  end
+end
+
 -- Empty document edits: Org uses one empty preamble section; edits from and to
 -- the empty document must match a fresh parse (same convention as Markdown).
 do

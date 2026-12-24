@@ -518,6 +518,43 @@ local function without(text, pattern)
   return n > 0 and out:gsub("(%S)[ \t]+$", "%1") or text
 end
 
+-- The value of a property in the section's own drawer; nil when missing or empty.
+local function own_property(tree, sec, name)
+  if not sec.text:find(":", 1, true) then return nil end
+  for _, b in ipairs(tree:blocks_sync(sec)) do
+    if b.kind == "property" and b.key:upper() == name then
+      local value = b.value:match("^(.-)[ \t\r]*$")
+      if value ~= "" then return value end
+    end
+  end
+end
+
+-- The edit { start, finish, text } that brings the statistics cookies of a heading line up to
+-- date, nil when they are. `changed` is a child about to get `state` (nil: none).
+local function cookie_edit(buf, tree, parent, changed, state)
+  local pls, ple = buf:line_bounds(tree:line_start_of(parent._section))
+  local ptext = buf:read(pls, ple - pls)
+  if not next_cookie(ptext, 1) then return nil end
+  local done = org_agenda.todo_states(tree).done
+  local total, finished = 0, 0
+  for _, c in ipairs(tree:children(parent)) do
+    local st = c.todo
+    if c == changed then st = state end
+    if st then
+      total = total + 1
+      if done[st] then finished = finished + 1 end
+    end
+  end
+  local new_ptext = replace_cookies(ptext, finished, total)
+  if new_ptext == ptext then return nil end
+  local pbody, ptags = split_tags(ptext, parent)
+  if ptags then
+    new_ptext = align_tags(replace_cookies(pbody, finished, total), ptags, vars.get("org_tags_column", buf))
+  end
+  local lo, hi = narrow.bounds(buf)
+  if pls >= lo and ple <= hi then return { pls, ple, new_ptext } end
+end
+
 local CLOSED = "%f[%w]CLOSED: *%[[^%]]+%][ \t]*"
 local SCHEDULED = "%f[%w]SCHEDULED: +<[^>]+>[ \t]*"
 
@@ -539,7 +576,9 @@ function M.cycle(buf, line, ask)
   local h, sec, sl, ls, le = current_heading(buf, tree, line)
   if not h then return end
   local old_state, done = h.todo, states.done
-  if new_state == nil then new_state = org_agenda.next_state(states, old_state) end
+  if new_state == nil then
+    new_state = org_agenda.next_state(states, old_state, commands.this and commands.last == commands.this)
+  end
   new_state = new_state or nil
   local line_text = buf:read(ls, le - ls)
   local body, tagstr = split_tags(line_text, h)
@@ -556,8 +595,11 @@ function M.cycle(buf, line, ask)
     if not s.moved then echo.error(err) return end
   end
   if repeats then
-    -- As in Org, back to the first state of its line.
-    new_state = old_state and states.seq_of[old_state].words[1] or nil
+    -- As in Org, back to the state its property names, else to the first one of its line, or
+    -- to the same one when they are types rather than steps.
+    local to = own_property(tree, sec, "REPEAT_TO_STATE")
+    local seq = old_state and states.seq_of[old_state]
+    new_state = to and states.seq_of[to] and to or seq and (seq.typ and old_state or seq.words[1]) or nil
     new_body = rewrite_todo(with_moved(body, 0, stamps), old_state, new_state)
   end
   local new_line = new_body
@@ -604,35 +646,7 @@ function M.cycle(buf, line, ask)
   end
   -- Update the direct parent heading's statistics cookie in the same undo step.
   local parent = tree:parent(h)
-  if parent and parent._section then
-    local psec = parent._section
-    local pline = tree:line_start_of(psec)
-    local pls, ple = buf:line_bounds(pline)
-    local ptext = buf:read(pls, ple - pls)
-    if next_cookie(ptext, 1) then
-      local total, finished = 0, 0
-      for _, c in ipairs(tree:children(parent)) do
-        local st
-        if c == h then st = new_state else st = c.todo end
-        if st then
-          total = total + 1
-          if done[st] then finished = finished + 1 end
-        end
-      end
-      local new_ptext = replace_cookies(ptext, finished, total)
-      if new_ptext ~= ptext then
-        local _, ptags = split_tags(ptext, parent)
-        if ptags then
-          local pbody = replace_cookies(split_tags(ptext, parent), finished, total)
-          new_ptext = align_tags(pbody, ptags, vars.get("org_tags_column", buf))
-        end
-        local lo, hi = narrow.bounds(buf)
-        if pls >= lo and ple <= hi then
-          edits[#edits + 1] = { pls, ple, new_ptext }
-        end
-      end
-    end
-  end
+  if parent then edits[#edits + 1] = cookie_edit(buf, tree, parent, h, new_state) end
   if #edits == 0 then return end
   local shown = v.buf == buf
   local old_line, old_col
@@ -844,6 +858,14 @@ function M.heading_at_point(buf)
   if h then return h, sec, line, tree end
 end
 
+-- Recounts the statistics cookies of the heading at `line`.
+function M.update_cookie(buf, line)
+  local tree = tree_of(buf)
+  local h = tree:heading_at(line)
+  local e = h and cookie_edit(buf, tree, h)
+  if e then edit.replace(buf, e[1], e[2], e[3]) end
+end
+
 -- A heading line with its tags aligned to column col.
 function M.realign(line, col)
   local sec = doc.parse(line, "org").sections[1]
@@ -853,20 +875,16 @@ function M.realign(line, col)
 end
 
 -- The property of the section, else of the nearest heading above that has it, else of a
--- "#+NAME: value" line of the file.
+-- "#+NAME: value" line of the file: as in Org the last CATEGORY, the first of others.
 function M.inherited_property(tree, sec, name)
   local h = sec.heading
   while h do
-    for key, value in h._section.text:gmatch("\n[ \t]*:([%w_-]+):[ \t]+([^\n]-)[ \t\r]*%f[\n%z]") do
-      if key:upper() == name then return value end
-    end
+    local value = own_property(tree, h._section, name)
+    if value then return value end
     h = tree:parent(h)
   end
-  for _, s in ipairs(tree.sections) do
-    for key, value in ("\n" .. s.text):gmatch("\n[ \t]*#%+([%w_-]+):[ \t]*([^\n]-)[ \t\r]*%f[\n%z]") do
-      if key:upper() == name then return value end
-    end
-  end
+  local values = org_agenda.keywords(tree, name)
+  return values[name == "CATEGORY" and #values or 1]
 end
 
 -- The tags a heading has from its file and the headings above, outermost first.

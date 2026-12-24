@@ -200,6 +200,17 @@ local ok, err = pcall(function()
   H.keys("g")
   H.ok(not text():find("twins2", 1, true), "a link to a file in the list is not listed again")
 
+  -- Another program writes the file while the state is being chosen: its text stays on disk.
+  write("race.org", "#+TODO: TODO(t) | DONE(d)\n* TODO Race\n")
+  H.keys("g")
+  on("TODO Race")
+  H.keys("t")
+  local external = "* From elsewhere\n#+TODO: TODO(t) | DONE(d)\n* TODO Race\n"
+  write("race.org", external)
+  H.keys("d y")
+  H.eq(on_disk("race.org"), external, "not overwritten")
+  H.ok(H.echo():find("changed on disk", 1, true), H.echo())
+
   -- Nothing to read.
   H.keys("q")
   H.ok(buffer.current().name ~= "*Agenda*", "closed")

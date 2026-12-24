@@ -2419,7 +2419,8 @@ local function inline_source(tree, node)
     for k, li in ipairs(node._lines) do
       if k > 1 then
         parts[#parts + 1] = "\n"
-        map[vpos] = li.newline_abs or li.abs_end
+        local above = node._lines[k - 1]
+        map[vpos] = above.newline_abs or above.abs_end
         vpos = vpos + 1
       end
       local seg = text:sub(li.abs_start + 1, li.abs_end)

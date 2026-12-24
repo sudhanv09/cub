@@ -1446,6 +1446,41 @@ function M.reparse_heading(section, todo_set)
   section.heading = h
 end
 
+local VERBATIM = { example = true, src = true, export = true, comment = true, verse = true }
+local TODO_KEYS = { TODO = true, SEQ_TODO = true, TYP_TODO = true }
+
+local function todo_keyword(line)
+  local key, value = line:match("^[ \t]*#%+([A-Za-z0-9_-]+):[ \t]*(.*)$")
+  key = key and key:upper()
+  if TODO_KEYS[key] then return value, key end
+end
+
+-- The values of a section's TODO keyword lines, without those inside verbatim blocks;
+-- typ[i] is set for those of TYP_TODO. Nil when there are none.
+local function todo_values(text)
+  local lines = {}
+  for line in (text .. "\n"):gmatch("([^\n]*)\n") do lines[#lines + 1] = (line:gsub("\r$", "")) end
+  local values, unclosed = { typ = {} }, {}
+  local i = 1
+  while i <= #lines do
+    local line = lines[i]
+    local value, key = todo_keyword(line)
+    local name = block_begin_name(line)
+    if value then
+      values[#values + 1] = value
+      values.typ[#values] = key == "TYP_TODO" or nil
+    elseif name and VERBATIM[name] and not unclosed[name] then
+      local j = i + 1
+      while lines[j] and not lines[j]:find("^%*+[ \t]") and block_end_name(lines[j]) ~= name do j = j + 1 end
+      if lines[j] and block_end_name(lines[j]) == name then i = j else unclosed[name] = true end
+    elseif line:find("^%*+[ \t]") then
+      unclosed = {}
+    end
+    i = i + 1
+  end
+  return values[1] and values or nil
+end
+
 -- Splits an Org document into sections: the preamble (if non-empty), then one
 -- section per line matching ^%*+[ \t], whatever stands before it.  Bodies are
 -- not parsed here.  Returns sections and the document's TODO keyword set.
@@ -1457,7 +1492,7 @@ function M.split(text)
   local sec_start = 0
   local sec_start_line = 0
   local cur_heading_line, cur_heading_bytes = nil, 0
-  local cur_todos = nil
+  local has_todos = false
   local function finalize(byte_end, line_end)
     local line_count = line_end - sec_start_line
     if byte_end > sec_start or cur_heading_line or (#sections == 0 and n == 0) then
@@ -1465,7 +1500,7 @@ function M.split(text)
       local sec = {
         text = seg, length = #seg, lines = line_count,
         heading_line = cur_heading_line, heading_bytes = cur_heading_bytes,
-        todo_words = cur_todos,
+        todo_words = has_todos and todo_values(seg) or nil,
         blocks = nil, ready = false, stale = false, parsing = false,
       }
       sections[#sections + 1] = sec
@@ -1491,19 +1526,9 @@ function M.split(text)
       sec_start_line = line_no - 1
       cur_heading_line = line_text
       cur_heading_bytes = finish - line_start
-      cur_todos = nil
+      has_todos = false
     elseif first_byte == 35 or first_byte == 32 or first_byte == 9 then
-      local hpos = string.find(line_text, "#+", 1, true)
-      if hpos then
-        local key, value = line_text:match("^[ \t]*#%+([A-Za-z0-9_-]+):[ \t]*(.*)$")
-        if key then
-          key = key:upper()
-          if key == "TODO" or key == "SEQ_TODO" or key == "TYP_TODO" then
-            cur_todos = cur_todos or {}
-            cur_todos[#cur_todos + 1] = value
-          end
-        end
-      end
+      if string.find(line_text, "#+", 1, true) and todo_keyword(line_text) then has_todos = true end
     end
     pos = finish + 1
   end

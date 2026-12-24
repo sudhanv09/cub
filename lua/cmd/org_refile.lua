@@ -27,7 +27,9 @@ local view = require "view"
 
 local M = {}
 
--- The subtree at point: { buf, tree, sec, start, finish, line, last_line }.
+-- The subtree at point: { buf, tree, sec, start, finish, line, last_line, from, to, up }. from,
+-- to and up (its parent heading) are markers: saving the other file can change this one, when
+-- both are the same.
 local function subtree_at_point()
   local buf = buffer.current()
   local h, sec, line, tree = org_todo.heading_at_point(buf)
@@ -44,7 +46,12 @@ local function subtree_at_point()
     echo.error("Outside narrowed region")
     return nil
   end
-  return { buf = buf, tree = tree, sec = sec, start = start, finish = finish, line = line, last_line = last_line }
+  local parent = tree:parent(sec)
+  return {
+    buf = buf, tree = tree, sec = sec, start = start, finish = finish, line = line, last_line = last_line,
+    from = edit.marker(buf, start, true), to = edit.marker(buf, finish),
+    up = parent and edit.marker(buf, buf:line_to_byte(tree:line_start_of(parent._section)), true),
+  }
 end
 
 -- Its text with the heading at `level`, tags aligned again, ending in a line break.
@@ -67,14 +74,16 @@ local function text_at_level(sub, level)
   return text:sub(-1) == "\n" and text or text .. "\n"
 end
 
--- Takes the subtree out and saves when that is safe. Returns what to add to the message.
-local function take_out(sub, state)
+-- Takes the subtree out and saves when that is safe; `count` updates the parent's statistics
+-- cookie. Returns what to add to the message.
+local function take_out(sub, state, count)
   local buf, v = sub.buf, view.current()
   local keep = background.keep_unsaved(buf)
   undo.boundary(buf)
-  edit.delete(buf, sub.start, sub.finish)
+  edit.delete(buf, sub.from.pos, sub.to.pos)
+  if count and sub.up then org_todo.update_cookie(buf, buf:byte_to_line(sub.up.pos)) end
   undo.boundary(buf)
-  if v.buf == buf then v:set_point(math.min(sub.start, buf:len())) end
+  if v.buf == buf then v:set_point(math.min(sub.from.pos, buf:len())) end
   if state == "unsaved" then return "; save both files" end
   if keep then return "; this file is not saved: " .. keep end
   if not buf.path or buf:disk_state() ~= "same" then return "; this file is not saved" end
@@ -89,6 +98,9 @@ end
 ---------------------------------------------------------------------------
 -- Refile
 ---------------------------------------------------------------------------
+
+-- Lines read from a file keep the "\r" that a buffer may not have.
+local function without_cr(line) return (line:gsub("\r$", "")) end
 
 -- Adds the headings of a text to places: { text, data = { path, line, heading, level, name } }.
 local function add_headings(places, text, file, name, skip_from, skip_to)
@@ -108,7 +120,8 @@ local function add_headings(places, text, file, name, skip_from, skip_to)
       end
       local label = name .. " / " .. table.concat(path, " / ")
       places[#places + 1] = {
-        text = label, data = { path = file, line = line, heading = content, level = #stars, name = label },
+        text = label,
+        data = { path = file, line = line, heading = without_cr(content), level = #stars, name = label },
       }
     end
     line = line + 1
@@ -142,7 +155,7 @@ end
 -- Where the last child of the chosen heading goes in buf, or nil and why not.
 local function place_in(buf, to)
   if to.level == 0 then return buf:len() end
-  if to.line >= buf:line_count() or buf:line_text(to.line) ~= to.heading then
+  if to.line >= buf:line_count() or without_cr(buf:line_text(to.line)) ~= to.heading then
     return nil, "that heading has changed; choose again"
   end
   local tree = org_todo.tree_of(buf)
@@ -240,25 +253,41 @@ local function shown_path(path)
   return path
 end
 
--- The subtree's text with `props` ({ name, value } in order) in its property drawer.
+local PLANNING = { SCHEDULED = true, DEADLINE = true, CLOSED = true }
+
+-- The subtree's text with `props` ({ name, value } in order) set in its property drawer.
 local function with_properties(text, props)
-  local lines = {}
-  for _, p in ipairs(props) do lines[#lines + 1] = ":" .. p[1] .. ": " .. p[2] .. "\n" end
-  local added = table.concat(lines)
   local at = text:find("\n", 1, true) + 1
-  if text:find("^[ \t]*%u+:[ \t]*[<%[]", at) then at = text:find("\n", at, true) + 1 end
-  local drawer = text:match("^[ \t]*:[Pp][Rr][Oo][Pp][Ee][Rr][Tt][Ii][Ee][Ss]:[ \t]*\n()", at)
-  if drawer then
-    local pos = drawer
-    while pos <= #text do
-      if text:find("^[ \t]*:[Ee][Nn][Dd]:[ \t]*\n", pos) then
-        return text:sub(1, pos - 1) .. added .. text:sub(pos)
-      end
-      if not text:find("^[ \t]*:[^%s:]+:", pos) then break end
-      pos = text:find("\n", pos, true) + 1
+  if PLANNING[(text:match("^[ \t]*(%a+):", at) or ""):upper()] then at = text:find("\n", at, true) + 1 end
+  local lines, line_of = {}, {}
+  local rest = at
+  local pos = text:match("^[ \t]*:[Pp][Rr][Oo][Pp][Ee][Rr][Tt][Ii][Ee][Ss]:[ \t]*\n()", at)
+  while pos do
+    local line, after = text:match("^([^\n]*\n)()", pos)
+    local key = line and line:match("^[ \t]*:([^%s:]+):")
+    if not key then -- not a property drawer
+      lines, line_of = {}, {}
+      break
     end
+    pos = after
+    if key:upper() == "END" then
+      rest = after
+      break
+    end
+    lines[#lines + 1] = line
+    line_of[key:upper()] = line_of[key:upper()] or #lines
   end
-  return text:sub(1, at - 1) .. ":PROPERTIES:\n" .. added .. ":END:\n" .. text:sub(at)
+  for _, p in ipairs(props) do
+    lines[line_of[p[1]] or #lines + 1] = ":" .. p[1] .. ": " .. p[2] .. "\n"
+  end
+  return text:sub(1, at - 1) .. ":PROPERTIES:\n" .. table.concat(lines) .. ":END:\n" .. text:sub(rest)
+end
+
+-- A title as Org puts it in an outline path: no statistics cookies, links by what they show.
+local function outline_title(title)
+  title = title:gsub("%[%d+%%%]", ""):gsub("%[%d+/%d+%]", "")
+  title = title:gsub("%[%[[^%[%]]+%]%[([^%[%]]+)%]%]", "%1"):gsub("%[%[([^%[%]]+)%]%]", "%1")
+  return title:match("^%s*(.-)%s*$")
 end
 
 commands.define("org_archive_subtree", function()
@@ -283,14 +312,18 @@ commands.define("org_archive_subtree", function()
   }
   local outline, up = {}, sub.tree:parent(sub.sec)
   while up do
-    table.insert(outline, 1, (up.title:gsub("/", "\\/")))
+    table.insert(outline, 1, outline_title(up.title))
     up = sub.tree:parent(up)
   end
   if outline[1] then props[#props + 1] = { "ARCHIVE_OLPATH", table.concat(outline, "/") } end
   props[#props + 1] = { "ARCHIVE_CATEGORY",
     org_todo.inherited_property(sub.tree, sub.sec, "CATEGORY") or (path:match("([^/]+)$"):gsub("%.org$", "")) }
   if h.todo then props[#props + 1] = { "ARCHIVE_TODO", h.todo } end
-  local tags = org_todo.inherited_tags(sub.tree, sub.sec)
+  local own, tags = {}, {}
+  for _, tag in ipairs(h.tags) do own[tag] = true end
+  for _, tag in ipairs(org_todo.inherited_tags(sub.tree, sub.sec)) do
+    if not own[tag] then tags[#tags + 1] = tag end
+  end
   if tags[1] then props[#props + 1] = { "ARCHIVE_ITAGS", table.concat(tags, " ") } end
   local text = with_properties(text_at_level(sub, 1), props)
 
@@ -305,7 +338,7 @@ commands.define("org_archive_subtree", function()
     echo.error("Not archived: " .. why)
     return
   end
-  echo.show("Archived in " .. file:match("([^/]+)$") .. take_out(sub, done))
+  echo.show("Archived in " .. file:match("([^/]+)$") .. take_out(sub, done, h.todo ~= nil))
 end, "Move the current heading and everything below it to the archive file")
 
 local spec = modes.get_major("org-mode")

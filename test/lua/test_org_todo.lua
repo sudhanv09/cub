@@ -485,4 +485,39 @@ do
   H.eq(lines[7].text, "23 24 25 26 27 28")
 end
 
+-- Types rather than steps: straight to done, on to the next only when repeated; as in Org.
+do
+  local types = "#+TYP_TODO: Fred Sara | Fin Canc\n"
+  reset(types .. "* Fred A\n", 1)
+  H.keys("C-a C-c C-t")
+  H.ok(H.text():find("* Fin A", 1, true), H.text())
+  reset(types .. "* Fred A\n", 1)
+  H.keys("C-a C-c C-t C-c C-t")
+  H.ok(H.text():find("* Canc A", 1, true), H.text())
+  reset(types .. "* A\n", 1)
+  H.keys("C-a C-c C-t C-c C-t")
+  H.ok(H.text():find("* Sara A", 1, true), H.text())
+  -- A repeating one stays with its person; REPEAT_TO_STATE comes first.
+  reset(types .. "* Sara A\nSCHEDULED: <2030-01-01 Tue +1w>\n", 1)
+  H.keys("C-a C-c C-t")
+  H.ok(H.text():find("* Sara A\nSCHEDULED: <2030-01-08 Tue +1w>\n", 1, true), H.text())
+  reset("#+TODO: A B C | D\n* C x\nSCHEDULED: <2030-01-01 Tue +1w>\n:PROPERTIES:\n:REPEAT_TO_STATE: B\n:END:\n", 1)
+  H.keys("C-a C-c C-t")
+  H.ok(H.text():find("* B x\n", 1, true), H.text())
+end
+
+-- Keys cub cannot bind fall back to a letter of the word; "/" only separates logging.
+do
+  local states = require("org_agenda").parse_states({ "X(ä) W(w@/!) | B(/!) C(?)" })
+  H.eq(table.concat({ states.key.X or "-", states.key.W, states.key.B or "-", states.key.C }), "-w-?")
+  reset("#+TODO: X(ä) | Y(y)\n* A\n", 1)
+  H.keys("C-c C-t x")
+  H.ok(H.text():find("* X A", 1, true), H.text())
+end
+
+-- A keyword in an example block is text.
+reset("#+begin_example\n#+TODO: A | B\n#+end_example\n* TODO T\n", 3)
+H.keys("C-c C-t")
+H.ok(H.text():find("* DONE T", 1, true), H.text())
+
 print("org todo tests: ok")

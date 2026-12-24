@@ -597,10 +597,15 @@ function OrgTree:apply_edit(start, new_finish, old_len, read)
       for line in (new_block .. "\n"):gmatch("([^\n]*)\n") do
         if line:match("^%*+[ \t]") then has_heading = true break end
       end
-      local todo_hit = (old_block:lower():find("#+todo", 1, true) ~= nil)
-        or (new_block:lower():find("#+todo", 1, true) ~= nil)
-        or (new_block:lower():find("#+seq_todo", 1, true) ~= nil)
-        or (new_block:lower():find("#+typ_todo", 1, true) ~= nil)
+      -- TODO keywords count outside of blocks only, so the lines around a block matter too.
+      local todo_hit = false
+      for _, block in ipairs({ old_block:lower(), new_block:lower() }) do
+        if block:find("#+", 1, true) and (block:find("#+todo", 1, true) or block:find("#+seq_todo", 1, true)
+            or block:find("#+typ_todo", 1, true) or block:find("#+begin_", 1, true)
+            or block:find("#+end_", 1, true)) then
+          todo_hit = true
+        end
+      end
       local new_text
       if not has_heading and not todo_hit then
         new_text = read(sec_start, #old_sec_text + delta)

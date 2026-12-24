@@ -17,10 +17,13 @@ local echo = require "echo"
 local faces = require "faces"
 local hooks = require "hooks"
 local inline = require "inline"
+local org = require "doc.org"
 local pictures = require "pictures"
 local timer = require "timer"
 local vars = require "vars"
 local view = require "view"
+
+local ffi = core.ffi
 
 local M = {}
 
@@ -69,12 +72,12 @@ local function hide_inline(add, picture, format, text, nodes)
         from = text:find("[", s + 1, true)
         to = from + #(n.description or "")
       end
-    elseif n.kind == "link" and format == "org" then
+    elseif n.kind == "link" and format == "org" and n.format ~= "angle" then
       from, to = n.desc_start or n.target_start, n.desc_finish or n.target_finish
       if n.image and not n.desc_start then picture(n) end
     elseif n.kind == "link" and n.children and n.children[1] then
       from, to = n.children[1].start, n.children[#n.children].finish
-    elseif n.kind == "url" and text:byte(s + 1) == 60 then
+    elseif (n.kind == "url" or n.kind == "link") and text:byte(s + 1) == 60 then
       from, to = s + 1, f - 1
     end
     add(s, from)
@@ -84,7 +87,7 @@ local function hide_inline(add, picture, format, text, nodes)
 end
 
 -- The items of a section on its lines [first, last], as inline.set_sorted takes them, with
--- .line, .at and .to, their place in the section. opts: { hiding, showing, max_w, max_h, again }.
+-- .line, .at and .to, their place in the section. opts: { hiding, showing, max_w, max_h, pictures }.
 -- The second result says that they hold only until something else changes.
 local function section_items(buf, tree, sec, blocks, first, last, opts)
   local format, text = tree.format or "org", sec.text
@@ -118,7 +121,7 @@ local function section_items(buf, tree, sec, blocks, first, last, opts)
       target = target:gsub("%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end)
     end
     passing = true -- it may load, or change on disk
-    local id = pictures.get(doc_edit.file_target(buf, target), opts.max_w, opts.max_h, opts.again)
+    local id = pictures.get(opts.pictures, doc_edit.file_target(buf, target), opts.max_w, opts.max_h)
     if id then put { at = n.start, image = id, kind = "image" } end
     return id ~= nil
   end
@@ -176,7 +179,8 @@ end
 local KEPT_LINES = 200
 
 -- view -> { buf, mode, opts, first, last (lines), gen, point_line,
---           kept = { section -> { text, blocks, heading, links, items } }, parts = { { top, items } } }
+--           kept = { section -> { text, blocks, heading, links, items } },
+--           parts = { { sec, text, top, items } } }
 local shown = setmetatable({}, { __mode = "k" })
 
 local function clear(v)
@@ -186,16 +190,66 @@ local function clear(v)
   end
 end
 
+-- The items of a part for its section's text of now, which is not parsed yet: those before
+-- and after what has changed.
+local function carried(buf, part, text, base, top)
+  local old_len, new_len = #part.text, #text
+  local old, new = ffi.cast("const char*", part.text), ffi.cast("const char*", text)
+  local most = math.min(old_len, new_len)
+  local head, tail = 0, 0
+  while head < most and old[head] == new[head] do head = head + 1 end
+  while tail < most - head and old[old_len - tail - 1] == new[new_len - tail - 1] do tail = tail + 1 end
+  local items = {}
+  for _, item in ipairs(part.items) do
+    local by = item.at >= old_len - tail and new_len - old_len or (item.to or item.at) <= head and 0
+    if by then
+      local moved = {}
+      for key, value in pairs(item) do moved[key] = value end
+      moved.at = item.at + by
+      moved.pos = base + moved.at
+      moved.line = buf:byte_to_line(moved.pos) - top
+      if item.to then
+        moved.to = item.to + by
+        moved.finish = base + moved.to
+      end
+      items[#items + 1] = moved
+    end
+  end
+  return items
+end
+
+-- Whether a section on the lines [first, last] is still being parsed.
+local function parsing(tree, first, last)
+  local i = tree:ord(tree:section_at_line(first))
+  while i and tree.sections[i] and tree:line_start_of(tree.sections[i]) <= last do
+    local blocks, stale = tree:blocks(tree.sections[i])
+    if stale or not blocks then return true end
+    i = i + 1
+  end
+  return false
+end
+
 -- Finds the items of the lines [st.first, st.last]. Whether a section is still being parsed.
 local function collect(st, buf, tree)
-  local parts, kept, waiting = {}, setmetatable({}, { __mode = "k" }), false
+  local parts, kept = {}, setmetatable({}, { __mode = "k" })
+  local waiting = parsing(tree, st.first, st.last)
+  -- A changed link definition or radio target elsewhere changes what is a link here. Not while
+  -- a section is parsed in the background: this would parse it at once.
+  if not waiting then
+    if tree.link_defs then tree:link_defs() else org.radio_targets(tree) end
+  end
   local sec = tree:section_at_line(st.first)
   while sec do
     local base, top = tree:start_of(sec), tree:line_start_of(sec)
     if top > st.last then break end
     local blocks, stale = tree:blocks(sec)
     if stale or not blocks then
-      waiting = true
+      for _, part in ipairs(st.parts or {}) do
+        if part.sec == sec or part.top == top then
+          parts[#parts + 1] = { sec = sec, text = sec.text, top = top, items = carried(buf, part, sec.text, base, top) }
+          break
+        end
+      end
     else
       local links = tree._link_version or tree._radio_version
       local k = st.kept[sec]
@@ -216,12 +270,13 @@ local function collect(st, buf, tree)
           if item.to then item.finish = base + item.to end
         end
       end
-      parts[#parts + 1] = { top = top, items = k.items }
+      parts[#parts + 1] = { sec = sec, text = sec.text, top = top, items = k.items }
     end
     local i = tree:ord(sec)
     sec = i and tree.sections[i + 1]
   end
   st.parts, st.kept = parts, kept
+  pictures.done(st.opts.pictures, waiting)
   return waiting
 end
 
@@ -244,14 +299,16 @@ local function refresh(v)
   if not st or st.buf ~= buf or st.mode ~= buf.major_mode or st.opts.hiding ~= hiding
     or st.opts.showing ~= showing or st.opts.max_w ~= max_w or st.opts.max_h ~= max_h then
     st = { buf = buf, mode = buf.major_mode, kept = {} }
+    -- A strong reference from here would keep a closed view, and its pictures, forever.
+    local ref = setmetatable({ v = v }, { __mode = "v" })
+    st.again = function()
+      if ref.v and shown[ref.v] == st then
+        st.gen = nil
+        ref.v:invalidate()
+      end
+    end
     st.opts = {
-      hiding = hiding, showing = showing, max_w = max_w, max_h = max_h,
-      again = function()
-        if shown[v] == st then
-          st.gen = nil
-          v:invalidate()
-        end
-      end,
+      hiding = hiding, showing = showing, max_w = max_w, max_h = max_h, pictures = pictures.user(st.again),
     }
     shown[v] = st
   end
@@ -263,7 +320,7 @@ local function refresh(v)
     st.first, st.last = math.max(0, vr.first_line - page), math.min(last_line, vr.last_line + page)
     local tree = doc.for_buffer(buf):tree()
     if tree.finish_pending then tree:finish_pending() end
-    if collect(st, buf, tree) then timer.after(30, st.opts.again) end
+    if collect(st, buf, tree) then timer.after(30, st.again) end
   end
 
   local point_line = buf:byte_to_line(v:point())

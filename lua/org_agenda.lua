@@ -12,13 +12,17 @@
 --       time?, end_time?, last_day?, every?, unit?, warn?, delay? }; days are org_date day
 --       numbers, times minutes into the day. tags include those of the headings above and of
 --       #+filetags.
+--   org_agenda.keywords(tree, NAME) -> values of its "#+NAME:" lines, not those in example blocks
 --   org_agenda.file_tags(tree) -> tags   of its "#+filetags: :a:b:" lines
 --   org_agenda.todo_states(tree) -> states
 --       The document's todo words, from its #+TODO lines (SEQ_TODO, TYP_TODO), else TODO and
---       DONE: { words = in order, done = set, seq_of = word -> { words } (its line), key =
---       word -> the character of "WORD(c)", keyed = whether any has one }
---   org_agenda.parse_states(values) -> states   the same from the values of such lines
---   org_agenda.next_state(states, word | nil) -> word | nil   what follows in the word's line
+--       DONE: { words = in order, done = set, seq_of = word -> { words, typ, done = its first
+--       done word } (its line), key = word -> the ASCII character of "WORD(c)", keyed = whether
+--       any has one }
+--   org_agenda.parse_states(values) -> states   the same from the values of such lines;
+--       values.typ[i] marks those of TYP_TODO
+--   org_agenda.next_state(states, word | nil, again) -> word | nil   what follows in the word's
+--       line; as in Org, a TYP_TODO word goes to done unless the command is repeated
 --   org_agenda.day_rows(entries, day, today) -> row[]
 --       row = { entry, kind, date, time?, end_time?, days, part?, parts? } sorted for display;
 --       date is the day of the stamp, days how far it lies ahead of the day shown (negative:
@@ -63,8 +67,8 @@ end
 local default_states
 
 -- "TODO(t) NEXT(n@/!) | DONE(d)" as a sequence: words, those that end it, and their keys.
-local function read_sequence(states, value)
-  local seq, ended, any_done = { words = {} }, false, false
+local function read_sequence(states, value, typ)
+  local seq, ended = { words = {}, typ = typ }, false
   for token in value:gmatch("%S+") do
     if token == "|" then
       ended = true
@@ -75,21 +79,30 @@ local function read_sequence(states, value)
         seq.words[#seq.words + 1] = word
         states.words[#states.words + 1] = word
         states.seq_of[word] = seq
-        states.key[word] = key and key:match("^[^@!]")
-        states.keyed = states.keyed or states.key[word] ~= nil
-        if ended then states.done[word], any_done = true, true end
+        -- "@" and "!" ask for logging, "/" stands between them.
+        key = key and key:match("^[^@!/]")
+        states.key[word] = key and key:match("^[%w%p]$")
+        states.keyed = states.keyed or key ~= nil
+        if ended then
+          states.done[word] = true
+          seq.done = seq.done or word
+        end
       end
     end
   end
   -- As in Org, the last word when none follows the bar.
-  if not any_done and seq.words[1] then states.done[seq.words[#seq.words]] = true end
+  if not seq.done and seq.words[1] then
+    seq.done = seq.words[#seq.words]
+    states.done[seq.done] = true
+  end
 end
 
 function M.todo_states(tree)
-  local lines = {}
+  local lines = { typ = {} }
   for _, sec in ipairs(tree.sections) do
-    if sec.todo_words then
-      for _, value in ipairs(sec.todo_words) do lines[#lines + 1] = value end
+    for i, value in ipairs(sec.todo_words or {}) do
+      lines[#lines + 1] = value
+      lines.typ[#lines] = sec.todo_words.typ[i]
     end
   end
   if not lines[1] then
@@ -101,13 +114,15 @@ end
 
 function M.parse_states(lines)
   local states = { words = {}, seq_of = {}, done = {}, key = {}, keyed = false }
-  for _, value in ipairs(lines) do read_sequence(states, value) end
+  for i, value in ipairs(lines) do read_sequence(states, value, lines.typ and lines.typ[i]) end
   return states
 end
 
-function M.next_state(states, word)
+function M.next_state(states, word, again)
   if not word then return states.words[1] end
-  local words = states.seq_of[word] and states.seq_of[word].words or {}
+  local seq = states.seq_of[word]
+  if seq and seq.typ and not again and not states.done[word] then return seq.done end
+  local words = seq and seq.words or {}
   for i, w in ipairs(words) do
     if w == word then return words[i + 1] end
   end
@@ -167,17 +182,22 @@ local function has_tag(h, wanted)
   return false
 end
 
-function M.file_tags(tree)
-  local tags = {}
+function M.keywords(tree, name)
+  local values = {}
   for _, sec in ipairs(tree.sections) do
-    if sec.text:find("#+", 1, true) then
-      for line in sec.text:gmatch("[^\n]+") do
-        local key, value = line:match("^[ \t]*#%+(%a+):(.*)$")
-        if key and key:lower() == "filetags" then
-          for tag in value:gmatch("[^:%s]+") do tags[#tags + 1] = tag end
-        end
+    if sec.text:find("#+", 1, true) and sec.text:upper():find("#+" .. name .. ":", 1, true) then
+      for _, b in ipairs(tree:blocks_sync(sec)) do
+        if b.kind == "keyword" and b.key == name and b.value ~= "" then values[#values + 1] = b.value end
       end
     end
+  end
+  return values
+end
+
+function M.file_tags(tree)
+  local tags = {}
+  for _, value in ipairs(M.keywords(tree, "FILETAGS")) do
+    for tag in value:gmatch("[^:%s]+") do tags[#tags + 1] = tag end
   end
   return tags
 end

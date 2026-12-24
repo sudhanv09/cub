@@ -382,7 +382,7 @@ fn bool next_row_cursor(UiState* u, UiView* v, TextBuf* text, NarrowBounds* nb, 
     sz ls = vis_line_start(text, nb, cur.line);
     sz rs = cur.row_end;
     sz seg_s, seg_e;
-    wrap_segment_for(text, ls, le, rs, &seg_s, &seg_e);
+    wrap_segment_for(text, ls, le, rs, &vcfg, &seg_s, &seg_e);
     sz re = u.r.wrap_row_end(text, rs, seg_e, wrap_w, &vcfg, seg_e == le);
     // Keep wrap cache warm when moving forward linearly.
     v.wrap_cache.sync(make_measure_key(text, u.layout_gen, v.layout_gen, &vcfg, wrap_w), ls, le);
@@ -399,7 +399,7 @@ fn bool next_row_cursor(UiState* u, UiView* v, TextBuf* text, NarrowBounds* nb, 
   {
     UiConfig vcfg = view_cfg(u, v);
     sz seg_s, seg_e;
-    wrap_segment_for(text, nls, nle, nls, &seg_s, &seg_e);
+    wrap_segment_for(text, nls, nle, nls, &vcfg, &seg_s, &seg_e);
     nre = u.r.wrap_row_end(text, nls, seg_e, wrap_w, &vcfg, seg_e == nle);
   }
   *cur = make_row_cursor(u, v, text, nb, nline, nls, nre, wrap_w);

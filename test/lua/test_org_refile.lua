@@ -133,6 +133,89 @@ local ok, err = pcall(function()
   local l = open("l.org", "* X")
   H.keys("C-c $")
   H.eq(l:text(), "#+ARCHIVE: %s_old::* Done\n* X\n", "a place cub cannot archive to is refused")
+
+  -- Into the same file, while saving shortens the text above.
+  vars.set("trim_trailing_whitespace", true)
+  write("s.org", "#+ARCHIVE: %s::\nnotes        \n* Old\nold text\n* Keep\nimportant\n")
+  open("s.org", "* Old")
+  H.keys("C-c $")
+  local s = disk("s.org")
+  H.ok(s:find("^#%+ARCHIVE: %%s::\nnotes\n%* Keep\nimportant\n\n%* Old\n:PROPERTIES:\n.-:END:\nold text\n$"), s)
+
+  -- The same while the save fails: the copy leaves the open buffer again.
+  write("y.org", "* A\nbody\n")
+  write("w.org", "trail     \n* Inbox\n")
+  local w = open("w.org")
+  local y = open("y.org", "* A")
+  buffer.Buffer.save = function(b)
+    require("hooks").run("before_save", b)
+    if b:text():find("trail ", 1, true) then edit.delete(b, 5, 10) end
+    return nil, "disk full"
+  end
+  refile("w.org / Inbox")
+  buffer.Buffer.save = save
+  H.eq(w:text(), "trail\n* Inbox\n", "taken back although the text above moved")
+  H.eq(y:text(), "* A\nbody\n")
+  vars.set("trim_trailing_whitespace", false)
+
+  -- An autosave of an archive that does not exist waits for its user.
+  write("v.org", "* A\nbody\n")
+  write("#v.org_archive#", "precious\n")
+  local held = open("v.org", "* A")
+  H.keys("C-c $")
+  H.ok(H.echo():find("autosave", 1, true), H.echo())
+  H.eq(held:text(), "* A\nbody\n")
+  H.eq(disk("#v.org_archive#"), "precious\n")
+  H.eq(disk("v.org_archive"), nil)
+
+  -- Files that are not open: CRLF, mixed line ends, binary.
+  for name, text in pairs {
+    ["crlf.org"] = "* Inbox\r\nx\r\n* Last\r\n", ["mixed.org"] = "* Inbox\r\nx\n* Last\r\n",
+  } do
+    write(name, text)
+    write("src.org", "* Gone\n* Moved\n")
+    local src = open("src.org", "* Moved")
+    refile(name .. " / Inbox")
+    local got = disk(name)
+    H.ok(got:find("x\r?\n%*%* Moved\r?\n%* Last"), name .. ": " .. H.echo() .. "\n" .. got)
+    H.eq(src:text(), "* Gone\n", name)
+    buffer.kill(src)
+  end
+  write("nul.org", "* Inbox\n\0\n")
+  write("src.org", "* Moved\n")
+  open("src.org", "* Moved")
+  local count = #buffer.list()
+  refile("nul.org / Inbox")
+  H.ok(H.echo():find("not a text file", 1, true), H.echo())
+  H.eq(#buffer.list(), count, "no buffer is left behind")
+
+  -- Where to: only real keywords and drawers count; the first ARCHIVE, the last CATEGORY.
+  write("q.org", "#+ARCHIVE: one_%s::\n#+ARCHIVE: two::\n#+CATEGORY: c1\n#+CATEGORY: c2\n* X\n#+begin_example\n"
+    .. "#+ARCHIVE: no::\n#+CATEGORY: no\n#+end_example\n* P [1/2]                    :t:\n:ARCHIVE: no::\n** DONE x\n"
+    .. "** TODO T\nNOTE: [1] see\n:PROPERTIES:\n:ARCHIVE_FILE: no\n:END:\n")
+  open("q.org", "** TODO T")
+  H.keys("C-c $")
+  H.ok(disk("q.org"):find("* P [1/1]", 1, true), "the parent counts again: " .. disk("q.org"))
+  local arch = disk("one_q.org")
+  H.ok(arch and arch:find("\n* TODO T\n:PROPERTIES:\n:ARCHIVE_TIME:", 1, true), arch or H.echo())
+  H.ok(arch:find(":ARCHIVE_CATEGORY: c2\n", 1, true), arch)
+  H.keys("C-/")
+  H.ok(H.text():find("* P [1/2]", 1, true) and H.text():find("** TODO T", 1, true), "one undo step")
+
+  -- The path and tags as Emacs gives them; a heading without a state counts nowhere.
+  write("path.org", "* A/B [[http://x.y][Link]] :a:\n** Mid [1/2] :b:\n*** T :c:b:\n")
+  open("path.org", "*** T")
+  H.keys("C-c $")
+  H.ok(archived("path.org"):find(":ARCHIVE_OLPATH: A/B Link/Mid\n:ARCHIVE_CATEGORY: path\n:ARCHIVE_ITAGS: a\n", 1, true),
+    archived("path.org"))
+  H.eq(disk("path.org"), "* A/B [[http://x.y][Link]] :a:\n** Mid [1/2] :b:\n")
+
+  -- Archived again: the properties are replaced where they stand.
+  write("again.org", "* T\n:PROPERTIES:\n:ARCHIVE_FILE: old\n:ID: 7\n:ARCHIVE_TIME: old\n:END:\n")
+  open("again.org", "* T")
+  H.keys("C-c $")
+  H.eq(archived("again.org"):match(":PROPERTIES:.*$"), ":PROPERTIES:\n:ARCHIVE_FILE: " .. path("again.org")
+    .. "\n:ID: 7\n:ARCHIVE_TIME: TIME\n:ARCHIVE_CATEGORY: again\n:END:\n")
 end)
 os.execute("chmod -R u+w '" .. tmp .. "'; rm -rf '" .. tmp .. "'")
 if not ok then error(err, 0) end
