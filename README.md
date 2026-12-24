@@ -129,7 +129,8 @@ as one character.
 | Next / previous tab; buffer or file in a new tab | `C-x t o` / `C-x t O`; `C-x t b` / `C-x t f` |
 | Undo / redo a change of the window layout | `C-c Left` / `C-c Right` |
 | Next command in another window / kill buffer and window | `C-x 4 4` / `C-x 4 0` |
-| Highlight symbol / text / remove | `M-s h .` / `M-s h r` / `M-s h u` |
+| Highlight symbol (again: off) / text / remove | `M-s h .` / `M-s h r` / `M-s h u` |
+| Next / previous occurrence of the symbol at point | `M-s h n` / `M-s h p` |
 | Edit the lines of `*Occur*`: start / apply / discard | `e` / `C-c C-c` / `C-c C-k` |
 | Top, middle, bottom of the window | `M-r` |
 | Change / delete the brackets or quotes around the cursor | `C-c s c` / `C-c s d` (`M-2` first for the next ones out) |

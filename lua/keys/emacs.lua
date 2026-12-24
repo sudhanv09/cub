@@ -216,6 +216,8 @@ function M.apply(map)
   bind("M-s r", "search_files")
   bind("M-s f", "find_file_in_project")
   bind("M-s h .", "highlight_symbol_at_point")
+  bind("M-s h n", "highlight_next_occurrence")
+  bind("M-s h p", "highlight_previous_occurrence")
   bind("M-s h r", "highlight_pattern")
   bind("M-s h u", "unhighlight_pattern")
 
