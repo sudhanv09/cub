@@ -3,7 +3,7 @@
 -- In a table the keys of cmd.doc_edit do this instead (run is called there):
 --   TAB / S-TAB       next / previous cell; after the last one a new row
 --   RET               the cell below; a new row at the end of a block of rows. Before the first
---                     or after the last bar of a line it is an ordinary newline
+--                     cell or after the last bar of a line it is an ordinary newline
 --   M-Left / M-Right  move the column        M-S-Left / M-S-Right  delete / insert a column
 --   M-Up / M-Down     move the row           C-c C-c               align
 -- Commands
@@ -11,7 +11,7 @@
 --   doc_table_insert_row   M-S-Down   insert a row above
 --   doc_table_insert_rule  C-c -      insert a horizontal line below (Org)
 --
--- In Markdown, lines of "| a | b |" without a "| --- |" line get one from any of these.
+-- In Markdown, lines of "| a | b |" without a "| --- |" line get one from any of these but RET.
 -- API
 --   doc_table.run(op) -> bool         runs an operation of doc.table on the table at point; false
 --                                     when point is in none
@@ -55,12 +55,20 @@ local function table_at(buf, line)
         if line > rows_end then return nil end
         return { first = first, last = rows_end, markdown = markdown, prefix = prefix(), formulas = last > rows_end }
       elseif markdown and b.kind == "paragraph" then
+        local before = prefix()
+        local _, quotes = buf:line_text(first):sub(1, before):gsub(">", "")
         for l = first, last do
           local text = buf:line_text(l)
-          if l == first then text = text:sub(prefix() + 1) end
+          if l == first then
+            text = text:sub(before + 1)
+          else
+            -- A line that has left the quote or list item only continues its text.
+            local own = text:match("^[ \t>]*")
+            if select(2, own:gsub(">", "")) ~= quotes or #own < before then return nil end
+          end
           if not text:find(BAR_LINE) then return nil end
         end
-        return { first = first, last = last, markdown = true, prefix = prefix(), no_delimiter = true }
+        return { first = first, last = last, markdown = true, prefix = before, no_delimiter = true }
       end
     end
   end
@@ -96,12 +104,12 @@ local MOVES_CELLS = {
   delete_column = true, column_left = true, column_right = true, insert_rule = true,
 }
 
-function M.run(op)
+function M.run(op, at)
   local v = view.current()
   local buf = v.buf
   local pos = v:point()
   local line = buf:byte_to_line(pos)
-  local at = table_at(buf, line)
+  at = at or table_at(buf, line)
   if not at then return false end
   if buf.read_only then
     echo.error("Buffer is read-only")
@@ -143,15 +151,19 @@ function M.run(op)
   return true
 end
 
--- RET: false where a newline is meant, before the first bar or after the last.
+-- RET is a newline before the first cell, after the last bar, and in lines that only look like a
+-- Markdown table so far ("|x| + |y|" can be prose); TAB makes those one.
 hooks.add("newline", function(_, buf, v)
   if v:selection() then return end
   local pos = v:point()
   local line = buf:byte_to_line(pos)
   local text = buf:line_text(line)
   local col = pos - buf:line_to_byte(line)
-  if text:sub(1, col):find("^[ \t>]*$") or text:sub(col + 1):find("^[ \t]*$") then return end
-  return M.run("next_row") or nil
+  if text:sub(col + 1):find("^[ \t]*$") then return end
+  local at = table_at(buf, line)
+  if not at or at.no_delimiter then return end
+  if col <= (line == at.first and at.prefix or #text:match("^[ \t>]*")) then return end
+  return M.run("next_row", at)
 end)
 
 local function command(name, op, description)

@@ -324,9 +324,17 @@ local function link_def_line(p, v)
   return label, dest, title
 end
 
-local parse_blocks
+local parse_blocks, interrupts_paragraph
+
+-- Whether a line ends a table: a blank one, one without a bar, one that starts another block, and
+-- one that has left the quote or list the table is in.
+local function ends_table(p, v)
+  return v.lazy or vblank(p, v) or not vtext(p, v):find("|", 1, true) or vindent(p, v) >= 4
+    or list_marker(p, v) ~= nil or interrupts_paragraph(p, v)
+end
 
 local function parse_table(p, views, i, parent)
+  if views[i + 1].lazy then return nil end
   -- header row at views[i], delimiter at views[i+1]
   local function split_row(v)
     local t = vtext(p, v)
@@ -412,10 +420,7 @@ local function parse_table(p, views, i, parent)
   while j <= #views do
     if p.tick and j % 8 == 0 then p.tick() end
     local v = views[j]
-    if vblank(p, v) then break end
-    local t = vtext(p, v)
-    -- a row without a pipe ends the table
-    if not t:find("|", 1, true) then break end
+    if ends_table(p, v) then break end
     local cells = split_row(v)
     -- pad/truncate to align count
     while #cells < #align do cells[#cells + 1] = { cs = 0, ce = 0, text = "" } end
@@ -432,7 +437,7 @@ local function parse_table(p, views, i, parent)
 end
 
 -- Block starts that interrupt a paragraph (CommonMark + GFM).
-local function interrupts_paragraph(p, v)
+function interrupts_paragraph(p, v)
   if vblank(p, v) then return true end
   if atx_heading(p, v) then return true end
   if fence_open(p, v) then return true end

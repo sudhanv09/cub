@@ -149,7 +149,7 @@ function M.draw(t)
   end
   local lines, starts, line_of = {}, {}, {}
   local last_prefix = t.prefixes[#t.prefixes] or ""
-  if t.markdown and #t.rows == 1 then last_prefix = t.delimiter_prefix or last_prefix:gsub("[^ \t>]", " ") end
+  if t.markdown and #t.prefixes == 1 then last_prefix = t.delimiter_prefix or last_prefix:gsub("[^ \t>]", " ") end
   for r, row in ipairs(t.rows) do
     -- A row keeps the prefix of its place, not of its text: the first one may hold a bullet.
     local prefix = t.prefixes[r] or last_prefix

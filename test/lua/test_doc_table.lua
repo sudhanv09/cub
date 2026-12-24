@@ -140,7 +140,32 @@ H.eq(H.text(), "- | c   | d   |\n  | --- | --- |\n  | a   | b   |\n", "the bulle
 reset(MD, "| a¦ | b |\n|---|---|\n")
 H.keys("M-S-up")
 H.ok(H.text():find("a", 1, true) and H.echo():find("header", 1, true), "header stays")
-for _, text in ipairs { "The value |x| is¦ positive\n", "```\n|a¦|b|\n```\n" } do
+reset(MD, "- | a | b¦ |\n")
+H.keys("tab")
+shows("- | a   | b   |\n  | --- | --- |\n  | ¦    |     |\n", "a new row in a list is no new item")
+reset(MD, "1. | a¦ | b |\n   |---|---|\n")
+H.keys("enter")
+H.eq(H.text(), "1. | a   | b   |\n   | --- | --- |\n   |     |     |\n", "nor with a number")
+reset(MD, "- ¦| a |\n  |---|\n")
+H.keys("enter")
+H.eq(H.text(), "-\n| a |\n  |---|\n", "an ordinary newline before the table of a list item")
+-- What follows a table directly, bars or not, is not part of it.
+for _, below in ipairs { "```sh {a|b}\necho hi\n```\n", "- use `a|b`\n- two\n", "2. a | b\n", "<div>a | b</div>\n", "> q | x\n",
+  "# h | i\n", "    code | x\n", "***\n" } do
+  reset(MD, "| a | b |\n| - | - |\n| 1¦ | 2 |\n" .. below)
+  H.keys("C-c C-c")
+  H.eq(H.text(), "| a   | b   |\n| --- | --- |\n| 1   | 2   |\n" .. below, "text below is left alone: " .. below)
+  reset(MD, "| a¦ | b |\n" .. below)
+  H.keys("C-c C-c C-c C-c")
+  H.ok(H.text():sub(-#below) == below, "also under a new table: " .. H.text())
+end
+reset(MD, "> | a¦ | b |\n> | - | - |\nlazy | c\n")
+H.keys("C-c C-c")
+H.eq(H.text(), "> | a   | b   |\n> | --- | --- |\nlazy | c\n", "a line outside the quote stays outside")
+reset(MD, "|x| + |y¦|\n")
+H.keys("enter")
+H.eq(H.text(), "|x| + |y\n|\n", "RET makes no table of prose")
+for _, text in ipairs { "The value |x| is¦ positive\n", "```\n|a¦|b|\n```\n", "> | a¦ | b |\n| c | d |\n", "- | a¦ | b |\n| c | d |\n" } do
   reset(MD, text)
   H.keys("C-c C-c")
   H.eq(H.text(), (text:gsub("¦", "")), "not a table")
