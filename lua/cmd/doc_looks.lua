@@ -6,8 +6,11 @@
 -- A link to a picture file without a description (Org), ![alt](file) (Markdown): the picture
 -- shows below the line, also while point is on it. Only files, never the web.
 --
--- Settings: doc_hide_markers, doc_show_pictures
--- Commands: doc_toggle_markers, doc_toggle_pictures
+-- In Org, text shows indented to the title of its heading, and the rows of a wrapped list
+-- item start below its text.
+--
+-- Settings: doc_hide_markers, doc_show_pictures, org_indent
+-- Commands: doc_toggle_markers, doc_toggle_pictures, org_indent_mode
 local buffer = require "buffer"
 local commands = require "commands"
 local core = require "core"
@@ -44,6 +47,13 @@ vars.define("doc_show_pictures", {
   type = "boolean",
   buffer_local = true,
   doc = "Whether Org and Markdown show linked picture files below their line.",
+})
+
+vars.define("org_indent", {
+  default = true,
+  type = "boolean",
+  buffer_local = true,
+  doc = "Whether Org text shows indented under its heading. The file does not change.",
 })
 
 ---------------------------------------------------------------------------
@@ -86,8 +96,55 @@ local function hide_inline(add, picture, format, text, nodes)
   end
 end
 
+-- The indentation of an Org section's lines [first, last]: for each an "at" item of blanks
+-- and a "hang" item for its further rows. With .indent set, they also stay on the line of point.
+local function indent_items(buf, tree, sec, first, last)
+  local out = {}
+  local base, top = tree:start_of(sec), tree:line_start_of(sec)
+  local depth = sec.heading and sec.heading.level + 1 or 0
+  local blank = string.rep(" ", depth)
+  local tab = string.rep(" ", vars.get("tab_width", buf) or 8)
+  local face = faces.id("shadow")
+  local at_end = base + #sec.text == buf:len()
+  for line = first, math.min(last, buf:line_count() - 1 - top) do
+    local ls, le = buf:line_bounds(top + line)
+    local at, to = ls - base, le - base
+    if at > #sec.text or at == #sec.text and not at_end then break end
+    local lead = 0
+    if line > 0 or not sec.heading then
+      if depth > 0 then
+        out[#out + 1] = { at = at, line = line, text = blank, width = depth, face = face, kind = "at", indent = true }
+      end
+      local text = sec.text:sub(at + 1, to)
+      lead = text:match("^[ \t]*[-+][ \t]+()") or text:match("^[ \t]+%*[ \t]+()")
+        or text:match("^[ \t]*%d+[.)][ \t]+()") or text:match("^[ \t]*()")
+      lead = #text:sub(1, lead - 1):gsub("\t", tab)
+    end
+    if depth + lead > 0 then
+      out[#out + 1] = { at = at, to = to, line = line, cells = depth + lead, kind = "hang", indent = true }
+    end
+  end
+  return out
+end
+
+-- Two lists of items sorted by .at as one; those of `a` first where they meet.
+local function merged(a, b)
+  if not a[1] then return b end
+  local out, j = {}, 1
+  for _, item in ipairs(b) do
+    while a[j] and a[j].at <= item.at do
+      out[#out + 1] = a[j]
+      j = j + 1
+    end
+    out[#out + 1] = item
+  end
+  for i = j, #a do out[#out + 1] = a[i] end
+  return out
+end
+
 -- The items of a section on its lines [first, last], as inline.set_sorted takes them, with
--- .line, .at and .to, their place in the section. opts: { hiding, showing, max_w, max_h, pictures }.
+-- .line, .at and .to, their place in the section.
+-- opts: { hiding, showing, indenting, max_w, max_h, pictures }.
 -- The second result says that they hold only until something else changes.
 local function section_items(buf, tree, sec, blocks, first, last, opts)
   local format, text = tree.format or "org", sec.text
@@ -168,6 +225,7 @@ local function section_items(buf, tree, sec, blocks, first, last, opts)
       end
     end
   end
+  if opts.indenting then out = merged(indent_items(buf, tree, sec, first, last), out) end
   return out, passing
 end
 
@@ -209,7 +267,10 @@ local function carried(buf, part, text, base, top)
   while tail < most - head and old[old_len - tail - 1] == new[new_len - tail - 1] do tail = tail + 1 end
   local items = {}
   for _, item in ipairs(part.items) do
-    local by = item.at >= old_len - tail and new_len - old_len or (item.to or item.at) <= head and 0
+    local hang = item.kind == "hang"
+    -- Indentation stays at the start of its line when text is typed there.
+    local by = not (item.indent and item.at <= head) and item.at >= old_len - tail and new_len - old_len
+      or (not hang and item.to or item.at) <= head and 0
     if by then
       local moved = {}
       for key, value in pairs(item) do moved[key] = value end
@@ -217,7 +278,8 @@ local function carried(buf, part, text, base, top)
       moved.pos = base + moved.at
       moved.line = buf:byte_to_line(moved.pos) - top
       if item.to then
-        moved.to = item.to + by
+        -- The line of a "hang" item may itself have changed.
+        moved.to = hang and (text:find("\n", moved.at + 1, true) or new_len + 1) - 1 or item.to + by
         moved.finish = base + moved.to
       end
       items[#items + 1] = moved
@@ -292,20 +354,22 @@ local function refresh(v)
   local buf = v.buf
   local hiding = vars.get("doc_hide_markers", buf)
   local showing = vars.get("doc_show_pictures", buf)
-  if not FORMAT[buf.major_mode] or not (hiding or showing) then return clear(v) end
+  local indenting = buf.major_mode == "org-mode" and vars.get("org_indent", buf)
+  if not FORMAT[buf.major_mode] or not (hiding or showing or indenting) then return clear(v) end
 
   -- A page around the visible lines: hiding text brings more of them on screen.
   local vr = core.ui.visible_range(v.id)
   local page = v:visible_lines()
   -- Pictures fit the text's width and leave some lines around them. In steps, so that they
   -- are not loaded again for every pixel a window is resized by.
-  local max_w = math.floor(core.ui.text_width(v.id) / 50) * 50
+  local max_w = math.floor((core.ui.text_width(v.id) - (indenting and core.ui.scale_px(40) or 0)) / 50) * 50
   local max_h = math.floor(math.min(page * core.ui.metrics().line_h * 0.6, core.ui.scale_px(480)) / 50) * 50
   showing = showing and max_w > 0 and max_h > 0
 
   local st = shown[v]
   if not st or st.buf ~= buf or st.mode ~= buf.major_mode or st.opts.hiding ~= hiding
-    or st.opts.showing ~= showing or st.opts.max_w ~= max_w or st.opts.max_h ~= max_h then
+    or st.opts.showing ~= showing or st.opts.indenting ~= indenting
+    or st.opts.max_w ~= max_w or st.opts.max_h ~= max_h then
     if st then pictures.release(st.opts.pictures) end
     st = { buf = buf, mode = buf.major_mode, kept = {} }
     st.again = function()
@@ -315,7 +379,8 @@ local function refresh(v)
       end
     end
     st.opts = {
-      hiding = hiding, showing = showing, max_w = max_w, max_h = max_h, pictures = pictures.user(st.again),
+      hiding = hiding, showing = showing, indenting = indenting, max_w = max_w, max_h = max_h,
+      pictures = pictures.user(st.again),
     }
     shown[v] = st
   end
@@ -337,7 +402,7 @@ local function refresh(v)
   for _, part in ipairs(st.parts) do
     local line = point_line - part.top
     for _, item in ipairs(part.items) do
-      if item.line ~= line or item.image then items[#items + 1] = item end
+      if item.line ~= line or item.image or item.indent then items[#items + 1] = item end
     end
   end
   inline.set_sorted(v, NS, items)
@@ -362,6 +427,10 @@ end
 commands.define("doc_toggle_markers", function()
   toggle("doc_hide_markers", "Markers hidden except on this line", "Markers shown")
 end, "Show or hide the markers of Org and Markdown in this buffer")
+
+commands.define("org_indent_mode", function()
+  toggle("org_indent", "Org text shows indented under its heading", "Org text shows as it is in the file")
+end, "Show Org text indented under its heading, or as it is in the file")
 
 commands.define("doc_toggle_pictures", function()
   toggle("doc_show_pictures", "Pictures shown", "Pictures hidden")

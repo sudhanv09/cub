@@ -17,6 +17,9 @@ import std;
 // An IMAGE item is a picture (image.c3) below the last row of the line that holds its pos;
 // its height is part of that row's. A fold header shows none.
 //
+// A HANG item indents the rows of a wrapped line after its first one (AT text at the start of
+// the line indents that). At most half a row, so that text always fits.
+//
 // render.c3 measures and draws; LineIter steps over the AT items, so drawing, cursor x,
 // hit testing and wrapping agree.
 
@@ -40,11 +43,19 @@ struct ImageItem
   int id;
 }
 
+struct HangItem
+{
+  sz start; // the line
+  sz end;
+  int cells;
+}
+
 struct InlineSet
 {
   InlineItem[] items; // AT items [0, n_at), then END items; each part sorted by pos
   HideRange[] hides;  // sorted, neither touching nor overlapping
   ImageItem[] images; // sorted by pos
+  HangItem[] hangs;   // sorted by start
   char[] text;
   sz n_at;
   ulong rev; // 0 when empty, else never the same for two contents (part of MeasureKey)
@@ -57,6 +68,7 @@ fn void InlineSet.free(&self)
   if (self.items.len > 0) free(self.items);
   if (self.hides.len > 0) free(self.hides);
   if (self.images.len > 0) free(self.images);
+  if (self.hangs.len > 0) free(self.hangs);
   if (self.text.len > 0) free(self.text);
   *self = {};
 }
@@ -83,6 +95,26 @@ fn sz first_inline_from(InlineItem[] items, sz pos)
     }
   }
   return lo;
+}
+
+// The indentation in cells of a row that starts at pos: none when pos starts its line.
+fn int InlineSet.hang_at(&self, sz pos)
+{
+  sz lo = 0;
+  sz hi = self.hangs.len;
+  while (lo < hi)
+  {
+    sz mid = lo + (hi - lo) / 2;
+    if (self.hangs[mid].start < pos)
+    {
+      lo = mid + 1;
+    }
+    else
+    {
+      hi = mid;
+    }
+  }
+  return lo > 0 && pos <= self.hangs[lo - 1].end ? self.hangs[lo - 1].cells : 0;
 }
 
 // Space above and below each picture.
@@ -160,6 +192,7 @@ fn int InlineSet.set(&self, TextBuf* buf, CubInline* items, int count)
   sz n = 0;
   sz n_hide = 0;
   sz n_image = 0;
+  sz n_hang = 0;
   sz bytes = 0;
   long prev = 0;
   long hidden_to = -1;
@@ -172,6 +205,13 @@ fn int InlineSet.set(&self, TextBuf* buf, CubInline* items, int count)
     if (c.kind == CUB_INLINE_IMAGE)
     {
       n_image++;
+      continue;
+    }
+    if (c.kind == CUB_INLINE_HANG)
+    {
+      if (c.len < 0 || c.face < 0) return CUB_E_INVALID;
+      if (c.len > (long)len - c.pos) return CUB_E_RANGE;
+      n_hang++;
       continue;
     }
     if (c.kind == CUB_INLINE_HIDE)
@@ -195,7 +235,7 @@ fn int InlineSet.set(&self, TextBuf* buf, CubInline* items, int count)
   }
 
   self.free();
-  if (n == 0 && n_hide == 0 && n_image == 0) return CUB_OK;
+  if (n == 0 && n_hide == 0 && n_image == 0 && n_hang == 0) return CUB_OK;
   if (n > 0)
   {
     self.items = mem::new_array(InlineItem, n);
@@ -203,18 +243,25 @@ fn int InlineSet.set(&self, TextBuf* buf, CubInline* items, int count)
   }
   if (n_hide > 0) self.hides = mem::new_array(HideRange, n_hide);
   if (n_image > 0) self.images = mem::new_array(ImageItem, n_image);
+  if (n_hang > 0) self.hangs = mem::new_array(HangItem, n_hang);
   self.n_at = n_at;
   sz at = 0;
   sz end = n_at;
   sz off = 0;
   sz hide = 0;
   sz image = 0;
+  sz hang = 0;
   for (int i = 0; i < count; i++)
   {
     CubInline* c = &items[i];
     if (c.kind == CUB_INLINE_IMAGE)
     {
       self.images[image++] = { .pos = (sz)c.pos, .id = c.face };
+      continue;
+    }
+    if (c.kind == CUB_INLINE_HANG)
+    {
+      self.hangs[hang++] = { .start = (sz)c.pos, .end = (sz)(c.pos + c.len), .cells = c.face };
       continue;
     }
     if (c.len == 0) continue;

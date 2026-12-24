@@ -10,6 +10,8 @@ local view = require "view"
 
 local buf = H.buf()
 local ORG, MD = "org-mode", "markdown-mode"
+-- Indentation has its own tests at the end.
+require("vars").set("org_indent", false)
 
 -- The text as it is shown.
 local function seen(v)
@@ -248,4 +250,93 @@ for _, size in ipairs { 3000, 12000, 40000 } do
   v:set_point(buf:text():find("next", 1, true) - 1)
   H.keys("up up")
   H.eq(v:point(), 0, "up over it")
+end
+
+-- Org text shows indented to the title of its heading; the file does not change.
+do
+  local vars = require "vars"
+  local v = view.current()
+  vars.set("org_indent", true)
+  shows(ORG, "intro\n* A\nbody\n\n- x\n** B *b*\nmore\n| a |\n", "intro\n● A\n  body\n  \n  • x\n ○ B b\n   more\n   | a |\n   ")
+  shows(MD, "# A\nbody\n", "A\nbody\n")
+
+  local words = "some words that go on "
+  local text = "intro " .. words:rep(9) .. "\n* Head " .. words:rep(9) .. "\nBody. " .. words:rep(9) .. "\n- item " .. words:rep(9)
+    .. "\n  10. deep é日本 " .. words:rep(9) .. "\n\n** Two\n\tTab " .. words:rep(9) .. "\n"
+  H.set_text(text, 0)
+  modes.set_major(buf, ORG)
+  settle()
+  local cell = core.ui.metrics().cell_w or select(1, core.ui.pos_rect(v.id, 1)) - select(1, core.ui.pos_rect(v.id, 0))
+  local left = core.ui.pos_rect(v.id, 0)
+  -- Where the first and the further rows of each line start, in cells; a sign shown as a
+  -- bullet is found behind the bullet.
+  local function starts(line)
+    local ls, le = buf:line_bounds(line)
+    local out, last_y = {}, nil
+    local pos = ls
+    while pos <= le do
+      local x, y = core.ui.pos_rect(v.id, pos)
+      if x and y ~= last_y then
+        out[#out + 1] = (x - left) / cell
+        last_y = y
+      end
+      pos = pos < le and buf:next_char(pos) or le + 1
+    end
+    return out
+  end
+  for line, want in pairs { [0] = { 0, 0 }, { 1, 2 }, { 2, 2 }, { 3, 4 }, { 2, 8 }, { 2 }, { 2 } } do
+    local got = starts(line)
+    H.eq(got[1], want[1], "first row of line " .. line)
+    H.eq(#got > 1, want[2] ~= nil, "wraps: line " .. line)
+    for i = 2, #got do H.eq(got[i], want[2], "row " .. i .. " of line " .. line) end
+  end
+  -- Clicking where a character shows finds it again, on every row.
+  local function round_trip()
+    local seen_at, checked = {}, 0
+    local pos = 0
+    while pos <= buf:len() do
+      local x, y = core.ui.pos_rect(v.id, pos)
+      if x then
+        local key = x .. "," .. y
+        -- Hidden text shares its place with what follows it.
+        if not seen_at[key] then
+          local back = core.ui.pos_at(v.id, x, y + 1)
+          local bx, by = core.ui.pos_rect(v.id, back)
+          H.ok(bx == x and by == y, string.format("%d at %s finds %d at %s,%s", pos, key, back, tostring(bx), tostring(by)))
+          seen_at[key] = true
+          checked = checked + 1
+        end
+      end
+      if pos == buf:len() then break end
+      pos = buf:next_char(pos)
+    end
+    return checked
+  end
+  H.ok(round_trip() > 300, "enough positions seen")
+  vars.set_local(buf, "fill_column", 6)
+  vars.set_local(buf, "wrap_at_fill_column", true)
+  settle()
+  round_trip()
+  vars.set_local(buf, "wrap_at_fill_column", false)
+  settle()
+
+  -- Down and up again over indented rows ends where it began.
+  local goal = select(1, buf:line_bounds(2)) + 5
+  v:set_point(goal)
+  for _ = 1, 8 do H.keys("down") end
+  for _ = 1, 8 do H.keys("up") end
+  H.eq(v:point(), goal, "down and up")
+
+  -- Typing keeps the line where it is, also in a section that is parsed in the background.
+  H.set_text("* A\n" .. ("Some text here\n\n"):rep(6000), 0)
+  modes.set_major(buf, ORG)
+  settle()
+  v:set_point(4)
+  edit.insert(buf, 4, "xy")
+  H.eq(seen():sub(1, 60), ("● A\n  xySome text here\n  \n  Some text here\n  \n  Some text here"):sub(1, 60), "at once")
+  settle()
+  H.eq(buf:text():sub(1, 20), "* A\nxySome text here", "nothing is written into the text")
+  commands.run("org_indent_mode")
+  H.eq(seen():sub(1, 22), "● A\nxySome text here", "off")
+  commands.run("org_indent_mode")
 end

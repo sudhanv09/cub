@@ -543,6 +543,7 @@ const int CUB_INLINE_AT  = 0; // before the character at pos
 const int CUB_INLINE_END = 1; // after the last character of pos's line
 const int CUB_INLINE_HIDE = 2; // the bytes [pos, pos + len) are not shown
 const int CUB_INLINE_IMAGE = 3; // the picture `face` below pos's line
+const int CUB_INLINE_HANG = 4; // rows after the first of the line [pos, pos + len] start `face` cells in
 
 // A bar left of the text on one logical line (as wide as its first visual row).
 struct CubLineMark

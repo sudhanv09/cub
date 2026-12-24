@@ -572,8 +572,15 @@ local checks = {
     eq(C.cub_view_set_inline(view, a, 2), -7)
     a[0].pos, a[1].pos = 0, 100000
     eq(C.cub_view_set_inline(view, a, 2), -2)
-    a[1].pos, a[1].kind = 3, 4
+    a[1].pos, a[1].kind = 3, 5
     eq(C.cub_view_set_inline(view, a, 2), -7)
+    a[1].len, a[1].face, a[1].kind = 1, 4, core.ui.INLINE_HANG
+    eq(C.cub_view_set_inline(view, a, 2), 0)
+    a[1].face = -1
+    eq(C.cub_view_set_inline(view, a, 2), -7, "a negative indentation")
+    a[1].face, a[1].len = 4, 1000000
+    eq(C.cub_view_set_inline(view, a, 2), -2, "past the end")
+    a[1].len, a[1].face = 4, 3
     a[1].text, a[1].len, a[1].kind = nil, 1, core.ui.INLINE_HIDE
     eq(C.cub_view_set_inline(view, a, 2), 0)
     a[1].face, a[1].kind = 12345, core.ui.INLINE_IMAGE

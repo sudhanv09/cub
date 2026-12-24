@@ -18,6 +18,8 @@
 --            group again after every edit.
 --            { pos, image, kind = "image" } shows a picture (a handle of the module
 --            pictures) below pos's line. Only for views, too.
+--            { pos, finish, cells, kind = "hang" } indents the rows of the wrapped line
+--            [pos, finish] after its first one by that many cells. Only for views, too.
 --   inline.set_sorted(view, ns, items)     the same for a view, without copying or checking:
 --     items sorted by pos, as inline.set would store them: face an id, "at" and "end" with
 --     .width, texts and hidden ranges not empty. For groups that are set on every keystroke
@@ -62,7 +64,7 @@ end
 
 local KINDS = {
   at = core.ui.INLINE_AT, ["end"] = core.ui.INLINE_END,
-  hide = core.ui.INLINE_HIDE, image = core.ui.INLINE_IMAGE,
+  hide = core.ui.INLINE_HIDE, image = core.ui.INLINE_IMAGE, hang = core.ui.INLINE_HANG,
 }
 
 -- The text as core shows it, for its width.
@@ -113,6 +115,14 @@ function M.set(target, ns, items)
       if not target.buf then error("inline: only a view can show a picture", 2) end
       if type(src.image) ~= "number" then error("inline: image must be a handle", 2) end
       list[#list + 1] = { pos = pos, image = src.image, kind = kind, seq = i }
+    elseif kind == "hang" then
+      local finish, cells = src.finish, src.cells
+      if not target.buf then error("inline: only a view can indent rows", 2) end
+      if type(finish) ~= "number" or finish % 1 ~= 0 or finish < pos or finish > len then
+        error("inline: line out of range: " .. tostring(finish), 2)
+      end
+      if type(cells) ~= "number" or cells % 1 ~= 0 or cells < 0 then error("inline: cells must be a count", 2) end
+      list[#list + 1] = { pos = pos, finish = finish, cells = cells, kind = kind, seq = i }
     elseif kind == "hide" then
       local finish = src.finish
       if not target.buf then error("inline: only a view can hide text", 2) end
@@ -167,7 +177,7 @@ function M.items(target, ns)
   if list == nil then return out end
   for i = 1, #list do
     local s = list[i]
-    out[i] = { pos = s.pos, text = s.text, face = s.face, kind = s.kind, finish = s.finish, image = s.image }
+    out[i] = { pos = s.pos, text = s.text, face = s.face, kind = s.kind, finish = s.finish, image = s.image, cells = s.cells }
   end
   return out
 end
@@ -289,6 +299,8 @@ function M.push(view)
       c.pos, c.len, c.kind = s.pos, math.min(s.finish, len) - s.pos, KINDS.hide
     elseif s.kind == "image" then
       c.pos, c.face, c.kind = s.pos, s.image, KINDS.image
+    elseif s.kind == "hang" then
+      c.pos, c.len, c.face, c.kind = s.pos, math.min(s.finish, len) - s.pos, s.cells, KINDS.hang
     else
       c.pos, c.text, c.len, c.face, c.kind = s.pos, s.text, #s.text, s.face, KINDS[s.kind]
     end

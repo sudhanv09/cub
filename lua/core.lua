@@ -1057,7 +1057,7 @@ end
 
 -- Kinds of CubInline: before the character at pos, after the last one of pos's line, or the
 -- len bytes from pos not shown, or the picture `face` below pos's line.
-ui.INLINE_AT, ui.INLINE_END, ui.INLINE_HIDE, ui.INLINE_IMAGE = 0, 1, 2, 3
+ui.INLINE_AT, ui.INLINE_END, ui.INLINE_HIDE, ui.INLINE_IMAGE, ui.INLINE_HANG = 0, 1, 2, 3, 4
 
 local image_w, image_h = ffi.new("int[1]"), ffi.new("int[1]")
 

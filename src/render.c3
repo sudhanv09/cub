@@ -703,7 +703,15 @@ fn void LineIter.use_run(&self, RunFont run)
   self.fast_ascii = !run.natural && !self.has_run;
 }
 
-// Starts at `pos`, which must begin a line.
+// Where a row that starts at `pos` begins, from the left edge of the text.
+fn int Renderer.hang_px(&self, UiConfig* cfg, sz pos)
+{
+  if (cfg.inl == null || cfg.inl.hangs.len == 0) return 0;
+  long px = (long)cfg.inl.hang_at(pos) * (long)self.space_adv_px;
+  return (int)min(px, (long)cfg.inline_max / 2);
+}
+
+// Starts at `pos`, which must begin a line or a row of a wrapped one.
 fn void LineIter.init(&self, Renderer* r, TextBuf* text, sz pos, UiConfig* cfg)
 {
   r.ensure_glyph_cache(cfg.font_px);
@@ -719,6 +727,7 @@ fn void LineIter.restart(&self, TextBuf* text, sz pos)
   self.chars = text.clusters_from(pos);
   self.new_line();
   self.seek_inline(pos);
+  self.rx = self.r.hang_px(self.cfg, pos);
   if (self.has_run)
   {
     self.sc.init(self.cfg.layout_spans, (long)pos);
@@ -2883,7 +2892,7 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
         {
           Image* image = item.pos < line_start || item.pos > row_end ? null : image_ready(item.id);
           if (image == null) continue;
-          self.draw_image(image, line_origin, image_y + image_gap(), layout.clip_text);
+          self.draw_image(image, line_origin + self.hang_px(cfg, item.pos + 1), image_y + image_gap(), layout.clip_text);
           image_y += image.h + 2 * image_gap();
         }
       }
