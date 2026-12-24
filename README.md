@@ -323,7 +323,7 @@ inserts it at point everywhere. Other actions: command `d` describe, `k` where-i
 key; buffer `o` other window, `k` kill (keeps the prompt, asks when modified), `s` save,
 `r` rename, `p` copy path; file `o` other window, `a` absolute path, `l` relative path,
 `r` rename, `d` delete, `j` Dired at its directory; variable `d` describe, `s` set; line
-and URL `w` copy. Escape or `C-g` returns to the prompt unchanged. An action with a prompt
+and URL `w` copy; symbol `d` definition, `r` references, `h` highlight. Escape or `C-g` returns to the prompt unchanged. An action with a prompt
 of its own cancels the completion prompt first unless it keeps it open (`kill_buffer` from
 `C-x b` keeps the list, so several buffers can be killed in a row). `actions.define(category,
 key, name, fn, opts?)` adds actions; see `lua/actions.lua`.

@@ -27,6 +27,7 @@
 --   variable        d describe_variable, s set_variable
 --   line, url       w copy the text
 --   region, symbol  w copy the text, i insert it at point
+--   symbol          d lsp_definition, r lsp_references, h highlight_symbol_at_point
 -- Commands
 --   actions_at_point        C-.   open the action list for the thing at point: the selected
 --                                 region, the file name or URL at point, the symbol at point,
@@ -439,6 +440,15 @@ end
 -- Every category.
 M.define("*", "w", "copy", function(value) copy_text(value) end)
 M.define("*", "i", "insert", function(value) insert_text(value) end)
+
+-- A symbol: they act on point, where the menu was opened.
+for _, a in ipairs {
+  { "d", "definition", "lsp_definition" },
+  { "r", "references", "lsp_references" },
+  { "h", "highlight", "highlight_symbol_at_point" },
+} do
+  M.define("symbol", a[1], a[2], function() commands.run(a[3]) end)
+end
 
 -- command
 M.define("command", "d", "describe_function", function(value)

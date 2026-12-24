@@ -420,7 +420,12 @@ do
   view.current():set_point(0)
   H.keys("C-.")
   H.ok(which_text():find("copy", 1, true) and not which_text():find("copy_absolute_path", 1, true),
-    "symbol has only universal actions")
+    "symbol has no file actions")
+  H.ok(which_text():find("definition", 1, true) and which_text():find("references", 1, true)
+    and which_text():find("highlight", 1, true), "symbol actions")
+  H.keys("h")
+  H.eq(echo.last, "Highlighted hello", "highlight from the menu")
+  H.keys("C-.")
   H.keys("w")
   H.eq(core.sys.clip_get(), "hello", "symbol copy")
 
