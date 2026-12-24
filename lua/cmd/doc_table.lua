@@ -55,6 +55,8 @@ local function table_at(buf, line)
         if line > rows_end then return nil end
         return { first = first, last = rows_end, markdown = markdown, prefix = prefix(), formulas = last > rows_end }
       elseif markdown and b.kind == "paragraph" then
+        -- Right below a table it would not become one.
+        if first > 0 and buf:line_text(first - 1):find("|", 1, true) then return nil end
         local before = prefix()
         local _, quotes = buf:line_text(first):sub(1, before):gsub(">", "")
         for l = first, last do

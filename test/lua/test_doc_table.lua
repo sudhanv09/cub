@@ -162,6 +162,20 @@ end
 reset(MD, "> | a¦ | b |\n> | - | - |\nlazy | c\n")
 H.keys("C-c C-c")
 H.eq(H.text(), "> | a   | b   |\n> | --- | --- |\nlazy | c\n", "a line outside the quote stays outside")
+-- Lines right below a table in a quote or list, without its mark or indentation, are outside.
+for _, head in ipairs { "> | a¦ | b |\n> | - | - |\n", "- | a¦ | b |\n  | - | - |\n", "> - | a¦ | b |\n>   | - | - |\n",
+  "- > | a¦ | b |\n  > | - | - |\n" } do
+  for _, below in ipairs { "lazy | c\nmore\n", "| x | y |\n", "| x | y |\n| - | - |\n| 1 | 2 |\n" } do
+    reset(MD, head .. below)
+    H.keys("C-c C-c")
+    H.eq(H.text():sub(-#below), below, "left alone below " .. head)
+    -- With point in it: at most its own table is aligned, never another line added.
+    local lines = select(2, H.text():gsub("\n", ""))
+    view.current():set_point(buf:line_to_byte(2) + 2)
+    H.keys("C-c C-c C-c C-c")
+    H.eq(select(2, H.text():gsub("\n", "")), lines, "no lines added below " .. head .. below .. "->\n" .. H.text())
+  end
+end
 reset(MD, "|x| + |y¦|\n")
 H.keys("enter")
 H.eq(H.text(), "|x| + |y\n|\n", "RET makes no table of prose")

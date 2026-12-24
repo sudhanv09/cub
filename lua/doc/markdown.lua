@@ -333,68 +333,85 @@ local function ends_table(p, v)
     or list_marker(p, v) ~= nil or interrupts_paragraph(p, v)
 end
 
-local function parse_table(p, views, i, parent)
-  if views[i + 1].lazy then return nil end
-  -- header row at views[i], delimiter at views[i+1]
-  local function split_row(v)
-    local t = vtext(p, v)
-    local cells = {}
-    local bars = {}
-    -- find unescaped pipes positions (1-based in t)
-    local esc = false
-    for k = 1, #t do
-      local ch = t:sub(k, k)
-      if esc then esc = false
-      elseif ch == "\\" then esc = true
-      elseif ch == "|" then bars[#bars + 1] = k end
-    end
-    -- The bars around a row are optional.
-    local prev = 1
-    local bounds = {}
-    for bi, b in ipairs(bars) do
-      if bi > 1 or not t:sub(1, b - 1):match("^ *$") then bounds[#bounds + 1] = { prev, b - 1 } end
-      prev = b + 1
-    end
-    if #bounds == 0 or t:find("%S", prev) then bounds[#bounds + 1] = { prev, #t } end
-    for _, b in ipairs(bounds) do
-      local raw = t:sub(b[1], b[2])
-      local lead = #raw:match("^ *")
-      local trail = #raw:match(" *$")
-      local cs = b[1] + lead - 1 -- 0-based within view text
-      local ce = b[2] - trail
-      if ce < cs then ce = cs end
-      cells[#cells + 1] = { cs = cs, ce = ce, text = raw:sub(lead + 1, #raw - trail) }
-    end
-    return cells
+local function split_row(p, v)
+  local t = vtext(p, v)
+  local cells = {}
+  local bars = {}
+  -- find unescaped pipes positions (1-based in t)
+  local esc = false
+  for k = 1, #t do
+    local ch = t:sub(k, k)
+    if esc then esc = false
+    elseif ch == "\\" then esc = true
+    elseif ch == "|" then bars[#bars + 1] = k end
   end
-  local delim_v = views[i + 1]
+  -- The bars around a row are optional.
+  local prev = 1
+  local bounds = {}
+  for bi, b in ipairs(bars) do
+    if bi > 1 or not t:sub(1, b - 1):match("^ *$") then bounds[#bounds + 1] = { prev, b - 1 } end
+    prev = b + 1
+  end
+  if #bounds == 0 or t:find("%S", prev) then bounds[#bounds + 1] = { prev, #t } end
+  for _, b in ipairs(bounds) do
+    local raw = t:sub(b[1], b[2])
+    local lead = #raw:match("^ *")
+    local trail = #raw:match(" *$")
+    local cs = b[1] + lead - 1 -- 0-based within view text
+    local ce = b[2] - trail
+    if ce < cs then ce = cs end
+    cells[#cells + 1] = { cs = cs, ce = ce, text = raw:sub(lead + 1, #raw - trail) }
+  end
+  return cells
+end
+
+-- The cells of a header and the alignments below it when the two lines start a table, else nil.
+local function table_start(p, header_v, delim_v)
+  if delim_v.lazy then return nil end
   local delim_text = vtext(p, delim_v)
-  local d_trim = delim_text:match("^ *(.-) *$")
+  if not delim_text:find("-", 1, true) then return nil end
   local align = {}
-  local dcells = {}
-  local d_has_pipe = d_trim:find("|", 1, true) ~= nil
-  local ds = d_trim
-  if ds:sub(1, 1) == "|" then ds = ds:sub(2) end
-  if ds:sub(-1) == "|" then ds = ds:sub(1, -2) end
-  if d_has_pipe then
-    for cell in (ds .. "|"):gmatch("([^|]*)|") do dcells[#dcells + 1] = cell end
-  else
-    dcells[1] = ds
-  end
-  for _, c in ipairs(dcells) do
+  local ds = delim_text:match("^ *(.-) *$"):gsub("^|", ""):gsub("|$", "")
+  for c in (ds .. "|"):gmatch("([^|]*)|") do
     local x = c:match("^[ \t]*(.-)[ \t]*$")
     if not x:match("^:?%-+:?$") then return nil end
     local left = x:sub(1, 1) == ":"
     local right = x:sub(-1) == ":"
     align[#align + 1] = (left and right and "center") or (left and "left") or (right and "right") or "none"
   end
-  local header_v = views[i]
-  local header_cells = split_row(header_v)
-  if #header_cells ~= #align then return nil end
-  -- header must contain a pipe or delimiter has a pipe (GFM: header row must match delimiter count)
-  local header_text = vtext(p, header_v)
-  if not header_text:find("|", 1, true) and not delim_text:find("|", 1, true) then return nil end
-  if #header_cells ~= #align then return nil end
+  if not vtext(p, header_v):find("|", 1, true) and not delim_text:find("|", 1, true) then return nil end
+  local cells = split_row(p, header_v)
+  if #cells ~= #align then return nil end
+  return cells, align
+end
+
+-- Whether the last of these lines belongs to a table, in whatever quotes and lists. Only an open
+-- paragraph goes on in a line that has left its quote or list; a table does not.
+local function ends_in_table(p, views)
+  local function inner(v)
+    while true do
+      local ind, t = vindent(p, v)
+      local lm = ind <= 3 and list_marker(p, v)
+      local skip
+      if ind <= 3 and t:sub(ind + 1, ind + 1) == ">" then skip = ind + (t:sub(ind + 2, ind + 2) == " " and 2 or 1)
+      elseif lm then skip = lm.content_col end
+      if not skip or v.c1 + skip >= v.c2 then return v end
+      v = { li = v.li, c1 = v.c1 + skip, c2 = v.c2 }
+    end
+  end
+  for k = #views, 2, -1 do
+    local v = views[k]
+    if v.lazy or vblank(p, v) then return false end
+    if table_start(p, inner(views[k - 1]), inner(v)) then return true end
+    if not vtext(p, v):find("|", 1, true) then return false end
+  end
+  return false
+end
+
+local function parse_table(p, views, i, parent)
+  local header_v, delim_v = views[i], views[i + 1]
+  local header_cells, align = table_start(p, header_v, delim_v)
+  if not header_cells then return nil end
   local start_abs = view_abs_start(p, header_v)
   local table_node = mk(p, "table", parent, start_abs, 0, header_v.li, header_v.li,
     { rows = {}, align = align })
@@ -421,7 +438,7 @@ local function parse_table(p, views, i, parent)
     if p.tick and j % 8 == 0 then p.tick() end
     local v = views[j]
     if ends_table(p, v) then break end
-    local cells = split_row(v)
+    local cells = split_row(p, v)
     -- pad/truncate to align count
     while #cells < #align do cells[#cells + 1] = { cs = 0, ce = 0, text = "" } end
     while #cells > #align do cells[#cells] = nil end
@@ -809,7 +826,8 @@ parse_blocks = function(p, views, parent, opts)
               para_open = quote_is_para(qviews[#qviews])
               last_li = vv.li
               j = j + 1
-            elseif not vblank(p, vv) and para_open and not interrupts_paragraph(p, vv) then
+            elseif not vblank(p, vv) and para_open and not interrupts_paragraph(p, vv)
+                and not ends_in_table(p, qviews) then
               -- lazy continuation of a paragraph inside the quote
               qviews[#qviews + 1] = { li = vv.li, c1 = vv.c1, c2 = vv.c2, lazy = true }
               last_li = vv.li
@@ -990,7 +1008,7 @@ parse_blocks = function(p, views, parent, opts)
                   break
                 end
               elseif ni >= content_col then
-                local stripped = { li = nv.li, c1 = nv.c1 + content_col, c2 = nv.c2 }
+                local stripped = { li = nv.li, c1 = nv.c1 + content_col, c2 = nv.c2, lazy = nv.lazy }
                 item_views[#item_views + 1] = stripped
                 last_item_v = nv
                 k = k + 1
@@ -1002,12 +1020,13 @@ parse_blocks = function(p, views, parent, opts)
                 -- lazy continuation only if item ends with an open paragraph
                 local lastchild = item_views[#item_views]
                 local can_lazy = false
-                if #item_views > 0 and not vblank(p, lastchild) and not interrupts_paragraph(p, nv) then
+                if #item_views > 0 and not vblank(p, lastchild) and not interrupts_paragraph(p, nv)
+                    and not ends_in_table(p, item_views) then
                   -- check if previous content line is paragraphish (not code etc)
                   can_lazy = true
                 end
                 if can_lazy then
-                  item_views[#item_views + 1] = { li = nv.li, c1 = nv.c1, c2 = nv.c2 }
+                  item_views[#item_views + 1] = { li = nv.li, c1 = nv.c1, c2 = nv.c2, lazy = true }
                   last_item_v = nv
                   k = k + 1
                 else
