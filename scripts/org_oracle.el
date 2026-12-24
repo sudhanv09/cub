@@ -138,7 +138,6 @@
            (put "parameters" (or-field e :parameters)))
           ('center-block (put "type" "center"))
           ('drawer
-           (put "name" (or-field e :name))
            (let ((nm (let ((txt (buffer-substring-no-properties
                                  bpos (min epos (+ bpos 400))))
                            (lines nil) (res nil))

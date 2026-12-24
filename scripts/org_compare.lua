@@ -41,6 +41,17 @@ local bits = {
   "- item\n  | a | b |\n  |---+---|\n  | 1 | 2 |\n",
   "- item\n  #+begin_src lua\n  x=1\n  #+end_src\n",
   "SCHEDULED: <2024-01-01 Mon +1w> DEADLINE: <2024-01-05 Fri>\n",
+  "- outer\n  - inner\n    1. deep\n",
+  "#+begin_quote\n- li\n  - sub\n#+end_quote\n",
+  "#+begin_quote\n| a | b |\n|---+---|\n#+end_quote\n",
+  "- item\n  :FOO:\n  :A: b\n  :END:\n",
+  "- item\n  :PROPERTIES:\n  :ID: z\n  :END:\n",
+  "[[file:a.org]] [[file:a.png]] [[#id][d]] [[*H][h]] [[elisp:(x)]] [[shell:ls]]\n",
+  "<2024-01-01 Mon 10:00-12:00 ++1w -3d> <2024-01-02 Tue>--<2024-01-03 Wed .+2m> [2024-01-04 Thu]\n",
+  "[fn:2] def\ncont\n\npara\n\n\nnext\n",
+  "#+begin_example\n,* star\n,#+ not\n#+end_example\n",
+  "#+begin_src lua\n* not a heading inside?\n#+end_src\n",
+  ":FOO:\n\ntext\n:END:\n",
   "#+TODO: NEXT | GONE\n", "* NEXT z\n", "* DONE z\n",
   "#+TITLE: T\n", "#+CAPTION: cap\n", "#+NAME: n\n",
   ": fixed\n", "# comment\n", "-----\n", "[fn:1] note\n",
@@ -139,22 +150,24 @@ local function adjust_oracle_lines(text, lines)
   return out
 end
 
+local function save_fail(text, oracle_lines, ours_lines)
+  local save_bad = tonumber(os.getenv("SAVEBAD") or "0")
+  if save_bad <= 0 then return end
+  bad_seq = bad_seq + 1
+  if bad_seq > save_bad then return end
+  local f = io.open(string.format("/tmp/bad_%02d.org", bad_seq), "wb")
+  f:write(text); f:close()
+  local fo = io.open(string.format("/tmp/bad_%02d.oracle", bad_seq), "w")
+  for _, l in ipairs(oracle_lines) do fo:write(l, "\n") end; fo:close()
+  local fm = io.open(string.format("/tmp/bad_%02d.ours", bad_seq), "w")
+  for _, l in ipairs(ours_lines) do fm:write(l, "\n") end; fm:close()
+end
+
 local function compare_doc(path, text, oracle_lines)
   current_text = text
   oracle_lines = adjust_oracle_lines(text, oracle_lines)
   local ours_lines = dump.dump(doc.parse(text, "org"))
-  local save_bad = tonumber(os.getenv("SAVEBAD") or "0")
-  if save_bad > 0 then
-    bad_seq = bad_seq + 1
-    if bad_seq <= save_bad then
-      local f = io.open(string.format("/tmp/bad_%02d.org", bad_seq), "wb")
-      f:write(text); f:close()
-      local fo = io.open(string.format("/tmp/bad_%02d.oracle", bad_seq), "w")
-      for _, l in ipairs(oracle_lines) do fo:write(l, "\n") end; fo:close()
-      local fm = io.open(string.format("/tmp/bad_%02d.ours", bad_seq), "w")
-      for _, l in ipairs(ours_lines) do fm:write(l, "\n") end; fm:close()
-    end
-  end
+
   local orecs = parse_records(oracle_lines)
   local mrecs = parse_records(ours_lines)
   -- Fast exact path
@@ -305,7 +318,11 @@ local function run_docs(docs)
         errors = errors + 1
         add_cat("emacs-error", { path = path, o = lines[1] or "", m = "text=" .. string.format("%q", d.text):sub(1, 200) })
       else
-        if compare_doc(path, d.text, lines) then agree = agree + 1 end
+        if compare_doc(path, d.text, lines) then
+          agree = agree + 1
+        else
+          save_fail(d.text, adjust_oracle_lines(d.text, lines), dump.dump(doc.parse(d.text, "org")))
+        end
       end
     end
   end

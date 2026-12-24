@@ -76,7 +76,7 @@ end
 
 local function parse_heading_line(p, idx, todo_set)
   local line = p.lines[idx]
-  local stars, rest = line.text:match("^(%*+)[ \t]+(.*)$")
+  local stars, rest = line.text:match("^(%*+) +(.*)$")
   if not stars then return nil end
   local level = #stars
   local base = line.start + level
@@ -103,32 +103,40 @@ local function parse_heading_line(p, idx, todo_set)
   local title_finish = eol
   local tags = {}
   local tag_ranges = {}
-  -- trailing :a:b: tag group, separated by whitespace from the title
+  -- Trailing :a:b: tag group.  Org accepts it adjacent to the title and
+  -- treats the earliest colon of the trailing run as the tag start.
   local s = eol
   while s > title_start and p.text:sub(s, s):match("[ \t]") do s = s - 1 end
   if s > title_start and p.text:sub(s, s) == ":" then
     local t = s
-    while t > title_start and p.text:sub(t, t) ~= " " and p.text:sub(t, t) ~= "\t" do t = t - 1 end
-    local tok_start = t + 1
-    local tok = p.text:sub(tok_start, s)
-    local ok = #tok >= 3 and tok:sub(1, 1) == ":" and tok:sub(-1) == ":" and not tok:find("::")
-    local names = {}
-    if ok then
-      for name, off in (tok .. ":"):gmatch(":([^:\r\n]+)()") do
-        -- reject spaces or control characters inside a tag
-        if name:find("[ \t]") then ok = false break end
-        names[#names + 1] = { name = name, start = tok_start - 1 + off - 1, finish = tok_start - 1 + off - 1 + #name }
-      end
-      -- do not treat the whole title as a tag when there is no preceding text+space
-      if tok_start <= title_start then ok = false end
+    while t > title_start and p.text:sub(t, t):match("[%w_@#%%:%-]") do t = t - 1 end
+    local cstart
+    for off = t, s - 1 do
+      if p.text:sub(off + 1, off + 1) == ":" then cstart = off break end
     end
-    if ok and #names > 0 then
-      for i, n in ipairs(names) do
-        tags[#tags + 1] = n.name
-        tag_ranges[#tag_ranges + 1] = { start = n.start, finish = n.finish }
+    if cstart and cstart < s - 1 then
+      local tok = p.text:sub(cstart + 1, s)
+      local ok = tok:sub(1, 1) == ":" and tok:sub(-1) == ":" and not tok:find("::")
+      local names = {}
+      if ok then
+        local pos = cstart + 1
+        while pos < s do
+          local colon = p.text:find(":", pos + 1, true)
+          if not colon or colon > s then ok = false break end
+          local nm = p.text:sub(pos + 1, colon - 1)
+          if nm == "" or nm:find("[ \t]") then ok = false break end
+          names[#names + 1] = { name = nm, start = pos, finish = colon - 1 }
+          pos = colon
+        end
+        if pos ~= s then ok = false end
       end
-      title_finish = tok_start - 1
-      while title_finish > title_start and p.text:sub(title_finish, title_finish):match("[ \t]") do title_finish = title_finish - 1 end
+      if ok and #names > 0 then
+        for i = 1, #names do
+          tags[#tags + 1] = names[i].name
+          tag_ranges[#tag_ranges + 1] = { start = names[i].start, finish = names[i].finish }
+        end
+        title_finish = cstart
+      end
     end
   end
   while title_finish > title_start and p.text:sub(title_finish, title_finish):match("[ \t]") do title_finish = title_finish - 1 end
@@ -197,8 +205,16 @@ local function line_starts_element(p, i)
   local line = p.lines[i]
   local t = line.text
   if is_blank(t) then return true end
-  if t:match("^%*+[ \t]") or t:match("^%*+$") then return true end
-  if t:match("^[ \t]*#%+begin_") or t:match("^[ \t]*#%+[Bb][Ee][Gg][Ii][Nn]_") then return true end
+  if t:match("^%*+ ") or t:match("^%*\t") or t == "*" then return true end
+  local bname = t:lower():match("^[ \t]*#%+begin_([%w%-_]+)")
+  if bname then
+    for j = i + 1, p.n do
+      local tt = p.lines[j].text
+      if tt:match("^%*+[ \t]") then break end
+      local en = tt:lower():match("^[ \t]*#%+end_([%w%-_]+)[ \t]*$")
+      if en and en == bname then return true end
+    end
+  end
   if t:match("^[ \t]*#%+[A-Za-z0-9_-]+:") then return true end
   if t:match("^[ \t]*#+[ \t]") or t:match("^#%s*$") then return true end
   if (t:match("^[ \t]*:[ \t]") or t:match("^[ \t]*:$")) then return true end
@@ -210,7 +226,7 @@ local function line_starts_element(p, i)
       if tt:match("^[ \t]*:END:[ \t]*$") then return true end
     end
   end
-  if t:match("^[ \t]*%[fn:[^%]]+%]") then return true end
+  if t:match("^%[fn:[^%]]+%]") then return true end
   if t:match("^[ \t]*%-%-%-%-%-") then
     if t:match("^[ \t]*-%-%-%-%-+[ \t]*$") then return true end
   end
@@ -220,7 +236,9 @@ local function line_starts_element(p, i)
   if rest:match("^[-+]") and (rest:match("^[-+][ \t]") or rest:match("^[-+]$")) then return true end
   if rest:match("^%*") and ind > 0 and (rest:match("^%*[ \t]") or rest:match("^%*$")) then return true end
   if rest:match("^%d+[.)][ \t]") or rest:match("^%d+[.)]$") then return true end
-  if t:match("^[ \t]*[A-Z]+:") then return true end
+  if t:match("^[ \t]*[A-Z]+:") and p.current_heading and i == p.current_heading_i + 1 then
+    return true
+  end
   return false
 end
 
@@ -284,7 +302,6 @@ local function org_inline(p, cs, ce)
       local c = ch(i)
       if c == "\n" then
         newlines = newlines + 1
-        if newlines > 1 then return nil end
       elseif c == marker and i > start + 1 then
         if not ch(i - 1):match("%s") and post_ok(i + 1) then
           local inner = org_inline(p, start + 1, i)
@@ -314,8 +331,7 @@ local function org_inline(p, cs, ce)
         local name = string.match(text, "^\\([A-Za-z]+)", pos + 1)
         if name and inline.entity(name) then
           local finish = pos + 1 + #name
-          if sub(finish, finish + 2) == "{}" then finish = finish + 2
-          elseif sub(finish, finish + 1) == " " then finish = finish + 1 end
+          if sub(finish, finish + 2) == "{}" then finish = finish + 2 end
           if finish > ce then finish = ce end
           text_node(pos, pos)
           push { kind = "entity", start = pos, finish = finish, name = name, value = sub(pos, finish) }
@@ -388,6 +404,24 @@ local function org_inline(p, cs, ce)
             push(n)
             consumed = close0 + 1
           end
+        end
+      end
+    end
+    if not consumed and c == "<" then
+      local angle = string.match(text, "^<([^<>\n]+)>", pos + 1)
+      if angle then
+        local target
+        if angle:match("^[A-Za-z][A-Za-z0-9+.-]*:[^%s]+$") then
+          target = angle
+        elseif angle:match("^[^%s@]+@[^%s@]+%.[^%s@]+$") then
+          target = "mailto:" .. angle
+        end
+        if target then
+          text_node(pos, pos)
+          local finish = pos + 2 + #angle
+          push { kind = "link", start = pos, finish = finish, target = target,
+            link_kind = link_kind(target), format = "angle" }
+          consumed = finish
         end
       end
     end
@@ -594,6 +628,11 @@ local function parse_list(p, i, parent, stop_line)
     end
     local ordered, num, delim, rest2
     if not bullet then
+      if rest == "-" or rest == "+" or (rest == "*" and ind > 0) then
+        bullet, after = rest, ""
+      end
+    end
+    if not bullet then
       num, delim, after = rest:match("^(%d+)([.)])([ \t]+)(.*)$")
       if not num then
         num, delim = rest:match("^(%d+)([.)])$")
@@ -617,7 +656,16 @@ local function parse_list(p, i, parent, stop_line)
   -- previous one; two blank lines end the list; a non-blank line indented at
   -- most the list indent that is not an item also ends it.
   local items_lines = {}
+  local active_block_end = 0
   while i <= stop_line do
+    if active_block_end > 0 and i <= active_block_end then
+      if #items_lines > 0 then items_lines[#items_lines].last = i end
+      pending_blanks = 0
+      i = i + 1
+      goto list_continue
+    end
+    active_block_end = 0
+    do
     local m = item_match(i)
     if m and m.indent == list_indent then
       if #items_lines == 0 then list_ordered = m.ordered == true end
@@ -639,10 +687,29 @@ local function parse_list(p, i, parent, stop_line)
           break
         end
         if #items_lines > 0 then items_lines[#items_lines].last = i end
+        local bname = p.lines[i].text:lower():match("^[ \t]*#%+begin_([%w%-_]+)")
+        if bname then
+          local e = find_block_end(p, i, bname)
+          if e and e <= stop_line then active_block_end = e end
+        else
+          local dname = p.lines[i].text:match("^[ \t]*:([A-Za-z0-9_@#%%-]+):[ \t]*$")
+          if dname then
+            for jj = i + 1, stop_line do
+              local tt = p.lines[jj].text
+              if tt:match("^%*+ ") then break end
+              if tt:match("^[ \t]*:END:[ \t]*$") then
+                active_block_end = jj
+                break
+              end
+            end
+          end
+        end
         pending_blanks = 0
         i = i + 1
       end
     end
+    end
+    ::list_continue::
   end
   if #items_lines == 0 then return nil, first_line end
 
@@ -671,6 +738,7 @@ local function parse_list(p, i, parent, stop_line)
       { bullet = m.bullet .. (m.after ~= "" and " " or ""), ordered = m.ordered == true,
         counter = m.num, indent = m.indent }, list)
     items[#items + 1] = item
+    local empty_item = (it_last == lfirst and content_start >= line.eol)
     item.children = {}
     -- checkbox
     local cpos = content_start
@@ -733,6 +801,10 @@ local function parse_list(p, i, parent, stop_line)
     end
     item.finish = p.lines[it_last].finish
     item.end_line = it_last
+    if empty_item then
+      item.finish = item.start
+      item.end_line = item.line
+    end
     prev_finish = item.finish
   end
   list.finish = last_line and p.lines[last_line].finish or list.finish
@@ -752,7 +824,10 @@ parse_elements = function(p, l1, l2, parent, opts)
     local line = p.lines[i]
     local t = line.text
     if is_blank(t) then
-      p.allow_property_drawer = false
+      if p.allow_property_drawer then
+        if not p.property_preamble or p.after_comment then p.allow_property_drawer = false end
+      end
+      p.after_comment = false
       i = i + 1
     else
       -- Affiliated keywords attach to the next element instead of becoming
@@ -763,7 +838,10 @@ parse_elements = function(p, l1, l2, parent, opts)
       local absorb = false
       if j > aff_start and j <= l2 and not is_blank(p.lines[j].text)
           and not p.lines[j].text:match("^%*+[ \t]") then
-        absorb = true
+        local nxt = p.lines[j].text
+        if not (nxt:match("^[ \t]*#[ \t]") or nxt:match("^[ \t]*#$")) then
+          absorb = true
+        end
       end
       local before = #p.blocks
       local node, nxt
@@ -782,7 +860,17 @@ parse_elements = function(p, l1, l2, parent, opts)
       if not absorb then
         node, nxt = parse_one(p, i, l2, parent, opts)
       end
-      if node and node.kind ~= "planning" then p.allow_property_drawer = false end
+      if node then
+        if node.kind == "comment" then
+          if p.allow_property_drawer and p.property_preamble then
+            p.after_comment = true
+          else
+            p.allow_property_drawer = false
+          end
+        elseif node.kind ~= "planning" then
+          p.allow_property_drawer = false
+        end
+      end
       i = nxt + 1
       for k = before + 1, #p.blocks do
         local b = p.blocks[k]
@@ -800,7 +888,7 @@ parse_one = function(p, i, stop_line, parent, opts)
   local sp = p.text
 
   -- Heading (only at column 0; headings always end enclosing elements)
-  if t:match("^%*+[ \t]") then
+  if t:match("^%*+ ") then
     local h = parse_heading_line(p, i, p.todo_set)
     if h then
       h.start = line.start
@@ -985,22 +1073,31 @@ parse_one = function(p, i, stop_line, parent, opts)
 
   -- Footnote definition: extends to the next heading (section boundary),
   -- next definition, or two consecutive blank lines.
-  local fnlabel, fnfirst = t:match("^[ \t]*%[fn:([^%]]+)%][ \t]*(.*)$")
+  local fnlabel, fnfirst = t:match("^%[fn:([^%]]+)%][ \t]*(.*)$")
   if fnlabel then
     local extent = i
+    local last_nonblank = i
     local blanks = 0
     local j = i + 1
     while j <= stop_line do
       local tt = p.lines[j].text
       if is_blank(tt) then
         blanks = blanks + 1
-        if blanks >= 2 then break end
+        if blanks >= 2 then
+          extent = last_nonblank
+          break
+        end
       else
         blanks = 0
-        if tt:match("^[ \t]*%[fn:") then break end
+        last_nonblank = j
+        if tt:match("^%[fn:") then break end
       end
       extent = j
       j = j + 1
+    end
+    while extent > i and is_blank(p.lines[extent].text) do extent = extent - 1 end
+    if extent > i and p.lines[extent + 1] and p.lines[extent + 1].text:match("^%[fn:") then
+      while extent > i and is_affiliated_line(p.lines[extent].text) do extent = extent - 1 end
     end
     local first_para_last = i
     while first_para_last + 1 <= extent do
@@ -1039,6 +1136,7 @@ parse_one = function(p, i, stop_line, parent, opts)
     local vals = {}
     for k = i, j do vals[#vals + 1] = p.lines[k].text:match("^[ \t]*# ?(.*)$") or "" end
     local node = add_node(p, "comment", i, j, { value = table.concat(vals, "\n") }, parent)
+    p.allow_property_drawer = allow_props
     return node, j
   end
 
@@ -1141,7 +1239,7 @@ function M.split(text)
     local line_text = string.sub(text, pos, eol)
     local line_start = pos - 1
     local first_byte = string.byte(line_text, 1)
-    if first_byte == 42 and line_text:match("^%*+[ \t]") then
+    if first_byte == 42 and line_text:match("^%*+ ") then
       finalize(line_start, line_no - 1)
       sec_start = line_start
       sec_start_line = line_no - 1
@@ -1201,6 +1299,8 @@ function M.parse_body(section, todo_set, tick)
   p.tick = tick
   p.todo_set = todo_set or TODO_DEFAULT
   p.allow_property_drawer = true
+  p.property_preamble = not section.heading
+  p.after_comment = false
   if section.heading then
     p.current_heading = section.heading
     p.current_heading_i = 1

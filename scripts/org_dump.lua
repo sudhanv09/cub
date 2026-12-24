@@ -54,16 +54,21 @@ end
 local function derive_type_path(target, link_kind)
   local t = target or ""
   local typ, path
-  local low = t:lower()
-  if low:match("^https://") then typ, path = "https", t:sub(7)
-  elseif low:match("^http://") then typ, path = "http", t:sub(6)
-  elseif low:match("^ftp://") then typ, path = "ftp", t:sub(5)
-  elseif low:match("^mailto:") then typ, path = "mailto", t:sub(8)
-  elseif low:match("^file:") then typ, path = "file", t:sub(6)
-  elseif low:match("^id:") then typ, path = "id", t:sub(4)
-  elseif t:sub(1, 1) == "#" then typ, path = "internal", t:sub(2)
-  elseif t:sub(1, 1) == "*" then typ, path = "headline", t:sub(2)
-  else typ, path = link_kind or "file", t end
+  if t:sub(1, 1) == "#" then
+    typ, path = "custom-id", t:sub(2)
+  elseif t:sub(1, 1) == "*" then
+    typ, path = "fuzzy", t
+  else
+    local scheme, rest = t:match("^([A-Za-z][A-Za-z0-9+.-]*):(.*)$")
+    if scheme then
+      typ = scheme:lower()
+      path = rest
+      if typ == "file" then path = rest:match("^(.-)::") or rest end
+    else
+      typ = link_kind or "fuzzy"
+      path = t
+    end
+  end
   return typ, path
 end
 
@@ -95,7 +100,7 @@ function M.dump(tree)
       local typ, path = derive_type_path(node.target or node.value, node.link_kind)
       fields.type = typ
       fields.path = path
-      fields.format = kind == "url" and "plain" or "bracket"
+      fields.format = node.format or (kind == "url" and "plain" or "bracket")
       -- Keep children parsed, but link description objects are not emitted by
       -- the oracle inside link text in the same way; inline children below.
       kind = kind
@@ -197,17 +202,25 @@ function M.dump(tree)
     local t = sec.text
     -- remove trailing blank lines (lines containing only spaces/tabs/CR)
     local pos = #t
-    while pos > 0 do
-      local nl = pos
-      if t:sub(pos, pos) ~= "\n" then break end
-      local ls = pos - 1
-      while ls > 0 and t:sub(ls, ls) ~= "\n" do ls = ls - 1 end
-      local line = t:sub(ls + 1, pos - 1):gsub("\r$", "")
-      if line:match("^[ \t]*$") then
-        pos = ls
-        if pos == 0 then break end
-      else
-        break
+    local changed = true
+    while changed and pos > 0 do
+      changed = false
+      if t:sub(pos, pos) == "\n" then
+        local ls = pos - 1
+        while ls > 0 and t:sub(ls, ls) ~= "\n" do ls = ls - 1 end
+        local line = t:sub(ls + 1, pos - 1):gsub("\r$", "")
+        if line:match("^[ \t]*$") then
+          pos = ls
+          changed = true
+        end
+      elseif t:sub(pos, pos):match("[ \t]") then
+        -- a final partial line of blank whitespace without a newline
+        local ls = pos
+        while ls > 0 and t:sub(ls, ls) ~= "\n" do ls = ls - 1 end
+        if t:sub(ls + 1, pos):match("^[ \t]*$") then
+          pos = ls
+          changed = true
+        end
       end
     end
     return sec_start + pos
