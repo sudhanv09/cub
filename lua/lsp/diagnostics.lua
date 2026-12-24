@@ -75,6 +75,25 @@ local store = {} -- path -> { [client] = { push = list, pull = list, result_id =
 -- buf -> its diagnostics by position, the offsets following edits
 local shown = setmetatable({}, { __mode = "k" })
 
+local SLICE_MS = 2
+local SMALL = 200
+local work, work_timer = {}, nil
+
+local function work_run()
+  work_timer = nil
+  local deadline = core.sys.now() + SLICE_MS
+  while #work > 0 and core.sys.now() < deadline do
+    local job = work[1]
+    if job.step(job, deadline) then table.remove(work, 1) end
+  end
+  if #work > 0 then work_timer = timer.after(0, work_run) end
+end
+
+local function work_add(job)
+  work[#work + 1] = job
+  if not work_timer then work_timer = timer.after(0, work_run) end
+end
+
 ---------------------------------------------------------------------------
 -- One buffer
 ---------------------------------------------------------------------------
@@ -119,9 +138,21 @@ local function line_messages(buf)
   if mode == "line" and not here then return {} end
   local quiet = typing[buf] and here
   local worst, order = {}, {}
-  for i = 1, #list do
+  local first, last = 1, #list
+  if mode == "line" then
+    local ls, le = buf:line_bounds(here)
+    local lo, hi = 1, #list
+    while lo < hi do
+      local mid = math.floor((lo + hi) / 2)
+      if list[mid].s < ls then lo = mid + 1 else hi = mid end
+    end
+    first = lo
+    last = lo - 1
+    while last < #list and list[last + 1].s <= le do last = last + 1 end
+  end
+  for i = first, last do
     local d = list[i]
-    local line = buf:byte_to_line(math.min(d.s, len))
+    local line = mode == "line" and here or buf:byte_to_line(math.min(d.s, len))
     if line ~= quiet and (mode == "all" or line == here) then
       if not worst[line] then order[#order + 1] = line end
       if not worst[line] or d.severity < worst[line].severity then worst[line] = d end
@@ -183,11 +214,152 @@ end
 
 local list_timer, rest_dirty
 local told_lone = setmetatable({}, { __mode = "k" })
+local refresh_tokens = setmetatable({}, { __mode = "k" })
 
 local function render_list() end -- defined with the list, below
 
+local function show_done(buf)
+  rest_dirty = true
+  modes.update_mode_line()
+end
+
+local function begin_show(job, buf, list)
+  shown[buf] = #list > 0 and list or nil
+  job.phase = "inline"
+end
+
+local function refresh_job(buf, sources, token)
+  local job = { sources = sources, list = {}, phase = "collect", si = 1, ii = 1 }
+  job.step = function(job, deadline)
+    if refresh_tokens[buf] ~= token or not buf.alive then return true end
+    local list = job.list
+    if job.phase == "collect" then
+      while job.si <= #job.sources do
+        local src = job.sources[job.si]
+        while job.ii <= #src do
+          list[#list + 1] = src[job.ii]
+          job.ii = job.ii + 1
+          if job.ii % 64 == 0 and core.sys.now() >= deadline then return false end
+        end
+        job.si, job.ii = job.si + 1, 1
+      end
+      job.phase, job.i = "place", 1
+    elseif job.phase == "place" then
+      while job.i <= #list do
+        local d = list[job.i]
+        if not d.s then place(d, buf) end
+        job.i = job.i + 1
+        if job.i % 32 == 0 and core.sys.now() >= deadline then return false end
+      end
+      job.phase, job.i, job.sorted = "sorted", 2, true
+    elseif job.phase == "sorted" then
+      while job.i <= #list do
+        if by_position(list[job.i], list[job.i - 1]) then
+          job.sorted = false
+          break
+        end
+        job.i = job.i + 1
+        if job.i % 128 == 0 and core.sys.now() >= deadline then return false end
+      end
+      if job.sorted then
+        begin_show(job, buf, list)
+      else
+        job.phase, job.i, job.runs = "chunk", 1, {}
+      end
+    elseif job.phase == "chunk" then
+      while job.i <= #list do
+        local stop = math.min(job.i + 1023, #list)
+        local sub = {}
+        for k = job.i, stop do sub[#sub + 1] = list[k] end
+        table.sort(sub, by_position)
+        job.runs[#job.runs + 1] = sub
+        job.i = stop + 1
+        if core.sys.now() >= deadline then return false end
+      end
+      job.phase, job.ri, job.next_runs, job.merge = "merge", 1, {}, nil
+    elseif job.phase == "merge" then
+      while #job.runs > 1 do
+        if not job.merge then
+          local a, b = job.runs[job.ri], job.runs[job.ri + 1]
+          if not a then
+            job.runs, job.next_runs, job.ri = job.next_runs, {}, 1
+            break
+          elseif not b then
+            job.next_runs[#job.next_runs + 1] = a
+            job.ri = job.ri + 2
+          else
+            job.merge = { a = a, b = b, i = 1, j = 1, out = {} }
+            job.ri = job.ri + 2
+          end
+        else
+          local m = job.merge
+          local a, b, out = m.a, m.b, m.out
+          while m.i <= #a and m.j <= #b do
+            if by_position(a[m.i], b[m.j]) then
+              out[#out + 1], m.i = a[m.i], m.i + 1
+            else
+              out[#out + 1], m.j = b[m.j], m.j + 1
+            end
+            if #out % 64 == 0 and core.sys.now() >= deadline then return false end
+          end
+          while m.i <= #a do
+            out[#out + 1], m.i = a[m.i], m.i + 1
+            if #out % 64 == 0 and core.sys.now() >= deadline then return false end
+          end
+          while m.j <= #b do
+            out[#out + 1], m.j = b[m.j], m.j + 1
+            if #out % 64 == 0 and core.sys.now() >= deadline then return false end
+          end
+          job.next_runs[#job.next_runs + 1] = out
+          job.merge = nil
+          if core.sys.now() >= deadline then return false end
+        end
+      end
+      if #job.runs <= 1 then
+        if job.runs[1] then job.list = job.runs[1] end
+        begin_show(job, buf, job.list)
+      end
+    elseif job.phase == "inline" then
+      show_line_messages(buf)
+      job.phase, job.i, job.spans = "spans", 1, {}
+      job.len = buf:len()
+    elseif job.phase == "spans" then
+      local final = job.list
+      while job.i <= #final do
+        local d = final[job.i]
+        local s, e = underline(buf, d, job.len)
+        if e > s then
+          job.spans[#job.spans + 1] = { start = s, finish = e, face = FACES[d.severity], priority = 15 - d.severity }
+        end
+        job.i = job.i + 1
+        if job.i % 64 == 0 and core.sys.now() >= deadline then return false end
+      end
+      job.phase = "decor"
+    elseif job.phase == "decor" then
+      if not job.decorated then
+        decor.clear(buf, NS)
+        job.decorated, job.ci = true, 1
+      end
+      local n = #job.spans
+      while job.ci <= n do
+        local stop = math.min(job.ci + 511, n)
+        local chunk = {}
+        for k = job.ci, stop do chunk[#chunk + 1] = job.spans[k] end
+        decor.replace_range(buf, NS, 0, 0, chunk)
+        job.ci = stop + 1
+        if core.sys.now() >= deadline then return false end
+      end
+      show_done(buf)
+      return true
+    end
+    return false
+  end
+  return job
+end
+
 local function refresh(buf)
   if text.lone_cr(buf) then
+    refresh_tokens[buf] = nil
     if store[buf.path] and not told_lone[buf] then
       told_lone[buf] = true
       echo.show("Diagnostics hidden: the buffer has a lone \\r, which servers count as a line end")
@@ -201,41 +373,56 @@ local function refresh(buf)
     return
   end
   local per_client = store[buf.path]
-  local list = {}
+  local sources, total = {}, 0
   for c, slot in pairs(per_client or {}) do
     local doc = c.docs[buf]
     if doc and doc.open then
       for _, kind in ipairs { "push", "pull" } do
-        for _, d in ipairs(slot[kind] or {}) do
-          if not d.s then place(d, buf) end
-          list[#list + 1] = d
+        local items = slot[kind]
+        if items then
+          sources[#sources + 1] = items
+          total = total + #items
         end
       end
+    end
+  end
+  local token = {}
+  refresh_tokens[buf] = token
+  if total > SMALL then
+    work_add(refresh_job(buf, sources, token))
+    return
+  end
+  local list = {}
+  for _, src in ipairs(sources) do
+    for _, d in ipairs(src) do
+      if not d.s then place(d, buf) end
+      list[#list + 1] = d
     end
   end
   table.sort(list, by_position)
   shown[buf] = #list > 0 and list or nil
   decorate(buf)
-  rest_dirty = true
-  modes.update_mode_line()
+  show_done(buf)
 end
 
 ---------------------------------------------------------------------------
 -- What the servers send
 ---------------------------------------------------------------------------
 
+local function convert_one(c, raw)
+  local severity = raw.severity
+  if type(severity) ~= "number" or not FACES[severity] then severity = 1 end
+  return {
+    c = c, c_encoding = c.encoding, raw = raw, severity = severity,
+    message = tostring(raw.message),
+    source = type(raw.source) == "string" and raw.source or c.name,
+    code = (type(raw.code) == "string" or type(raw.code) == "number") and raw.code or nil,
+  }
+end
+
 local function convert(c, items)
   local out = {}
-  for i, raw in ipairs(items) do
-    local severity = raw.severity
-    if type(severity) ~= "number" or not FACES[severity] then severity = 1 end
-    out[i] = {
-      c = c, c_encoding = c.encoding, raw = raw, severity = severity,
-      message = tostring(raw.message),
-      source = type(raw.source) == "string" and raw.source or c.name,
-      code = (type(raw.code) == "string" or type(raw.code) == "number") and raw.code or nil,
-    }
-  end
+  for i = 1, #items do out[i] = convert_one(c, items[i]) end
   return out
 end
 
@@ -257,14 +444,35 @@ local function set(c, path, kind, items)
   end
   local slot = per_client[c] or {}
   per_client[c] = slot
-  slot[kind] = #items > 0 and convert(c, items) or nil
-  if not slot.push and not slot.pull and not slot.result_id then
-    per_client[c] = nil
-    if not next(per_client) then store[path] = nil end
+  local token = {}
+  slot[kind .. "_token"] = token
+  local function finish(list)
+    if store[path] ~= per_client or per_client[c] ~= slot or slot[kind .. "_token"] ~= token then return end
+    slot[kind] = list
+    if not slot.push and not slot.pull and not slot.result_id then
+      per_client[c] = nil
+      if not next(per_client) then store[path] = nil end
+    end
+    local buf = buffer.find_by_path(path)
+    if buf then refresh(buf) end
+    changed_list()
   end
-  local buf = buffer.find_by_path(path)
-  if buf then refresh(buf) end
-  changed_list()
+  if #items == 0 then return finish(nil) end
+  if #items <= SMALL then return finish(convert(c, items)) end
+  local out, i = {}, 1
+  local job = {}
+  job.step = function(_, deadline)
+    if store[path] ~= per_client or per_client[c] ~= slot or slot[kind .. "_token"] ~= token then return true end
+    local n = #items
+    while i <= n do
+      out[i] = convert_one(c, items[i])
+      i = i + 1
+      if i % 64 == 0 and core.sys.now() >= deadline then return false end
+    end
+    finish(out)
+    return true
+  end
+  work_add(job)
 end
 
 local function published(c, params)
