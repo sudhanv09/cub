@@ -45,6 +45,7 @@
 -- of the keystroke cost), so a command receives at most 4 arguments.
 local hooks = require "hooks"
 local echo = require "echo"
+local quit = require "quit"
 
 local M = { this = nil, last = nil, prefix_arg = nil }
 M.QUIT = setmetatable({}, { __tostring = function() return "Quit" end })
@@ -189,6 +190,7 @@ local function finish(info)
 end
 
 local function step(info, ...)
+  local was = quit.close()
   if info.waiting then
     info.waiting = false
     waiting = waiting - 1
@@ -196,7 +198,7 @@ local function step(info, ...)
   end
   M.this = info.name
   active_frame = info
-  local resumed, tag, ok, err = coroutine.resume(info.co, ...)
+  local resumed, tag, ok, err = quit.resume(info.co, ...)
   if not resumed then
     -- The worker itself failed (not the command): drop it.
     echo.error(tostring(tag))
@@ -223,6 +225,7 @@ local function step(info, ...)
     -- The prefix belongs to the suspended command, not to keys typed into its prompt.
     info.prefix_arg, M.prefix_arg = M.prefix_arg, nil
   end
+  quit.finish(was)
 end
 
 function M.run_after(cmd, prefix_arg)
@@ -256,6 +259,7 @@ function M.run(cmd, ...)
     return
   end
   if M.running() then return entry.fn(...) end
+  local was = quit.close()
   local co = idle[#idle]
   if co then
     idle[#idle] = nil
@@ -285,6 +289,7 @@ function M.run(cmd, ...)
   active_frame = info
   hooks.run("pre_command", info.name)
   step(info, entry.fn, select("#", ...), ...)
+  quit.finish(was)
 end
 
 ---------------------------------------------------------------------------

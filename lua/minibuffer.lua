@@ -410,7 +410,7 @@ local function start_async(s, text)
   s.running = true
   local sink = make_sink(s)
   s.async_sink = sink
-  local ok, job = pcall(s.source.start, text, sink)
+  local ok, job = require("quit").call(s.source.start, text, sink)
   if not ok then
     sink.done(tostring(job))
     job = nil
@@ -685,7 +685,7 @@ notify_select = function(s)
   if s.has_selected and s.selected_text == text and s.selected_id == id then return end
   s.has_selected, s.selected_text, s.selected_id = true, text, id
   s.in_select = true
-  local ok, err = pcall(s.on_select, text, s.state, cand)
+  local ok, err = require("quit").call(s.on_select, text, s.state, cand)
   s.in_select = false
   if not ok then error(err, 0) end
 end
@@ -706,7 +706,7 @@ local function changed(s)
   end
   s.in_change = true
   s.error = false
-  local ok, err = pcall(s.on_change, text, s.state)
+  local ok, err = require("quit").call(s.on_change, text, s.state)
   s.in_change = false
   if not s.done then draw(s) end
   if ok and not s.done then notify_select(s) end

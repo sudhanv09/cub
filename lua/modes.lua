@@ -63,7 +63,7 @@ end
 
 local function safe_call(label, fn, buf)
   if type(fn) ~= "function" then return end
-  local ok, err = pcall(fn, buf)
+  local ok, err = require("quit").call(fn, buf)
   if not ok then echo.error(label .. ": " .. tostring(err)) end
 end
 
@@ -400,7 +400,7 @@ local function side_template(list, separator, v)
   local parts, n = {}, 0
   for i = 1, #list do
     local seg = list[i]
-    local ok, text = pcall(seg.fn, v)
+    local ok, text = require("quit").call(seg.fn, v)
     if not ok then
       if not seg.reported then
         seg.reported = true

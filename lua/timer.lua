@@ -71,7 +71,7 @@ function M.fire(now)
     -- An earlier timer of this batch may have cancelled a later one.
     if h.active then
       h.active = false
-      local ok, err = pcall(h.fn)
+      local ok, err = require("quit").call(h.fn)
       if not ok then echo.error("timer: " .. tostring(err)) end
     end
   end

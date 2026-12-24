@@ -78,6 +78,8 @@ fn int run_window(String[] args, Cli* cli)
   defer rt.close();
   defer proc_shutdown();
   proc_set_gui();
+  quit_start();
+  defer quit_stop();
   (void)rt.init(args, cli: cli);
 
   EventNorm norm;

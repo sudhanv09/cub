@@ -242,7 +242,9 @@ function M.load_user(path)
   local f = io.open(path, "r")
   if not f then return end
   f:close()
-  local ok, err = pcall(dofile, path)
+  local chunk, err = loadfile(path)
+  local ok = chunk ~= nil
+  if ok then ok, err = require("quit").call(chunk) end
   if not ok then
     echo.error("init.lua: " .. tostring(err))
     return tostring(err)

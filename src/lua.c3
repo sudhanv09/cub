@@ -201,7 +201,9 @@ fn bool LuaRt.call(&self, int nargs, int nres)
   lua_rawgeti(self.l, LUA_REGISTRYINDEX, self.traceback_ref);
   int handler = lua_gettop(self.l) - nargs - 1;
   lua_insert(self.l, handler);
+  quit_begin(self.l);
   int status = lua_pcall(self.l, nargs, nres, handler);
+  quit_end();
   lua_remove(self.l, handler);
   if (status != LUA_OK)
   {

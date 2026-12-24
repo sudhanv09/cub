@@ -827,4 +827,9 @@ function M.reset(buf)
   buf.base_text = nil
 end
 
+-- A step is applied and moved between the stacks as a whole: C-g waits for the end.
+for _, name in ipairs { "undo", "redo", "undo_in_region", "redo_region" } do
+  M[name] = require("quit").whole(M[name])
+end
+
 return M

@@ -126,7 +126,7 @@ function M.start(opts)
 end
 
 local function call(p, fn, a, b)
-  local ok, err = pcall(fn, a, b)
+  local ok, err = require("quit").call(fn, a, b)
   if not ok then echo.error(p.name .. ": " .. tostring(err)) end
 end
 

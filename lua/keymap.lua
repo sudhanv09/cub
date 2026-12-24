@@ -597,7 +597,7 @@ local function feed(key)
     if was_pending then echo.clear() end
     record_lossage(key, node)
     if owner.direct and type(node) == "function" then
-      local ok, err = pcall(node, key)
+      local ok, err = require("quit").call(node, key)
       if not ok then echo.error(tostring(err)) end
     else
       commands.run(node)

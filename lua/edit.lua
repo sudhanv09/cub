@@ -40,6 +40,7 @@
 -- (view:sync) can tell whether the text changed.
 local core = require "core"
 local hooks = require "hooks"
+local quit = require "quit"
 
 local cbuf = core.buf
 
@@ -136,13 +137,8 @@ local function check_unprotected(buf, opts, insert_pos, del_s, del_e)
   end
 end
 
-function M.insert(buf, pos, text, opts)
+local function do_insert(buf, pos, text, opts)
   local n = #text
-  if n == 0 then return pos end
-  check_writable(buf, opts)
-  check_narrow(buf, opts, pos)
-  check_unprotected(buf, opts, pos)
-  if guard and not (opts and opts.undo == false) then guard(buf) end
   hooks.run("before_change", buf, pos, pos)
   cbuf.insert(buf.id, pos, text)
   buf.gen = (buf.gen or 0) + 1
@@ -157,12 +153,20 @@ function M.insert(buf, pos, text, opts)
   return pos + n
 end
 
-function M.delete(buf, s, e, opts)
-  if s == e then return "" end
+function M.insert(buf, pos, text, opts)
+  if #text == 0 then return pos end
   check_writable(buf, opts)
-  check_narrow(buf, opts, nil, s, e)
-  check_unprotected(buf, opts, nil, s, e)
+  check_narrow(buf, opts, pos)
+  check_unprotected(buf, opts, pos)
   if guard and not (opts and opts.undo == false) then guard(buf) end
+  local was = quit.close(true)
+  local ok, res = pcall(do_insert, buf, pos, text, opts)
+  quit.reopen(was)
+  if not ok then error(res, 0) end
+  return res
+end
+
+local function do_delete(buf, s, e, opts)
   hooks.run("before_change", buf, s, e)
   local removed = cbuf.read(buf.id, s, e - s)
   cbuf.delete(buf.id, s, e)
@@ -182,6 +186,19 @@ function M.delete(buf, s, e, opts)
   drop_empty_protections(buf)
   hooks.run("after_change", buf, s, s, e - s)
   return removed
+end
+
+function M.delete(buf, s, e, opts)
+  if s == e then return "" end
+  check_writable(buf, opts)
+  check_narrow(buf, opts, nil, s, e)
+  check_unprotected(buf, opts, nil, s, e)
+  if guard and not (opts and opts.undo == false) then guard(buf) end
+  local was = quit.close(true)
+  local ok, res = pcall(do_delete, buf, s, e, opts)
+  quit.reopen(was)
+  if not ok then error(res, 0) end
+  return res
 end
 
 function M.replace(buf, s, e, text, opts)
