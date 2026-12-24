@@ -803,4 +803,157 @@ function M.create_branch(job, name, cb)
   job:run(git("switch", "-c", name), { log = true }, cb)
 end
 
+---------------------------------------------------------------------------
+-- Changed lines and blame
+---------------------------------------------------------------------------
+
+-- The index's copy of path; nil when it has none (untracked, ignored, deleted, gitlink).
+function M.base(job, path, cb)
+  job:run(git("ls-files", "--stage", "-z", "--", path), { parse = true }, function(r)
+      if r.code ~= 0 then return cb(nil, failure(r)) end
+      local chosen
+      for record in r.out:gmatch("([^%z]*)%z") do
+        local head, name = record:match("^([^\t]*)\t(.*)$")
+        if name == path then
+          local mode, sha, stage = head:match("^(%S+) (%x+) (%S+)$")
+          if mode and mode ~= "160000" then
+            if stage == "0" then
+              chosen = { sha = sha, rank = 3 }
+            elseif stage == "2" and (not chosen or chosen.rank < 2) then
+              chosen = { sha = sha, rank = 2 }
+            elseif stage == "3" and not chosen then
+              chosen = { sha = sha, rank = 1 }
+            end
+          end
+        end
+      end
+      if not chosen then return cb(nil) end
+      job:run(git("cat-file", "blob", chosen.sha), { parse = true }, function(b)
+        if b.code ~= 0 then return cb(nil, failure(b)) end
+        cb(b.out)
+      end)
+    end)
+end
+
+local ZERO = string.rep("0", 40)
+local UNCOMMITTED = { uncommitted = true, id = nil, author = "", time = nil, has_parent = false }
+
+local function line_count(text)
+  if text == "" then return 0 end
+  local n = select(2, text:gsub("\n", ""))
+  return text:sub(-1) == "\n" and n or n + 1
+end
+
+local function blame_fallback(content, handlers)
+  local n = line_count(content)
+  if n > 0 then
+    if handlers.commit then handlers.commit(UNCOMMITTED) end
+    handlers.group(0, n, UNCOMMITTED)
+  end
+  if handlers.flush then handlers.flush() end
+  handlers.done(true)
+end
+
+-- git blame --porcelain --incremental: a group header, then the commit's metadata the first
+-- time (author, author-time, boundary, ...); there are no content lines.
+function M.blame(job, path, content, rev, handlers)
+  local argv = git("-c", "blame.ignoreRevsFile=", "-c", "blame.markIgnoredLines=false",
+    "blame", "--porcelain", "--incremental", "--no-progress")
+  if rev then argv[#argv + 1] = rev end
+  argv[#argv + 1] = "--contents"
+  argv[#argv + 1] = "-"
+  argv[#argv + 1] = "--"
+  argv[#argv + 1] = path
+
+  local rest = ""
+  local known = {}
+  local pending -- { sha, first, count }
+  local meta -- metadata being collected for pending.sha
+  local function finish_pending()
+    if not pending then return end
+    local m = pending.sha == ZERO and UNCOMMITTED or known[pending.sha]
+    if not m then
+      m = meta or { id = pending.sha, author = "", time = nil, has_parent = true }
+      known[pending.sha] = m
+      if handlers.commit then handlers.commit(m) end
+    end
+    handlers.group(pending.first, pending.count, m)
+    pending = nil
+  end
+  local function header(sha, orig, final, count)
+    finish_pending()
+    pending = { sha = sha, first = tonumber(final) - 1, count = tonumber(count) }
+    meta = sha ~= ZERO and not known[sha] and { id = sha, author = "", time = nil, has_parent = true } or nil
+  end
+  local function metadata(line)
+    if not meta then return end
+    if line == "boundary" then
+      meta.boundary = true
+      meta.has_parent = false
+      return
+    end
+    local key, value = line:match("^(%S+) (.*)$")
+    if not key then return end
+    if key == "author" then
+      meta.author = value
+    elseif key == "author-time" then
+      meta.time = tonumber(value)
+    elseif key == "previous" then
+      if meta.boundary == nil then meta.has_parent = true end
+    end
+  end
+  local function each_line(line)
+    local sha, orig, final, count = line:match("^(%x+) (%d+) (%d+) (%d+)$")
+    if sha then
+      if meta then
+        known[meta.id] = meta
+        if handlers.commit then handlers.commit(meta) end
+        meta = nil
+      end
+      header(sha, orig, final, count)
+    elseif pending then
+      metadata(line)
+    end
+  end
+  job:run(argv, { parse = true, stdin = content, on_stdout = function(chunk)
+    local data = rest .. chunk
+    local from = 1
+    while true do
+      local nl = data:find("\n", from, true)
+      if not nl then break end
+      each_line(data:sub(from, nl - 1):gsub("\r$", ""))
+      from = nl + 1
+    end
+    rest = data:sub(from)
+    if handlers.flush then handlers.flush() end
+  end }, function(r)
+    if rest ~= "" then each_line(rest:gsub("\r$", "")) end
+    if meta then
+      known[meta.id] = meta
+      if handlers.commit then handlers.commit(meta) end
+      meta = nil
+    end
+    finish_pending()
+    if r.code ~= 0 then
+      local message = failure(r)
+      if message:find("no such path", 1, true) or message:find("no such ref", 1, true)
+        or message:find("bad revision", 1, true) or message:find("unknown revision", 1, true)
+        or message:find("Not a valid object name", 1, true) then
+        return blame_fallback(content, handlers)
+      end
+      if handlers.flush then handlers.flush() end
+      return handlers.done(false, message)
+    end
+    if handlers.flush then handlers.flush() end
+    handlers.done(true)
+  end)
+end
+
+function M.commit_message(job, id, cb)
+  job:run(git("show", "-s", "--no-patch", "--format=%B", id, "--"), { parse = true }, function(r)
+    if r.code ~= 0 then return cb(nil, failure(r)) end
+    cb((r.out:gsub("\r\n", "\n"):gsub("\n+$", "")))
+  end)
+end
+
 return M

@@ -184,6 +184,9 @@ import std;
 //   int     cub_view_visible_range(int64_t view, CubVisibleRange* out);
 //   int     cub_view_set_layout_spans(int64_t view, const CubSpan* spans, int count);
 //   int     cub_view_page_rows(int64_t view, int dir);
+//   int     cub_view_set_marks(int64_t view, const CubLineMark* marks, int count);
+//           a narrow colour bar left of the text on each logical line named; marks
+//           sorted by line, lines 0-based, face is a face id (its foreground is drawn).
 // Background programs (0.6) [src/api_proc.c3, csource/cub_proc.c]
 //   int64_t cub_proc_start(const char* args, int64_t args_len, const char* env, int64_t env_len,
 //                          const char* cwd, int want_stdin, char* err, int64_t errcap);
@@ -524,6 +527,14 @@ struct CubSpan
 
 const int CUB_INLINE_AT  = 0; // before the character at pos
 const int CUB_INLINE_END = 1; // after the last character of pos's line
+
+// A bar left of the text on one logical line (as wide as its first visual row).
+struct CubLineMark
+{
+  long line;   // 0-based logical line
+  int face;    // face id; its foreground color is drawn
+  int reserved;
+}
 
 struct CubInline
 {

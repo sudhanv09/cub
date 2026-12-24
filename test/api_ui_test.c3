@@ -393,6 +393,32 @@ fn void test_ui_spans_tabs_and_scroll() @test
   assert(cell_color(5, 1) == T_BG);
 }
 
+fn void test_ui_line_marks_draw_left_of_text() @test
+{
+  long buf;
+  long view = open_test_view("one\ntwo\n", &buf);
+  defer close_test_view(buf);
+  set_face(3, CUB_FACE_HAS_FG, T_MATCH, 0);
+
+  CubLineMark[1] m = { { .line = 1, .face = 3 } };
+  assert(cub_view_set_marks(view, m[..].ptr, 1) == CUB_OK);
+  ui_draw(null);
+  assert(pixel_at(T_TEXT_X - 3, T_TEXT_Y + 20 + 10) == T_MATCH, "bar left of line 1");
+  assert(cell_color(0, 1) == T_BG, "text does not move");
+  assert(pixel_at(T_TEXT_X - 3, T_TEXT_Y + 10) == T_BG, "only marked line");
+
+  // Same place when line numbers are off: text starts at pad_x 16.
+  CubUiConfig cfg = test_cub_config();
+  cfg.line_numbers = 0;
+  assert(cub_ui_set_config(&cfg) == CUB_OK);
+  ui_draw(null);
+  assert(pixel_at(cfg.pad_x - 3, T_TEXT_Y + 20 + 10) == T_MATCH, "bar with no gutter");
+  assert(cell_color(0, 1) == T_BG, "text still at pad_x");
+  assert(cub_view_set_marks(view, null, 0) == CUB_OK);
+  ui_draw(null);
+  assert(pixel_at(cfg.pad_x - 3, T_TEXT_Y + 20 + 10) == T_BG, "cleared");
+}
+
 fn void test_ui_redraw_flag() @test
 {
   long buf;

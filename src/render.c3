@@ -2441,7 +2441,7 @@ fn long Renderer.walk_end_items(&self, UiConfig* cfg, UiLayout* layout, sz line_
 fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* text, SpanSet* spans,
                            NarrowBounds* nb, FoldSet* folds, UiConfig* cfg, UiLayout* layout,
                            ulong layout_gen, ulong layout_rev, PointXCache* scroll_x_cache,
-                           SpanSet* syntax_spans = null)
+                           SpanSet* syntax_spans = null, CubLineMark[] marks = {})
 {
   self.ensure_glyph_cache(cfg.font_px);
 
@@ -2492,12 +2492,25 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
   if (has_syntax && rows.len > 0) syn_sc.init(syntax_spans, (long)rows[0].byte_start);
 
   bool cursor_drawn = false;
+  sz mark_i = 0;
 
   foreach (&row : rows)
   {
     int y_top = row.y_top;
     int row_h = row.height;
     int row_baseline = y_top + row.baseline;
+
+    while (mark_i < marks.len && marks[mark_i].line < row.line) mark_i++;
+    if (row.is_first && mark_i < marks.len && marks[mark_i].line == row.line)
+    {
+      Face* mf = face_get(marks[mark_i].face);
+      char[3] col = mf != null && (mf.flags & CUB_FACE_HAS_FG) != 0 ? rgb_of(mf.fg) : cfg.gutter_fg;
+      int bw = scale_px(3, g_display_scale);
+      int bx = layout.text_x - bw - scale_px(1, g_display_scale);
+      if (bx < layout.clip_line.x0) bx = layout.clip_line.x0;
+      if (bx + bw > layout.clip_line.x1) bw = layout.clip_line.x1 - bx;
+      if (bw > 0) self.draw_rect(bx, y_top, bw, row_h, col, layout.clip_line);
+    }
 
     // Current-line highlight covers every visual row of cur_line.
     if (layout.highlight_line && row.line == cur_line)

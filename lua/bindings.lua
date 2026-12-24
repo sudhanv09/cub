@@ -43,6 +43,8 @@ local MODULES = {
   "cmd.vcs",     -- Git and jj: status, commit, pull, push
   "cmd.vcs_log", -- Git and jj: history and commit views
   "cmd.vcs_branches", -- Git and jj: switch and create branches/bookmarks
+  "cmd.vcs_marks", -- added, changed and removed lines beside the text
+  "cmd.vcs_blame", -- blame column per line
   "cmd.dired_vcs", -- Git and jj status column in Dired
   "fold",        -- code folding with provider interface
   "narrow",      -- narrowing (C-x n n / C-x n w)

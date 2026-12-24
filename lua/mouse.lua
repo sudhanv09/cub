@@ -550,10 +550,10 @@ local function scroll_steps(delta, per_step)
 end
 
 local function scroll(ev)
-  local hover = package.loaded["lsp.hover"]
-  if hover and hover.contains(ev.x, ev.y) then
+  local popup = package.loaded.popup
+  if popup and popup.contains(ev.x, ev.y) then
     local steps = scroll_steps(ev.dy, vars.get("mouse_wheel_scroll_lines"))
-    if steps ~= 0 then hover.scroll(steps) end
+    if steps ~= 0 then popup.scroll(steps) end
     return
   end
   if completion_popup.contains(ev.x, ev.y) then

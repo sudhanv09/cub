@@ -163,6 +163,12 @@ typedef struct {
 } CubInline;
 
 typedef struct {
+  int64_t line;
+  int32_t face;
+  int32_t reserved;
+} CubLineMark;
+
+typedef struct {
   int width;
   int height;
   int normal_w;
@@ -324,6 +330,7 @@ int     cub_view_visual_line_bounds(int64_t view, int64_t pos, int64_t* start_ou
 int     cub_view_visible_range(int64_t view, CubVisibleRange* out);
 int     cub_view_set_layout_spans(int64_t view, const CubSpan* spans, int count);
 int     cub_view_set_inline(int64_t view, const CubInline* items, int count);
+int     cub_view_set_marks(int64_t view, const CubLineMark* marks, int count);
 int     cub_view_page_rows(int64_t view, int dir);
 
 int     cub_ts_attach(int64_t buf, const char* lang, int64_t lang_len);
@@ -1050,6 +1057,11 @@ ui.INLINE_AT, ui.INLINE_END = 0, 1
 -- items: CubInline[?] cdata sorted by pos, n: count. Core copies the texts.
 function ui.set_inline(view, items, n)
   check(C.cub_view_set_inline(view, items, n), "ui.set_inline")
+end
+
+-- marks: CubLineMark[?] cdata sorted by line, n: count. Core copies them.
+function ui.set_marks(view, marks, n)
+  check(C.cub_view_set_marks(view, marks, n), "ui.set_marks")
 end
 
 -- Rows a page move takes from the view's current point, in `dir` (-1 or 1),
