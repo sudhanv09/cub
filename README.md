@@ -570,11 +570,28 @@ return {
 
 cub comes with one package, off until you load it:
 
-- **`meow`**, modal editing after [meow](https://github.com/meow-edit/meow) with its QWERTY keys: select first, then act (`w s` kills a word, `x x c` changes two lines). `i`, `a`, `c` start typing and `Escape` goes back. The keypad (`SPC`), grab and BEACON are not there yet.
+- **`meow`**, modal editing after [meow](https://github.com/meow-edit/meow) with its QWERTY keys: select first, then act.
+
+| Keys | What they do |
+| :--- | :--- |
+| `w` `e` `b` `x` `f` `t` `v` `n` | Select a word, the next or previous one, a line, up to a character, a text, its next match |
+| `,` `.` `[` `]` + a letter | Select inside, all of, back to the start or on to the end of a thing: `r` `s` `c` brackets, `g` string, `d` function, `p` paragraph, `l` line, `b` buffer ... |
+| `1` ... `0` | Extend the selection; the numbers on screen show how far |
+| `i` `a` `c`, `s` `y` `p` `r` | Insert, append, change; kill, copy, yank, replace. `Escape` goes back |
+| `SPC` | Keypad: `SPC x s` is `C-x C-s`, `SPC m x` is `M-x`, `SPC g f` is `C-M-f`. Wait a moment for a list |
+| `G`, then select inside | BEACON: `i` `a` `c` `s` `r` act on every match, word or line in the grab. `F3` ... `F4` records any keys for all of them |
 
 ```lua
-cub.use("meow", { cursor = { normal = "block", insert = "bar" } })
+cub.use("meow", {
+  leader = { f = "find_file" },                 -- SPC f
+  normal = { ["S-z"] = "redo", q = false },     -- your own keys; false removes one
+  cursor = { normal = "block", insert = "bar" },
+  hints = 10,                                   -- 0: no numbers
+  motion = true,                                -- false: leave Dired and other lists alone
+})
 ```
+
+Lists such as Dired keep their keys, with `j`, `k` and `SPC` from meow; `SPC j` is then the list's own `j`.
 
 A folder with the same name in `~/.config/cub/pkgs/` is used instead of cub's own.
 

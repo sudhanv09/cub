@@ -157,4 +157,8 @@ const LuaModule[*] LUA_MODULES = {
   // Packages: "pkgs.NAME" is the init.lua, "pkgs.NAME.file" the rest (lua/packages.lua).
   { "pkgs.meow", $embed("../pkgs/meow/init.lua") },
   { "pkgs.meow.text", $embed("../pkgs/meow/text.lua") },
+  { "pkgs.meow.state", $embed("../pkgs/meow/state.lua") },
+  { "pkgs.meow.commands", $embed("../pkgs/meow/commands.lua") },
+  { "pkgs.meow.keypad", $embed("../pkgs/meow/keypad.lua") },
+  { "pkgs.meow.beacon", $embed("../pkgs/meow/beacon.lua") },
 };

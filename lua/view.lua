@@ -340,6 +340,7 @@ function View:push()
     show_whitespace = self.show_whitespace,
     tab_width = vars.get("tab_width", self.buf) or 0,
     family = self:resolve_family(),
+    cursor_style = vars.get("ui.cursor_style", self.buf),
   })
 end
 
@@ -409,6 +410,7 @@ local function same_as_last(self, dirty)
     and s.scroll_x == self.scroll_x and s.wrap == self.wrap
     and s.fill_column == self.fill_column and s.wrap_column == self.wrap_column and s.show_whitespace == self.show_whitespace
     and s.tab_width == effective_tab_width(buf)
+    and s.cursor_style == vars.get("ui.cursor_style", buf)
     and s.follow == self.follow and s.name == buf.name
     and s.dirty == dirty and s.read_only == buf.read_only and s.mode_gen == modes.gen
     and s.face_gen == faces.gen()
@@ -461,6 +463,7 @@ function View:sync()
   s.scroll_x, s.wrap, s.fill_column, s.show_whitespace = self.scroll_x, self.wrap, self.fill_column, self.show_whitespace
   s.wrap_column = self.wrap_column
   s.tab_width = effective_tab_width(buf)
+  s.cursor_style = vars.get("ui.cursor_style", buf)
   s.follow = self.follow
   s.name, s.dirty, s.read_only, s.mode_gen = buf.name, dirty, buf.read_only, mode_gen
   s.face_gen = faces.gen()

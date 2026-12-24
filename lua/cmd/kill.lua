@@ -22,6 +22,8 @@
 -- API
 --   M.kill(text, prepend)   pushes text (appends to / prepends to the newest entry when the
 --                           previous command was a kill); empty text is ignored
+--   M.newest() -> text|nil  what paste would insert: text another program copied, else the
+--                           newest entry
 --   M.kill_commands         set of command names that count as kills for appending; modules
 --                           defining kill commands add their names here
 -- M.bind(map)
@@ -70,6 +72,12 @@ function M.kill(text, prepend)
   else
     push(text)
   end
+end
+
+function M.newest()
+  local clip = core.sys.clip_get()
+  if clip and clip ~= "" and clip ~= clip_text then return clip end
+  return ring[1] and ring[1].text
 end
 
 -- Copies the selection to the ring; returns its byte count or nil without a selection.

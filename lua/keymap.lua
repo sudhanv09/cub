@@ -21,7 +21,9 @@
 --   keymap.push(map) / keymap.pop(map) overlay maps searched before the global map; pop() without
 --                                       an argument removes the top map
 --   keymap.stack                       the overlay maps, bottom first (read-only for callers)
---     map.text = function(text)        handles TEXT events while this map is on top
+--     map.text = function(text)        handles TEXT events while this map is on top; in a mode's
+--                                       keymap, the characters no map binds, instead of
+--                                       self_insert
 --     map.exclusive = true             lookup stops at this map (prompts); a TEXT event that
 --                                       reaches an exclusive map without a text handler is dropped
 --     map.direct = true                function bindings of this map are called directly with the key
@@ -678,6 +680,12 @@ local function handle_text(ev, expect)
       return
     end
     if m.exclusive then return end
+  end
+  for _, m in ipairs(current_mode_maps() or {}) do
+    if m.text then
+      m.text(text)
+      return
+    end
   end
   record_lossage(text, "self_insert")
   commands.run("self_insert", text)

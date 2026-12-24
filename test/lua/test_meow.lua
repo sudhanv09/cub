@@ -81,7 +81,7 @@ check("f(a, (b))", 2, ",r", "a, (b)")
 check("f(a, (b))", 2, ".r", "(a, (b))")
 check("f(a, (b))", 6, "o", "(b)")
 check("f(a, (b))", 6, "oo", "(a, (b))")
-check("a\n\nb\nc\n\nd", 3, ",p", "b\nc")
+check("a\n\nb\nc\n\nd", 3, ",p", "b\nc\n")
 check("one", 0, ",r", nil, "nothing around")
 
 -- Search
@@ -123,7 +123,7 @@ H.type("ygp")
 H.keys("M-y")
 H.eq(H.text(), "a ba", "M-y after p")
 
--- Every buffer has its own state; read-only ones have none.
+-- Every buffer has its own state; lists are in MOTION.
 H.set_text("", 0)
 H.type("i")
 local first = H.buf()
@@ -133,11 +133,17 @@ cub.buffer.set_current(other)
 H.keys("C-a")
 H.eq(mode(), "normal", "a new buffer is in NORMAL")
 H.eq(cub.modes.is_minor_enabled(first, "meow_insert_mode"), true, "the first stays in INSERT")
+local list = cub.buffer.new("*list*", { read_only = true, special = true })
+v:set_buffer(list)
+cub.buffer.set_current(list)
+H.keys("C-a")
+H.eq(cub.modes.is_minor_enabled(list, "meow_normal_mode"), false, "a list is not in NORMAL")
+H.eq(cub.modes.is_minor_enabled(list, "meow_motion_mode"), true, "but in MOTION")
 local locked = cub.buffer.new("locked", { read_only = true })
 v:set_buffer(locked)
 cub.buffer.set_current(locked)
 H.keys("C-a")
-H.eq(cub.modes.is_minor_enabled(locked, "meow_normal_mode"), false, "read-only buffers keep their keys")
+H.eq(cub.modes.is_minor_enabled(locked, "meow_normal_mode"), true, "a read-only file is in NORMAL")
 
 -- A window sends a KEY and a TEXT event for each letter: none may act twice or type itself.
 v:set_buffer(other)

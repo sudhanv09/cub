@@ -24,7 +24,8 @@
 -- Global `cub` table for user config:
 --   cub.config, cub.bind(keys, cmd), cub.command(name, fn, doc), cub.hook(name, fn),
 --   cub.buffer, cub.view, cub.edit, cub.echo, cub.vars, cub.modes,
---   cub.faces, cub.themes, cub.decor, cub.window, cub.keymap, cub.prompt, cub.timer, cub.commands
+--   cub.faces, cub.themes, cub.decor, cub.window, cub.keymap, cub.prompt, cub.timer, cub.commands,
+--   cub.hooks, cub.undo, cub.inline, cub.macro, cub.kill, cub.sexp, cub.which_key, cub.sources
 --   cub.use(name, opts), cub.packages   see packages.lua
 --   cub.load_init()   loads the user's init file and themes in --batch
 -- Returns a module table:
@@ -218,6 +219,14 @@ cub = {
   prompt = require "prompt",
   timer = require "timer",
   commands = commands,
+  hooks = hooks,
+  undo = require "undo",
+  inline = require "inline",
+  macro = require "cmd.macro",
+  kill = require "cmd.kill",
+  sexp = require "cmd.sexp",
+  which_key = require "which_key",
+  sources = require "completion_sources",
 }
 
 function M.user_file()

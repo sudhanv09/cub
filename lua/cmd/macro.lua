@@ -24,6 +24,19 @@
 -- kbd_macro_max_repeat repetitions (C-g cannot reach a running replay). A definition is
 -- cancelled by C-g or an error. Running the macro while defining it is an error. Each
 -- repetition is one undo step per buffer.
+--
+-- API (cub.macro)
+--   macro.start()            starts a definition with the next key; false when one is open or a
+--                            macro runs
+--   macro.stop() -> events   ends it, without the keys of the running command; nil when there is
+--                            none or it is empty. The last macro is left as it was
+--   macro.play(events, opts) runs them after the running command:
+--     opts.count             repetitions (default 1)
+--     opts.before(i)         called before repetition i, as part of its undo step: puts point
+--                            where it runs; false ends the replay
+--     opts.done(ok)          called once at the end; ok is false when it failed or was cancelled
+--   macro.last() -> events   the last macro defined with F3 or C-x (, or nil
+--   macro.recording(), macro.running() -> bool
 local core = require "core"
 local buffer = require "buffer"
 local commands = require "commands"
@@ -103,6 +116,7 @@ local function cancel_running_job()
   keymap.clear_prefix()
   commands.clear_prefix_arg()
   aborted = false
+  if j.finished then j.finished(false) end
   return true
 end
 
@@ -209,6 +223,23 @@ local function stop()
   return true
 end
 
+function M.start()
+  if recording or replaying > 0 or running_job then return false end
+  seq_start, cmd_start, counter, skip_twin = 0, 0, 0, true
+  set_recording({})
+  return true
+end
+
+function M.stop()
+  if not recording then return nil end
+  cut_command_keys()
+  local events = recording
+  set_recording(nil)
+  return events[1] and events or nil
+end
+
+function M.last() return last end
+
 -- Running a macro while defining one that would contain the run is refused; the definition
 -- stays open.
 local function refuse()
@@ -302,7 +333,14 @@ end)
 -- Outermost replays yield between repetitions after SLICE_MS / SLICE_REPS so
 -- C-g can cancel long or C-u 0 macros while keeping every completed repetition
 -- amalgamated as a clean undo step.
-local function run(events, count, after)
+local function run(events, count, after, before_each, finished)
+  local function prepare(i)
+    if not before_each then return true end
+    local ok, go = pcall(before_each, i)
+    if ok then return go ~= false end
+    echo.error(tostring(go))
+    return false, true
+  end
   if count < 0 then
     if after then after() end
     return true
@@ -321,6 +359,11 @@ local function run(events, count, after)
     local done, ok = 0, true
     while ok and done < max do
       local before = count == 0 and snapshot()
+      local go, failed = prepare(done + 1)
+      if not go then
+        ok = not failed
+        break
+      end
       ok = replay_once(events)
       done = done + 1
       if before and ok and unchanged(before) then break end
@@ -338,6 +381,7 @@ local function run(events, count, after)
     active[events] = nil
     replaying = replaying - 1
     if ok and after then after() end
+    if finished then finished(ok) end
     return ok
   end
 
@@ -353,6 +397,7 @@ local function run(events, count, after)
     done = 0,
     depth = minibuffer.depth(),
     after = after,
+    finished = finished,
     timer_h = nil,
   }
   active[events] = true
@@ -376,6 +421,7 @@ local function run(events, count, after)
     active[events] = nil
     aborted = false
     if ok and j.after then j.after() end
+    if finished then finished(ok) end
     if not in_region_step then drain_queue() end
   end
 
@@ -391,13 +437,19 @@ local function run(events, count, after)
         while ok and j.done < j.max do
           local before = j.count == 0 and snapshot()
           marks = {}
-          ok = replay_once(events)
+          local go, failed = prepare(j.done + 1)
+          if go then
+            ok = replay_once(events)
+          else
+            ok, hit_unchanged = not failed, true
+          end
           for buf, mark in pairs(marks) do
             if buf.alive then undo.amalgamate(buf, mark) end
           end
           marks = nil
           j.done = j.done + 1
           slice_reps = slice_reps + 1
+          if hit_unchanged then break end
           if before and ok and unchanged(before) then
             hit_unchanged = true
             break
@@ -431,6 +483,11 @@ local function queue(events, count, after)
   keymap.defer(function()
     run(events, count, after)
   end)
+end
+
+function M.play(events, opts)
+  opts = opts or {}
+  keymap.defer(function() run(events, opts.count or 1, nil, opts.before, opts.done) end)
 end
 
 -- Commands that do nothing at the edge of a buffer, where Emacs signals an error.

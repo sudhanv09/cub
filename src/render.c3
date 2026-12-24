@@ -2546,6 +2546,14 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
 {
   self.ensure_glyph_cache(cfg.font_px);
 
+  UiConfig view_cfg @noinit;
+  if (st.cursor_style != 0)
+  {
+    view_cfg = *cfg;
+    view_cfg.cursor_style = st.cursor_style == 2 ? BLOCK : BAR;
+    cfg = &view_cfg;
+  }
+
   sz len         = text.len();
   sz point       = clamp_sz(st.point, nb.start_byte, nb.end_byte);
   sz cur_line    = text.byte_to_line(point);

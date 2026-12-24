@@ -208,6 +208,7 @@ vars.define("ui.line_numbers", {
 vars.define("ui.cursor_style", {
   default = d.cursor_style,
   type = { enum = { "bar", "block" } },
+  buffer_local = true,
   doc = "Cursor style ('bar' or 'block').",
 })
 

@@ -934,7 +934,7 @@ fn int cub_view_set(long view, CubViewState* state) @export("cub_view_set")
   if (state.mark_active != 0 && (state.mark < 0 || state.mark > len)) return CUB_E_RANGE;
   if (state.scroll_line < 0 || state.scroll_row_byte < 0 || state.scroll_y_px < 0 || state.scroll_x < 0) return CUB_E_RANGE;
   if (state.wrap < 0 || state.wrap > 1 || state.fill_column < 0 || state.tab_width < 0) return CUB_E_INVALID;
-  if (state.wrap_column < 0) return CUB_E_INVALID;
+  if (state.wrap_column < 0 || state.cursor_style < 0 || state.cursor_style > 2) return CUB_E_INVALID;
   if (state.family < 0 || state.family >= MAX_FAMILIES) return CUB_E_INVALID;
 
   if (v.state.buf != state.buf || v.state.family != state.family)

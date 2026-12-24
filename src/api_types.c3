@@ -358,6 +358,7 @@ struct CubViewState
   int tab_width;        // 0 = use global cfg.tab_width, >0 = per-view override
   int family;           // 0 = the default family (mono); > 0 a proportional base family
   int wrap_column;      // > 0: rows wrap after this many columns, when the view is wider
+  int cursor_style;     // 0 = the config's, 1 bar, 2 block
 }
 
 // Logical line fold range: lines start_line+1 .. end_line are hidden; start_line
