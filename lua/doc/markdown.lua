@@ -42,20 +42,24 @@ local function expand_line(text)
   return table.concat(exp), map
 end
 
-local function build_parser(text)
-  local lines, starts = inline.split_lines(text)
-  local p = { text = text, lines = lines, starts = starts, n = #lines, blocks = {},
-    link_defs = {}, footnotes = {}, marks = {} }
-  for i = 1, #lines do
-    local l = lines[i]
+local function ensure_exp(p, li)
+  local l = p.lines[li]
+  if not l.exp then
     local exp, map = expand_line(l.text)
     l.exp, l.map = exp, map
   end
+  return l
+end
+
+local function build_parser(text, tick)
+  local lines, starts = inline.split_lines(text, tick)
+  local p = { text = text, lines = lines, starts = starts, n = #lines, blocks = {},
+    link_defs = {}, footnotes = {}, marks = {} }
   return p
 end
 
 local function vtext(p, v)
-  local l = p.lines[v.li]
+  local l = ensure_exp(p, v.li)
   return string.sub(l.exp, v.c1 + 1, v.c2)
 end
 
@@ -77,7 +81,7 @@ end
 
 -- Original byte offset of column c in line li.
 local function abs_col(p, li, c)
-  local l = p.lines[li]
+  local l = ensure_exp(p, li)
   local off = l.map[c + 1] or #l.text
   return l.start + off
 end
@@ -111,10 +115,10 @@ local function norm_label(s)
 end
 
 -- View helpers that create a single-line range covering stripped content.
-local function line_view(p, li) return { li = li, c1 = 0, c2 = #p.lines[li].exp } end
+local function line_view(p, li) return { li = li, c1 = 0, c2 = #ensure_exp(p, li).exp } end
 
 local function is_blank_line(p, li)
-  return p.lines[li].exp:match("^ *$") ~= nil
+  return ensure_exp(p, li).exp:match("^ *$") ~= nil
 end
 
 local function fence_open(p, v)
@@ -428,7 +432,7 @@ local function parse_table(p, views, i, parent)
   local j = i + 2
   local last_v = delim_v
   while j <= #views do
-    if p.tick and j % 64 == 0 then p.tick() end
+    if p.tick and j % 32 == 0 then p.tick() end
     local v = views[j]
     if vblank(p, v) then break end
     local t = vtext(p, v)
@@ -661,7 +665,7 @@ local function parse_paragraph(p, views, i, parent)
   local lines = {}
   local j = i
   while j <= #views do
-    if p.tick and j % 64 == 0 then p.tick() end
+    if p.tick and j % 32 == 0 then p.tick() end
     local v = views[j]
     -- setext underline (before block interruption: --- is both)
     if j > i and not v.lazy then
@@ -746,7 +750,7 @@ local function parse_paragraph(p, views, i, parent)
         for k = 1, #line_info do
           local li = line_info[k]
           local l = p.lines[li.li]
-          t[#t + 1] = string.sub(l.exp, li.c1 + 1, li.c2)
+          t[#t + 1] = string.sub(ensure_exp(p, li.li).exp, li.c1 + 1, li.c2)
         end
         return t
       end)(), "\n") })
@@ -758,7 +762,7 @@ parse_blocks = function(p, views, parent, opts)
   local i = 1
   local out = {}
   while i <= #views do
-    if p.tick and i % 64 == 0 then p.tick() end
+    if p.tick and i % 32 == 0 then p.tick() end
     local v = views[i]
     if vblank(p, v) then
       i = i + 1
@@ -810,7 +814,7 @@ parse_blocks = function(p, views, parent, opts)
           local para_open = quote_is_para(qviews[#qviews])
           j = j + 1
           while j <= #views do
-            if p.tick and j % 128 == 0 then p.tick() end
+            if p.tick and j % 32 == 0 then p.tick() end
             local vv = views[j]
             local tt = vtext(p, vv)
             local i2, _ = vindent(p, vv)
@@ -848,7 +852,7 @@ parse_blocks = function(p, views, parent, opts)
           local endv
           local content_parts = {}
           while j <= #views do
-            if p.tick and j % 128 == 0 then p.tick() end
+            if p.tick and j % 32 == 0 then p.tick() end
             local vv = views[j]
             local tt = vtext(p, vv)
             local i2, _ = vindent(p, vv)
@@ -963,7 +967,7 @@ parse_blocks = function(p, views, parent, opts)
             local last_item_v = vv
             local saw_blank = false
             while k <= #views do
-              if p.tick and k % 64 == 0 then p.tick() end
+              if p.tick and k % 32 == 0 then p.tick() end
               local nv = views[k]
               local ni, nt = vindent(p, nv)
               if vblank(p, nv) then
@@ -1320,25 +1324,49 @@ local function state_clean(st)
   return not st.fence_char and not st.html and not st.quote and not st.list_indent and not st.front
 end
 
+local CLEAN_STATE = { fence_char = false, fence_len = 0, fence_indent = 0,
+  html = nil, quote = false, list_indent = nil, front = false }
+
+local function snapshot_state(st)
+  if state_clean(st) then return CLEAN_STATE end
+  return copy_state(st)
+end
+
 local function new_builder(start_pos, start_line, state)
   return { lines = {}, length = 0, start_pos = start_pos, start_line = start_line,
-    state = copy_state(state), heading_kind = nil, heading_lines = 0,
+    state = state, heading_kind = nil, heading_lines = 0,
     heading_bytes = 0, heading_line = nil }
 end
 
+local function start_builder(scanner, start_pos, start_line, state)
+  local b = scanner.builder
+  if b then
+    b.lines = {}
+    b.length = 0
+    b.start_pos = start_pos
+    b.start_line = start_line
+    b.state = state
+    b.heading_kind = nil
+    b.heading_lines = 0
+    b.heading_bytes = 0
+    b.heading_line = nil
+  else
+    b = new_builder(start_pos, start_line, state)
+    scanner.builder = b
+  end
+  return b
+end
+
 local function builder_add(b, raw, text, start_pos, finish_pos, line_index)
-  b.lines[#b.lines + 1] = { raw = raw, text = text, start = start_pos,
-    finish = finish_pos, line_index = line_index }
+  b.lines[#b.lines + 1] = raw
   b.length = b.length + #raw
 end
 
 local function builder_section(b)
-  local parts = {}
-  for i = 1, #b.lines do parts[i] = b.lines[i].raw end
   local sec = {
-    text = table.concat(parts), length = b.length, lines = #b.lines,
+    text = table.concat(b.lines), length = b.length, lines = #b.lines,
     doc_start = b.start_pos, doc_line = b.start_line,
-    state = copy_state(b.state),
+    state = b.state,
     has_heading = b.heading_kind ~= nil, heading_kind = b.heading_kind,
     heading_lines = b.heading_lines, heading_line = b.heading_line,
     heading_bytes = b.heading_bytes, body_start = 0, body_line = 0,
@@ -1361,7 +1389,7 @@ end
 
 local function scanner_new(start_pos, start_line, state, on_boundary, base_line)
   return {
-    state = copy_state(state), builder = new_builder(start_pos, start_line, state),
+    state = copy_state(state), builder = new_builder(start_pos, start_line, snapshot_state(state)),
     sections = {}, line_index = base_line or start_line,
     on_boundary = on_boundary, stopped = false,
     in_para = false, para_index = nil, para_pos = nil, para_line = nil,
@@ -1388,9 +1416,8 @@ local function scan_line(scanner, raw, text, start_pos, finish_pos, line_index)
     st = scanner.state
     b = scanner.builder
   end
-  local blank = text:match("^[ \t]*$") ~= nil
-  local ind = raw_indent(text)
-  local r = text:sub(ind + 1)
+  local fb0 = string.byte(text, 1)
+  local blank = not fb0 or ((fb0 == 32 or fb0 == 9) and text:match("^[ \t]*$") ~= nil)
 
   -- Front matter only at the very first line of the document.
   if st.front then
@@ -1429,6 +1456,57 @@ local function scan_line(scanner, raw, text, start_pos, finish_pos, line_index)
     return
   end
 
+  -- Fast path for ordinary paragraph lines in a clean top-level context.
+  if not st.quote and not st.list_indent and not blank then
+    local fb = string.byte(text, 1)
+    if fb == 35 then
+      if raw_atx(text) then
+        finalize_builder(scanner)
+        local bst = snapshot_state(st)
+        if scanner_boundary(scanner, start_pos, "atx", bst, line_index) then return end
+        local nb = start_builder(scanner, start_pos, line_index, bst)
+        nb.heading_kind = "atx"
+        nb.heading_lines = 1
+        nb.heading_line = text
+        nb.heading_bytes = finish_pos - start_pos
+        builder_add(nb, raw, text, start_pos, finish_pos, line_index)
+        scanner.builder = nb
+        scanner.in_para = false
+        scanner.line_index = line_index + 1
+        return
+      else
+        if not scanner.in_para then
+          scanner.in_para = true
+          scanner.para_index = #b.lines + 1
+          scanner.para_pos = start_pos
+          scanner.para_line = line_index
+          scanner.para_state = snapshot_state(st)
+          scanner.para_first_text = text
+        end
+        add()
+        scanner.line_index = line_index + 1
+        return
+      end
+    end
+    if fb and fb ~= 32 and fb ~= 9 and fb ~= 35 and fb ~= 60 and fb ~= 62
+        and fb ~= 96 and fb ~= 126 and fb ~= 45 and fb ~= 43 and fb ~= 42
+        and fb ~= 95 and fb ~= 91 and fb ~= 61 and not (fb >= 48 and fb <= 57) then
+      if not scanner.in_para then
+        scanner.in_para = true
+        scanner.para_index = #b.lines + 1
+        scanner.para_pos = start_pos
+        scanner.para_line = line_index
+        scanner.para_state = snapshot_state(st)
+        scanner.para_first_text = text
+      end
+      add()
+      scanner.line_index = line_index + 1
+      return
+    end
+  end
+
+  local ind = raw_indent(text)
+  local r = text:sub(ind + 1)
   local f = raw_fence_open(text)
   if f and not blank then
     st.fence_char, st.fence_len, st.fence_indent = f.ch, f.len, f.indent
@@ -1492,15 +1570,15 @@ local function scan_line(scanner, raw, text, start_pos, finish_pos, line_index)
     local moved = {}
     for k = pidx, #para_b.lines do moved[#moved + 1] = para_b.lines[k] end
     local moved_len = 0
-    for k = 1, #moved do moved_len = moved_len + #moved[k].raw end
+    for k = 1, #moved do moved_len = moved_len + #moved[k] end
     for k = #para_b.lines, pidx, -1 do para_b.lines[k] = nil end
     para_b.length = para_b.length - moved_len
     if #para_b.lines > 0 then finalize_builder(scanner) end
-    local pst = copy_state(scanner.para_state)
+    local pst = snapshot_state(scanner.para_state)
     if scanner_boundary(scanner, scanner.para_pos, "setext", pst, scanner.para_line) then
       return
     end
-    local nb = new_builder(scanner.para_pos, scanner.para_line, pst)
+    local nb = start_builder(scanner, scanner.para_pos, scanner.para_line, pst)
     for k = 1, #moved do nb.lines[#nb.lines + 1] = moved[k] end
     nb.length = moved_len
     nb.heading_kind = "setext"
@@ -1518,9 +1596,9 @@ local function scan_line(scanner, raw, text, start_pos, finish_pos, line_index)
   -- ATX heading boundary.
   if raw_atx(text) then
     finalize_builder(scanner)
-    local bst = copy_state(st)
+    local bst = snapshot_state(st)
     if scanner_boundary(scanner, start_pos, "atx", bst, line_index) then return end
-    local nb = new_builder(start_pos, line_index, bst)
+    local nb = start_builder(scanner, start_pos, line_index, bst)
     nb.heading_kind = "atx"
     nb.heading_lines = 1
     nb.heading_line = text
@@ -1584,7 +1662,7 @@ local function scan_line(scanner, raw, text, start_pos, finish_pos, line_index)
     scanner.para_index = #b.lines + 1
     scanner.para_pos = start_pos
     scanner.para_line = line_index
-    scanner.para_state = copy_state(st)
+    scanner.para_state = snapshot_state(st)
     scanner.para_first_text = text
   end
   add()
@@ -1592,13 +1670,31 @@ local function scan_line(scanner, raw, text, start_pos, finish_pos, line_index)
 end
 
 local function split_sections(text, tick)
-  local lines = inline.split_lines(text)
   local sc = scanner_new(0, 0, new_state(), nil, 0)
-  for i = 1, #lines do
-    if tick and i % 256 == 0 then tick() end
-    local l = lines[i]
-    local raw = text:sub(l.start + 1, l.finish)
-    scan_line(sc, raw, l.text, l.start, l.finish, i - 1)
+  local n = #text
+  local pos = 1
+  local li = 0
+  while pos <= n do
+    if tick and li % 64 == 0 and li > 0 then tick() end
+    local nl = text:find("\n", pos, true)
+    local raw
+    local finish_pos
+    if nl then
+      raw = text:sub(pos, nl)
+      finish_pos = nl
+      pos = nl + 1
+    else
+      raw = text:sub(pos)
+      finish_pos = n
+      pos = n + 1
+    end
+    local textl
+    if raw:sub(-2) == "\r\n" then textl = raw:sub(1, -3)
+    elseif raw:sub(-1) == "\n" then textl = raw:sub(1, -2)
+    elseif raw:sub(-1) == "\r" then textl = raw:sub(1, -2)
+    else textl = raw end
+    scan_line(sc, raw, textl, finish_pos - #raw, finish_pos, li)
+    li = li + 1
   end
   finalize_builder(sc)
   if tick then tick() end
@@ -1606,6 +1702,49 @@ local function split_sections(text, tick)
 end
 
 local MarkdownTree = {}
+
+local function fenwick_build(sections, key)
+  local n = #sections
+  local f = {}
+  for i = 1, n do f[i] = sections[i][key] end
+  for i = 1, n do
+    local j = i + (i & -i)
+    if j <= n then f[j] = f[j] + f[i] end
+  end
+  return f
+end
+
+local function fenwick_add(f, n, i, delta)
+  while i <= n do
+    f[i] = f[i] + delta
+    i = i + (i & -i)
+  end
+end
+
+local function fenwick_sum(f, i)
+  local s = 0
+  while i > 0 do
+    s = s + f[i]
+    i = i - (i & -i)
+  end
+  return s
+end
+
+local function fenwick_index(f, n, pos)
+  local idx, sum = 0, 0
+  local bit = 1
+  while bit * 2 <= n do bit = bit * 2 end
+  while bit > 0 do
+    local nxt = idx + bit
+    if nxt <= n and sum + f[nxt] <= pos then
+      idx = nxt
+      sum = sum + f[nxt]
+    end
+    bit = math.floor(bit / 2)
+  end
+  if idx >= n then return n end
+  return idx + 1
+end
 
 local function build_markdown_tree(text)
   local sections = split_sections(text)
@@ -1618,14 +1757,52 @@ local function build_markdown_tree(text)
     _link_version = 0,
   }
   for i = 1, #sections do tree._ords[sections[i]] = i end
+  tree._fenwick_b = fenwick_build(sections, "length")
+  tree._fenwick_l = fenwick_build(sections, "lines")
+  tree._prefix_n = #sections
   return tree
 end
 
+function MarkdownTree:ensure_prefix(i) end
+
+function MarkdownTree:start_of(section_or_heading)
+  local sec = section_or_heading
+  if sec.kind == "heading" then sec = sec._section end
+  local i = self._ords[sec]
+  if not i then error("doc: section not in this document", 2) end
+  return fenwick_sum(self._fenwick_b, i - 1)
+end
+
+function MarkdownTree:line_start_of(section_or_heading)
+  local sec = section_or_heading
+  if sec.kind == "heading" then sec = sec._section end
+  local i = self._ords[sec]
+  if not i then error("doc: section not in this document", 2) end
+  return fenwick_sum(self._fenwick_l, i - 1)
+end
+
+function MarkdownTree:section_at(pos)
+  local n = #self.sections
+  if n == 0 then return nil end
+  if pos <= 0 then return self.sections[1] end
+  return self.sections[fenwick_index(self._fenwick_b, n, pos)]
+end
+
+function MarkdownTree:section_at_line(line)
+  local n = #self.sections
+  if n == 0 then return nil end
+  if line <= 0 then return self.sections[1] end
+  return self.sections[fenwick_index(self._fenwick_l, n, line)]
+end
+
 function MarkdownTree:parse_section_body(section, tick)
-  local p = build_parser(section.text)
+  local p = build_parser(section.text, tick)
   p.tick = tick
   local views = {}
-  for i = 1, p.n do views[i] = line_view(p, i) end
+  for i = 1, p.n do
+    if tick and i % 64 == 0 then tick() end
+    views[i] = line_view(p, i)
+  end
   parse_blocks(p, views, nil, { no_front = section.doc_start ~= 0 })
   local heading
   if section.has_heading then
@@ -1680,7 +1857,7 @@ end
 
 -- Incremental re-scan job ---------------------------------------------------
 
-local CHUNK = 32768
+local CHUNK = 8192
 
 local function job_new(tree, read, k1, scan_start, delta, new_total, min_boundary, shift_from)
   local old = tree.sections
@@ -1734,7 +1911,7 @@ function job_fill(job)
     local want = math.min(CHUNK, job.new_total - job.pos)
     local chunk = job.read(job.pos, want)
     if not chunk or #chunk == 0 then break end
-    job.carry = job.carry .. chunk
+    if job.carry == "" then job.carry = chunk else job.carry = job.carry .. chunk end
     job.pos = job.pos + #chunk
     if job.carry:find("\n", 1, true) then return true end
     if #chunk < want then break end
@@ -1790,32 +1967,44 @@ function MarkdownTree:_apply_scan_job(job)
   local tree = self
   local old = job.old
   local scanned = job.scanner.sections
-  local newarr = {}
-  for i = 1, job.k1 - 1 do newarr[#newarr + 1] = old[i] end
-  for i = 1, #scanned do newarr[#newarr + 1] = scanned[i] end
   local suffix = job.resync_g or (job.n + 1)
-  local line_delta = 0
-  if job.resync_g and job.boundary_line_new then
-    line_delta = job.boundary_line_new - (old[suffix].doc_line or job.boundary_line_new)
+  local cancel = require("doc").cancel_section_job
+  local count_old = suffix - job.k1
+  local count_new = #scanned
+  local old_lines, new_lines = 0, 0
+  for i = job.k1, suffix - 1 do old_lines = old_lines + (old[i] and old[i].lines or 0) end
+  for j = 1, count_new do new_lines = new_lines + scanned[j].lines end
+  if count_old == count_new then
+    local n = #tree.sections
+    for i = job.k1, suffix - 1 do
+      if old[i] and cancel then cancel(old[i]) end
+      tree._ords[old[i]] = nil
+    end
+    for j = 1, count_new do
+      local idx = job.k1 + j - 1
+      local sec = scanned[j]
+      local dlen = sec.length - (old[idx] and old[idx].length or 0)
+      local dlines = sec.lines - (old[idx] and old[idx].lines or 0)
+      tree.sections[idx] = sec
+      tree._ords[sec] = idx
+      if dlen ~= 0 then fenwick_add(tree._fenwick_b, n, idx, dlen) end
+      if dlines ~= 0 then fenwick_add(tree._fenwick_l, n, idx, dlines) end
+    end
+  else
+    local newarr = {}
+    for i = 1, job.k1 - 1 do newarr[#newarr + 1] = old[i] end
+    for j = 1, count_new do newarr[#newarr + 1] = scanned[j] end
+    for i = suffix, job.n do newarr[#newarr + 1] = old[i] end
+    for i = job.k1, suffix - 1 do
+      if old[i] and cancel then cancel(old[i]) end
+    end
+    tree.sections = newarr
+    tree._ords = setmetatable({}, { __mode = "k" })
+    for i = 1, #newarr do tree._ords[newarr[i]] = i end
+    tree._fenwick_b = fenwick_build(newarr, "length")
+    tree._fenwick_l = fenwick_build(newarr, "lines")
   end
-  for i = 1, job.k1 - 1 do
-    -- prefix sections untouched
-  end
-  for i = job.k1, suffix - 1 do
-    if old[i] and require("doc").cancel_section_job then require("doc").cancel_section_job(old[i]) end
-  end
-  for i = suffix, job.n do
-    local sec = old[i]
-    sec.doc_start = sec.doc_start + job.delta
-    sec.doc_line = (sec.doc_line or 0) + line_delta
-    newarr[#newarr + 1] = sec
-  end
-  tree.sections = newarr
-  tree._ords = setmetatable({}, { __mode = "k" })
-  for i = 1, #newarr do tree._ords[newarr[i]] = i end
-  tree._byte_starts = { [1] = 0 }
-  tree._line_starts = { [1] = 0 }
-  tree._prefix_n = #newarr > 0 and 1 or 0
+  tree._prefix_n = #tree.sections
   tree._total_bytes = job.new_total
   tree.total_len = job.new_total
   tree._link_defs_dirty = true
@@ -1828,7 +2017,7 @@ function MarkdownTree:_schedule_scan_job(job)
   local self = self
   local function step()
     if self._scan_job ~= job or job.cancelled then return end
-    local ok = job_step(job, self._scan_budget_ms or 1.0)
+    local ok = job_step(job, self._scan_budget_ms or 0.7)
     if job.done then
       self:_apply_scan_job(job)
     else
@@ -1875,8 +2064,17 @@ function MarkdownTree:apply_edit(start, new_finish, old_len, read)
     delta = delta2
     new_total = cur_total
     local sec = self:section_at(start)
-    k1 = sec and self._ords[sec] or 1
-    if k1 > 1 then k1 = k1 - 1 end
+    local sidx = sec and self._ords[sec] or 1
+    k1 = sidx
+    if sidx > 1 then
+      local sstart = self:start_of(sec)
+      -- Editing the heading line (or a section without a heading) may move
+      -- or remove its boundary, so start one section earlier.  An edit in
+      -- the body starts at this section's own clean stored state.
+      if (not sec.has_heading) or start < sstart + sec.heading_bytes then
+        k1 = sidx - 1
+      end
+    end
     while k1 > 1 and not state_clean(self.sections[k1].state or new_state()) do k1 = k1 - 1 end
     scan_start = self:start_of(self.sections[k1])
     min_boundary = start + new_len
@@ -1884,7 +2082,7 @@ function MarkdownTree:apply_edit(start, new_finish, old_len, read)
   end
   local job = job_new(self, read, k1, scan_start, delta, new_total, min_boundary, shift_from)
   local budget = self._scan_budget_ms
-  local ok = job_step(job, budget or 1.0)
+  local ok = job_step(job, budget or 0.7)
   if ok then
     self:_apply_scan_job(job)
   else
@@ -1907,26 +2105,6 @@ M.section_tree = true
 -- Inline parsing ----------------------------------------------------------
 
 local ENTITIES = {
-  amp = "&", lt = "<", gt = ">", quot = '"', apos = "'", nbsp = "\194\160",
-  copy = "\194\169", reg = "\194\174", trade = "\226\132\162", mdash = "\226\128\148",
-  ndash = "\226\128\147", hellip = "\226\128\166", lsquo = "\226\128\152", rsquo = "\226\128\153",
-  ldquo = "\226\128\156", rdquo = "\226\128\157", laquo = "\194\171", raquo = "\194\187",
-  times = "\195\151", divide = "\195\183", deg = "\194\176", plusmn = "\194\177", middot = "\194\183",
-  bull = "\226\128\162", euro = "\226\130\172", pound = "\194\163", yen = "\194\165", cent = "\194\162",
-  sect = "\194\167", para = "\194\182", frac12 = "\194\189", frac14 = "\194\188", frac34 = "\194\190",
-  sup2 = "\194\178", sup3 = "\194\179", micro = "\194\181", acute = "\194\180", uml = "\194\168",
-  hearts = "\226\153\165", spades = "\226\153\160", clubs = "\226\153\163", diams = "\226\153\166",
-  larr = "\226\134\144", rarr = "\226\134\146", uarr = "\226\134\145", darr = "\226\134\147",
-  harr = "\226\134\148", infin = "\226\136\158", ne = "\226\137\160", le = "\226\137\164", ge = "\226\137\165",
-  minus = "\226\136\146", lowast = "\226\136\151", radic = "\226\136\154", asymp = "\226\137\136",
-  equiv = "\226\137\161", sum = "\226\136\145", prod = "\226\136\143", int = "\226\136\171",
-  alpha = "\206\177", beta = "\206\178", gamma = "\206\179", delta = "\206\180", pi = "\207\128",
-  sigma = "\207\131", omega = "\207\137", Delta = "\206\148", Omega = "\206\169",
-  Ouml = "\195\150", ouml = "\195\182", Auml = "\195\132", auml = "\195\164", Uuml = "\195\156",
-  uuml = "\195\188", szlig = "\195\159", aelig = "\195\166", AElig = "\195\134",
-}
--- Full HTML5 named character references (semicolon forms), from the HTML spec.
-for k, v in pairs({
 ["AElig"]="\195\134",["AMP"]="&",["Aacute"]="\195\129",["Abreve"]="\196\130",["Acirc"]="\195\130",["Acy"]="\208\144",["Afr"]="\240\157\148\132",["Agrave"]="\195\128",["Alpha"]="\206\145",["Amacr"]="\196\128",
 ["And"]="\226\169\147",["Aogon"]="\196\132",["Aopf"]="\240\157\148\184",["ApplyFunction"]="\226\129\161",["Aring"]="\195\133",["Ascr"]="\240\157\146\156",["Assign"]="\226\137\148",["Atilde"]="\195\131",["Auml"]="\195\132",["Backslash"]="\226\136\150",
 ["Barv"]="\226\171\167",["Barwed"]="\226\140\134",["Bcy"]="\208\145",["Because"]="\226\136\181",["Bernoullis"]="\226\132\172",["Beta"]="\206\146",["Bfr"]="\240\157\148\133",["Bopf"]="\240\157\148\185",["Breve"]="\203\152",["Bscr"]="\226\132\172",
@@ -2140,7 +2318,7 @@ for k, v in pairs({
 ["xwedge"]="\226\139\128",["yacute"]="\195\189",["yacy"]="\209\143",["ycirc"]="\197\183",["ycy"]="\209\139",["yen"]="\194\165",["yfr"]="\240\157\148\182",["yicy"]="\209\151",["yopf"]="\240\157\149\170",["yscr"]="\240\157\147\142",
 ["yucy"]="\209\142",["yuml"]="\195\191",["zacute"]="\197\186",["zcaron"]="\197\190",["zcy"]="\208\183",["zdot"]="\197\188",["zeetrf"]="\226\132\168",["zeta"]="\206\182",["zfr"]="\240\157\148\183",["zhcy"]="\208\182",
 ["zigrarr"]="\226\135\157",["zopf"]="\240\157\149\171",["zscr"]="\240\157\147\143",["zwj"]="\226\128\141",["zwnj"]="\226\128\140"
-}) do ENTITIES[k] = v end
+}
 
 local function encode_utf8(cp)
   if cp < 0x80 then return string.char(cp) end

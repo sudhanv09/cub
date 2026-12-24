@@ -315,7 +315,7 @@ local function start_section_job(tree, section, prev_blocks)
   local function step()
     local job = section._job
     if not job or job.cancelled then return end
-    local deadline = os.clock() + 0.0015
+    local deadline = os.clock() + 0.0012
     while coroutine.status(job.co) ~= "dead" do
       local ok, res = coroutine.resume(job.co)
       if not ok then
