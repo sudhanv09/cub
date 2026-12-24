@@ -550,6 +550,24 @@ end)
 cub.hook("after_save", function(buf) cub.echo.show("wrote " .. buf.path) end)
 ```
 
+### Packages
+A package is a folder in `~/.config/cub/pkgs/` with an `init.lua`. Load it from your own `init.lua`, or try it with `M-x load_package`:
+
+```lua
+cub.use("hello", { who = "you" })
+```
+
+```lua
+-- ~/.config/cub/pkgs/hello/init.lua
+return {
+  setup = function(pkg, opts)        -- pkg.name, pkg.dir
+    cub.command("hello", function() cub.echo.show("hello " .. opts.who) end, "Say hello")
+  end,
+}
+```
+
+`require "hello.words"` loads `words.lua` from the same folder, and `require "my_keys"` loads `~/.config/cub/my_keys.lua`. A package that fails shows its error, and the rest of `init.lua` still runs. A loaded package cannot be unloaded yet: restart cub after changing it.
+
 | Setting | Default | Meaning |
 | :--- | :--- | :--- |
 | `keys` | `"emacs"` | Keybinding preset (`"emacs"` or `"cua"`) |

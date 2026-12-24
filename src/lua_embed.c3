@@ -28,6 +28,7 @@ const LuaModule[*] LUA_MODULES = {
   { "places", $embed("../lua/places.lua") },
   { "cmd.compile", $embed("../lua/cmd/compile.lua") },
   { "hooks", $embed("../lua/hooks.lua") },
+  { "packages", $embed("../lua/packages.lua") },
   { "proc", $embed("../lua/proc.lua") },
   { "echo", $embed("../lua/echo.lua") },
   { "buffer", $embed("../lua/buffer.lua") },

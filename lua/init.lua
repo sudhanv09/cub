@@ -25,6 +25,7 @@
 --   cub.config, cub.bind(keys, cmd), cub.command(name, fn, doc), cub.hook(name, fn),
 --   cub.buffer, cub.view, cub.edit, cub.echo, cub.vars, cub.modes,
 --   cub.faces, cub.themes, cub.decor, cub.window, cub.keymap, cub.prompt, cub.timer, cub.commands
+--   cub.use(name, opts), cub.packages   see packages.lua
 --   cub.load_init()   loads the user's init file and themes in --batch
 -- Returns a module table:
 --   init.view         the view created at startup
@@ -203,6 +204,8 @@ cub = {
   bind = function(keys, cmd) keymap.bind(keymap.global, keys, cmd) end,
   command = commands.define,
   hook = hooks.add,
+  use = require("packages").use,
+  packages = require "packages",
   buffer = buffer,
   view = view,
   edit = require "edit",
