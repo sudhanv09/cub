@@ -168,6 +168,22 @@ Each language needs its grammar, a library named `libtree-sitter-<language>.so`.
 
 Headings fold through the `doc` fold provider (`cub.config.fold_provider = "doc"` selects it explicitly); Markdown headings fold on their underline for setext headings, and fenced code blocks fold on their first line. Markdown structure commands check the heading structure they would produce before changing any text: if a move, indent or insertion would create, remove or alter headings by accident (for example an unclosed fence swallowing a heading), nothing is changed and the echo area says why; a heading requested inside a closed code block is placed after the block. Ordered lists renumber after list commands; Org respects `[@N]` counters, and Markdown continuation lines and fenced code bodies follow the marker width when `9.` becomes `10.`. Org links follow web links with `cub.config.org_link_opener` (default `xdg-open`), file links with `::line` and `::*Heading` inside cub, and internal heading, `CUSTOM_ID` and `<<target>>` links; `shell:` and `elisp:` links are refused. Markdown links use `[text](url)` (URLs with spaces or parentheses are written `<...>`), follow file links relative to the file and GitHub-style `#heading` anchors, and resolve reference links through the document model; `C-c C-x C-f` accepts `b`, `i`, `c`, `s` for bold, italic, code and strike, and raw `~` / `` ` `` where unambiguous. Markdown headings are levels 1-6 (promoting/demoting changes the setext underline or `#` run and its closing sequence; demoting past 6 does nothing and says so). `Tab`, `S-Tab`, `M-Up`, `M-Down` and `M-g i` keep their global meanings outside these buffers.
 
+### Notes (`C-c n`)
+Denote-style notes in `notes_directory` (default `~/notes`), named
+`YYYYMMDDTHHMMSS--title__tag1_tag2.org` (or `.md`; `notes_format` is `org` or `markdown`).
+`notes_journal_title` sets the title of a new journal note. Front matter follows Denote: Org
+`#+title:`, `#+date:`, `#+filetags:`, `#+identifier:`; Markdown YAML `title`, `date`, `tags`,
+`identifier`.
+
+| Key | Action |
+| :--- | :--- |
+| `C-c n n` | New note: prompts for title and tags (completion from existing names); `C-u` asks for the format. Opens an unsaved buffer with front matter; nothing is written until you save. Asks before creating a missing directory. |
+| `C-c n j` | Open today's journal note (tag `journal`), creating it if needed; another call the same day adds a time heading. |
+| `C-c n f` | Find a note over titles, tags and dates from the file names, newest first, with preview. |
+| `C-c n s` | Search note contents with `rg`, using the same search UI as `search_files`. |
+| `C-c n l` | Insert a link to a note at point: `[[denote:ID][title]]` in Org, `[title](denote:ID)` in Markdown. |
+| `C-c C-o` | Follow a `denote:` link at point (also with `::*Heading` or `::#custom_id`); the identifier is looked up in the note names, so links survive renaming. |
+
 ### Typing aids
 On by default; turn one off with `M-x electric_pair_mode`, or in `init.lua` with `cub.modes.disable_minor(nil, "electric_pair_mode")`.
 

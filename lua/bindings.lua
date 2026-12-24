@@ -33,6 +33,7 @@ local MODULES = {
   "cmd.doc_edit",
   "cmd.search_lines",
   "cmd.grep",    -- rg and fd (M-s r, M-s f)
+  "cmd.notes",   -- Denote-style notes (C-c n)
   "cmd.macro",
   "cmd.register",
   "cmd.rect",

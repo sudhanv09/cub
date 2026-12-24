@@ -2642,6 +2642,10 @@ commands.define("doc_open_link", function()
     return
   end
   local low = target:lower()
+  if low:sub(1, 7) == "denote:" then
+    require("cmd.notes").follow_link(buf, v, target:sub(8))
+    return
+  end
   for _, pat in ipairs(fmt.link.forbidden_prefixes) do
     if low:match(pat) then
       echo.error("Refusing to run link: " .. target)
@@ -2908,5 +2912,7 @@ if md_spec then
   md_spec.cleanup = clear_org_decor
   modes.gen = modes.gen + 1
 end
+
+M.follow_file_link = follow_file
 
 return M

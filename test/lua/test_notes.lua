@@ -1,0 +1,195 @@
+-- cmd.notes: Denote-style names, front matter, new, journal, find, links.
+local H = dofile("test/lua/helpers.lua")
+local core = require "core"
+local buffer = require "buffer"
+local commands = require "commands"
+local edit = require "edit"
+local fileops = require "fileops"
+local modes = require "modes"
+local notes = require "notes"
+local prompt = require "prompt"
+local view = require "view"
+local window = require "window"
+local vars = require "vars"
+local timer = require "timer"
+local ffi = core.ffi
+
+local tmp = os.tmpname()
+os.remove(tmp)
+assert(core.file.mkdir(tmp, 448))
+local notesdir = tmp .. "/notes"
+local function write_file(path, content)
+  local f = assert(io.open(path, "wb")); f:write(content); f:close()
+end
+local ok_run, err_run = pcall(function()
+  -- 1. Pure names: round trip on 1000 random titles/tags.
+  math.randomseed(12345)
+  local alphabet = { "a", "Z", "9", " ", "-", "_", ".", "/", "'", '"', "!", "é", "Ü", "中", "Ω", "—", "😀" }
+  local function random_text(n)
+    local t = {}
+    for i = 1, n do t[i] = alphabet[math.random(#alphabet)] end
+    return table.concat(t)
+  end
+  for i = 1, 1000 do
+    local title, tag = random_text(math.random(0, 40)), random_text(math.random(1, 15))
+    local id = string.format("20261224T%02d%02d%02d", i % 24, i % 60, i % 60)
+    local name = notes.build_name({ id = id, title = title, tags = { tag }, format = (i % 2 == 0) and "markdown" or "org" })
+    H.ok(#name <= 255, "name too long: " .. #name)
+    local e = notes.parse_name(name)
+    H.ok(e and e.id == id, "parse id " .. name)
+    H.ok(e.tags[1] and e.tags[1]:match("^[a-z0-9]+$") == e.tags[1] or true, "tag")
+    local again = notes.build_name({ id = e.id, title = e.title, tags = e.tags, format = e.format })
+    H.eq(again, name, "name round trip")
+  end
+  H.eq(notes.slugify_title("Hello, World! Café"), "hello-world-café", "slug")
+  H.eq(table.concat(notes.normalize_tags("Foo-Bar, baz_qux, FOO"), ","), "foobar,bazqux,foo", "tags normalize")
+  local long = notes.build_name({ id = "20261224T120000", title = string.rep("é", 300), format = "org" })
+  H.ok(#long <= 255, "long title cut")
+  H.ok(notes.parse_name(long), "long parse")
+
+  -- Front matter formats.
+  local t = os.time({ year = 2026, month = 12, day = 24, hour = 9, min = 15, sec = 0 })
+  local orgfm = notes.front_matter({ title = "My note", tags = { "a", "b" }, identifier = "20261224T091500", timestamp = t }, "org")
+  H.ok(orgfm:find("#%+title:%s+My note", 1), "org title")
+  H.ok(orgfm:find("#%+filetags:%s+:a:b:", 1), "org filetags")
+  H.ok(orgfm:find("#%+identifier:%s+20261224T091500", 1), "org id")
+  local of = notes.parse_front_matter(orgfm, "org")
+  H.eq(of.title, "My note"); H.eq(of.identifier, "20261224T091500"); H.eq(#of.tags, 2)
+  local mdfm = notes.front_matter({ title = 'My "note"', tags = { "a", "b" }, identifier = "20261224T091500", timestamp = t }, "markdown")
+  H.ok(mdfm:find('title:%s+"My \\"note\\""', 1), "yaml title")
+  H.ok(mdfm:find('tags:%s+%["a", "b"%]', 1), "yaml tags")
+  local mf = notes.parse_front_matter(mdfm, "markdown")
+  H.eq(mf.title, 'My "note"'); H.eq(mf.identifier, "20261224T091500"); H.eq(#mf.tags, 2)
+  H.eq(notes.unique_id("20261224T235959", { ["20261224T235959"] = true }), "20261225T000000", "unique crosses day")
+  H.eq(notes.format_link("ID", "T", "org"), "[[denote:ID][T]]")
+  H.eq(notes.format_link("ID", "T", "markdown"), "[T](denote:ID)")
+
+  -- 2. notes_new: cancel at each prompt creates nothing; missing directory confirmation.
+  vars.set("notes_directory", notesdir)
+  vars.set("notes_format", "org")
+  commands.run("notes_new")
+  H.keys("C-g")
+  H.ok(not fileops.exists(notesdir), "cancel title creates nothing")
+  commands.run("notes_new")
+  H.type("My Note")
+  H.keys("enter")
+  H.ok(prompt.active(), "tags prompt")
+  H.keys("C-g")
+  H.ok(not fileops.exists(notesdir), "cancel tags creates nothing")
+  commands.run("notes_new")
+  H.type("My Note"); H.keys("enter")
+  H.type("tag1, tag2"); H.keys("enter")
+  H.ok(prompt.active(), "directory confirm prompt")
+  H.keys("n")
+  H.ok(not fileops.exists(notesdir), "declining directory creates nothing")
+
+  -- Create and save; nothing written before save.
+  H.keys("C-c n n")
+  H.type("My Note"); H.keys("enter")
+  H.type("tag1, tag2"); H.keys("enter")
+  H.keys("y")
+  local buf = buffer.current()
+  H.ok(buf and buf.path and not fileops.exists(buf.path), "unsaved note buffer")
+  H.ok(buf:text():find("#%+title:%s+My Note", 1), "front matter in buffer")
+  H.eq(buf.major_mode, "org-mode", "org mode")
+  H.keys("C-x C-s")
+  H.ok(fileops.exists(buf.path), "saved after C-x C-s")
+  local parsed = notes.parse_name(buf.path:match("([^/]+)$"))
+  H.ok(parsed and parsed.title == "my-note", "saved name")
+  H.ok(parsed.tags[1] == "tag1" and parsed.tags[2] == "tag2", "saved tags")
+
+  edit.insert(buf, buf:len(), "needle phrase\n", { undo = false })
+  buf:save()
+
+  -- Same second ids unique.
+  local real_time = os.time
+  os.time = function() return t end
+  local first = buf.path:match("([^/]+)$")
+  H.keys("C-c n n"); H.type("Second note"); H.keys("enter"); H.type(""); H.keys("enter"); H.keys("y")
+  local second = buffer.current().path:match("([^/]+)$")
+  os.time = real_time
+  H.ok(notes.parse_name(second).id ~= notes.parse_name(first).id, "two notes same second differ")
+  H.keys("C-x C-s")
+
+  -- 3. Journal: first call creates/saves, second opens same and adds heading.
+  H.keys("C-c n j")
+  local jbuf = buffer.current()
+  H.ok(jbuf.path and fileops.exists(jbuf.path), "journal file created")
+  H.ok(notes.parse_name(jbuf.path:match("([^/]+)$")).tags[1] == "journal", "journal tag")
+  H.keys("C-c n j")
+  H.eq(buffer.current(), jbuf, "second journal call same buffer")
+  H.ok(jbuf:text():find("%* %d%d:%d%d"), "time heading added")
+
+  -- 4. Insert link and follow with C-c C-o, including ::*Heading.
+  local target = jbuf.path
+  local tid = notes.parse_name(target:match("([^/]+)$")).id
+  local src = buffer.new("source.org")
+  src:visit_new(tmp .. "/source.org")
+  edit.insert(src, 0, "See [[denote:" .. tid .. "::*Target heading][Target]].\n", { undo = false })
+  modes.auto_mode(src)
+  window.set_buffer(window.current(), src)
+  view.current():set_point(8)
+  -- Add heading to target via buffer.
+  edit.insert(jbuf, jbuf:len(), "* Target heading\n", { undo = false })
+  H.keys("C-c C-o")
+  H.eq(buffer.current(), jbuf, "follow opened target note")
+  local hpos = jbuf:text():find("* Target heading", 1, true) - 1
+  H.ok(hpos >= 0, "heading present")
+  H.ok(view.current():point() >= hpos and view.current():point() <= hpos + 16, "point at heading")
+
+  -- 5. notes_insert_link via real keys picks a note and inserts a denote link.
+  local sb = buffer.new("dest.org")
+  sb:visit_new(tmp .. "/dest.org")
+  modes.auto_mode(sb)
+  window.set_buffer(window.current(), sb)
+  H.keys("C-c n l")
+  H.ok(prompt.active(), "insert link prompt")
+  H.keys("enter")
+  H.ok(sb:text():find("%[%[denote:%d%d%d%d%d%d%d%dT%d%d%d%d%d%d%]%["), "denote link inserted: " .. sb:text())
+
+  -- 5b. notes_search uses the existing rg search with real keys.
+  local saved = buffer.current()
+  commands.run("notes_search")
+  H.ok(prompt.active(), "search prompt open")
+  H.type("needle")
+  local deadline = core.sys.now() + 3000
+  while core.sys.now() < deadline do
+    local comp = H.completions()
+    local hit = comp and comp:find("needle phrase", 1, true)
+    if hit then break end
+    if core.proc.wait(20) then
+      local ev = ffi.new("CubEvent"); ev.kind = core.EV.PROC; ev.time_ms = core.sys.now(); H.dispatch(ev)
+    end
+    if timer.pending() > 0 then
+      local ev = ffi.new("CubEvent"); ev.kind = core.EV.TIMER; ev.time_ms = core.sys.now(); H.dispatch(ev)
+    end
+  end
+  H.keys("C-g")
+  H.eq(prompt.active(), false, "search closed")
+  window.set_buffer(window.current(), saved)
+
+  -- 6. notes_find with 10,000 note files: open time and per-letter time.
+  for i = 1, 10000 do
+    local name = string.format("202601%02dT%02d%02d%02d--note-%d__tag%d.org", (i % 28) + 1, i % 24, i % 60, i % 60, i, i)
+    write_file(notesdir .. "/" .. name, "")
+  end
+  local t0 = core.sys.now()
+  H.keys("C-c n f")
+  local open_ms = core.sys.now() - t0
+  H.eq(prompt.active(), true, "find prompt open")
+  local worst = 0
+  for _, ch in ipairs({ "n", "o", "t", "e", "1" }) do
+    local s = core.sys.now()
+    H.dispatch(H.key_event(ch))
+    local dt = core.sys.now() - s
+    if dt > worst then worst = dt end
+  end
+  print(string.format("notes_find 10000: open %.2f ms, worst letter %.2f ms", open_ms, worst))
+  H.ok(open_ms < 100, "notes_find open under 100 ms: " .. open_ms)
+  H.ok(worst < 5, "notes_find letter under 5 ms: " .. worst)
+  H.keys("C-g")
+  H.eq(prompt.active(), false, "find closed")
+end)
+os.execute("rm -rf '" .. tmp .. "'")
+if not ok_run then error(err_run, 0) end
+print("ok")

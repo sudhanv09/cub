@@ -121,6 +121,12 @@ function M.apply(map)
   -- Code folding.
   bind("C-c f f", "fold_toggle")
   bind("C-c tab", "fold_toggle")
+  -- Notes (Denote-style names): everything under C-c n.
+  bind("C-c n n", "notes_new")
+  bind("C-c n j", "notes_journal")
+  bind("C-c n f", "notes_find")
+  bind("C-c n s", "notes_search")
+  bind("C-c n l", "notes_insert_link")
   bind("C-c f c", "fold_close")
   bind("C-c f o", "fold_open")
   bind("C-c f S-m", "fold_close_all")

@@ -727,14 +727,7 @@ local function prompt_directory(dir)
   return path
 end
 
-commands.define("search_files", function()
-  local ask_dir = commands.prefix_arg ~= nil
-  local buf = buffer.current()
-  local dir = project.root(buf) or buffer_dir(buf)
-  if ask_dir then
-    dir = prompt_directory(dir)
-    if not dir then return end
-  end
+local function search_in_dir(dir)
   local src = grep_source(dir)
   local p = preview.start()
   local exported
@@ -814,6 +807,19 @@ commands.define("search_files", function()
       end
     end
   end
+end
+
+M.search = search_in_dir
+
+commands.define("search_files", function()
+  local ask_dir = commands.prefix_arg ~= nil
+  local buf = buffer.current()
+  local dir = project.root(buf) or buffer_dir(buf)
+  if ask_dir then
+    dir = prompt_directory(dir)
+    if not dir then return end
+  end
+  search_in_dir(dir)
 end, "Search the files of the project with rg, with preview (C-u: choose directory)")
 
 local function find_file_in_project()
