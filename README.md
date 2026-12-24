@@ -100,6 +100,7 @@ as one character.
 | Upcase / downcase / capitalize word | `M-u` / `M-l` / `M-c` |
 | Kill to end of line / kill whole line | `C-k` / `C-S-Backspace` |
 | Open line at point / join line / move line up & down | `C-o` / `M-^` / `M-Up` & `M-Down` |
+| CUA keys: indented new line below / above | `C-Enter` / `C-S-Enter` |
 | Indent / dedent / newline with auto-indent | `Tab` / `S-Tab` / `Enter` or `C-j` |
 | Indent region / shift region | `C-M-\` / `C-x Tab` |
 | Comment region or line end / comment line | `M-;` / `C-x C-;` |

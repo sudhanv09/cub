@@ -16,14 +16,15 @@
 --   open_line            C-o        inserts a newline at point, leaving point before it; with
 --                                   a numeric prefix N inserts N newlines (N=0 moves point to
 --                                   the end of the line)
---   open_line_below      C-enter    new empty line below, point on it
---   open_line_above      C-S-enter  new empty line above, point on it
+--   open_line_below      C-enter    new indented line below, point on it
+--   open_line_above      C-S-enter  new indented line above, point on it
 -- M.bind(map)
 local commands = require "commands"
 local buffer = require "buffer"
 local view = require "view"
 local edit = require "edit"
 local kill = require "cmd.kill"
+local indent = require "cmd.indent"
 
 local M = {}
 
@@ -237,19 +238,22 @@ end, "Insert a newline at point, leaving point before it")
 commands.define("open_line_below", function()
   local buf, v = buffer.current(), view.current()
   local _, hi = buf:bounds()
-  local _, finish = line_at(buf, v:point())
+  local line = buf:byte_to_line(v:point())
+  local _, finish = buf:line_bounds(line)
   finish = math.min(finish, hi)
-  edit.insert(buf, finish, "\n")
-  v:set_point(finish + 1)
-end, "Open an empty line below")
+  local ws = indent.open_indent(buf, line, false)
+  edit.insert(buf, finish, "\n" .. ws)
+  v:set_point(finish + 1 + #ws)
+end, "Open an indented line below")
 
 commands.define("open_line_above", function()
   local buf, v = buffer.current(), view.current()
   local lo = buf:bounds()
-  local start = line_at(buf, v:point())
-  start = math.max(lo, start)
-  edit.insert(buf, start, "\n")
-  v:set_point(start)
-end, "Open an empty line above")
+  local line = buf:byte_to_line(v:point())
+  local start = math.max(lo, (buf:line_bounds(line)))
+  local ws = indent.open_indent(buf, line, true)
+  edit.insert(buf, start, ws .. "\n")
+  v:set_point(start + #ws)
+end, "Open an indented line above")
 
 return M

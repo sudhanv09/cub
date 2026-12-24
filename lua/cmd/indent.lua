@@ -274,6 +274,27 @@ local function electric_newline(buf, v)
   basic.insert_text("\n" .. indent)
 end
 
+-- The indentation of a new line opened below line `line`, or above it: what Enter would give
+-- at the end of the last line with text before the new one. Without the electric rules, and
+-- with no such line, the indentation of `line`.
+function M.open_indent(buf, line, above)
+  if not electric(buf) then return indent_of(buf, line) end
+  local rules = rules_of(buf)
+  local first = buf:line_range()
+  local ref = above and line - 1 or line
+  local budget = MAX_SCAN
+  while ref >= first do
+    local code = line_code(buf, ref, rules)
+    if code:find("%S") then
+      return (next_indent(buf, rules, ref, indent_of(buf, ref), code, MAX_SCAN))
+    end
+    budget = budget - #code - 1
+    if budget < 0 then break end
+    ref = ref - 1
+  end
+  return indent_of(buf, line)
+end
+
 ---------------------------------------------------------------------------
 -- Commands
 ---------------------------------------------------------------------------

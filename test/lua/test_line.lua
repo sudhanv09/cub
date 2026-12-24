@@ -197,6 +197,38 @@ H.keys("S-right C-enter")
 check("ab\n\ncd", 3, "clears the selection")
 H.eq(sel(), "none")
 
+-- ... indented as Enter would indent
+do
+  local modes, buf = require "modes", H.buf()
+  local mode = buf.major_mode
+  modes.set_major(buf, "lua-mode")
+  H.set_text("if a then\n  b()\nend", 0)
+  H.keys("C-enter")
+  check("if a then\n  \n  b()\nend", 12, "below an opener")
+  H.keys("C-z")
+  H.eq(H.text(), "if a then\n  b()\nend", "one undo step")
+  H.set_text("if a then\n  b()\nend", 17)
+  H.keys("C-S-enter")
+  check("if a then\n  b()\n  \nend", 18, "above a closer")
+  H.set_text("  x = 1", 4)
+  H.keys("C-S-enter")
+  check("  \n  x = 1", 2, "above the first line")
+  H.set_text("", 0)
+  H.keys("C-enter")
+  check("\n", 1, "empty buffer")
+  H.set_text("  a", 0)
+  require("narrow").narrow(buf, 0, 3)
+  H.keys("C-S-enter")
+  check("  \n  a", 2, "narrowed")
+  require("narrow").widen(buf)
+  H.set_text("a", 0)
+  buf.read_only = true
+  H.keys("C-enter")
+  H.eq(H.text(), "a", "read-only")
+  buf.read_only = false
+  modes.set_major(buf, mode)
+end
+
 -- Numeric prefix arguments and undo (Emacs keys).
 require("bindings").apply("emacs")
 local function prefix(n)
