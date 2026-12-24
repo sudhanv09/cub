@@ -432,7 +432,7 @@ local function parse_table(p, views, i, parent)
   local j = i + 2
   local last_v = delim_v
   while j <= #views do
-    if p.tick and j % 32 == 0 then p.tick() end
+    if p.tick and j % 16 == 0 then p.tick() end
     local v = views[j]
     if vblank(p, v) then break end
     local t = vtext(p, v)
@@ -665,7 +665,7 @@ local function parse_paragraph(p, views, i, parent)
   local lines = {}
   local j = i
   while j <= #views do
-    if p.tick and j % 32 == 0 then p.tick() end
+    if p.tick and j % 16 == 0 then p.tick() end
     local v = views[j]
     -- setext underline (before block interruption: --- is both)
     if j > i and not v.lazy then
@@ -762,7 +762,7 @@ parse_blocks = function(p, views, parent, opts)
   local i = 1
   local out = {}
   while i <= #views do
-    if p.tick and i % 32 == 0 then p.tick() end
+    if p.tick and i % 16 == 0 then p.tick() end
     local v = views[i]
     if vblank(p, v) then
       i = i + 1
@@ -814,7 +814,7 @@ parse_blocks = function(p, views, parent, opts)
           local para_open = quote_is_para(qviews[#qviews])
           j = j + 1
           while j <= #views do
-            if p.tick and j % 32 == 0 then p.tick() end
+            if p.tick and j % 16 == 0 then p.tick() end
             local vv = views[j]
             local tt = vtext(p, vv)
             local i2, _ = vindent(p, vv)
@@ -852,7 +852,7 @@ parse_blocks = function(p, views, parent, opts)
           local endv
           local content_parts = {}
           while j <= #views do
-            if p.tick and j % 32 == 0 then p.tick() end
+            if p.tick and j % 16 == 0 then p.tick() end
             local vv = views[j]
             local tt = vtext(p, vv)
             local i2, _ = vindent(p, vv)
@@ -967,7 +967,7 @@ parse_blocks = function(p, views, parent, opts)
             local last_item_v = vv
             local saw_blank = false
             while k <= #views do
-              if p.tick and k % 32 == 0 then p.tick() end
+              if p.tick and k % 16 == 0 then p.tick() end
               local nv = views[k]
               local ni, nt = vindent(p, nv)
               if vblank(p, nv) then
@@ -1674,7 +1674,7 @@ local function split_sections(text, tick)
   local pos = 1
   local li = 0
   while pos <= n do
-    if tick and li % 64 == 0 and li > 0 then tick() end
+    if tick and li % 32 == 0 and li > 0 then tick() end
     local nl = text:find("\n", pos, true)
     local raw
     local finish_pos
@@ -2016,7 +2016,7 @@ function MarkdownTree:_schedule_scan_job(job)
   local self = self
   local function step()
     if self._scan_job ~= job or job.cancelled then return end
-    local ok = job_step(job, self._scan_budget_ms or 0.7)
+    local ok = job_step(job, self._scan_budget_ms or 0.5)
     if job.done then
       self:_apply_scan_job(job)
     else
@@ -2081,7 +2081,7 @@ function MarkdownTree:apply_edit(start, new_finish, old_len, read)
   end
   local job = job_new(self, read, k1, scan_start, delta, new_total, min_boundary, shift_from)
   local budget = self._scan_budget_ms
-  local ok = job_step(job, budget or 0.7)
+  local ok = job_step(job, budget or 0.5)
   if ok then
     self:_apply_scan_job(job)
   else
