@@ -556,7 +556,7 @@ cub.hook("after_save", function(buf) cub.echo.show("wrote " .. buf.path) end)
 | `ui.line_spacing` | `0` | Extra pixels below every line |
 | `ui.gamma_correct` | `true` | Blend glyph edges in linear light |
 | `indent_width` / `indent_with_tabs` | `2` / `false` | Buffer-local indent unit for `Tab`, `S-Tab` and `Enter` |
-| `trim_trailing_whitespace` / `ensure_final_newline` | `false` / `false` | Buffer-local; applied on save |
+| `trim_trailing_whitespace` / `ensure_final_newline` | `false` / `false` | Buffer-local; applied on save. `"changed"` trims only the lines changed since the last commit (no repository: since opened) |
 | `word_char(ch)` | letters, digits, `_`, non-ASCII | Buffer-local predicate for word commands |
 | `kill_ring_size` | `60` | Entries kept in the kill ring |
 | `theme` | `"dark"` | Color theme, see [Themes](#themes) |

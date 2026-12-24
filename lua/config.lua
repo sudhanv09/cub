@@ -14,7 +14,8 @@
 --   Editing (read by the command modules):
 --   indent_width             2       columns per indent level
 --   indent_with_tabs         false   indent with '\t' instead of spaces
---   trim_trailing_whitespace false   before_save: strip trailing spaces/tabs on every line
+--   trim_trailing_whitespace false   before_save: strip trailing spaces/tabs on every line,
+--                                    or with "changed" on the lines changed (cmd/indent)
 --   ensure_final_newline     false   before_save: add a final '\n' if missing
 --   word_char(ch) -> bool            ch is one UTF-8 character; default: letters, digits,
 --                                    '_' and any non-ASCII character
@@ -142,9 +143,10 @@ vars.define("indent_with_tabs", {
 
 vars.define("trim_trailing_whitespace", {
   default = false,
-  type = "boolean",
+  type = { enum = { false, true, "changed" } },
   buffer_local = true,
-  doc = "Strip trailing spaces and tabs on save.",
+  doc = "Strip trailing spaces and tabs on save: true on every line, \"changed\" on the lines "
+    .. "changed since the last commit (without a repository: since the file was opened).",
 })
 
 vars.define("ensure_final_newline", {

@@ -34,10 +34,13 @@
 --                                   spaces) from the line / each selected line
 -- before_save hooks (installed by this module): trim trailing whitespace and/or ensure a
 -- final newline when the settings are on; the edits belong to the saving command's undo step.
+-- trim_trailing_whitespace = "changed" trims only the lines changed since the last commit
+-- (Git: HEAD, jj: @-), or since the file was opened when it is in no repository.
 --
 -- API
 --   M.electric_close(text)   after `text` was typed: reindents the line when it is a closer
 local commands = require "commands"
+local core = require "core"
 local keymap = require "keymap"
 local buffer = require "buffer"
 local view = require "view"
@@ -521,12 +524,77 @@ commands.define("dedent", function()
   end
 end, "Remove one indent unit from the line or selected lines")
 
+---------------------------------------------------------------------------
+-- trim_trailing_whitespace = "changed"
+---------------------------------------------------------------------------
+
+-- buf -> its text as opened, for files in no repository. Taken from the disk at the first
+-- save that asks, which still holds it.
+local opened = setmetatable({}, { __mode = "k" })
+
+hooks.add("buffer_loaded", function(buf) opened[buf] = nil end)
+
+local function disk_text(path)
+  local f = io.open(path, "rb")
+  if not f then return "" end
+  local text = f:read("*a") or ""
+  f:close()
+  return text
+end
+
+-- What the changes of `buf` are counted from: the committed text of its file, "" for one
+-- not committed yet; the text as opened without a repository. nil when it cannot be read.
+local function base_text(buf)
+  if not buf.path then return "" end
+  local real = core.file.realpath(buf.path) or buf.path
+  local vcs = require "vcs"
+  local kind, root = vcs.detect(real:match("^(.*)/") or ".")
+  root = kind and (core.file.realpath(root) or root)
+  local prefix = kind and (root:gsub("/$", "") .. "/")
+  if not kind or real:sub(1, #prefix) ~= prefix then
+    local text = opened[buf] or disk_text(buf.path)
+    opened[buf] = text
+    return text
+  end
+  -- Only a command can wait for a program.
+  if not commands.running() then return nil end
+  local rel = real:sub(#prefix + 1)
+  local r = require("proc").run {
+    cmd = kind == "git" and { "git", "--no-pager", "show", "HEAD:" .. rel }
+      or { "jj", "--ignore-working-copy", "--no-pager", "--color=never", "file", "show",
+        "-r", "@-", "--", rel },
+    cwd = root,
+  }
+  if not r then return nil end
+  if r.code == 0 then return r.out end
+  for _, new in ipairs { "does not exist", "exists on disk", "invalid object name", "No such path" } do
+    if r.err:find(new, 1, true) then return "" end
+  end
+end
+
+-- The numbers of the lines that differ from the base: a set, empty when there is none.
+local function changed_lines(buf)
+  local base, set = base_text(buf), {}
+  if not base then return set end
+  local text = buf:text()
+  base = base:gsub("\r\n", "\n")
+  -- A last line that only gained its newline is the same line.
+  if base ~= "" and base:sub(-1) ~= "\n" then base = base .. "\n" end
+  if text ~= "" and text:sub(-1) ~= "\n" then text = text .. "\n" end
+  for _, h in ipairs(require("diff").lines(base, text)) do
+    for line = h[3] - 1, h[3] + h[4] - 2 do set[line] = true end
+  end
+  return set
+end
+
 hooks.add("before_save", function(buf)
   local narrow = package.loaded.narrow
   local is_narrow = narrow and narrow.active and narrow.active(buf)
   local trim = vars.get("trim_trailing_whitespace", buf)
   local final_nl = vars.get("ensure_final_newline", buf)
   if not trim and not final_nl then return end
+  -- The lines to trim; nil: all of them.
+  local only = trim == "changed" and changed_lines(buf) or nil
 
   if is_narrow then
     -- Pass 1: cleanups inside the narrowed region stay normal undoable steps.
@@ -534,7 +602,7 @@ hooks.add("before_save", function(buf)
     if trim then
       for line = buf:line_count() - 1, 0, -1 do
         local ls, le = buf:line_bounds(line)
-        if ls >= lo and le <= hi then
+        if ls >= lo and le <= hi and (not only or only[line]) then
           local text = buf:read(ls, le - ls)
           local trimmed = text:match("^(.-)[ \t]+$")
           if trimmed then edit.delete(buf, ls + #trimmed, le) end
@@ -555,7 +623,7 @@ hooks.add("before_save", function(buf)
     if trim then
       for line = buf:line_count() - 1, 0, -1 do
         local ls, le = buf:line_bounds(line)
-        if ls < lo or le > hi then
+        if (ls < lo or le > hi) and (not only or only[line]) then
           local text = buf:read(ls, le - ls)
           local trimmed = text:match("^(.-)[ \t]+$")
           if trimmed then
@@ -579,10 +647,12 @@ hooks.add("before_save", function(buf)
 
   if trim then
     for line = buf:line_count() - 1, 0, -1 do
-      local ls, le = buf:line_bounds(line)
-      local text = buf:read(ls, le - ls)
-      local trimmed = text:match("^(.-)[ \t]+$")
-      if trimmed then edit.delete(buf, ls + #trimmed, le, { allow_outside_narrow = true }) end
+      if not only or only[line] then
+        local ls, le = buf:line_bounds(line)
+        local text = buf:read(ls, le - ls)
+        local trimmed = text:match("^(.-)[ \t]+$")
+        if trimmed then edit.delete(buf, ls + #trimmed, le, { allow_outside_narrow = true }) end
+      end
     end
   end
   if final_nl then
