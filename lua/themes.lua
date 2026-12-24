@@ -275,6 +275,13 @@ local function derive_faces(c, p)
     diff_added = on_default(green),
     diff_removed = on_default(red),
     diff_hunk = on_default(cyan),
+    vcs_added = on_default(green),
+    vcs_changed = on_default(text(p.yellow)),
+    vcs_removed = on_default(red),
+    vcs_blame_recent = on_default(green),
+    vcs_blame_mid = on_default(text(p.yellow)),
+    vcs_blame_old = on_default(blue),
+    vcs_blame_uncommitted = on_default(red),
   }
 end
 

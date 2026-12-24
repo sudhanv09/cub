@@ -21,6 +21,7 @@
 --                     on_stdout(chunk) (r.out is then ""). A cancelled job calls no
 --                     callback and ends. Nothing runs once the repository is gone.
 --   job:done()
+--   job:kill()                             kills the job's programs; no more callbacks
 --   vcs.network_env(job, cb)              cb(env) for a program that may ask for a password:
 --                     the askpass when there is one, otherwise ssh in BatchMode
 --   vcs.records(each) -> feed(chunk)      each(data, from, to) for the NUL-terminated
@@ -65,6 +66,18 @@
 --   pull(job, cb(r))
 --   push(job, cb(r, message, question))   r.pushed says what went where. message
 --       without r: nothing was run. question = { text, run(job, cb) }: push after a yes
+--   base(job, path, cb(text | nil, message))   the file's text in the comparison base:
+--       Git's index, jj's parent of the working copy; nil when the file is untracked,
+--       ignored, deleted or a gitlink. For a new jj file the base is "".
+--   blame(job, path, content, rev, handlers)   blame `content` (buffer line endings) for
+--       path; rev nil is the current revision (Git: HEAD, jj: @-). handler fields:
+--       commit(meta) when a meta is first known, group(first, count, meta) for lines
+--       first .. first + count - 1 (0-based in content, slices of the same commit may
+--       come in any order), flush() after a chunk of output, done(ok, message) at the end.
+--       meta = { id, commit_id?, author, time (unix seconds or nil), boundary?,
+--       has_parent = bool, uncommitted = bool? }. Lines with no commit (--contents
+--       lines Git cannot match, lines not in a jj revision) have meta.uncommitted.
+--   commit_message(job, id, cb(text | nil, message))   the whole commit message.
 local core = require "core"
 local proc = require "proc"
 local echo = require "echo"
@@ -138,6 +151,13 @@ function Job:done()
   -- The word of a finished action must not stay; what it has to say comes after.
   if self.label and echo.last == self.label .. "..." then echo.show("") end
   if self.repo.current == self then start_next(self.repo) end
+end
+
+function Job:kill()
+  if self.finished then return end
+  self.cancelled = true
+  for p in pairs(self.procs) do p:kill() end
+  if not next(self.procs) then self:done() end
 end
 
 function Job:run(argv, opts, cb)

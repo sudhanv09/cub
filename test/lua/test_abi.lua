@@ -24,6 +24,9 @@ eq(ffi.sizeof("CubFace"), 24, "CubFace size")
 eq(ffi.sizeof("CubFamily"), 32, "CubFamily size")
 eq(ffi.sizeof("CubSpan"), 24, "CubSpan size")
 eq(ffi.sizeof("CubInline"), 32, "CubInline size")
+eq(ffi.sizeof("CubLineMark"), 16, "CubLineMark size")
+eq(ffi.offsetof("CubLineMark", "line"), 0)
+eq(ffi.offsetof("CubLineMark", "face"), 8)
 eq(ffi.offsetof("CubInline", "text"), 8)
 eq(ffi.offsetof("CubInline", "len"), 16)
 eq(ffi.offsetof("CubInline", "face"), 24)
@@ -574,6 +577,21 @@ local checks = {
     eq(C.cub_view_set_inline(99999, a, 1), -1)
     eq(C.cub_view_set_inline(view, nil, 0), 0)
   end,
+  cub_view_set_marks = function()
+    local m = ffi.new("CubLineMark[2]", { { 1, 3, 0 }, { 4, 3, 0 } })
+    eq(C.cub_view_set_marks(view, m, 2), 0)
+    eq(C.cub_view_set_marks(view, nil, 0), 0)
+    eq(C.cub_view_set_marks(view, m, -1), -7)
+    eq(C.cub_view_set_marks(view, nil, 1), -7)
+    m[0].line = 5 -- not sorted
+    eq(C.cub_view_set_marks(view, m, 2), -7)
+    m[0].line = -1
+    eq(C.cub_view_set_marks(view, m, 2), -7)
+    m[0].line = 1
+    m[0].face = core.ui.MAX_FACES
+    eq(C.cub_view_set_marks(view, m, 2), -7)
+    eq(C.cub_view_set_marks(99999, m, 1), -1)
+  end,
   cub_view_set_folds = function()
     local f = ffi.new("CubFoldRange[1]", { { 0, 1 } })
     eq(C.cub_view_set_folds(view, f, 1), 0)
@@ -877,7 +895,7 @@ local run_order = {
   "cub_ui_set_echo", "cub_ui_set_mode_line", "cub_ui_redraw",
   "cub_ui_metrics", "cub_view_set_rect", "cub_view_set_mode_line", "cub_view_set_prompt",
   "cub_ui_set_views", "cub_view_scrollbar", "cub_ui_set_face", "cub_view_pos_rect", "cub_view_set_style", "cub_view_set_spans",
-  "cub_view_set_folds", "cub_view_set_narrow", "cub_view_scroll_by_px",
+  "cub_view_set_folds", "cub_view_set_narrow", "cub_view_scroll_by_px", "cub_view_set_marks",
   "cub_view_scroll_by_rows", "cub_view_ensure_visible", "cub_view_recenter_anchor",
   "cub_view_visual_move", "cub_view_visual_line_bounds", "cub_view_visible_range",
   "cub_view_set_layout_spans", "cub_view_set_inline", "cub_view_page_rows",

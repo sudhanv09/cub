@@ -66,6 +66,8 @@ struct UiView
   PointXCache point_x_cache;
   PointXCache scroll_x_cache;
   InlineSet inl; // inline text (cub_view_set_inline)
+  CubLineMark[] marks; // line marks (cub_view_set_marks)
+  sz marks_len;
   WrapCache wrap_cache;
   VisualRow[] rows;
   sz rows_len;
@@ -80,6 +82,7 @@ fn void UiView.release(&self)
   self.layout_spans.free();
   self.folds.free();
   self.inl.free();
+  if (self.marks.len > 0) free(self.marks);
   self.point_x_cache.free_store();
   self.scroll_x_cache.free_store();
   self.wrap_cache.free_store();
@@ -679,7 +682,7 @@ fn void ui_draw_view(UiState* u, UiView* v, CubViewRect* rect, String mode_left,
       v.syntax_layout_spans.free();
       v.syntax_key = {};
     }
-    u.r.draw_view(v.rows[:v.rows_len], &v.state, text, &v.spans, &nb, &v.folds, &vcfg, &layout, u.layout_gen, v.layout_gen, &v.scroll_x_cache, &v.syntax_spans);
+    u.r.draw_view(v.rows[:v.rows_len], &v.state, text, &v.spans, &nb, &v.folds, &vcfg, &layout, u.layout_gen, v.layout_gen, &v.scroll_x_cache, &v.syntax_spans, v.marks[:v.marks_len]);
     u.r.draw_prompt(v.prompt, v.prompt_face, &vcfg, &layout);
     u.r.draw_mode_line(mode_left, mode_right, text, v.state.point, v.state.scroll_line, &vcfg, &layout, &nb, &v.folds,
                        v.rows[:v.rows_len], v.state.wrap != 0, v.state.scroll_row_byte, v.state.scroll_y_px);
@@ -921,7 +924,13 @@ fn int cub_view_set(long view, CubViewState* state) @export("cub_view_set")
     v.wrap_cache.invalidate();
     v.row_key.valid = false;
   }
-  if (v.state.buf != state.buf) v.inl.free(); // its positions belong to the old text
+  if (v.state.buf != state.buf)
+  {
+    v.inl.free(); // its positions belong to the old text
+    if (v.marks.len > 0) free(v.marks);
+    v.marks = {};
+    v.marks_len = 0;
+  }
   v.state = *state;
   ui_state().redraw = true;
   return CUB_OK;
@@ -1306,6 +1315,29 @@ fn int cub_view_set_layout_spans(long view, CubSpan* spans, int count) @export("
 // The number of visual rows from the view's point in `dir` whose cumulative
 // height fits the viewport's text area, at least 1. Paging steps by rows, so
 // a tall row never scrolls past the line under it.
+fn int cub_view_set_marks(long view, CubLineMark* marks, int count) @export("cub_view_set_marks")
+{
+  UiView* v = ui_view(view);
+  if (v == null) return CUB_E_BAD_HANDLE;
+  if (count < 0 || (count > 0 && marks == null)) return CUB_E_INVALID;
+  for (int i = 0; i < count; i++)
+  {
+    if (marks[i].line < 0 || marks[i].face < 0 || marks[i].face >= MAX_FACES) return CUB_E_INVALID;
+    if (i > 0 && marks[i].line < marks[i - 1].line) return CUB_E_INVALID;
+  }
+  if (v.marks.len > 0) free(v.marks);
+  v.marks = {};
+  v.marks_len = 0;
+  if (count > 0)
+  {
+    v.marks = mem::new_array(CubLineMark, count);
+    for (int i = 0; i < count; i++) v.marks[i] = marks[i];
+    v.marks_len = count;
+  }
+  ui_state().redraw = true;
+  return CUB_OK;
+}
+
 fn int cub_view_page_rows(long view, int dir) @export("cub_view_page_rows")
 {
   TextBuf* text;

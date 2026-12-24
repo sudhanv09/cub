@@ -242,4 +242,181 @@ function M.push(job, cb)
   end)
 end
 
+---------------------------------------------------------------------------
+-- Changed lines and blame
+---------------------------------------------------------------------------
+
+local function norm_eol(s)
+  if s:find("\r\n", 1, true) then return (s:gsub("\r\n", "\n")) end
+  return s
+end
+
+local function text_lines(s)
+  if s == "" then return 0 end
+  local n = select(2, s:gsub("\n", ""))
+  return s:sub(-1) == "\n" and n or n + 1
+end
+
+-- In a colocated repository Git knows the ignore rules; jj has no read-only query for them.
+local function git_ignored(job, path, cb)
+  if not core.file.stat(job.repo.root .. "/.git") then return cb(false) end
+  job:run({ "git", "--no-pager", "--no-optional-locks", "check-ignore",
+    "-q", "--no-index", "--", path }, {}, function(r) cb(r.code == 0) end)
+end
+
+function M.base(job, path, cb)
+  job:run(read("file", "show", "-r", "@-", "--", path), { parse = true }, function(r)
+    if r.code == 0 then return cb(r.out) end
+    local message = failure(r)
+    if r.code == 127 or not message:find("No such path", 1, true) then return cb(nil, message) end
+    git_ignored(job, path, function(ignored)
+      if ignored then cb(nil) else cb("") end
+    end)
+  end)
+end
+
+local BLAME = [[commit.change_id() ++ "\0" ++ commit.commit_id() ++ "\0" ++ commit.author().name()
+  ++ "\0" ++ commit.author().timestamp().format("%s") ++ "\0" ++ commit.parents().len() ++ "\0"]]
+
+local UNCOMMITTED = { uncommitted = true, id = nil, author = "", time = nil, has_parent = false }
+
+local function blame_all_uncommitted(content, handlers)
+  local n = text_lines(content)
+  if n > 0 then
+    if handlers.commit then handlers.commit(UNCOMMITTED) end
+    handlers.group(0, n, UNCOMMITTED)
+  end
+  if handlers.flush then handlers.flush() end
+  handlers.done(true)
+end
+
+local function intervals_of(rev_text, content)
+  local rt, ct = norm_eol(rev_text), norm_eol(content)
+  local R, M = text_lines(rt), text_lines(ct)
+  if rt == ct then
+    return R > 0 and { { b = 0, r = 0, count = R } } or {}, M
+  end
+  local hunks = require("diff").lines(rt, ct)
+  local out = {}
+  local a_pos, b_pos = 1, 1
+  for i = 1, #hunks do
+    local h = hunks[i]
+    local keep = h[1] - a_pos
+    if keep > 0 then out[#out + 1] = { b = b_pos - 1, r = a_pos - 1, count = keep } end
+    a_pos, b_pos = h[1] + h[2], h[3] + h[4]
+  end
+  if a_pos <= R then out[#out + 1] = { b = b_pos - 1, r = a_pos - 1, count = R - a_pos + 1 } end
+  return out, M
+end
+
+function M.blame(job, path, content, rev, handlers)
+  local revset = rev or "@-"
+  job:run(read("file", "show", "-r", revset, "--", path), { parse = true }, function(shown)
+    if shown.code ~= 0 then
+      local message = failure(shown)
+      if shown.code == 127 then
+        if handlers.flush then handlers.flush() end
+        return handlers.done(false, message)
+      end
+      if message:find("No such path", 1, true) or message:find("No such revision", 1, true)
+        or message:find("no such revision", 1, true) then
+        return blame_all_uncommitted(content, handlers)
+      end
+      if handlers.flush then handlers.flush() end
+      return handlers.done(false, message)
+    end
+    local intervals, M = intervals_of(shown.out, content)
+    if M > 0 then
+      local covered = 0
+      for i = 1, #intervals do
+        local iv = intervals[i]
+        if iv.b > covered then
+          if handlers.commit then handlers.commit(UNCOMMITTED) end
+          handlers.group(covered, iv.b - covered, UNCOMMITTED)
+        end
+        covered = iv.b + iv.count
+      end
+      if covered < M then
+        if handlers.commit then handlers.commit(UNCOMMITTED) end
+        handlers.group(covered, M - covered, UNCOMMITTED)
+      end
+    end
+
+    if #intervals == 0 then
+      if handlers.flush then handlers.flush() end
+      return handlers.done(true)
+    end
+
+    local argv = read("file", "annotate", "-r", revset, "-T", BLAME, "--", path)
+    local fields = {}
+    local feed
+    local metas, line_index = {}, 0
+    local iv_i = 1
+    local pending
+    local function flush_pending()
+      if pending then
+        handlers.group(pending.first, pending.count, pending.meta)
+        pending = nil
+      end
+    end
+    local function take_line()
+      local change_id, commit_id, author, epoch, parents = fields[1], fields[2], fields[3], fields[4], fields[5]
+      fields = {}
+      local key = change_id .. "\0" .. commit_id
+      local meta = metas[key]
+      if not meta then
+        meta = {
+          id = change_id, commit_id = commit_id, author = author, time = tonumber(epoch),
+          has_parent = tonumber(parents) > 0, boundary = tonumber(parents) == 0,
+        }
+        metas[key] = meta
+        if handlers.commit then handlers.commit(meta) end
+      end
+      local r = line_index
+      line_index = line_index + 1
+      while intervals[iv_i] and intervals[iv_i].r + intervals[iv_i].count <= r do iv_i = iv_i + 1 end
+      local iv = intervals[iv_i]
+      local b
+      if iv and r >= iv.r then b = iv.b + (r - iv.r) end
+      if b then
+        if pending and pending.meta == meta and pending.first + pending.count == b then
+          pending.count = pending.count + 1
+        else
+          flush_pending()
+          pending = { first = b, count = 1, meta = meta }
+        end
+      else
+        flush_pending()
+      end
+    end
+    job:run(argv, { parse = true, on_stdout = function(chunk)
+      if not feed then
+        feed = vcs.records(function(data, from, to)
+          fields[#fields + 1] = data:sub(from, to)
+          if #fields == 5 then take_line() end
+        end)
+      end
+      feed(chunk)
+      flush_pending()
+      if handlers.flush then handlers.flush() end
+    end }, function(r)
+      flush_pending()
+      if r.code ~= 0 then
+        local message = failure(r)
+        if handlers.flush then handlers.flush() end
+        return handlers.done(false, message)
+      end
+      if handlers.flush then handlers.flush() end
+      handlers.done(true)
+    end)
+  end)
+end
+
+function M.commit_message(job, id, cb)
+  job:run(read("log", "--no-graph", "-r", id, "-T", "description"), { parse = true }, function(r)
+    if r.code ~= 0 then return cb(nil, failure(r)) end
+    cb((r.out:gsub("\r\n", "\n"):gsub("\n+$", "")))
+  end)
+end
+
 return M

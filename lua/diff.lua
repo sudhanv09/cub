@@ -12,6 +12,9 @@
 --       b_start .. b_start + b_count - 1 of `b`. A zero count is an insertion (or
 --       deletion): a_start (b_start) is the line before which it happens and may be
 --       one past the last line. Only differing regions are listed.
+--   diff.lines_steps(a, b, tick) -> hunks
+--       the same, calling tick() every so often while it works; tick may yield a
+--       coroutine, so a caller can cut a large comparison into short slices.
 --   diff.merge(base, ours, theirs) -> pieces, conflicts
 --       pieces is an array of { text = string } or { ours = string, base = string,
 --       theirs = string, ours_line = n, theirs_line = n } (the 1-based line of `ours`
@@ -25,7 +28,7 @@
 local M = {}
 
 -- Splits `text` into lines that include their "\n" (when present).
-local function split_lines(text)
+local function split_lines(text, tick)
   local lines = {}
   local n = #text
   local from = 1
@@ -37,6 +40,7 @@ local function split_lines(text)
     end
     lines[#lines + 1] = string.sub(text, from, nl)
     from = nl + 1
+    if tick and #lines % 512 == 0 then tick() end
   end
   return lines
 end
@@ -59,7 +63,7 @@ local function bogosqrt(n)
 end
 
 -- Line ids of both sides and how often each id occurs on each.
-local function classify(a_lines, b_lines)
+local function classify(a_lines, b_lines, tick)
   local map, next_id, count_a, count_b = {}, 0, {}, {}
   local function ids(lines, count)
     local out = {}
@@ -73,6 +77,7 @@ local function classify(a_lines, b_lines)
       end
       out[i] = id
       count[id] = count[id] + 1
+      if tick and i % 512 == 0 then tick() end
     end
     return out
   end
@@ -107,12 +112,13 @@ end
 
 -- The lines of [first, last] that take part in the search, 0-based, with their positions;
 -- the others are marked changed.
-local function candidates(ids, other_count, first, last, total, changed)
+local function candidates(ids, other_count, first, last, total, changed, tick)
   local limit = math.min(bogosqrt(total), 1024)
   local action = {}
   for i = first, last do
     local matches = other_count[ids[i]]
     action[i] = matches == 0 and DISCARD or matches >= limit and INVESTIGATE or KEEP
+    if tick and i % 512 == 0 then tick() end
   end
   local lines, at, n = {}, {}, 0
   for i = first, last do
@@ -122,12 +128,13 @@ local function candidates(ids, other_count, first, last, total, changed)
     else
       changed[i] = true
     end
+    if tick and i % 512 == 0 then tick() end
   end
   return lines, at, n
 end
 
 -- Marks in ch1 / ch2 the lines of h1[0, n1) and h2[0, n2) that are not common.
-local function search(h1, at1, n1, ch1, h2, at2, n2, ch2)
+local function search(h1, at1, n1, ch1, h2, at2, n2, ch2, tick)
   local forward, backward = {}, {}
   local mid = n2 + 1 -- shifts diagonals to array indices
   for i = 1, n1 + n2 + 3 do forward[i], backward[i] = 0, 0 end
@@ -143,6 +150,7 @@ local function search(h1, at1, n1, ch1, h2, at2, n2, ch2)
     local cost = 0
     while true do
       cost = cost + 1
+      if tick then tick() end
       if fmin > dmin then
         fmin = fmin - 1
         forward[mid + fmin] = -1
@@ -208,14 +216,24 @@ local function search(h1, at1, n1, ch1, h2, at2, n2, ch2)
   end
 
   local function compare(off1, lim1, off2, lim2, minimal)
-    while off1 < lim1 and off2 < lim2 and h1[off1] == h2[off2] do off1, off2 = off1 + 1, off2 + 1 end
+    while off1 < lim1 and off2 < lim2 and h1[off1] == h2[off2] do
+      off1, off2 = off1 + 1, off2 + 1
+      if tick and off1 % 512 == 0 then tick() end
+    end
     while off1 < lim1 and off2 < lim2 and h1[lim1 - 1] == h2[lim2 - 1] do
       lim1, lim2 = lim1 - 1, lim2 - 1
+      if tick and lim1 % 512 == 0 then tick() end
     end
     if off1 == lim1 then
-      for i = off2, lim2 - 1 do ch2[at2[i]] = true end
+      for i = off2, lim2 - 1 do
+        ch2[at2[i]] = true
+        if tick and i % 512 == 0 then tick() end
+      end
     elseif off2 == lim2 then
-      for i = off1, lim1 - 1 do ch1[at1[i]] = true end
+      for i = off1, lim1 - 1 do
+        ch1[at1[i]] = true
+        if tick and i % 512 == 0 then tick() end
+      end
     else
       local i1, i2, min_low, min_high = split(off1, lim1, off2, lim2, minimal)
       compare(off1, i1, off2, i2, min_low)
@@ -226,97 +244,130 @@ local function search(h1, at1, n1, ch1, h2, at2, n2, ch2)
 end
 
 -- A group is a run of changed lines [s, e), possibly empty, between two unchanged ones.
-local function first_group(changed)
+local function first_group(changed, tick)
   local e = 1
-  while changed[e] do e = e + 1 end
+  while changed[e] do
+    e = e + 1
+    if tick and e % 512 == 0 then tick() end
+  end
   return { s = 1, e = e }
 end
 
-local function next_group(g, changed, n)
+local function next_group(g, changed, n, tick)
   if g.e == n + 1 then return false end
   g.s = g.e + 1
   g.e = g.s
-  while changed[g.e] do g.e = g.e + 1 end
+  while changed[g.e] do
+    g.e = g.e + 1
+    if tick and g.e % 512 == 0 then tick() end
+  end
   return true
 end
 
-local function previous_group(g, changed)
+local function previous_group(g, changed, tick)
   g.e = g.s - 1
   g.s = g.e
-  while changed[g.s - 1] do g.s = g.s - 1 end
+  while changed[g.s - 1] do
+    g.s = g.s - 1
+    if tick and g.s % 512 == 0 then tick() end
+  end
 end
 
-local function slide_down(g, ids, changed, n)
+local function slide_down(g, ids, changed, n, tick)
   if g.e > n or ids[g.s] ~= ids[g.e] then return false end
   changed[g.s], changed[g.e] = false, true
   g.s, g.e = g.s + 1, g.e + 1
-  while changed[g.e] do g.e = g.e + 1 end
+  while changed[g.e] do
+    g.e = g.e + 1
+    if tick and g.e % 512 == 0 then tick() end
+  end
   return true
 end
 
-local function slide_up(g, ids, changed)
+local function slide_up(g, ids, changed, tick)
   if g.s <= 1 or ids[g.s - 1] ~= ids[g.e - 1] then return false end
   g.s, g.e = g.s - 1, g.e - 1
   changed[g.s], changed[g.e] = true, false
-  while changed[g.s - 1] do g.s = g.s - 1 end
+  while changed[g.s - 1] do
+    g.s = g.s - 1
+    if tick and g.s % 512 == 0 then tick() end
+  end
   return true
 end
 
 -- Slides each changed group as far down as equal lines allow, or back to where it lines
 -- up with a change of the other side.
-local function compact(ids, changed, n, other_changed, other_n)
-  local g, other = first_group(changed), first_group(other_changed)
+local function compact(ids, changed, n, other_changed, other_n, tick)
+  local g, other = first_group(changed, tick), first_group(other_changed, tick)
   repeat
+    if tick then tick() end
     if g.e > g.s then
       local size, earliest_end, matching_end
       repeat
         size, matching_end = g.e - g.s, nil
-        while slide_up(g, ids, changed) do previous_group(other, other_changed) end
+        while slide_up(g, ids, changed, tick) do previous_group(other, other_changed, tick) end
         earliest_end = g.e
         if other.e > other.s then matching_end = g.e end
-        while slide_down(g, ids, changed, n) do
-          next_group(other, other_changed, other_n)
+        while slide_down(g, ids, changed, n, tick) do
+          next_group(other, other_changed, other_n, tick)
           if other.e > other.s then matching_end = g.e end
         end
       until size == g.e - g.s
       if g.e ~= earliest_end and matching_end then
         while other.e == other.s do
-          slide_up(g, ids, changed)
-          previous_group(other, other_changed)
+          slide_up(g, ids, changed, tick)
+          previous_group(other, other_changed, tick)
         end
       end
     end
-    local more = next_group(g, changed, n)
-    if more then next_group(other, other_changed, other_n) end
+    local more = next_group(g, changed, n, tick)
+    if more then next_group(other, other_changed, other_n, tick) end
   until not more
 end
 
 -- 1-based hunks between two arrays of lines.
-local function diff_hunks_lines(a_lines, b_lines)
+local function diff_hunks_lines(a_lines, b_lines, tick)
   local n, m = #a_lines, #b_lines
-  local a, b, count_a, count_b = classify(a_lines, b_lines)
+  if tick then tick() end
+  local a, b, count_a, count_b = classify(a_lines, b_lines, tick)
+  if tick then tick() end
   local pre = 0
-  while pre < n and pre < m and a[pre + 1] == b[pre + 1] do pre = pre + 1 end
+  while pre < n and pre < m and a[pre + 1] == b[pre + 1] do
+    pre = pre + 1
+    if tick and pre % 512 == 0 then tick() end
+  end
   local suf = 0
-  while suf < n - pre and suf < m - pre and a[n - suf] == b[m - suf] do suf = suf + 1 end
+  while suf < n - pre and suf < m - pre and a[n - suf] == b[m - suf] do
+    suf = suf + 1
+    if tick and suf % 512 == 0 then tick() end
+  end
+  if tick then tick() end
   local ch1, ch2 = {}, {}
-  local h1, at1, n1 = candidates(a, count_b, pre + 1, n - suf, n, ch1)
-  local h2, at2, n2 = candidates(b, count_a, pre + 1, m - suf, m, ch2)
-  search(h1, at1, n1, ch1, h2, at2, n2, ch2)
-  compact(a, ch1, n, ch2, m)
-  compact(b, ch2, m, ch1, n)
+  local h1, at1, n1 = candidates(a, count_b, pre + 1, n - suf, n, ch1, tick)
+  local h2, at2, n2 = candidates(b, count_a, pre + 1, m - suf, m, ch2, tick)
+  if tick then tick() end
+  search(h1, at1, n1, ch1, h2, at2, n2, ch2, tick)
+  compact(a, ch1, n, ch2, m, tick)
+  compact(b, ch2, m, ch1, n, tick)
 
   local out = {}
   local i, j = 1, 1
   while i <= n or j <= m do
     if ch1[i] or ch2[j] then
       local si, sj = i, j
-      while ch1[i] do i = i + 1 end
-      while ch2[j] do j = j + 1 end
+      while ch1[i] do
+        i = i + 1
+        if tick and i % 512 == 0 then tick() end
+      end
+      while ch2[j] do
+        j = j + 1
+        if tick and j % 512 == 0 then tick() end
+      end
       out[#out + 1] = { si, i - si, sj, j - sj }
     else
       i, j = i + 1, j + 1
     end
+    if tick and i % 512 == 0 then tick() end
   end
   return out
 end
@@ -324,6 +375,14 @@ end
 function M.lines(a, b)
   if a == b then return {} end
   return diff_hunks_lines(split_lines(a), split_lines(b))
+end
+
+function M.lines_steps(a, b, tick)
+  if a == b then return {} end
+  tick = tick or function() end
+  local al = split_lines(a, tick)
+  local bl = split_lines(b, tick)
+  return diff_hunks_lines(al, bl, tick)
 end
 
 -- Merging -----------------------------------------------------------------
