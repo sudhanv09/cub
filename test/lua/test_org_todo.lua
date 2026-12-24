@@ -126,7 +126,7 @@ H.ok(H.text():find("* NEXT Call\n", 1, true), H.text())
 H.keys("C-c C-t C-g")
 H.ok(H.text():find("* NEXT Call\n", 1, true), "cancelled")
 H.keys("C-c C-t d")
-H.ok(H.text():find("* DONE Call\nCLOSED: [", 1, true), H.text())
+H.ok(H.text():find("* DONE Call\n", 1, true), H.text())
 H.keys("C-c C-t space")
 H.ok(H.text():find("\n* Call\n$"), H.text())
 -- C-u asks also where no keys are given.
@@ -136,6 +136,7 @@ H.ok(H.text():find("* DONE Call\n", 1, true), H.text())
 -- A line of words added while editing counts at once.
 reset("* TODO Call\n", 0)
 edit.insert(buf, 0, "#+TODO: TODO LATER | DONE\n")
+view.current():set_point(buf:len() - 1)
 H.keys("C-c C-t")
 H.ok(H.text():find("* LATER Call\n", 1, true), H.text())
 

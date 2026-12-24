@@ -27,7 +27,7 @@ local function stamp(warn)
     if rnd(3) == 0 then s = s .. string.format("-%02d:%02d", 12 + rnd(12), rnd(60)) end
   end
   if rnd(3) == 0 then s = s .. " " .. REPEATERS[rnd(#REPEATERS) + 1] end
-  if warn and rnd(4) == 0 then s = s .. ({ " -3d", " -2w", " -0d", " -1m" })[rnd(4) + 1] end
+  if warn and rnd(4) == 0 then s = s .. ({ " -3d", " -2w", " -0d", " -1m", " --2d" })[rnd(5) + 1] end
   return "<" .. s .. ">"
 end
 
@@ -43,15 +43,16 @@ end
 local function document()
   local parts = {}
   if rnd(4) == 0 then parts[1] = "Before <2026-12-24 Thu> any heading\n" end
+  if rnd(3) == 0 then parts[#parts + 1] = "#+filetags: :file:é:\n" end
   for _ = 1, 3 + rnd(8) do
     local head = string.rep("*", 1 + rnd(3)) .. " " .. ({ "", "", "TODO ", "TODO ", "DONE " })[rnd(5) + 1]
     if rnd(12) == 0 then head = head .. "COMMENT " end
     head = head .. "Heading"
     if rnd(5) == 0 then head = head .. " " .. stamp() end
-    if rnd(10) == 0 then head = head .. " :ARCHIVE:" elseif rnd(4) == 0 then head = head .. " :é:" end
+    if rnd(10) == 0 then head = head .. " :ARCHIVE:" elseif rnd(3) == 0 then head = head .. ({ " :é:", " :a:b:", " :b:" })[rnd(3) + 1] end
     parts[#parts + 1] = head .. "\n"
     local plan = {}
-    if rnd(3) == 0 then plan[#plan + 1] = "SCHEDULED: " .. stamp() end
+    if rnd(3) == 0 then plan[#plan + 1] = "SCHEDULED: " .. stamp(true) end
     if rnd(3) == 0 then plan[#plan + 1] = "DEADLINE: " .. stamp(true) end
     if #plan > 0 then parts[#parts + 1] = table.concat(plan, " ") .. "\n" end
     if rnd(6) == 0 then parts[#parts + 1] = ":PROPERTIES:\n:WHEN: " .. stamp() .. "\n:END:\n" end
@@ -88,12 +89,12 @@ local TYPES = {
 -- path -> "day line type" -> count
 local emacs = {}
 for line in io.lines(tmp .. "/out") do
-  local path, day, at, kind = line:match("^(.-)\t(%d+)\t(%d+)\t(.*)$")
+  local path, day, at, kind, tags = line:match("^(.-)\t(%d+)\t(%d+)\t(.-)\t(.*)$")
   emacs[path] = emacs[path] or {}
   kind = TYPES[kind] or kind
   -- Emacs also says "past" for a date shown on its own day, when that day is over.
   if kind == "scheduled past" and tonumber(day) ~= TODAY then kind = "scheduled" end
-  local key = day .. " line " .. at .. " " .. kind
+  local key = day .. " line " .. at .. " " .. kind .. " [" .. tags .. "]"
   emacs[path][key] = (emacs[path][key] or 0) + 1
 end
 
@@ -105,7 +106,10 @@ for _, d in ipairs(docs) do
     for _, r in ipairs(org_agenda.day_rows(entries, day, TODAY)) do
       -- Emacs calls an overdue deadline by the same name as one due that day.
       local kind = r.kind .. (r.days < 0 and r.kind == "scheduled" and " past" or r.days > 0 and " ahead" or "")
-      local key = day .. " line " .. r.entry.line .. " " .. kind
+      local tags = {}
+      for i, tag in ipairs(r.entry.tags) do tags[i] = tag end
+      table.sort(tags)
+      local key = day .. " line " .. r.entry.line .. " " .. kind .. " [" .. table.concat(tags, " ") .. "]"
       ours[key] = (ours[key] or 0) + 1
       total = total + 1
     end

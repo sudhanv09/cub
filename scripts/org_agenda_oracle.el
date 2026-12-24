@@ -29,7 +29,11 @@
             (push (format "%s\t%d\t%d\t%s" path (- day oracle-epoch)
                           (with-current-buffer (marker-buffer marker)
                             (1- (line-number-at-pos marker t)))
-                          (get-text-property 0 'type e))
+                          (concat (get-text-property 0 'type e) "\t"
+                                  (with-current-buffer (marker-buffer marker)
+                                    (save-excursion
+                                      (goto-char marker)
+                                      (mapconcat #'substring-no-properties (sort (org-get-tags) #'string<) " ")))))
                   lines)))))
     (kill-buffer (get-file-buffer path)))
   (with-temp-file (nth 1 args)

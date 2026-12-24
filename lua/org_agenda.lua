@@ -9,8 +9,9 @@
 --       Headings with a todo state or an active date, without commented and archived subtrees.
 --       entry = { line, heading, todo, open, priority, title, tags, stamps }; open means a todo
 --       state that is not done. stamp = { kind = "scheduled" | "deadline" | "plain", day,
---       time?, end_time?, last_day?, every?, unit?, warn? }; days are org_date day numbers,
---       times minutes into the day.
+--       time?, end_time?, last_day?, every?, unit?, warn?, delay? }; days are org_date day
+--       numbers, times minutes into the day. tags include those of the headings above and of
+--       #+filetags.
 --   org_agenda.todo_states(tree) -> states
 --       The document's todo words, from its #+TODO lines (SEQ_TODO, TYP_TODO), else TODO and
 --       DONE: { words = in order, done = set, seq_of = word -> { words } (its line), key =
@@ -126,9 +127,10 @@ local function read_stamp(text, pos, kind)
     s.last_day = org_date.day_number(e)
     if e.hour then s.end_time = e.hour * 60 + e.minute end
   end
-  if kind == "deadline" then
+  if kind ~= "plain" then
     local n, unit = text:sub(pos, after - 1):match(" %-%-?(%d+)([hdwmy])")
-    s.warn = n and math.floor(tonumber(n) * WARN_UNIT[unit]) or WARN_DAYS
+    n = n and math.floor(tonumber(n) * WARN_UNIT[unit])
+    if kind == "deadline" then s.warn = n or WARN_DAYS else s.delay = n end
   end
   return s, after
 end
@@ -164,13 +166,32 @@ local function has_tag(h, wanted)
   return false
 end
 
+-- The tags of "#+filetags: :a:b:" lines.
+local function file_tags(tree)
+  local tags = {}
+  for _, sec in ipairs(tree.sections) do
+    if sec.text:find("#+", 1, true) then
+      for line in sec.text:gmatch("[^\n]+") do
+        local key, value = line:match("^[ \t]*#%+(%a+):(.*)$")
+        if key and key:lower() == "filetags" then
+          for tag in value:gmatch("[^:%s]+") do tags[#tags + 1] = tag end
+        end
+      end
+    end
+  end
+  return tags
+end
+
 function M.entries(tree)
   local out = {}
+  local above = { { level = 0, tags = file_tags(tree) } } -- the headings around, outermost first
   local done = M.todo_states(tree).done
   local hidden -- level of a commented or archived heading: its subtree is left out
   for _, sec in ipairs(tree.sections) do
     local h = sec.heading
     if h then
+      while above[2] and above[#above].level >= h.level do above[#above] = nil end
+      above[#above + 1] = h
       if hidden and h.level <= hidden then hidden = nil end
       if not hidden and (h.title == "COMMENT" or has_tag(h, "ARCHIVE")
           or sec.heading_line:sub(1, h.title_start):find("COMMENT[ \t]+$")) then
@@ -179,11 +200,17 @@ function M.entries(tree)
       if not hidden then
         local stamps = sec.text:find(STAMP) and stamps_of(tree, sec) or {}
         if h.todo or #stamps > 0 then
+          local tags, seen = {}, {}
+          for _, from in ipairs(above) do
+            for _, tag in ipairs(from.tags) do
+              if not seen[tag] then tags[#tags + 1], seen[tag] = tag, true end
+            end
+          end
           local title = h.title:gsub("<%d%d%d%d%-%d%d%-%d%d[^>]*>%-?%-?", ""):gsub("%s+", " ")
           out[#out + 1] = {
             line = tree:line_start_of(sec), heading = sec.heading_line,
             todo = h.todo, open = h.todo ~= nil and not done[h.todo], priority = h.priority,
-            title = title:match("^%s*(.-)%s*$"), tags = h.tags, stamps = stamps,
+            title = title:match("^%s*(.-)%s*$"), tags = tags, stamps = stamps,
           }
         end
       end
@@ -243,6 +270,8 @@ function M.day_rows(entries, day, today)
           end
         elseif s.kind == "plain" then
           if day == s.day or repeats_on(s, day) then add(entry, s, 0) end
+        elseif s.delay and day - s.day < s.delay then
+          -- "SCHEDULED: <... -2d>" shows two days later.
         elseif day == s.day or day > today and repeats_on(s, day) then
           add(entry, s, 0)
         elseif day == today then
