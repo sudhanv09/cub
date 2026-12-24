@@ -5,22 +5,22 @@
 -- table; Markdown commands can add their own table beside it later.
 --
 -- Commands (Org-mode keys)
---   org_cycle              TAB       fold a heading (folded/children/subtree), toggle a
+--   doc_cycle              TAB       fold a heading (folded/children/subtree), toggle a
 --                                    block or drawer at its first line, else indent
---   org_global_cycle       S-TAB     cycle overview, contents, all
---   org_meta_return        M-RET     new heading of the same level, or new list item
---   org_ctrl_return        C-RET     new heading after the current subtree
---   org_promote            M-Left    promote a heading, or outdent a list item
---   org_demote             M-Right   demote a heading, or indent a list item
---   org_promote_subtree    M-S-Left  promote every heading in the subtree
---   org_demote_subtree     M-S-Right demote every heading in the subtree
---   org_move_subtree_up    M-Up      move the subtree (or list item) past its sibling
---   org_move_subtree_down  M-Down    move the subtree (or list item) past its sibling
---   org_toggle_checkbox    C-c C-c   toggle a checkbox and update parents and cookies
---   org_insert_link        C-c C-l   insert or edit a link (URL, then description)
---   org_open_link          C-c C-o   follow the link at point
---   org_emphasize          C-c C-x C-f  followed by * / _ = ~ +: wrap or unwrap
---   org_headings           C-c C-j, M-g i  pick a heading with preview
+--   doc_global_cycle       S-TAB     cycle overview, contents, all
+--   doc_meta_return        M-RET     new heading of the same level, or new list item
+--   doc_ctrl_return        C-RET     new heading after the current subtree
+--   doc_promote            M-Left    promote a heading, or outdent a list item
+--   doc_demote             M-Right   demote a heading, or indent a list item
+--   doc_promote_subtree    M-S-Left  promote every heading in the subtree
+--   doc_demote_subtree     M-S-Right demote every heading in the subtree
+--   doc_move_subtree_up    M-Up      move the subtree (or list item) past its sibling
+--   doc_move_subtree_down  M-Down    move the subtree (or list item) past its sibling
+--   doc_toggle_checkbox    C-c C-c   toggle a checkbox and update parents and cookies
+--   doc_insert_link        C-c C-l   insert or edit a link (URL, then description)
+--   doc_open_link          C-c C-o   follow the link at point
+--   doc_emphasize          C-c C-x C-f  followed by * / _ = ~ +: wrap or unwrap
+--   doc_headings           C-c C-j, M-g i  pick a heading with preview
 --
 -- Variables
 --   org_link_opener   program used for web links (nil: xdg-open)
@@ -45,7 +45,7 @@ local proc = require "proc"
 
 local M = {}
 
-local item_ctx_at, parse_bullet, renumber_lists, change_item_indent, collect_parent_updates
+local item_ctx_at, parse_bullet, renumber_lists, change_item_indent, collect_parent_updates, list_index, setext_underline_kind
 
 vars.define("org_link_opener", {
   default = nil,
@@ -59,7 +59,10 @@ vars.define("org_link_opener", {
 local ORG = {
   auto_mode = { "%.org$" },
   heading = {
+    min_level = 1, max_level = nil,
     prefix = function(level) return string.rep("*", level) .. " " end,
+    line_count = function(sec) return 1 end,
+    fold_line = function(tree, sec) return tree:line_start_of(sec) end,
     -- Returns the edit { start, finish, text } promoting/demoting a heading line, or nil.
     edit = function(line_start, line_text, delta)
       if delta < 0 then
@@ -103,8 +106,9 @@ local ORG = {
     web_prefixes = { "^https?://", "^ftp://", "^mailto:" },
     forbidden_prefixes = { "^shell:", "^elisp:" },
   },
-  emphasis_markers = {
-    ["*"] = true, ["/"] = true, ["_"] = true, ["="] = true, ["~"] = true, ["+"] = true,
+  emphasis_keys = {
+    ["*"] = "bold", ["/"] = "italic", ["_"] = "underline", ["="] = "verbatim",
+    ["~"] = "code", ["+"] = "strike",
   },
   foldable_blocks = {
     code_block = true, example = true, export = true, block = true,
@@ -130,14 +134,96 @@ local ORG = {
   },
 }
 
+-- Markdown syntax table.  Same fields as ORG; format-specific functions are attached
+-- below once their helpers exist.
+local MD = {
+  auto_mode = { "%.md$", "%.markdown$", "%.mdown$" },
+  heading = {
+    min_level = 1, max_level = 6,
+    prefix = function(level) return string.rep("#", level) .. " " end,
+    line_count = function(sec) return sec.heading_lines or 1 end,
+    fold_line = function(tree, sec)
+      return tree:line_start_of(sec) + (sec.heading_lines or 1) - 1
+    end,
+    strip_pattern = "^[ \t]*#+[ \t]*",
+  },
+  list = {
+    bullet_chars = "-+*",
+    star_at_column_zero_is_heading = false,
+    ordered_delims = ".)",
+    number_pattern = "^([ \t]*)(%d+)[.)]",
+    line_prefix_pattern = "^[ \t]*%d+[.)]",
+    counter_pattern = nil,
+  },
+  checkbox = { off = "[ ]", on = "[x]", trans = nil },
+  cookies = nil,
+  todo_keyword = nil,
+  link = {
+    format = function(url, desc)
+      local text = desc ~= "" and desc or url
+      local dest = url
+      if dest:find("[%s%(%)<>]") then dest = "<" .. dest .. ">" end
+      return "[" .. text .. "](" .. dest .. ")"
+    end,
+    web_prefixes = { "^https?://", "^ftp://", "^mailto:" },
+    forbidden_prefixes = { "^shell:", "^elisp:" },
+  },
+  emphasis_keys = {
+    b = "bold", i = "italic", c = "code", s = "strike",
+    ["~"] = "strike", ["`"] = "code",
+  },
+  foldable_blocks = { code_block = true, quote = true, html_block = true },
+  block_body_kinds = { code_block = true },
+  block_marker_kinds = {},
+  inline_face = {
+    bold = "org_strong",
+    italic = "org_italic",
+    strike = "org_strike",
+    code = "org_code",
+    link = "org_link",
+    url = "org_link",
+    image = "org_link",
+  },
+}
+
+local FORMATS = { org = ORG, markdown = MD }
+
+local function format_for_tree(tree)
+  return FORMATS[tree and tree.format or "org"] or ORG
+end
+
+local function format_for_buf(buf)
+  local mode = buf and buf.major_mode or ""
+  if mode == "markdown-mode" then return MD end
+  if buf and buf.path and buf.path:lower():match("%.md$") then return MD end
+  return ORG
+end
+
 local HL_NS = "org"
 
 ---------------------------------------------------------------------------
 -- Small helpers
 ---------------------------------------------------------------------------
 
+local function light_tree_of(buf)
+  local tree = doc.for_buffer(buf):tree()
+  if tree.finish_pending then tree:finish_pending() end
+  return tree
+end
+
+-- Markdown sections get their heading object when the section body is parsed.
+-- Commands that inspect headings need all of them ready; visible highlighting does not.
+local function ensure_headings(tree)
+  if tree.format ~= "markdown" then return end
+  for _, sec in ipairs(tree.sections) do
+    if sec.has_heading and not sec.heading then tree:blocks_sync(sec) end
+  end
+end
+
 local function tree_of(buf)
-  return doc.for_buffer(buf):tree()
+  local tree = light_tree_of(buf)
+  ensure_headings(tree)
+  return tree
 end
 
 local function read_only(buf)
@@ -214,9 +300,16 @@ local function insert_line_after(buf, line, text)
   return pos + 1, line + 1
 end
 
+local function heading_line_count(tree, sec, fmt)
+  return (fmt or format_for_tree(tree)).heading.line_count(sec)
+end
+
 local function heading_section(tree, line)
   local sec = tree:section_at_line(line)
-  if sec and sec.heading and tree:line_start_of(sec) == line then return sec end
+  if not sec or not sec.heading then return nil end
+  local sl = tree:line_start_of(sec)
+  local n = sec.heading_lines or 1
+  if line >= sl and line < sl + n then return sec end
   return nil
 end
 
@@ -256,6 +349,88 @@ local function swap_blocks(buf, as, ae, bs, be)
   return map, as, be
 end
 
+-- Markdown block swap: preserves lines, inserts blank lines where adjacency would turn a
+-- setext heading / thematic break into something else, and returns a full line map.
+local function swap_blocks_md(buf, as, ae, bs, be, tree)
+  local setext, heading_lines = {}, {}
+  for _, sec in ipairs(tree.sections) do
+    if sec.heading then
+      local sl = tree:line_start_of(sec)
+      if sec.heading.setext then setext[sl] = true end
+      local n = sec.heading_lines or 1
+      for l = sl, sl + n - 1 do heading_lines[l] = true end
+    end
+  end
+  local function lines_of(l1, l2)
+    local out = {}
+    for l = l1, l2 do out[#out + 1] = buf:line_text(l) end
+    return out
+  end
+  local A = lines_of(as, ae)
+  local M = (ae + 1 <= bs - 1) and lines_of(ae + 1, bs - 1) or {}
+  local B = lines_of(bs, be)
+  local function needs_blank(left, left_line, right_first, right_second, right_setext)
+    if not left or left:match("^[ \t]*$") then return false end
+    if left_line and heading_lines[left_line] then return false end
+    if setext_underline_kind(left) then return false end
+    if right_setext then return true end
+    if not right_first or right_first:match("^[ \t]*$") then return false end
+    if setext_underline_kind(right_first) then return true end
+    if right_second and setext_underline_kind(right_second)
+        and not setext_underline_kind(right_first) then
+      return true
+    end
+    return false
+  end
+  local recs = {}
+  local function push(text, old_line) recs[#recs + 1] = { text = text, old_line = old_line } end
+  local prefix_line = as > 0 and buf:line_text(as - 1) or nil
+  if needs_blank(prefix_line, as - 1, B[1], B[2], setext[bs]) then push("", nil) end
+  local b_start = #recs + 1
+  for i, t in ipairs(B) do push(t, bs + i - 1) end
+  local b_last = B[#B]
+  local a_start_idx = #recs + 1
+  if #M > 0 then
+    if needs_blank(b_last, be, M[1], M[2], false) then push("", nil) end
+    local m_start = #recs + 1
+    for i, t in ipairs(M) do push(t, ae + i) end
+    local m_last = M[#M]
+    if needs_blank(m_last, bs - 1, A[1], A[2], setext[as]) then push("", nil) end
+    a_start_idx = #recs + 1
+    for i, t in ipairs(A) do push(t, as + i - 1) end
+  else
+    if needs_blank(b_last, be, A[1], A[2], setext[as]) then push("", nil) end
+    a_start_idx = #recs + 1
+    for i, t in ipairs(A) do push(t, as + i - 1) end
+  end
+  local a_last = A[#A]
+  local suffix_first, suffix_second
+  if be + 1 <= buf:line_count() - 1 then
+    suffix_first = buf:line_text(be + 1)
+    if be + 2 <= buf:line_count() - 1 then suffix_second = buf:line_text(be + 2) end
+  end
+  if needs_blank(a_last, ae, suffix_first, suffix_second, setext[be + 1]) then push("", nil) end
+  local startA = buf:line_to_byte(as)
+  local endB = line_after(buf, be)
+  local had_nl = endB > 0 and buf:read(endB - 1, 1) == "\n"
+  local texts = {}
+  for i, r in ipairs(recs) do texts[i] = r.text end
+  local new_text = table.concat(texts, "\n") .. (had_nl and "\n" or "")
+  edit.replace(buf, startA, endB, new_text)
+  local old_count = be - as + 1
+  local delta = #recs - old_count
+  local map_by_old = {}
+  for idx, r in ipairs(recs) do
+    if r.old_line then map_by_old[r.old_line] = as + idx - 1 end
+  end
+  local function map(L)
+    if L < as then return L end
+    if L <= be then return map_by_old[L] end
+    return L + delta
+  end
+  return map, as, be, delta
+end
+
 local function restore_folds_identity(v, saved)
   if #saved == 0 then return end
   fold.open_all(v)
@@ -265,20 +440,22 @@ local function restore_folds_identity(v, saved)
   end
 end
 
-local function restore_folds_swapped(v, saved, map, region_start, region_end)
+local function restore_folds_swapped(v, saved, map, region_start, region_end, line_delta)
   if #saved == 0 then return end
   fold.open_all(v)
   local n = v.buf:line_count()
   for _, r in ipairs(saved) do
     local s, e = r[1], r[2]
     local ns, ne
-    local ms, me = map(s), map(e)
     if s < region_start and e >= region_end then
-      ns, ne = s, e
-    elseif ms and me and ms < me then
-      ns, ne = ms, me
-    elseif not ms and not me then
-      ns, ne = s, e
+      ns, ne = s, e + (line_delta or 0)
+    else
+      local ms, me = map(s), map(e)
+      if ms and me and ms < me then
+        ns, ne = ms, me
+      elseif not ms and not me then
+        ns, ne = s, e
+      end
     end
     if ns and ns >= 0 and ne > ns and ne < n then fold.close(v, ns, ne) end
   end
@@ -308,7 +485,24 @@ local function visible_lines(v, buf)
   return first, last
 end
 
+local function item_checkbox_range(buf, sec, sec_start, sl, b, fmt)
+  if not b.checkbox then return nil end
+  if fmt == ORG and b.checkbox_start then
+    return sec_start + b.checkbox_start, sec_start + b.checkbox_finish
+  end
+  if fmt == MD then
+    local abs_line = sl + b.line
+    local line_text = buf:line_text(abs_line)
+    local s = line_text:find("%[[ xX]%]")
+    if not s then return nil end
+    local ls = buf:line_to_byte(abs_line)
+    return ls + s - 1, ls + s - 1 + 3
+  end
+  return nil
+end
+
 local function compute_spans(buf, tree, first_line, last_line)
+  local fmt = format_for_tree(tree)
   local spans = {}
   local ws = buf:line_to_byte(first_line)
   local we = last_line + 1 < buf:line_count() and buf:line_to_byte(last_line + 1) or buf:len()
@@ -322,7 +516,7 @@ local function compute_spans(buf, tree, first_line, last_line)
       local s = sec_start + child.start
       local f = sec_start + child.finish
       if f > ws and s < we then
-        local face = ORG.inline_face[child.kind]
+        local face = fmt.inline_face[child.kind]
         if face then add(s, f, face, prio) end
         if child.children then walk_inline(child.children, sec_start, prio) end
       end
@@ -334,30 +528,37 @@ local function compute_spans(buf, tree, first_line, last_line)
     local sl = tree:line_start_of(sec)
     if sl > last_line then break end
     local sec_start = tree:start_of(sec)
+    local blocks = tree:blocks(sec)
     local h = sec.heading
-    if h and sl >= first_line and sl <= last_line then
-      local ls, le = buf:line_bounds(sl)
+    local hcount = fmt.heading.line_count(sec)
+    if h and sl + hcount - 1 >= first_line and sl <= last_line then
       local face = "org_heading_" .. math.min(math.max(h.level, 1), 6)
-      add(ls, le, face, 0)
-      local line_text = buf:read(ls, le - ls)
-      if h.todo then
-        local prefix = line_text:sub(1, h.title_start)
-        local ts = prefix:find(h.todo, 1, true)
-        if ts then
-          add(ls + ts - 1, ls + ts - 1 + #h.todo, "org_todo_keyword", 1)
+      for hl = sl, sl + hcount - 1 do
+        if hl >= first_line and hl <= last_line then
+          local ls, le = buf:line_bounds(hl)
+          add(ls, le, face, 0)
+          if fmt == ORG and hl == sl then
+            local line_text = buf:read(ls, le - ls)
+            if h.todo then
+              local prefix = line_text:sub(1, h.title_start)
+              local ts = prefix:find(h.todo, 1, true)
+              if ts then
+                add(ls + ts - 1, ls + ts - 1 + #h.todo, "org_todo_keyword", 1)
+              end
+            end
+            if h.tag_ranges and #h.tag_ranges > 0 then
+              local first_tag = h.tag_ranges[1]
+              local last_tag = h.tag_ranges[#h.tag_ranges]
+              local gs = math.max(0, first_tag.start - 1)
+              local ge = math.min(#line_text, last_tag.finish + 1)
+              if ge > gs then add(ls + gs, ls + ge, "org_tag", 1) end
+            end
+          end
         end
-      end
-      if h.tag_ranges and #h.tag_ranges > 0 then
-        local first_tag = h.tag_ranges[1]
-        local last_tag = h.tag_ranges[#h.tag_ranges]
-        local gs = math.max(0, first_tag.start - 1)
-        local ge = math.min(#line_text, last_tag.finish + 1)
-        if ge > gs then add(ls + gs, ls + ge, "org_tag", 1) end
       end
       local root = doc.inline(tree, h)
       if root then walk_inline(root.children, sec_start, 1) end
     end
-    local blocks = tree:blocks(sec)
     if blocks then
       for _, b in ipairs(blocks) do
         local bl = sl + b.line
@@ -366,28 +567,46 @@ local function compute_spans(buf, tree, first_line, last_line)
           local bs = sec_start + b.start
           local bf = sec_start + b.finish
           local kind = b.kind
-          if kind == "keyword" then
-            add(bs, bf, "org_keyword", 0)
-          elseif kind == "comment" or kind == "comment_block" then
-            add(bs, bf, "org_comment", 0)
-          elseif kind == "drawer" or kind == "properties" then
-            add(bs, bf, "org_drawer", 0)
-          end
-          if ORG.block_marker_kinds[kind] then
-            local l1s, l1e = buf:line_bounds(bl)
-            add(l1s, l1e, "org_block_marker", 0)
-            if bel > bl then
-              local l2s, l2e = buf:line_bounds(bel)
-              add(l2s, l2e, "org_block_marker", 0)
+          if fmt == ORG then
+            if kind == "keyword" then
+              add(bs, bf, "org_keyword", 0)
+            elseif kind == "comment" or kind == "comment_block" then
+              add(bs, bf, "org_comment", 0)
+            elseif kind == "drawer" or kind == "properties" then
+              add(bs, bf, "org_drawer", 0)
             end
-            if ORG.block_body_kinds[kind] then
-              local cs, ce = sec_start + b.content_start, sec_start + b.content_end
-              if ce > cs then add(cs, ce, "org_block_body", 0) end
+            if fmt.block_marker_kinds[kind] then
+              local l1s, l1e = buf:line_bounds(bl)
+              add(l1s, l1e, "org_block_marker", 0)
+              if bel > bl then
+                local l2s, l2e = buf:line_bounds(bel)
+                add(l2s, l2e, "org_block_marker", 0)
+              end
+              if fmt.block_body_kinds[kind] then
+                local cs, ce = sec_start + b.content_start, sec_start + b.content_end
+                if ce > cs then add(cs, ce, "org_block_body", 0) end
+              end
+            end
+          elseif fmt == MD then
+            if kind == "code_block" then
+              if b.fenced then
+                local l1s, l1e = buf:line_bounds(bl)
+                add(l1s, l1e, "org_block_marker", 0)
+                if bel > bl then
+                  local l2s, l2e = buf:line_bounds(bel)
+                  add(l2s, l2e, "org_block_marker", 0)
+                end
+                local cs, ce = sec_start + b.content_start, sec_start + b.content_end
+                if ce > cs then add(cs, ce, "org_block_body", 0) end
+              else
+                add(bs, bf, "org_block_body", 0)
+              end
+            elseif kind == "rule" then
+              add(bs, bf, "org_block_marker", 0)
             end
           end
-          if kind == "item" and b.checkbox_start then
-            add(sec_start + b.checkbox_start, sec_start + b.checkbox_finish, "org_checkbox", 2)
-          end
+          local cbs, cbe = item_checkbox_range(buf, sec, sec_start, sl, b, fmt)
+          if cbs then add(cbs, cbe, "org_checkbox", 2) end
           if kind == "paragraph" or kind == "table_cell" or kind == "footnote_definition"
               or kind == "keyword" or kind == "property" or (kind == "item" and b.tag_start) then
             local root = doc.inline(tree, b)
@@ -405,7 +624,11 @@ end
 local function highlight_view(v)
   local buf = v and v.buf
   local st = hl_cache[v]
-  if not buf or buf.major_mode ~= "org-mode" then
+  local mode = buf and buf.major_mode
+  local fmt = buf and format_for_buf(buf)
+  local use_doc = buf and (mode == "org-mode" or mode == "markdown-mode")
+  if use_doc and fmt == MD and buf.treesit_lang then use_doc = false end
+  if not use_doc then
     if st and st.active then
       decor.clear(v, HL_NS)
       st.active = false
@@ -419,7 +642,7 @@ local function highlight_view(v)
       and st.mgen == modes.gen then
     return
   end
-  local tree = tree_of(buf)
+  local tree = light_tree_of(buf)
   local spans = compute_spans(buf, tree, first, last)
   decor.set(v, HL_NS, spans, { priority = 0 })
   hl_cache[v] = {
@@ -445,35 +668,50 @@ end)
 -- Fold provider and folding commands
 ---------------------------------------------------------------------------
 
-local function org_all_ranges(buf)
-  if not buf or buf.major_mode ~= "org-mode" then return {} end
+local function doc_fold_active(buf)
+  if not buf then return false end
+  local mode = buf.major_mode
+  if mode == "org-mode" then return true end
+  if mode == "markdown-mode" then return not buf.treesit_lang end
+  return false
+end
+
+local function doc_all_ranges(buf)
+  if not doc_fold_active(buf) then return {} end
   local tree = tree_of(buf)
+  local fmt = format_for_tree(tree)
   local out = {}
   for _, sec in ipairs(tree.sections) do
     if sec.heading then
-      local first_line, last_line = tree:subtree(sec)
-      if last_line > first_line then
-        out[#out + 1] = { first_line, last_line }
+      local _, last_line = tree:subtree(sec)
+      local fold_start = fmt.heading.fold_line(tree, sec)
+      if last_line > fold_start then
+        out[#out + 1] = { fold_start, last_line }
       end
     end
   end
   return out
 end
 
-local function org_range_at(buf, line)
-  if not buf or buf.major_mode ~= "org-mode" then return nil end
+local function doc_range_at(buf, line)
+  if not doc_fold_active(buf) then return nil end
   local tree = tree_of(buf)
+  local fmt = format_for_tree(tree)
   local sec = tree:section_at_line(line)
   if not sec then return nil end
   local sl = tree:line_start_of(sec)
-  if sec.heading and sl == line then
-    local first_line, last_line = tree:subtree(sec)
-    if last_line > first_line then return first_line, last_line end
-    return nil
+  if sec.heading then
+    local hc = fmt.heading.line_count(sec)
+    if line >= sl and line < sl + hc then
+      local _, last_line = tree:subtree(sec)
+      local fold_start = fmt.heading.fold_line(tree, sec)
+      if last_line > fold_start then return fold_start, last_line end
+      return nil
+    end
   end
   local blocks = tree:blocks_sync(sec)
   for _, b in ipairs(blocks or {}) do
-    if ORG.foldable_blocks[b.kind] and sl + b.line == line then
+    if fmt.foldable_blocks[b.kind] and sl + b.line == line then
       local e = sl + b.end_line - 1
       if e > sl + b.line and e < buf:line_count() then return sl + b.line, e end
     end
@@ -481,10 +719,10 @@ local function org_range_at(buf, line)
   return nil
 end
 
-fold.register_provider("org", {
+fold.register_provider("doc", {
   priority = 40,
-  all_ranges = org_all_ranges,
-  range_at = org_range_at,
+  all_ranges = doc_all_ranges,
+  range_at = doc_range_at,
 })
 
 local function fold_ranges_equal(a, b)
@@ -527,30 +765,33 @@ end
 local function heading_cycle(v, sec, line)
   local buf = v.buf
   local tree = tree_of(buf)
-  local first_line, last_line = tree:subtree(sec)
-  if last_line <= first_line then
+  local fmt = format_for_tree(tree)
+  local _, last_line = tree:subtree(sec)
+  local fold_start = fmt.heading.fold_line(tree, sec)
+  if last_line <= fold_start then
     echo.show("Nothing to fold")
     return
   end
   local first, last = narrow_lines(buf)
   local clamped_end = math.min(last_line, last)
-  if clamped_end <= first_line then return end
+  if clamped_end <= fold_start then return end
   local ranges = sorted_folds(v)
   local folded = false
   for _, r in ipairs(ranges) do
-    if r[1] == first_line then
+    if r[1] == fold_start then
       if r[2] >= clamped_end then folded = true end
       break
     end
   end
   if folded then
-    fold.open(v, first_line)
+    fold.open(v, fold_start)
     local any = false
     for _, ch in ipairs(tree:children(sec.heading) or {}) do
       local cs = ch._section
       if cs then
-        local c1, c2 = tree:subtree(cs)
-        if c2 > c1 and close_range_clamped(v, c1, c2) then any = true end
+        local _, c2 = tree:subtree(cs)
+        local cf = fmt.heading.fold_line(tree, cs)
+        if c2 > cf and close_range_clamped(v, cf, c2) then any = true end
       end
     end
     echo.show(any and "Children" or "Subtree")
@@ -560,7 +801,7 @@ local function heading_cycle(v, sec, line)
   for _, ch in ipairs(tree:children(sec.heading) or {}) do
     local cs = ch._section
     if cs then
-      local c1 = tree:line_start_of(cs)
+      local c1 = fmt.heading.fold_line(tree, cs)
       for _, r in ipairs(ranges) do
         if r[1] == c1 then child_folded = true break end
       end
@@ -570,12 +811,12 @@ local function heading_cycle(v, sec, line)
   if child_folded then
     local snapshot = sorted_folds(v)
     for _, r in ipairs(snapshot) do
-      if r[1] >= first_line and r[2] <= clamped_end then fold.open(v, r[1]) end
+      if r[1] >= fold_start and r[2] <= clamped_end then fold.open(v, r[1]) end
     end
     echo.show("Subtree")
     return
   end
-  if close_range_clamped(v, first_line, clamped_end) then
+  if close_range_clamped(v, fold_start, clamped_end) then
     snap_point_visible(v)
     echo.show("Folded")
   else
@@ -584,12 +825,14 @@ local function heading_cycle(v, sec, line)
 end
 
 local function global_cycle_ranges(buf, tree, kind)
+  local fmt = format_for_tree(tree)
   local first, last = narrow_lines(buf)
   local out = {}
   for _, sec in ipairs(tree.sections) do
     local h = sec.heading
     if h then
       local sl = tree:line_start_of(sec)
+      local fs = fmt.heading.fold_line(tree, sec)
       local e
       if kind == "overview" then
         if tree:parent(h) == nil then
@@ -602,7 +845,7 @@ local function global_cycle_ranges(buf, tree, kind)
         local next_line = next_sec and tree:line_start_of(next_sec) or (sl + sec.lines)
         e = math.min(next_line - 1, last)
       end
-      if e and sl >= first and e > sl then out[#out + 1] = { sl, e } end
+      if e and fs >= first and e > fs then out[#out + 1] = { fs, e } end
     end
   end
   table.sort(out, function(a, b)
@@ -612,7 +855,7 @@ local function global_cycle_ranges(buf, tree, kind)
   return out
 end
 
-commands.define("org_global_cycle", function()
+commands.define("doc_global_cycle", function()
   local v = view.current()
   local buf = v.buf
   local tree = tree_of(buf)
@@ -634,10 +877,11 @@ commands.define("org_global_cycle", function()
 end, "Cycle Org global folding: overview, contents, all")
 
 local function block_at_line(buf, tree, sec, line)
+  local fmt = format_for_tree(tree)
   local sl = tree:line_start_of(sec)
   local blocks = tree:blocks_sync(sec)
   for _, b in ipairs(blocks or {}) do
-    if ORG.foldable_blocks[b.kind] and sl + b.line == line then
+    if fmt.foldable_blocks[b.kind] and sl + b.line == line then
       local e = sl + b.end_line - 1
       if e > line and e < buf:line_count() then return line, e end
     end
@@ -645,15 +889,14 @@ local function block_at_line(buf, tree, sec, line)
   return nil
 end
 
-commands.define("org_cycle", function()
+commands.define("doc_cycle", function()
   local v = view.current()
   local buf = v.buf
   local line = buf:byte_to_line(v:point())
   local tree = tree_of(buf)
   local sec = tree:section_at_line(line)
   if sec then
-    local sl = tree:line_start_of(sec)
-    if sec.heading and sl == line then
+    if heading_section(tree, line) then
       heading_cycle(v, sec, line)
       return
     end
@@ -666,6 +909,16 @@ commands.define("org_cycle", function()
       end
       return
     end
+    if format_for_tree(tree) == MD then
+      local sl = tree:line_start_of(sec)
+      for _, b in ipairs(tree:blocks_sync(sec) or {}) do
+        if b.kind == "code_block" and b.fenced
+            and sl + b.end_line - 1 == line and b.end_line - 1 > b.line then
+          echo.show("Fence line")
+          return
+        end
+      end
+    end
   end
   commands.run("indent")
 end, "Cycle an Org fold at point, or indent")
@@ -674,14 +927,117 @@ end, "Cycle an Org fold at point, or indent")
 -- Headings
 ---------------------------------------------------------------------------
 
-commands.define("org_meta_return", function()
+local function heading_new_text(fmt, level, todo)
+  if todo and fmt.todo_keyword then
+    return fmt.heading.prefix(level) .. fmt.todo_keyword .. " "
+  end
+  return fmt.heading.prefix(level)
+end
+
+setext_underline_kind = function(text)
+  local ind = #text:match("^ *")
+  if ind > 3 then return nil end
+  local rest = text:sub(ind + 1)
+  if rest:match("^=+[ \t]*$") then return 1 end
+  if rest:match("^%-+[ \t]*$") then return 2 end
+  return nil
+end
+
+ORG.heading.level_edits = function(buf, tree, sec, delta)
+  local h = sec.heading
+  if delta < 0 and h.level <= 1 then return nil, "Cannot promote below level 1" end
+  local line = tree:line_start_of(sec)
+  local ls = buf:line_to_byte(line)
+  local e = ORG.heading.edit(ls, buf:line_text(line), delta)
+  if not e then return {} end
+  return { e }
+end
+
+MD.heading.level_edits = function(buf, tree, sec, delta)
+  local h = sec.heading
+  local new_level = h.level + delta
+  if new_level < MD.heading.min_level then return nil, "Cannot promote below level 1" end
+  if new_level > MD.heading.max_level then return nil, "Cannot demote past level 6" end
+  local sl = tree:line_start_of(sec)
+  local hcount = sec.heading_lines or 1
+  if h.setext then
+    local ul_line = sl + hcount - 1
+    local us, ue = buf:line_bounds(ul_line)
+    local ul = buf:read(us, ue - us)
+    if new_level <= 2 then
+      local ind, run, trail = ul:match("^( *)([=%-]+)([ \t]*)$")
+      if not run then return {} end
+      local ch = new_level == 1 and "=" or "-"
+      local newul = ind .. string.rep(ch, #run) .. trail
+      if newul == ul then return {} end
+      return { { us, ue, newul } }
+    end
+    if hcount > 2 then
+      return nil, "Cannot convert a multi-line setext heading to ATX"
+    end
+    local ts, te = buf:line_bounds(sl)
+    local text = string.rep("#", new_level) .. " " .. h.title
+    local range_end = ue
+    local had_nl = range_end < buf:len() and buf:read(range_end, 1) == "\n"
+    if had_nl then range_end = range_end + 1 end
+    return { { ts, range_end, text .. (had_nl and "\n" or "") } }
+  end
+  local ls, le = buf:line_bounds(sl)
+  local txt = buf:read(ls, le - ls)
+  local ind, hashes, rest = txt:match("^( *)(#+)(.*)$")
+  if not hashes then return {} end
+  local newtxt
+  local before, sp, closing, trail = rest:match("^(.-)([ \t]+)(#+)([ \t]*)$")
+  if before and closing then
+    newtxt = ind .. string.rep("#", new_level) .. before .. sp
+      .. string.rep("#", new_level) .. trail
+  else
+    newtxt = ind .. string.rep("#", new_level) .. rest
+  end
+  if newtxt == txt then return {} end
+  return { { ls, le, newtxt } }
+end
+
+local function restore_heading_point(v, buf, old_start_line, old_title_abs, old_point)
+  local tree = tree_of(buf)
+  local sec = tree:section_at_line(old_start_line)
+  if not sec or not sec.heading then
+    v:set_point(old_point)
+    return
+  end
+  local title_abs = tree:start_of(sec) + sec.heading.title_start
+  local title_end = tree:start_of(sec) + sec.heading.title_finish
+  local newpt
+  if old_point >= old_title_abs then
+    newpt = math.min(title_abs + (old_point - old_title_abs), title_end)
+  else
+    local lb = buf:line_to_byte(old_start_line)
+    local le = select(2, buf:line_bounds(old_start_line))
+    newpt = math.min(lb + math.max(0, old_point - lb), le)
+  end
+  v:set_point(newpt)
+end
+
+local function restore_folds_mapped(v, saved, map)
+  if #saved == 0 then return end
+  fold.open_all(v)
+  local n = v.buf:line_count()
+  for _, r in ipairs(saved) do
+    local s = map(r[1])
+    local e = map(r[2])
+    if s and e and s >= 0 and e > s and e < n then fold.close(v, s, e) end
+  end
+end
+
+commands.define("doc_meta_return", function()
   local buf, v = buffer.current(), view.current()
   if read_only(buf) then return end
   local tree = tree_of(buf)
+  local fmt = format_for_tree(tree)
   local line = buf:byte_to_line(v:point())
   local item = item_ctx_at(tree, line)
   if item then
-    local p = parse_bullet(buf:line_text(item.first))
+    local p = parse_bullet(buf:line_text(item.first), fmt)
     local text
     if p and p.ordered then
       text = p.indent .. tostring((item.item.counter or 1) + 1) .. p.delim .. " "
@@ -695,7 +1051,7 @@ commands.define("org_meta_return", function()
     local _, newline = insert_line_after(buf, item.last, text)
     local tree2 = tree_of(buf)
     local sec2 = tree2:section_at_line(newline)
-    if sec2 then renumber_lists(buf, tree2, sec2) end
+    if sec2 then renumber_lists(buf, tree2, sec2, fmt) end
     local le = select(2, buf:line_bounds(newline))
     v:set_point(le)
     v:deactivate_mark()
@@ -703,18 +1059,24 @@ commands.define("org_meta_return", function()
   end
   local sec = current_heading(tree, line)
   local level = sec and sec.heading.level or 1
-  local pos = line_after(buf, line)
+  local ins_line = line
+  local hsec = heading_section(tree, line)
+  if hsec then
+    ins_line = tree:line_start_of(hsec) + fmt.heading.line_count(hsec) - 1
+  end
+  local pos = line_after(buf, ins_line)
   if not in_narrow(buf, pos, pos) then echo.error("Outside narrowed region"); return end
-  local text = ORG.heading.prefix(level)
-  local start = insert_line_after(buf, line, text)
+  local text = heading_new_text(fmt, level, false)
+  local start = insert_line_after(buf, ins_line, text)
   v:set_point(start + #text)
   v:deactivate_mark()
-end, "Insert a new Org heading of the same level, or a new list item")
+end, "Insert a new heading of the same level, or a new list item")
 
-commands.define("org_ctrl_return", function()
+commands.define("doc_ctrl_return", function()
   local buf, v = buffer.current(), view.current()
   if read_only(buf) then return end
   local tree = tree_of(buf)
+  local fmt = format_for_tree(tree)
   local line = buf:byte_to_line(v:point())
   local sec = current_heading(tree, line)
   if not sec then
@@ -724,21 +1086,22 @@ commands.define("org_ctrl_return", function()
   local _, last = tree:subtree(sec)
   local pos = line_after(buf, last)
   if not in_narrow(buf, pos, pos) then echo.error("Outside narrowed region"); return end
-  local text = ORG.heading.prefix(sec.heading.level)
+  local text = heading_new_text(fmt, sec.heading.level, false)
   local start = insert_line_after(buf, last, text)
   v:set_point(start + #text)
   v:deactivate_mark()
 end, "Insert a new Org heading after the current subtree")
 
-commands.define("org_meta_return_checked", function()
+commands.define("doc_meta_return_checked", function()
   local buf, v = buffer.current(), view.current()
   if read_only(buf) then return end
   local tree = tree_of(buf)
+  local fmt = format_for_tree(tree)
   local line = buf:byte_to_line(v:point())
   local item = item_ctx_at(tree, line)
   if item then
-    local p = parse_bullet(buf:line_text(item.first))
-    local check = ORG.checkbox.off .. " "
+    local p = parse_bullet(buf:line_text(item.first), fmt)
+    local check = fmt.checkbox.off .. " "
     local text
     if p and p.ordered then
       text = p.indent .. tostring((item.item.counter or 1) + 1) .. p.delim .. " " .. check
@@ -753,13 +1116,15 @@ commands.define("org_meta_return_checked", function()
     local tree2 = tree_of(buf)
     local sec2 = tree2:section_at_line(newline)
     if sec2 then
-      renumber_lists(buf, tree2, sec2)
-      local tree3 = tree_of(buf)
-      local sec3 = tree3:section_at_line(newline)
-      local ctx3 = item_ctx_at(tree3, newline)
-      local edits = {}
-      if sec3 and ctx3 then collect_parent_updates(buf, tree3, sec3, ctx3.item, edits) end
-      if #edits > 0 then apply_edits(buf, edits, { skip_outside = true }) end
+      renumber_lists(buf, tree2, sec2, fmt)
+      if fmt.cookies then
+        local tree3 = tree_of(buf)
+        local sec3 = tree3:section_at_line(newline)
+        local ctx3 = item_ctx_at(tree3, newline)
+        local edits = {}
+        if sec3 and ctx3 then collect_parent_updates(buf, tree3, sec3, ctx3.item, edits) end
+        if #edits > 0 then apply_edits(buf, edits, { skip_outside = true }) end
+      end
     end
     local le = select(2, buf:line_bounds(newline))
     v:set_point(le)
@@ -768,13 +1133,18 @@ commands.define("org_meta_return_checked", function()
   end
   local sec = current_heading(tree, line)
   local level = sec and sec.heading.level or 1
-  local pos = line_after(buf, line)
+  local ins_line = line
+  local hsec = heading_section(tree, line)
+  if hsec then
+    ins_line = tree:line_start_of(hsec) + fmt.heading.line_count(hsec) - 1
+  end
+  local pos = line_after(buf, ins_line)
   if not in_narrow(buf, pos, pos) then echo.error("Outside narrowed region"); return end
-  local text = ORG.heading.prefix(level) .. ORG.todo_keyword .. " "
-  local start = insert_line_after(buf, line, text)
+  local text = heading_new_text(fmt, level, true)
+  local start = insert_line_after(buf, ins_line, text)
   v:set_point(start + #text)
   v:deactivate_mark()
-end, "Insert a checked Org list item, or a TODO heading")
+end, "Insert a checked list item, or a TODO heading")
 
 local function list_item_children(sec, item, tree)
   local out = {}
@@ -786,91 +1156,85 @@ local function list_item_children(sec, item, tree)
   return out
 end
 
-local function change_heading_line(buf, line, delta)
-  local ls = buf:line_to_byte(line)
-  local e = ORG.heading.edit(ls, buf:line_text(line), delta)
-  if not e then return false end
-  if e[2] > e[1] then
-    edit.delete(buf, e[1], e[2])
-  else
-    edit.insert(buf, e[1], e[3])
+local function shift_heading(v, tree, fmt, sec, delta)
+  local buf = v.buf
+  local edits, err = fmt.heading.level_edits(buf, tree, sec, delta)
+  if not edits then
+    echo.error(err or "Cannot change heading level")
+    return false
   end
+  if #edits == 0 then return true end
+  for _, e in ipairs(edits) do
+    if not in_narrow(buf, e[1], e[2]) then
+      echo.error("Outside narrowed region")
+      return false
+    end
+  end
+  local saved = sorted_folds(v)
+  local old_start = tree:line_start_of(sec)
+  local old_title_abs = tree:start_of(sec) + sec.heading.title_start
+  local old_point = v:point()
+  if not apply_edits(buf, edits) then return false end
+  restore_folds_identity(v, saved)
+  restore_heading_point(v, buf, old_start, old_title_abs, old_point)
   return true
 end
 
-commands.define("org_promote", function()
-  local buf, v = buffer.current(), view.current()
-  if read_only(buf) then return end
-  local tree = tree_of(buf)
-  local line = buf:byte_to_line(v:point())
-  local sec = heading_section(tree, line)
-  if sec then
-    if sec.heading.level <= 1 then
-      echo.error("Cannot promote below level 1")
-      return
-    end
-    local saved = sorted_folds(v)
-    local old_line, old_col = point_line_col(v, buf)
-    change_heading_line(buf, line, -1)
-    restore_folds_identity(v, saved)
-    set_point_line_col(v, buf, old_line, old_col > 0 and old_col - 1 or 0)
-    return
-  end
+local function item_shift_cmd(buf, v, tree, fmt, line, delta)
   local ctx = item_ctx_at(tree, line)
-  if ctx then
-    local saved = sorted_folds(v)
-    local old_line, old_col = point_line_col(v, buf)
-    local old_ws = buf:line_text(ctx.first):match("^[ \t]*")
-    if not change_item_indent(buf, tree, ctx, -1) then return end
-    local tree2 = tree_of(buf)
-    local sec2 = tree2:section_at_line(old_line)
-    if sec2 then renumber_lists(buf, tree2, sec2) end
-    restore_folds_identity(v, saved)
-    local new_ws = buf:line_text(old_line):match("^[ \t]*")
-    local col = old_col
-    if old_col >= #old_ws then col = old_col + (#new_ws - #old_ws) end
-    set_point_line_col(v, buf, old_line, math.max(0, col))
-    return
+  if not ctx then
+    echo.show("Not at a heading or list item")
+    return false
   end
-  echo.show("Not at a heading or list item")
-end, "Promote an Org heading, or outdent a list item with its children")
+  local saved = sorted_folds(v)
+  local old_line, old_col = point_line_col(v, buf)
+  local old_ws = buf:line_text(old_line):match("^[ \t]*")
+  if not change_item_indent(buf, tree, ctx, delta, fmt) then return false end
+  local tree2 = tree_of(buf)
+  local sec2 = tree2:section_at_line(old_line)
+  local override = delta > 0 and { line = ctx.first, start = 1 } or nil
+  if sec2 then renumber_lists(buf, tree2, sec2, fmt, override) end
+  restore_folds_identity(v, saved)
+  local new_ws = buf:line_text(old_line):match("^[ \t]*")
+  local col = old_col
+  if old_col >= #old_ws then col = old_col + (#new_ws - #old_ws) end
+  set_point_line_col(v, buf, old_line, math.max(0, col))
+  return true
+end
 
-commands.define("org_demote", function()
+commands.define("doc_promote", function()
   local buf, v = buffer.current(), view.current()
   if read_only(buf) then return end
   local tree = tree_of(buf)
+  local fmt = format_for_tree(tree)
   local line = buf:byte_to_line(v:point())
   local sec = heading_section(tree, line)
   if sec then
-    local saved = sorted_folds(v)
-    local old_line, old_col = point_line_col(v, buf)
-    change_heading_line(buf, line, 1)
-    restore_folds_identity(v, saved)
-    set_point_line_col(v, buf, old_line, old_col > 0 and old_col + 1 or 0)
+    shift_heading(v, tree, fmt, sec, -1)
     return
   end
-  local ctx = item_ctx_at(tree, line)
-  if ctx then
-    local saved = sorted_folds(v)
-    local old_line, old_col = point_line_col(v, buf)
-    local old_ws = buf:line_text(ctx.first):match("^[ \t]*")
-    if not change_item_indent(buf, tree, ctx, 1) then return end
-    local tree2 = tree_of(buf)
-    local sec2 = tree2:section_at_line(old_line)
-    if sec2 then renumber_lists(buf, tree2, sec2) end
-    restore_folds_identity(v, saved)
-    local new_ws = buf:line_text(old_line):match("^[ \t]*")
-    local col = old_col
-    if old_col >= #old_ws then col = old_col + (#new_ws - #old_ws) end
-    set_point_line_col(v, buf, old_line, math.max(0, col))
+  item_shift_cmd(buf, v, tree, fmt, line, -1)
+end, "Promote a heading, or outdent a list item with its children")
+
+commands.define("doc_demote", function()
+  local buf, v = buffer.current(), view.current()
+  if read_only(buf) then return end
+  local tree = tree_of(buf)
+  local fmt = format_for_tree(tree)
+  local line = buf:byte_to_line(v:point())
+  local sec = heading_section(tree, line)
+  if sec then
+    shift_heading(v, tree, fmt, sec, 1)
     return
   end
-  echo.show("Not at a heading or list item")
-end, "Demote an Org heading, or indent a list item with its children")
+  item_shift_cmd(buf, v, tree, fmt, line, 1)
+end, "Demote a heading, or indent a list item with its children")
 
 local function subtree_shift(v, line, delta)
   local buf = v.buf
-  local sec = heading_section(tree_of(buf), line)
+  local tree = tree_of(buf)
+  local fmt = format_for_tree(tree)
+  local sec = heading_section(tree, line)
   if not sec then
     echo.show("Not on a heading")
     return
@@ -879,46 +1243,84 @@ local function subtree_shift(v, line, delta)
     echo.error("Cannot promote below level 1")
     return
   end
-  local tree = tree_of(buf)
-  local first_line, last_line = tree:subtree(sec)
+  local last_line = select(2, tree:subtree(sec))
   local idx0 = tree:ord(sec)
-  local edits = {}
-  local lo, hi = narrow.bounds(buf)
+  local heads = {}
+  local max_level = 0
   for i = idx0, #tree.sections do
     local s = tree.sections[i]
     local sl = tree:line_start_of(s)
     if sl > last_line then break end
     if s.heading then
-      local ls = buf:line_to_byte(sl)
-      if ls < lo or ls > hi then
+      heads[#heads + 1] = s
+      if s.heading.level > max_level then max_level = s.heading.level end
+    end
+  end
+  if delta > 0 and fmt.heading.max_level and max_level + 1 > fmt.heading.max_level then
+    echo.error("Cannot demote past level " .. fmt.heading.max_level)
+    return
+  end
+  local edits = {}
+  local blocks = {}
+  for _, s in ipairs(heads) do
+    local ls, err = fmt.heading.level_edits(buf, tree, s, delta)
+    if not ls then
+      echo.error(err or "Cannot change heading level")
+      return
+    end
+    local sl = tree:line_start_of(s)
+    local old_count = fmt.heading.line_count(s)
+    local delta_lines = 0
+    for _, e in ipairs(ls) do
+      if not in_narrow(buf, e[1], e[2]) then
         echo.error("Outside narrowed region")
         return
       end
-      local e = ORG.heading.edit(ls, buf:line_text(sl), delta)
-      if e then edits[#edits + 1] = e end
+      edits[#edits + 1] = e
+      local old_nl = select(2, (e[3] ~= nil and buf:read(e[1], e[2] - e[1]) or ""):gsub("\n", ""))
+      local new_nl = select(2, (e[3] or ""):gsub("\n", ""))
+      if old_nl ~= nil then delta_lines = delta_lines + (new_nl - old_nl) end
     end
+    blocks[#blocks + 1] = { start_line = sl, old_lines = old_count,
+      new_lines = old_count + delta_lines, delta_lines = delta_lines }
+  end
+  local function map_line(L)
+    local out = L
+    for _, b in ipairs(blocks) do
+      if L >= b.start_line and L < b.start_line + b.old_lines then
+        local off = L - b.start_line
+        if off >= b.new_lines then off = math.max(0, b.new_lines - 1) end
+        return b.start_line + off
+      elseif L >= b.start_line + b.old_lines then
+        out = out + b.delta_lines
+      end
+    end
+    return out
   end
   local saved = sorted_folds(v)
-  local old_line, old_col = point_line_col(v, buf)
-  local point_edited = false
-  local old_ls = buf:line_to_byte(old_line)
-  for _, e in ipairs(edits) do
-    if e[1] == old_ls then point_edited = true break end
-  end
+  local old_start = tree:line_start_of(sec)
+  local old_title_abs = tree:start_of(sec) + sec.heading.title_start
+  local old_point = v:point()
+  local old_point_line = buf:byte_to_line(old_point)
+  local old_root_count = fmt.heading.line_count(sec)
   if not apply_edits(buf, edits) then return end
-  restore_folds_identity(v, saved)
-  local col = old_col
-  if point_edited and old_col > 0 then col = old_col + delta end
-  set_point_line_col(v, buf, old_line, math.max(0, col))
+  restore_folds_mapped(v, saved, map_line)
+  if old_point_line >= old_start and old_point_line < old_start + old_root_count then
+    restore_heading_point(v, buf, old_start, old_title_abs, old_point)
+  else
+    local new_line = map_line(old_point_line)
+    local old_lb = buf:line_to_byte(old_point_line)
+    set_point_line_col(v, buf, new_line, math.max(0, old_point - old_lb))
+  end
 end
 
-commands.define("org_promote_subtree", function()
+commands.define("doc_promote_subtree", function()
   local buf, v = buffer.current(), view.current()
   if read_only(buf) then return end
   subtree_shift(v, buf:byte_to_line(v:point()), -1)
 end, "Promote every heading in the current subtree")
 
-commands.define("org_demote_subtree", function()
+commands.define("doc_demote_subtree", function()
   local buf, v = buffer.current(), view.current()
   if read_only(buf) then return end
   subtree_shift(v, buf:byte_to_line(v:point()), 1)
@@ -927,6 +1329,7 @@ end, "Demote every heading in the current subtree")
 local function move_heading(v, line, delta)
   local buf = v.buf
   local tree = tree_of(buf)
+  local fmt = format_for_tree(tree)
   local sec = heading_section(tree, line)
   if not sec then
     echo.show("Not on a heading")
@@ -972,8 +1375,13 @@ local function move_heading(v, line, delta)
   if not in_narrow(buf, startA, endB) then echo.error("Outside narrowed region"); return end
   local saved = sorted_folds(v)
   local old_line, old_col = point_line_col(v, buf)
-  local map, rstart, rend = swap_blocks(buf, as, ae, bs, be)
-  restore_folds_swapped(v, saved, map, rstart, rend)
+  local map, rstart, rend, delta
+  if fmt == MD then
+    map, rstart, rend, delta = swap_blocks_md(buf, as, ae, bs, be, tree)
+  else
+    map, rstart, rend = swap_blocks(buf, as, ae, bs, be)
+  end
+  restore_folds_swapped(v, saved, map, rstart, rend, delta)
   local new_line = map(old_line) or old_line
   set_point_line_col(v, buf, new_line, old_col)
 end
@@ -982,14 +1390,15 @@ end
 -- List items
 ---------------------------------------------------------------------------
 
-parse_bullet = function(text)
+parse_bullet = function(text, fmt)
+  fmt = fmt or ORG
   local indent, rest = text:match("^([ \t]*)(.*)$")
-  local chars = ORG.list.bullet_chars
-  local delims = ORG.list.ordered_delims
+  local chars = fmt.list.bullet_chars
+  local delims = fmt.list.ordered_delims
   local marker, sep, after = rest:match("^([" .. chars .. "])([ \t]+)(.*)$")
   if marker then
     local heading_like = marker == "*" and #indent == 0
-      and ORG.list.star_at_column_zero_is_heading
+      and fmt.list.star_at_column_zero_is_heading
     if not heading_like then
       return { indent = indent, marker = marker, sep = sep, rest = after, ordered = false }
     end
@@ -1039,9 +1448,86 @@ end
 
 -- Renumbers ordered items (and runs of ordered items inside a mixed list) in one section,
 -- honouring [@N] counters.  Line count never changes.
-renumber_lists = function(buf, tree, sec)
+renumber_lists = function(buf, tree, sec, fmt, override)
+  fmt = fmt or ORG
   local sec_line = tree:line_start_of(sec)
   local blocks = tree:blocks_sync(sec)
+  if fmt == MD then
+    local digit_edits, shifts = {}, {}
+    for _, b in ipairs(blocks or {}) do
+      if b.kind == "list" and b.ordered then
+        local start = b.counter or (b.items[1] and b.items[1].counter) or 1
+        if override then
+          for _, it in ipairs(b.items) do
+            if sec_line + it.line == override.line then start = override.start end
+          end
+        end
+        for idx, it in ipairs(b.items) do
+          local ln = sec_line + it.line
+          if it.ordered then
+            local txt = buf:line_text(ln)
+            local pre, digits = txt:match(fmt.list.number_pattern)
+            if digits then
+              local n = start + idx - 1
+              local nd = tostring(n)
+              if tonumber(digits) ~= n then
+                digit_edits[#digit_edits + 1] = { line = ln, new = nd }
+              end
+              local wdelta = #nd - #digits
+              if wdelta ~= 0 then
+                local last = sec_line + math.max(it.end_line, it.line + 1) - 1
+                for l = ln + 1, last do
+                  shifts[l] = (shifts[l] or 0) + wdelta
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+    local shift_edits = {}
+    for l, delta in pairs(shifts) do
+      if delta ~= 0 then
+        local ls = buf:line_to_byte(l)
+        local txt = buf:line_text(l)
+        if not txt:match("^[ \t]*$") then
+          if delta > 0 then
+            shift_edits[#shift_edits + 1] = { ls, ls, string.rep(" ", delta) }
+          else
+            local ws = txt:match("^ *")
+            local n = math.min(#ws, -delta)
+            if n > 0 then shift_edits[#shift_edits + 1] = { ls, ls + n, "" } end
+          end
+        end
+      end
+    end
+    if #shift_edits > 0 then
+      local lo, hi = narrow.bounds(buf)
+      local keep = {}
+      for _, e in ipairs(shift_edits) do
+        if e[1] >= lo and e[2] <= hi then keep[#keep + 1] = e end
+      end
+      if #keep > 0 then apply_edits(buf, keep) end
+    end
+    if #digit_edits > 0 then
+      local lo, hi = narrow.bounds(buf)
+      local edits = {}
+      for _, d in ipairs(digit_edits) do
+        local ln = d.line
+        local ls = buf:line_to_byte(ln)
+        local txt = buf:line_text(ln)
+        local pre, digits = txt:match(fmt.list.number_pattern)
+        if digits then
+          local s = ls + #pre
+          if s >= lo and s + #digits <= hi then
+            edits[#edits + 1] = { s, s + #digits, d.new }
+          end
+        end
+      end
+      if #edits > 0 then apply_edits(buf, edits) end
+    end
+    return
+  end
   local edits = {}
   local lo, hi = narrow.bounds(buf)
   for _, b in ipairs(blocks or {}) do
@@ -1052,9 +1538,9 @@ renumber_lists = function(buf, tree, sec)
           local ln = sec_line + it.line
           local ls = buf:line_to_byte(ln)
           local txt = buf:line_text(ln)
-          local pre, digits = txt:match(ORG.list.number_pattern)
+          local pre, digits = txt:match(fmt.list.number_pattern)
           if digits then
-            local cookie = tonumber(txt:match(ORG.list.counter_pattern))
+            local cookie = tonumber(txt:match(fmt.list.counter_pattern))
             local n
             if cookie then n = cookie
             elseif prev then n = prev + 1
@@ -1078,7 +1564,84 @@ renumber_lists = function(buf, tree, sec)
   if #edits > 0 then apply_edits(buf, edits) end
 end
 
-change_item_indent = function(buf, tree, ctx, delta)
+change_item_indent = function(buf, tree, ctx, delta, fmt)
+  fmt = fmt or ORG
+  local function md_info(text)
+    local p = parse_bullet(text, MD)
+    if not p then return nil end
+    local ind = #p.indent
+    local mlen = p.ordered and (#p.digits + 1) or #p.marker
+    local sep_len = #(p.sep or "")
+    local spaces_used
+    if sep_len == 0 then spaces_used = 1
+    elseif sep_len >= 5 then spaces_used = 1
+    else spaces_used = sep_len end
+    return { indent = ind, content = ind + mlen + spaces_used, parse = p }
+  end
+  if fmt == MD then
+    local first, last = ctx.first, ctx.last
+    local cur = md_info(buf:line_text(first))
+    if not cur then
+      echo.show("Not on a list item")
+      return false
+    end
+    local unit_w = config.indent_with_tabs and 8 or math.max(1, config.indent_width)
+    local target
+    if delta > 0 then
+      local idx = list_index(ctx.list, ctx.item)
+      local prev = idx and idx > 1 and ctx.list.items[idx - 1] or nil
+      if prev then
+        local pline = tree:line_start_of(ctx.sec) + prev.line
+        local pinfo = md_info(buf:line_text(pline))
+        target = pinfo and pinfo.content or (cur.indent + unit_w)
+      else
+        target = cur.indent + unit_w
+      end
+      if target <= cur.indent then target = cur.indent + unit_w end
+    else
+      if cur.indent == 0 then
+        echo.show("Cannot outdent item")
+        return false
+      end
+      local parent_item = ctx.list and ctx.list.parent
+      if parent_item and parent_item.kind == "item" then
+        local pline = tree:line_start_of(ctx.sec) + parent_item.line
+        local pinfo = md_info(buf:line_text(pline))
+        target = pinfo and pinfo.indent or 0
+      else
+        target = math.max(0, cur.indent - unit_w)
+      end
+      if target >= cur.indent then target = 0 end
+    end
+    local change = target - cur.indent
+    if change == 0 then return true end
+    local edits = {}
+    for l = first, last do
+      local ls = buf:line_to_byte(l)
+      local txt = buf:line_text(l)
+      if not txt:match("^[ \t]*$") then
+        if change > 0 then
+          edits[#edits + 1] = { ls, ls, string.rep(" ", change) }
+          if l == first and cur.parse.ordered and cur.parse.digits ~= "1" then
+            local digit_pos = ls + #cur.parse.indent
+            edits[#edits + 1] = { digit_pos, digit_pos + #cur.parse.digits, "1" }
+          end
+        else
+          local ws = txt:match("^ *")
+          local n = math.min(#ws, -change)
+          if n > 0 then edits[#edits + 1] = { ls, ls + n, "" } end
+        end
+      end
+    end
+    local lo, hi = narrow.bounds(buf)
+    for _, e in ipairs(edits) do
+      if e[1] < lo or e[2] > hi then
+        echo.error("Outside narrowed region")
+        return false
+      end
+    end
+    return apply_edits(buf, edits)
+  end
   local unit = config.indent_with_tabs and "\t" or string.rep(" ", math.max(1, config.indent_width))
   local unit_w = config.indent_with_tabs and 8 or math.max(1, config.indent_width)
   local first, last = ctx.first, ctx.last
@@ -1118,7 +1681,7 @@ change_item_indent = function(buf, tree, ctx, delta)
   return apply_edits(buf, edits)
 end
 
-local function list_index(list, item)
+list_index = function(list, item)
   if not list or not list.items then return nil end
   for i = 1, #list.items do
     if list.items[i] == item then return i end
@@ -1129,6 +1692,7 @@ end
 local function move_item(v, line, delta)
   local buf = v.buf
   local tree = tree_of(buf)
+  local fmt = format_for_tree(tree)
   local ctx = item_ctx_at(tree, line)
   if not ctx then
     echo.show("Not on a list item")
@@ -1158,17 +1722,24 @@ local function move_item(v, line, delta)
   local endB = line_after(buf, be)
   if not in_narrow(buf, startA, endB) then echo.error("Outside narrowed region"); return end
   local saved = sorted_folds(v)
+  local list_start = (fmt == MD and list and list.counter) or nil
   local old_line, old_col = point_line_col(v, buf)
   local was_on_item_first = old_line == ctx.first
-  local old_prefix = buf:line_text(ctx.first):match(ORG.list.line_prefix_pattern)
-  local map, rstart, rend = swap_blocks(buf, as, ae, bs, be)
-  restore_folds_swapped(v, saved, map, rstart, rend)
+  local old_prefix = buf:line_text(ctx.first):match(fmt.list.line_prefix_pattern)
+  local map, rstart, rend, delta
+  if fmt == MD then
+    map, rstart, rend, delta = swap_blocks_md(buf, as, ae, bs, be, tree)
+  else
+    map, rstart, rend = swap_blocks(buf, as, ae, bs, be)
+  end
+  restore_folds_swapped(v, saved, map, rstart, rend, delta)
   local new_line = map(old_line) or old_line
   local item_line = map(ctx.first) or ctx.first
   local tree2 = tree_of(buf)
   local sec2 = tree2:section_at_line(new_line)
-  if sec2 then renumber_lists(buf, tree2, sec2) end
-  local new_prefix = buf:line_text(item_line):match(ORG.list.line_prefix_pattern)
+  local override = list_start and { line = item_line, start = list_start } or nil
+  if sec2 then renumber_lists(buf, tree2, sec2, fmt, override) end
+  local new_prefix = buf:line_text(item_line):match(fmt.list.line_prefix_pattern)
   local col = old_col
   if was_on_item_first and old_prefix and new_prefix and old_col >= #old_prefix then
     col = old_col + (#new_prefix - #old_prefix)
@@ -1176,7 +1747,7 @@ local function move_item(v, line, delta)
   set_point_line_col(v, buf, new_line, math.max(0, col))
 end
 
-commands.define("org_move_subtree_up", function()
+commands.define("doc_move_subtree_up", function()
   local buf, v = buffer.current(), view.current()
   if read_only(buf) then return end
   local line = buf:byte_to_line(v:point())
@@ -1188,7 +1759,7 @@ commands.define("org_move_subtree_up", function()
   end
 end, "Move the current heading subtree or list item up past its sibling")
 
-commands.define("org_move_subtree_down", function()
+commands.define("doc_move_subtree_down", function()
   local buf, v = buffer.current(), view.current()
   if read_only(buf) then return end
   local line = buf:byte_to_line(v:point())
@@ -1298,11 +1869,12 @@ collect_parent_updates = function(buf, tree, sec, item, edits)
   end
 end
 
-commands.define("org_toggle_checkbox", function()
+commands.define("doc_toggle_checkbox", function()
   local buf, v = buffer.current(), view.current()
   if read_only(buf) then return end
   local line = buf:byte_to_line(v:point())
   local tree = tree_of(buf)
+  local fmt = format_for_tree(tree)
   local ctx = item_ctx_at(tree, line)
   if not ctx or not ctx.item.checkbox then
     echo.show("No checkbox at point")
@@ -1310,40 +1882,44 @@ commands.define("org_toggle_checkbox", function()
   end
   local lo, hi = narrow.bounds(buf)
   local sec_start = tree:start_of(ctx.sec)
-  local cb_s = sec_start + ctx.item.checkbox_start
-  local cb_e = sec_start + ctx.item.checkbox_finish
-  if cb_s < lo or cb_e > hi then
+  local sl = tree:line_start_of(ctx.sec)
+  local cb_s, cb_e = item_checkbox_range(buf, ctx.sec, sec_start, sl, ctx.item, fmt)
+  if not cb_s or cb_s < lo or cb_e > hi then
     echo.error("Outside narrowed region")
     return
   end
   local old_line, old_col = point_line_col(v, buf)
   local cur = buf:read(cb_s, cb_e - cb_s)
-  local new = cur == ORG.checkbox.off and ORG.checkbox.on or ORG.checkbox.off
+  local new = cur == fmt.checkbox.off and fmt.checkbox.on or fmt.checkbox.off
   edit.replace(buf, cb_s, cb_e, new)
 
-  local tree2 = tree_of(buf)
-  local sec2 = tree2:section_at_line(line)
-  local ctx2 = item_ctx_at(tree2, line)
-  local edits = {}
-  if sec2 and ctx2 then collect_parent_updates(buf, tree2, sec2, ctx2.item, edits) end
-  if #edits > 0 then apply_edits(buf, edits, { skip_outside = true }) end
+  if fmt.cookies then
+    local tree2 = tree_of(buf)
+    local sec2 = tree2:section_at_line(line)
+    local ctx2 = item_ctx_at(tree2, line)
+    local edits = {}
+    if sec2 and ctx2 then collect_parent_updates(buf, tree2, sec2, ctx2.item, edits) end
+    if #edits > 0 then apply_edits(buf, edits, { skip_outside = true }) end
+  end
   set_point_line_col(v, buf, old_line, old_col)
   v:deactivate_mark()
-end, "Toggle the Org checkbox at point and update parents and cookies")
+end, "Toggle the checkbox at point and update parents and cookies")
 
 ---------------------------------------------------------------------------
 -- Links
 ---------------------------------------------------------------------------
 
 local function find_link_in_inline(node, rel)
-  if (node.kind == "link" or node.kind == "url")
-      and node.start <= rel and rel <= node.finish then
-    return node
+  local best
+  local function visit(n)
+    if (n.kind == "link" or n.kind == "url")
+        and n.start <= rel and rel <= n.finish then
+      if not best or (n.finish - n.start) < (best.finish - best.start) then best = n end
+    end
+    for _, ch in ipairs(n.children or {}) do visit(ch) end
   end
-  for _, ch in ipairs(node.children or {}) do
-    local found = find_link_in_inline(ch, rel)
-    if found then return found end
-  end
+  visit(node)
+  return best
 end
 
 local function link_at_pos(buf, tree, pos)
@@ -1390,19 +1966,44 @@ local function prompt_line(label, initial)
   return prompt.read(label, { initial = initial or "" })
 end
 
-commands.define("org_insert_link", function()
+local function link_description(buf, fmt, link)
+  if fmt == ORG then return link.node.description or "" end
+  local raw = buf:read(link.abs_start, link.abs_finish - link.abs_start)
+  if link.node.kind == "url" then return link.node.value or raw end
+  if raw:sub(1, 1) == "[" then
+    local depth = 0
+    local i = 2
+    while i <= #raw do
+      local c = raw:sub(i, i)
+      if c == "\\" then
+        i = i + 2
+      elseif c == "[" then depth = depth + 1; i = i + 1
+      elseif c == "]" then
+        if depth == 0 then return raw:sub(2, i - 1) end
+        depth = depth - 1; i = i + 1
+      else
+        i = i + 1
+      end
+    end
+  end
+  return raw
+end
+
+commands.define("doc_insert_link", function()
   local buf, v = buffer.current(), view.current()
   if read_only(buf) then return end
   local tree = tree_of(buf)
+  local fmt = format_for_tree(tree)
+  if tree.link_defs then tree:link_defs() end
   local pos = v:point()
   local link = link_at_pos(buf, tree, pos)
   if link then
     local url = prompt_line("URL: ", link.target or "")
     if url == nil then return end
     if url == "" then echo.show("Empty link"); return end
-    local desc = prompt_line("Description: ", link.node.description or "")
+    local desc = prompt_line("Description: ", link_description(buf, fmt, link))
     if desc == nil then return end
-    local text = ORG.link.format(url, desc)
+    local text = fmt.link.format(url, desc)
     if not in_narrow(buf, link.abs_start, link.abs_finish) then
       echo.error("Outside narrowed region")
       return
@@ -1419,7 +2020,7 @@ commands.define("org_insert_link", function()
   if url == "" then echo.show("Empty link"); return end
   local desc = prompt_line("Description: ", default_desc)
   if desc == nil then return end
-  local text = ORG.link.format(url, desc)
+  local text = fmt.link.format(url, desc)
   if s then
     if not in_narrow(buf, s, e) then echo.error("Outside narrowed region"); return end
     edit.replace(buf, s, e, text)
@@ -1430,7 +2031,7 @@ commands.define("org_insert_link", function()
     v:set_point(pos + #text)
   end
   v:deactivate_mark()
-end, "Insert or edit an Org link")
+end, "Insert or edit a link")
 
 local function expand_link_path(buf, p)
   if p:sub(1, 1) == "~" then
@@ -1585,32 +2186,79 @@ local function follow_web(buf, target)
   if not p then echo.error(message or ("Cannot run " .. opener)) end
 end
 
-commands.define("org_open_link", function()
-  local buf, v = buffer.current(), view.current()
-  local tree = tree_of(buf)
-  local link = link_at_pos(buf, tree, v:point())
-  if not link then
-    echo.show("No link at point")
-    return
-  end
-  local target = link.target
-  if not target or target == "" then
-    echo.show("Empty link")
-    return
-  end
-  local low = target:lower()
-  for _, pat in ipairs(ORG.link.forbidden_prefixes) do
-    if low:match(pat) then
-      echo.error("Refusing to run link: " .. target)
-      return
+local function github_slug(text)
+  local lowered = text:lower()
+  local out = {}
+  for i = 1, #lowered do
+    local b = lowered:byte(i)
+    if b >= 128 then
+      out[#out + 1] = lowered:sub(i, i)
+    else
+      local c = string.char(b)
+      if c:match("[%w%-_ ]") then out[#out + 1] = c end
     end
   end
-  for _, pat in ipairs(ORG.link.web_prefixes) do
-    if low:match(pat) then
-      follow_web(buf, target)
-      return
+  local slug = table.concat(out)
+  slug = slug:gsub(" +", "-")
+  return slug
+end
+
+local function md_heading_anchors(tree)
+  local counts, map = {}, {}
+  for _, sec in ipairs(tree.sections) do
+    local h = sec.heading
+    if h then
+      local base = github_slug(h.title)
+      local n = counts[base] or 0
+      counts[base] = n + 1
+      local slug = n == 0 and base or (base .. "-" .. n)
+      if not map[slug] then map[slug] = sec end
     end
   end
+  return map
+end
+
+local function percent_decode(s)
+  return (s:gsub("%%(%x%x)", function(hex)
+    return string.char(tonumber(hex, 16))
+  end))
+end
+
+local function find_md_anchor(tree, anchor)
+  anchor = percent_decode(anchor):lower()
+  local map = md_heading_anchors(tree)
+  return map[anchor]
+end
+
+local function follow_md_file(buf, path, anchor)
+  if not core.file.stat(path) then
+    echo.error("No such file: " .. path)
+    return
+  end
+  local same = buf.path and buffer.normalize_path(buf.path) == path
+  local tb = buf
+  if not same then
+    xref.push()
+    tb = require("cmd.files").visit(path)
+    if not tb then return end
+  else
+    xref.push()
+  end
+  local v = view.current()
+  local pos = 0
+  if anchor and anchor ~= "" then
+    local tree = tree_of(tb)
+    local sec = find_md_anchor(tree, anchor)
+    if sec then
+      pos = tree:start_of(sec)
+    else
+      echo.error("Heading anchor not found: " .. anchor)
+    end
+  end
+  v:set_point(pos)
+end
+
+ORG.link.open = function(buf, v, tree, link, target)
   if target:sub(1, 1) == ORG.link.heading_prefix then
     local title = target:sub(#ORG.link.heading_prefix + 1)
     local sec = find_heading_by_title(tree, title)
@@ -1625,6 +2273,7 @@ commands.define("org_open_link", function()
     jump_same_buffer(v, pos)
     return
   end
+  local low = target:lower()
   local fprefix = ORG.link.file_prefix
   if low:sub(1, #fprefix) == fprefix then
     local path, search = split_file_target(buf, target)
@@ -1653,7 +2302,57 @@ commands.define("org_open_link", function()
     return
   end
   echo.error("Target not found: " .. target)
-end, "Follow the Org link at point")
+end
+
+MD.link.open = function(buf, v, tree, link, target)
+  local hash = target:find("#", 1, true)
+  local path, anchor
+  if hash then
+    path = target:sub(1, hash - 1)
+    anchor = target:sub(hash + 1)
+  else
+    path = target
+  end
+  if path == "" then
+    local sec = find_md_anchor(tree, anchor or "")
+    if not sec then echo.error("Heading anchor not found: " .. tostring(anchor)); return end
+    jump_same_buffer(v, tree:start_of(sec))
+    return
+  end
+  local full = expand_link_path(buf, percent_decode(path))
+  follow_md_file(buf, full, anchor)
+end
+
+commands.define("doc_open_link", function()
+  local buf, v = buffer.current(), view.current()
+  local tree = tree_of(buf)
+  local fmt = format_for_tree(tree)
+  if tree.link_defs then tree:link_defs() end
+  local link = link_at_pos(buf, tree, v:point())
+  if not link then
+    echo.show("No link at point")
+    return
+  end
+  local target = link.target
+  if not target or target == "" then
+    echo.show("Empty link")
+    return
+  end
+  local low = target:lower()
+  for _, pat in ipairs(fmt.link.forbidden_prefixes) do
+    if low:match(pat) then
+      echo.error("Refusing to run link: " .. target)
+      return
+    end
+  end
+  for _, pat in ipairs(fmt.link.web_prefixes) do
+    if low:match(pat) then
+      follow_web(buf, target)
+      return
+    end
+  end
+  fmt.link.open(buf, v, tree, link, target)
+end, "Follow the link at point")
 
 ---------------------------------------------------------------------------
 -- Emphasis
@@ -1677,14 +2376,116 @@ local function word_bounds(buf, pos)
   return s, e
 end
 
-commands.define("org_emphasize", function()
+local ORG_EMPH_MARKER = {
+  bold = "*", italic = "/", underline = "_", verbatim = "=", code = "~", strike = "+",
+}
+
+ORG.emphasis_wrap = function(kind, text)
+  local m = ORG_EMPH_MARKER[kind]
+  return m .. text .. m
+end
+
+ORG.emphasis_unwrap = function(kind, text)
+  local m = ORG_EMPH_MARKER[kind]
+  local n = #m
+  if #text >= 2 * n and text:sub(1, n) == m and text:sub(-n) == m then
+    return text:sub(n + 1, #text - n)
+  end
+end
+
+ORG.emphasis_outer = function(buf, s, e, kind)
+  local m = ORG_EMPH_MARKER[kind]
+  local n = #m
+  if s >= n and e + n <= buf:len()
+      and buf:read(s - n, n) == m and buf:read(e, n) == m then
+    return n, n
+  end
+end
+
+local function max_backtick_run(text)
+  local max = 0
+  for run in text:gmatch("`+") do
+    if #run > max then max = #run end
+  end
+  return max
+end
+
+MD.emphasis_wrap = function(kind, text)
+  if kind == "bold" then return "**" .. text .. "**" end
+  if kind == "italic" then return "*" .. text .. "*" end
+  if kind == "strike" then return "~~" .. text .. "~~" end
+  if kind == "code" then
+    local fence = string.rep("`", max_backtick_run(text) + 1)
+    local need_pad = text:sub(1, 1) == "`" or text:sub(-1) == "`"
+      or (text:sub(1, 1) == " " and text:sub(-1) == " " and text:find("%S") ~= nil)
+    local pad = need_pad and " " or ""
+    return fence .. pad .. text .. pad .. fence
+  end
+end
+
+MD.emphasis_unwrap = function(kind, text)
+  if kind == "bold" then
+    if #text >= 4 and text:sub(1, 2) == "**" and text:sub(-2) == "**" then
+      return text:sub(3, #text - 2)
+    end
+  elseif kind == "italic" then
+    if #text >= 2 and text:sub(1, 1) == "*" and text:sub(-1) == "*"
+        and text:sub(1, 2) ~= "**" and text:sub(-2) ~= "**" then
+      return text:sub(2, #text - 1)
+    end
+  elseif kind == "strike" then
+    if #text >= 4 and text:sub(1, 2) == "~~" and text:sub(-2) == "~~" then
+      return text:sub(3, #text - 2)
+    end
+  elseif kind == "code" then
+    local open = text:match("^(`+)")
+    if open then
+      local close = text:match("(`+)$")
+      if close and #close == #open then
+        local inner = text:sub(#open + 1, #text - #close)
+        if inner:sub(1, 1) == " " and inner:sub(-1) == " " and inner:find("%S") then
+          inner = inner:sub(2, -2)
+        end
+        return inner
+      end
+    end
+  end
+end
+
+MD.emphasis_outer = function(buf, s, e, kind)
+  local len = buf:len()
+  if kind == "bold" or kind == "strike" then
+    local m = kind == "bold" and "**" or "~~"
+    local n = #m
+    if s >= n and e + n <= len and buf:read(s - n, n) == m and buf:read(e, n) == m then
+      return n, n
+    end
+  elseif kind == "italic" then
+    if s >= 1 and e + 1 <= len and buf:read(s - 1, 1) == "*" and buf:read(e, 1) == "*" then
+      local before = s >= 2 and buf:read(s - 2, 1) or ""
+      local after = e + 1 < len and buf:read(e + 1, 1) or ""
+      if before ~= "*" and after ~= "*" then return 1, 1 end
+    end
+  elseif kind == "code" then
+    local n1, n2 = 0, 0
+    local p = s - 1
+    while p >= 1 and buf:read(p, 1) == "`" do n1 = n1 + 1; p = p - 1 end
+    p = e + 1
+    while p <= len and buf:read(p - 1, 1) == "`" do n2 = n2 + 1; p = p + 1 end
+    if n1 > 0 and n1 == n2 then return n1, n2 end
+  end
+end
+
+commands.define("doc_emphasize", function()
   local buf, v = buffer.current(), view.current()
   if read_only(buf) then return end
+  local fmt = format_for_buf(buf)
   echo.show("Emphasis marker: ")
   local key = keymap.read_key()
   if not key then return end
   echo.clear()
-  if not ORG.emphasis_markers[key] then
+  local kind = fmt.emphasis_keys[key]
+  if not kind then
     echo.error("Not an emphasis marker: " .. tostring(key))
     return
   end
@@ -1701,39 +2502,43 @@ commands.define("org_emphasize", function()
     echo.error("Outside narrowed region")
     return
   end
-  local m = key
   local sel = buf:read(s, e - s)
-  local ml = #m
-  if #sel >= 2 * ml and sel:sub(1, ml) == m and sel:sub(-ml) == m then
-    local inner = sel:sub(ml + 1, #sel - ml)
+  local inner = fmt.emphasis_unwrap(kind, sel)
+  if inner then
     edit.replace(buf, s, e, inner)
     v:set_point(s + #inner)
-  elseif s - ml >= lo and e + ml <= hi
-      and buf:read(s - ml, ml) == m and buf:read(e, ml) == m then
-    edit.replace(buf, s - ml, e + ml, sel)
-    v:set_point(s - ml + #sel)
   else
-    edit.replace(buf, s, e, m .. sel .. m)
-    v:set_point(s + #m + #sel + #m)
+    local ll, rr = fmt.emphasis_outer(buf, s, e, kind)
+    if ll and s - ll >= lo and e + rr <= hi then
+      edit.replace(buf, s - ll, e + rr, sel)
+      v:set_point(s - ll + #sel)
+    else
+      local wrapped = fmt.emphasis_wrap(kind, sel)
+      edit.replace(buf, s, e, wrapped)
+      v:set_point(s + #wrapped)
+    end
   end
   v:deactivate_mark()
-end, "Wrap or unwrap the selection in Org emphasis markers")
+end, "Wrap or unwrap the selection in emphasis markers")
 
 ---------------------------------------------------------------------------
 -- Heading list
 ---------------------------------------------------------------------------
 
-commands.define("org_headings", function()
+commands.define("doc_headings", function()
   local buf = buffer.current()
   local tree = tree_of(buf)
+  local fmt = format_for_tree(tree)
   local places = {}
   for _, sec in ipairs(tree.sections) do
     local h = sec.heading
     if h then
       local line = tree:line_start_of(sec)
-      local ls, le = buf:line_bounds(line)
+      local last_line = line + fmt.heading.line_count(sec) - 1
+      local ls = buf:line_to_byte(line)
+      local _, le = buf:line_bounds(last_line)
       local title = h.title
-      if title == "" then title = (buf:line_text(line):gsub(ORG.heading.strip_pattern, "")) end
+      if title == "" then title = (buf:line_text(line):gsub(fmt.heading.strip_pattern, "")) end
       places[#places + 1] = {
         buf = buf, pos = ls, finish = le,
         text = string.rep(" ", (h.level - 1) * 2) .. title,
@@ -1746,30 +2551,41 @@ commands.define("org_headings", function()
     return
   end
   xref.pick("heading", places, { source = { styles = { "orderless" } } })
-end, "Pick an Org heading with preview")
+end, "Pick a heading with preview")
 
 ---------------------------------------------------------------------------
 -- Mode and keymap
 ---------------------------------------------------------------------------
 
-local org_map = keymap.new()
-keymap.bind(org_map, "tab", "org_cycle")
-keymap.bind(org_map, "S-tab", "org_global_cycle")
-keymap.bind(org_map, "M-enter", "org_meta_return")
-keymap.bind(org_map, "M-S-enter", "org_meta_return_checked")
-keymap.bind(org_map, "C-enter", "org_ctrl_return")
-keymap.bind(org_map, "M-left", "org_promote")
-keymap.bind(org_map, "M-right", "org_demote")
-keymap.bind(org_map, "M-S-left", "org_promote_subtree")
-keymap.bind(org_map, "M-S-right", "org_demote_subtree")
-keymap.bind(org_map, "M-up", "org_move_subtree_up")
-keymap.bind(org_map, "M-down", "org_move_subtree_down")
-keymap.bind(org_map, "C-c C-c", "org_toggle_checkbox")
-keymap.bind(org_map, "C-c C-l", "org_insert_link")
-keymap.bind(org_map, "C-c C-o", "org_open_link")
-keymap.bind(org_map, "C-c C-x C-f", "org_emphasize")
-keymap.bind(org_map, "C-c C-j", "org_headings")
-keymap.bind(org_map, "M-g i", "org_headings")
+local DOC_KEYS = {
+  { "tab", "doc_cycle" },
+  { "S-tab", "doc_global_cycle" },
+  { "M-enter", "doc_meta_return" },
+  { "M-S-enter", "doc_meta_return_checked" },
+  { "C-enter", "doc_ctrl_return" },
+  { "M-left", "doc_promote" },
+  { "M-right", "doc_demote" },
+  { "M-S-left", "doc_promote_subtree" },
+  { "M-S-right", "doc_demote_subtree" },
+  { "M-up", "doc_move_subtree_up" },
+  { "M-down", "doc_move_subtree_down" },
+  { "C-c C-c", "doc_toggle_checkbox" },
+  { "C-c C-l", "doc_insert_link" },
+  { "C-c C-o", "doc_open_link" },
+  { "C-c C-x C-f", "doc_emphasize" },
+  { "C-c C-j", "doc_headings" },
+  { "M-g i", "doc_headings" },
+}
+
+local function make_doc_keymap(name)
+  local map = keymap.new()
+  map.name = name
+  map.mode_owner = name
+  for _, kv in ipairs(DOC_KEYS) do keymap.bind(map, kv[1], kv[2]) end
+  return map
+end
+
+local org_map = make_doc_keymap("org-mode")
 
 modes.define_major("org-mode", {
   label = "Org",
@@ -1782,5 +2598,12 @@ modes.define_major("org-mode", {
   doc = "Major mode for editing Org documents.",
   cleanup = clear_org_decor,
 })
+
+local md_spec = modes.get_major("markdown-mode")
+if md_spec then
+  md_spec.keymap = make_doc_keymap("markdown-mode")
+  md_spec.cleanup = clear_org_decor
+  modes.gen = modes.gen + 1
+end
 
 return M

@@ -131,3 +131,54 @@ footnote_definition	450	467	heading	label=1
 paragraph	457	467	footnote_definition
 heading	468	493		level=1	title=commented
 paragraph	488	493	heading
+keyword	0	28		key=TITLE	value=Stage 2 constructs
+keyword	28	62		key=LINK	value=gh https://example.org/%s
+heading	63	175		level=1	title=Radio and links
+paragraph	81	174	heading
+italic	85	106	paragraph
+tag_target	86	105	italic	radio=true	value=shared target
+url	121	134	paragraph	format=plain	path=shared target	type=radio
+link	156	173	paragraph	format=bracket	path=//example.org/item	type=https
+heading	175	275		level=1	title=Macros and exports
+paragraph	196	274	heading
+macro	206	217	paragraph
+export_snippet	222	239	paragraph
+entity	244	250	paragraph	name=alpha
+entity	255	258	paragraph	name=to
+math	263	272	paragraph	value=\\foo{bar}
+heading	275	344		level=1	title=Dynamic block
+dynamic-block	291	343	heading
+paragraph	335	335	dynamic-block
+heading	344	422		level=1	title=Tables
+table	353	421	heading
+table_row	353	370	table	type=standard
+table_cell	354	361	table_row
+table_cell	361	369	table_row
+table_row	370	387	table	type=rule
+table_row	387	404	table	type=standard
+table_cell	388	395	table_row
+table_cell	395	403	table_row
+heading	422	486		level=1	title=Lists
+list	430	485	heading	type=descriptive
+item	430	430	list	bullet=-
+verbatim	432	437	item	value=tag
+item	441	463	list	bullet=-
+paragraph	451	463	item
+item	463	474	list	bullet=-	checkbox=off
+paragraph	469	474	item
+item	474	485	list	bullet=-	checkbox=on
+paragraph	480	485	item
+heading	486	537		level=1	title=Drawers
+drawer	496	530	heading	name=OUTER
+paragraph	504	524	drawer
+paragraph	530	536	heading
+heading	537	616		level=1	title=Cookies and timestamps
+paragraph	562	615	heading
+stat_cookie	562	567	paragraph	value=[1/2]
+stat_cookie	568	573	paragraph	value=[50%]
+stat_cookie	574	577	paragraph	value=[%]
+timestamp	578	614	paragraph	ts=<2026-01-01 Thu 09:00-10:00 +1w -2d>|active-range|timerange|2026,1,1,9,0|2026,1,1,10,0|cumulate,1,week|all,2,day
+heading	616	688		level=1	title=Other references
+paragraph	635	688	heading
+url	635	648	paragraph	format=plain	path=shared target	type=radio
+link	668	687	paragraph	format=bracket	path=//example.org/other	type=https

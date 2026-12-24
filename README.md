@@ -150,8 +150,8 @@ Each language needs its grammar, a library named `libtree-sitter-<language>.so`.
 - `cub.config.treesit_max_bytes`: larger files stay plain text (2 MB); `0` turns highlighting off.
 - `cub.config.treesit_extra_load_path`: one more directory to look for grammars, searched first.
 
-### Org mode (`org-mode`)
-`.org` files open in `org-mode`, coloured from the document model for the visible lines: headings by level, emphasis, code, links, keywords, blocks, drawers, comments and checkboxes.
+### Org and Markdown (`org-mode`, `markdown-mode`)
+`.org` files open in `org-mode`; `.md` / `.markdown` / `.mdown` files open in `markdown-mode`. Both share the same document editing commands and keys (command names `doc_*`); Org syntax is coloured from the document model for the visible lines: headings by level, emphasis, code, links, keywords, blocks, drawers, comments and checkboxes. Markdown keeps its tree-sitter colours when the grammars are installed and otherwise falls back to the document model (headings, emphasis, code/inline code, links, fences and checkboxes).
 
 | Key | Action |
 | :--- | :--- |
@@ -166,7 +166,7 @@ Each language needs its grammar, a library named `libtree-sitter-<language>.so`.
 | `C-c C-x C-f` | Follow with `*`, `/`, `_`, `=`, `~` or `+` to wrap or unwrap the selection |
 | `C-c C-j`, `M-g i` | Pick a heading with preview |
 
-Headings fold through the `org` fold provider (`cub.config.fold_provider = "org"` selects it explicitly). Ordered lists renumber after list commands and respect `[@N]` counters. Links follow web links with `cub.config.org_link_opener` (default `xdg-open`), file links with `::line` and `::*Heading` inside cub, and internal heading, `CUSTOM_ID` and `<<target>>` links; `shell:` and `elisp:` links are refused. `Tab`, `S-Tab`, `M-Up`, `M-Down` and `M-g i` keep their global meanings outside Org buffers.
+Headings fold through the `doc` fold provider (`cub.config.fold_provider = "doc"` selects it explicitly); Markdown headings fold on their underline for setext headings, and fenced code blocks fold on their first line. Ordered lists renumber after list commands; Org respects `[@N]` counters, and Markdown continuation lines and fenced code bodies follow the marker width when `9.` becomes `10.`. Org links follow web links with `cub.config.org_link_opener` (default `xdg-open`), file links with `::line` and `::*Heading` inside cub, and internal heading, `CUSTOM_ID` and `<<target>>` links; `shell:` and `elisp:` links are refused. Markdown links use `[text](url)` (URLs with spaces or parentheses are written `<...>`), follow file links relative to the file and GitHub-style `#heading` anchors, and resolve reference links through the document model; `C-c C-x C-f` accepts `b`, `i`, `c`, `s` for bold, italic, code and strike, and raw `~` / `` ` `` where unambiguous. Markdown headings are levels 1-6 (promoting/demoting changes the setext underline or `#` run and its closing sequence; demoting past 6 does nothing and says so). `Tab`, `S-Tab`, `M-Up`, `M-Down` and `M-g i` keep their global meanings outside these buffers.
 
 ### Typing aids
 On by default; turn one off with `M-x electric_pair_mode`, or in `init.lua` with `cub.modes.disable_minor(nil, "electric_pair_mode")`.
@@ -471,7 +471,7 @@ cub.hook("after_save", function(buf) cub.echo.show("wrote " .. buf.path) end)
 | `scroll_conservatively` | `10000` | Scroll just far enough when point leaves the window by at most this many rows (`0`: always recenter) |
 | `fill_column` | `80` | Column for `fill_paragraph` and the ruler |
 | `whitespace_style` | `{ "tabs", "trailing" }` | What `whitespace_mode` shows; also `"spaces"` |
-| `fold_provider` | `nil` | How folds are found: `"marker"`, `"delimiter"`, `"indent"`, `"org"` or `"treesit"` (`nil`: try providers by priority) |
+| `fold_provider` | `nil` | How folds are found: `"marker"`, `"delimiter"`, `"indent"`, `"doc"` or `"treesit"` (`nil`: try providers by priority) |
 | `org_link_opener` | `nil` | Program that opens web links (`nil`: `xdg-open`) |
 | `ui.pad_x` / `ui.pad_y` | `16` / `12` | Text padding in pixels |
 | `ui.tab_width` | `2` | Columns per tab stop |
