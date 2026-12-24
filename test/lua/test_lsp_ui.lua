@@ -406,7 +406,7 @@ test("definition and references: jump, list with preview, back", function()
   close_all()
   cub.config.lsp_servers = { ["text-mode"] = false }
   buf = open(dir .. "/a.txt")
-  H.keys("M-.")
+  H.keys("M-?")
   H.eq(H.echo(), "No language server for this buffer")
   close_all()
 end)

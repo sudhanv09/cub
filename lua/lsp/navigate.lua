@@ -5,7 +5,8 @@
 -- (lua/xref.lua). An answer arriving after point moved or the text changed is dropped.
 --
 -- Commands
---   lsp_definition            M-.
+--   lsp_definition            M-.       without a server for the buffer: searches the project
+--                                       for the symbol at point (rg), definitions first
 --   lsp_references            M-?
 --   lsp_declaration           C-c l S-d
 --   lsp_implementation        C-c l i
@@ -169,9 +170,88 @@ local function goto_places(method, what, extra)
   if not handle then lsp.unavailable(buf) end
 end
 
+---------------------------------------------------------------------------
+-- Without a server: the project is searched for the word
+---------------------------------------------------------------------------
+
+local MAX_HITS = 500
+local DEFINERS = {
+  "fn", "func", "fun", "function", "def", "defn", "class", "struct", "enum", "union", "interface",
+  "trait", "type", "typedef", "local", "const", "let", "var", "val", "macro", "module", "mod",
+  "package", "namespace", "protocol", "record", "object",
+}
+local COMMENTS = { "^//", "^%-%-", "^#[^d]", "^#$", "^%*", "^/%*", "^;" }
+
+-- Whether the word at bytes [s, e] of `line` looks to be defined there.
+local function defines(line, s, e)
+  local head = line:match("^%s*(.*)$")
+  for _, c in ipairs(COMMENTS) do
+    if head:find(c) then return false end
+  end
+  local before, after = line:sub(1, s - 1), line:sub(e + 1)
+  -- A qualified name (M.x, T::x) is defined by what stands before the whole of it.
+  local outer = before:gsub("[%w_]*[%.:]+$", "")
+  for _, kw in ipairs(DEFINERS) do
+    if outer:find("%f[%w_]" .. kw .. "%s+$") then return true end
+  end
+  local call = after:find("^%s*[%({]") ~= nil
+  return outer:find("^%s*func%s+%b()%s*$") ~= nil                  -- a Go method
+    or call and outer:find("%f[%w_]fn%s+[^=(){}]-%s$") ~= nil      -- C3: fn type name(
+    or outer:find("#%s*define%s+$") ~= nil
+    or outer:find("%(def[%w%-]*%s+$") ~= nil
+    or after:find("^%s*[:=]%s*function%f[%W]") ~= nil
+    or after:find("^%s*=%s*%b()%s*=>") ~= nil
+    or outer:find("^%s*$") ~= nil and after:find("^%s*:=") ~= nil
+    or before == outer and before == "" and after:find("^%s*=[^=]") ~= nil
+    -- C: a type at the margin, the name, its arguments, and no semicolon.
+    or call and before:find("^[%a_][%w_%s%*&<>:,]*[%s%*&]$") ~= nil and not line:find(";%s*$")
+      and not before:find("^return%f[%W]") and not before:find("^else%f[%W]")
+end
+
+local function search_definition()
+  local buf, pos = buffer.current(), view.current():point()
+  local s, e = require("things").symbol(buf, pos)
+  if not s then return echo.show("No symbol at point") end
+  local word = buf:read(s, e - s)
+  local dir = require("project").root(buf) or buf.path and buf.path:match("^(.*)/")
+    or "."
+  local r, message = require("proc").run {
+    cmd = { "rg", "--null", "--line-number", "--column", "--no-heading", "--color=never",
+      "--word-regexp", "--fixed-strings", "--max-columns", "500", "-e", word, "." },
+    cwd = dir,
+  }
+  if not r then return echo.error(message) end
+  if r.code > 1 and r.out == "" then return echo.error((r.err:match("[^\n]*"))) end
+  local defs, uses = {}, {}
+  for path, line, col, content in r.out:gmatch("(%Z+)%z(%d+):(%d+):([^\n]*)\n") do
+    local c = tonumber(col)
+    local p = {
+      path = dir .. "/" .. path:gsub("^%./", ""), line = tonumber(line) - 1,
+      character = c - 1, encoding = "utf-8", text = trim(content),
+    }
+    local list = defines(content, c, c + #word - 1) and defs or uses
+    if #list < MAX_HITS then list[#list + 1] = p end
+  end
+  if #defs == 1 or #defs == 0 and #uses == 1 then return xref.jump(defs[1] or uses[1]) end
+  local function order(a, b)
+    if a.path ~= b.path then return a.path < b.path end
+    return a.line < b.line
+  end
+  table.sort(defs, order)
+  table.sort(uses, order)
+  for _, p in ipairs(uses) do
+    if #defs >= MAX_HITS then break end
+    defs[#defs + 1] = p
+  end
+  if #defs == 0 then return echo.show("No definition found: " .. word) end
+  for _, p in ipairs(defs) do p.note = xref.relative(p.path, buf) .. ":" .. (p.line + 1) end
+  xref.pick("definition", defs)
+end
+
 commands.define("lsp_definition", function()
+  if #lsp.clients(buffer.current()) == 0 then return search_definition() end
   goto_places("textDocument/definition", "definition")
-end, "go to the definition of what is at point (M-, comes back)")
+end, "go to the definition of what is at point, searching the project without a server (M-, comes back)")
 commands.define("lsp_declaration", function()
   goto_places("textDocument/declaration", "declaration")
 end, "go to the declaration of what is at point")
