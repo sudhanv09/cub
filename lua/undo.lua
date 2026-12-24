@@ -47,6 +47,9 @@
 --   undo.region_chain(buf) -> count|nil   reversals made by the chain, while the text has not
 --                                        changed since its last one
 --   undo.redo_region(buf) -> s, e       takes back the chain's newest reversal and ends the chain
+--   undo.changes(buf, limit) -> next    next() -> pos|nil: where the edits of the history are in
+--                                       the text now, newest first, undoing and redoing counted
+--                                       as edits; looks at no more than `limit` records
 --   undo.mark_saved(buf)  undo.is_dirty(buf) -> bool  undo.reset(buf)
 --                                       mark_saved ends the current step and remembers the state of
 --                                       the text; is_dirty is true whenever the state differs
@@ -745,6 +748,57 @@ function M.redo_region(buf)
     e = e + (step[i].kind == "delete" and n or -n)
   end
   return s, e
+end
+
+-- Where offset `p` of S is in B; inside changed text, the nearest place the change leaves.
+local function carried(hunks, p)
+  local shift = 0
+  for i = 1, #hunks do
+    local h = hunks[i]
+    if h.s >= p then break end
+    if h.s + h.sl > p then return h.s + shift + math.min(p - h.s, h.bl) end
+    shift = shift + h.bl - h.sl
+  end
+  return p + shift
+end
+
+function M.changes(buf, limit)
+  local st = states[buf]
+  local done, redo = st and st.done or {}, st and st.redo or {}
+  -- Newest first: what keep_undone would make of the history, the reversals then the steps.
+  local n = #redo
+  local total = 2 * n + #done
+  local hunks, at, step, k, undone = {}, 0, nil, 0, false
+  return function()
+    while limit > 0 do
+      if step == nil or k < 1 or k > #step then
+        at = at + 1
+        if at > total then return nil end
+        undone = at <= n
+        if undone then
+          step = redo[n - at + 1]
+        elseif at <= 2 * n then
+          step = redo[at - n]
+        else
+          step = done[#done - (at - 2 * n) + 1]
+        end
+        k = undone and 1 or #step
+      else
+        local en = step[k]
+        k = k + (undone and 1 or -1)
+        if en.kind ~= "call" then
+          limit = limit - 1
+          -- A reversal is the entry's opposite.
+          if undone then
+            en = { kind = en.kind == "insert" and "delete" or "insert", pos = en.pos, text = en.text }
+          end
+          local pos = carried(hunks, en.kind == "insert" and en.pos + #en.text or en.pos)
+          compose(hunks, en)
+          return pos
+        end
+      end
+    end
+  end
 end
 
 function M.mark_saved(buf)

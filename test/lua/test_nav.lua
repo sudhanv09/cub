@@ -214,3 +214,133 @@ H.eq(v.follow, true, "motion resumes following")
 v:set_point(H.buf():line_to_byte(0))
 H.keys("C-l")
 H.eq(v.scroll_line, 0, "line 0")
+
+-- goto_last_change / goto_last_change_reverse, from the undo history.
+do
+  require("bindings").apply("emacs")
+  local narrow = require "narrow"
+  local commands = require "commands"
+  local function fresh(text)
+    H.keys("C-g")
+    narrow.widen(H.buf())
+    H.buf().read_only = false
+    H.set_text(text, 0)
+    H.view():deactivate_mark()
+  end
+  local function at(line, column) return H.buf():line_to_byte(line) + (column or 0) end
+  local function back() H.keys("C-x C-/") end
+  local function forth() H.keys("C-x C-?") end
+  local function other() -- any command ends a walk through the changes
+    H.keys("C-a")
+  end
+  local text = {}
+  for i = 1, 20 do text[i] = "line number " .. i end
+  text = table.concat(text, "\n")
+
+  fresh(text)
+  back()
+  H.eq(H.echo(), "No changes in this buffer", "nothing edited yet")
+  H.eq(H.point(), 0, "point stays")
+  fresh("")
+  back()
+  H.eq(H.echo(), "No changes in this buffer", "empty buffer")
+
+  fresh(text)
+  H.view():set_point(at(2))
+  H.type("ab")
+  H.view():set_point(at(9, 3))
+  H.type("cd")
+  H.view():set_point(at(15))
+  H.keys("delete delete")
+  H.view():set_point(0)
+  back()
+  H.eq(H.point(), at(15), "the last edit, a deletion")
+  back()
+  H.eq(H.point(), at(9, 5), "the one before: the end of what was typed")
+  back()
+  H.eq(H.point(), at(2, 2), "the first")
+  back()
+  H.eq(H.echo(), "At the oldest change", "no older one")
+  H.eq(H.point(), at(2, 2), "point stays at the oldest")
+  forth()
+  H.eq(H.point(), at(9, 5), "back toward the newest")
+  H.keys("M-g ;")
+  H.eq(H.point(), at(2, 2), "M-g ; goes older")
+  H.keys("M-g")
+  H.type(":")
+  H.eq(H.point(), at(9, 5), "M-g : goes newer")
+  forth()
+  forth()
+  H.eq(H.echo(), "At the newest change", "no newer one")
+  H.eq(H.point(), at(15), "point stays at the newest")
+  other()
+  H.view():set_point(0)
+  H.keys("M-2 C-x C-/")
+  H.eq(H.point(), at(9, 5), "prefix counts places")
+  H.keys("M-,")
+  H.eq(H.point(), 0, "M-, returns to where the first press left")
+
+  -- Positions follow later edits above them.
+  fresh(text)
+  H.view():set_point(at(10))
+  H.type("x")
+  H.view():set_point(0)
+  H.type("new")
+  H.keys("enter")
+  other()
+  back()
+  H.eq(H.point(), at(1), "newest first: after the line break")
+  back()
+  H.eq(H.point(), at(11, 1), "an older place moved down with its line")
+
+  -- Edits on one line, or close together, are one place.
+  fresh(text)
+  H.view():set_point(at(3))
+  H.type("a")
+  H.view():set_point(at(3, 12))
+  H.type("b")
+  H.view():set_point(at(8))
+  H.type("c")
+  back()
+  back()
+  H.eq(H.point(), at(3, 13), "one place per line")
+  back()
+  H.eq(H.echo(), "At the oldest change")
+
+  -- After undo the last edit is where the undo was, and the history stays reachable.
+  fresh(text)
+  H.view():set_point(at(4))
+  H.type("one")
+  other() -- else both typed runs are one undo step
+  H.view():set_point(at(12))
+  H.type("two")
+  H.keys("C-/")
+  H.view():set_point(0)
+  local undone = H.text()
+  back()
+  H.eq(H.point(), at(12), "where the undo was")
+  back()
+  H.eq(H.point(), at(4, 3), "the edit before")
+  H.eq(H.text(), undone, "the text is untouched")
+  H.keys("C-/")
+  other()
+  back()
+  H.eq(H.point(), at(4), "undoing on after it works, and counts")
+
+  -- Narrowing is not left, and a read-only buffer can still be walked.
+  fresh(text)
+  H.view():set_point(at(2))
+  H.type("p")
+  H.view():set_point(at(14))
+  H.type("q")
+  narrow.narrow(H.buf(), at(1), at(5))
+  H.view():set_point(at(1))
+  other()
+  H.buf().read_only = true
+  back()
+  H.eq(H.point(), at(2, 1), "only places that are shown")
+  back()
+  H.eq(H.echo(), "At the oldest change")
+  H.buf().read_only = false
+  narrow.widen(H.buf())
+end

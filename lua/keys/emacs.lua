@@ -26,6 +26,10 @@ function M.apply(map)
   bind("M-{", "backward_paragraph")
   bind("M-}", "forward_paragraph")
   bind("M-,", "jump_back")
+  bind("C-x C-/", "goto_last_change")
+  bind("M-g ;", "goto_last_change")
+  bind("C-x C-?", "goto_last_change_reverse")
+  bind("M-g :", "goto_last_change_reverse")
 
   -- Language servers: everything under C-c l (which-key lists it), the frequent
   -- commands on keys of their own too.

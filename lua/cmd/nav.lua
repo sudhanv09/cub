@@ -8,6 +8,11 @@
 --   backward_paragraph  C-up / C-S-up       to the previous blank line (or buffer start)
 --   jump_back           M-,        returns through the mark rings (basic.go_back); echo "Mark
 --                                  ring empty" when there is nowhere to return to
+--   goto_last_change    C-x C-/ / M-g ;   to where the last edit was; repeated, to the one
+--                                      before (prefix N places; negative the other way). Edits
+--                                      on one line or a few characters apart are one place.
+--                                      The first press sets the mark where it left.
+--   goto_last_change_reverse  C-x C-? / M-g :   back toward the newest
 --   recenter            C-l        scrolls so point's line is in the middle of the view
 -- A jump is any of buffer_start, buffer_end, search, goto_line, matching_bracket that moved
 -- point (detected with pre/post_command hooks); unless the region is active it sets the mark
@@ -22,6 +27,7 @@ local view = require "view"
 local hooks = require "hooks"
 local echo = require "echo"
 local basic = require "cmd.basic"
+local undo = require "undo"
 
 local M = {}
 
@@ -203,6 +209,75 @@ end, "Return to the position before the last jump")
 local recenter_state = 0
 local recenter_view = nil
 local recenter_point = nil
+
+-- The places come from the undo history, so nothing is recorded while typing.
+local NEAR = 8 -- bytes: edits this close are one place
+local RECORDS = 4000 -- how far back the history is looked through
+
+-- The first `count` distinct places, newest first; fewer when the history has no more.
+local function changed_places(buf, count)
+  local lo, hi = buf:bounds()
+  local places = {}
+  local next_change = undo.changes(buf, RECORDS)
+  while #places < count do
+    local pos = next_change()
+    if not pos then break end
+    pos = math.min(pos, buf:len())
+    if pos >= lo and pos <= hi then
+      local line, known = buf:byte_to_line(pos), false
+      for _, p in ipairs(places) do
+        if math.abs(p.pos - pos) <= NEAR or p.line == line then
+          known = true
+          break
+        end
+      end
+      if not known then places[#places + 1] = { pos = buf:cluster_start(pos), line = line } end
+    end
+  end
+  return places
+end
+
+local CHANGE_COMMANDS = { goto_last_change = true, goto_last_change_reverse = true }
+
+local function goto_change(by)
+  local buf, v = buffer.current(), view.current()
+  -- Where the previous press went, while the text is the same.
+  local walk = CHANGE_COMMANDS[commands.last] and buf._change_walk
+  if walk and walk.gen ~= buf.gen then walk = nil end
+  local from = walk and walk.at or 0
+  local at = math.max(1, from + by)
+  local places = changed_places(buf, at)
+  if #places == 0 then
+    echo.show("No changes in this buffer")
+    return
+  end
+  if from + by < 1 and from <= 1 then
+    echo.show("At the newest change")
+    return
+  end
+  if at > #places then
+    if from == #places then
+      echo.show("At the oldest change")
+      return
+    end
+    at = #places
+  end
+  local point = v:point()
+  buf._change_walk = { at = at, gen = buf.gen }
+  move(places[at].pos)
+  if not walk and not v.mark_active and v:point() ~= point then basic.push_mark(point) end
+  echo.show("Change " .. at)
+end
+
+commands.define("goto_last_change", function()
+  local n = commands.numeric_prefix(1)
+  if n ~= 0 then goto_change(n) end
+end, "Move to where the last edit was; repeated, to the edits before it")
+
+commands.define("goto_last_change_reverse", function()
+  local n = commands.numeric_prefix(1)
+  if n ~= 0 then goto_change(-n) end
+end, "Move back toward the newest edit after goto_last_change")
 
 commands.define("recenter", function()
   local v = view.current()

@@ -88,6 +88,7 @@ as one character.
 | Jump to matching bracket | `C-]` |
 | Expand / contract selection by syntax node | `C-=` / `C--` |
 | Go to line | `M-g g` or `M-g M-g` |
+| Go to the last change, then older ones / back | `C-x C-/` or `M-g ;` / `C-x C-?` or `M-g :` |
 | Set mark (active region; `C-u C-SPC` pops mark; `C-SPC C-SPC` toggles off) | `C-SPC` |
 | Jump through the global mark ring (marks in other buffers) | `C-x C-SPC` |
 | Exchange point and mark / select all | `C-x C-x` / `C-x h` |
