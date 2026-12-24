@@ -170,15 +170,9 @@ local function line_string_intervals(buf, line)
   return intervals
 end
 
-local function narrow_bounds(buf)
-  local n = package.loaded.narrow
-  if n and n.bounds then return n.bounds(buf) end
-  return 0, buf:len()
-end
-
 -- Forward skipping of ASCII whitespace.
 local function skip_ws_forward(buf, pos)
-  local _, len = narrow_bounds(buf)
+  local _, len = buf:bounds()
   while pos < len do
     local n = math.min(CHUNK, len - pos)
     local chunk = buf:read(pos, n)
@@ -191,7 +185,7 @@ end
 
 -- Backward skipping of ASCII whitespace.
 local function skip_ws_backward(buf, pos)
-  local lo = narrow_bounds(buf)
+  local lo = buf:bounds()
   while pos > lo do
     local n = math.min(CHUNK, pos - lo)
     local start = pos - n
@@ -225,7 +219,7 @@ local function apostrophe_joinable(buf, pos)
 end
 
 local function scan_symbol_forward(buf, pos)
-  local _, limit = narrow_bounds(buf)
+  local _, limit = buf:bounds()
   local r = new_char_reader(buf, pos, limit)
   local last = pos
   while true do
@@ -242,7 +236,7 @@ local function scan_symbol_forward(buf, pos)
 end
 
 local function scan_symbol_backward(buf, pos)
-  local lo = narrow_bounds(buf)
+  local lo = buf:bounds()
   local r = new_back_char_reader(buf, pos, lo)
   local cur = pos
   while true do
@@ -283,7 +277,7 @@ local function match_forward(buf, open_pos)
   local b0 = buf:read(open_pos, 1):byte()
   local stack = { CLOSER_OF[b0] }
   local p = open_pos + 1
-  local _, len = narrow_bounds(buf)
+  local _, len = buf:bounds()
   local cache = {}
   while p < len do
     local n = math.min(CHUNK, len - p)
@@ -326,7 +320,7 @@ local function match_backward(buf, close_pos)
   local b0 = buf:read(close_pos, 1):byte()
   local stack = { OPENER_OF[b0] }
   local p = close_pos - 1
-  local lo = narrow_bounds(buf)
+  local lo = buf:bounds()
   local cache = {}
   while p >= lo do
     local start = math.max(lo, p + 1 - CHUNK)
@@ -355,7 +349,7 @@ end
 local function find_enclosing_opener(buf, pos)
   local stack = {}
   local p = pos - 1
-  local lo = narrow_bounds(buf)
+  local lo = buf:bounds()
   local cache = {}
   while p >= lo do
     local start = math.max(lo, p + 1 - CHUNK)
@@ -382,7 +376,7 @@ local function find_enclosing_opener(buf, pos)
 end
 
 local function find_next_opener(buf, pos)
-  local _, len = narrow_bounds(buf)
+  local _, len = buf:bounds()
   local p = pos
   local cache = {}
   while p < len do
@@ -424,7 +418,7 @@ local function string_before(buf, pos)
 end
 
 local function forward_one(buf, pos)
-  local _, len = narrow_bounds(buf)
+  local _, len = buf:bounds()
   if pos >= len then return len end
   local iv = string_at(buf, pos)
   if iv then
@@ -454,7 +448,7 @@ local function forward_one(buf, pos)
 end
 
 local function backward_one(buf, pos)
-  local lo = narrow_bounds(buf)
+  local lo = buf:bounds()
   if pos <= lo then return lo end
   local iv = string_before(buf, pos)
   if iv then

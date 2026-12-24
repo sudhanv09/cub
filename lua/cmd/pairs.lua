@@ -62,10 +62,7 @@ if not faces.id("show_paren_mismatch") then
     "Unmatched or mismatched brackets (show_paren_mode).")
 end
 
-local function pairs_of(buf)
-  local spec = modes.get_major(buf.major_mode)
-  return spec and spec.pairs or vars.get("electric_pairs", buf)
-end
+local pairs_of = require("things").pairs_of
 
 -- Per pair table: closer -> opener, and the gsub map turning every bracket into ( or ).
 local derived = setmetatable({}, { __mode = "k" })
@@ -95,19 +92,13 @@ local function active(buf)
   return modes.is_minor_enabled(buf, "electric_pair_mode") and M.electric(buf)
 end
 
-local function narrow_bounds(buf)
-  local n = package.loaded.narrow
-  if n and n.bounds then return n.bounds(buf) end
-  return 0, buf:len()
-end
-
 local function word_at(buf, pos)
-  local _, hi = narrow_bounds(buf)
+  local _, hi = buf:bounds()
   return pos < hi and config.word_char(buf:read(pos, buf:next_char(pos) - pos))
 end
 
 local function word_before(buf, pos)
-  local lo = narrow_bounds(buf)
+  local lo = buf:bounds()
   if pos <= lo then return false end
   local p = buf:prev_char(pos)
   if p < lo then return false end
@@ -136,7 +127,7 @@ end
 
 -- True when the line around pos already holds a closer that a new opener would pair with.
 local function unbalanced(buf, pos, open, close)
-  local lo, hi = narrow_bounds(buf)
+  local lo, hi = buf:bounds()
   local ls, le = buf:line_bounds(buf:byte_to_line(pos))
   local from, to = math.max(ls, lo, pos - MAX_LINE), math.min(le, hi, pos + MAX_LINE)
   local text = to > from and buf:read(from, to - from) or ""
@@ -180,7 +171,7 @@ function M.insert(text, n)
   local quote = close == text
   if quote and escaped(buf, pos) then return false end
   if open then
-    local _, hi = narrow_bounds(buf)
+    local _, hi = buf:bounds()
     local ahead = buf:read(pos, math.min(n, math.max(0, hi - pos)))
     local k = 0
     while k < n and ahead:byte(k + 1) == text:byte() do k = k + 1 end
@@ -206,7 +197,7 @@ function M.delete_pair()
   if not active(buf) then return false end
   local v = view.current()
   local pos = v:point()
-  local lo, hi = narrow_bounds(buf)
+  local lo, hi = buf:bounds()
   if pos <= lo or pos >= hi then return false end
   local open = buf:read(pos - 1, 1)
   local close = pairs_of(buf)[open]

@@ -73,22 +73,10 @@ local function line_text(buf, line)
   return buf:read(ls, le - ls), ls, le
 end
 
-local function narrow_bounds(buf)
-  local n = package.loaded.narrow
-  if n and n.bounds then return n.bounds(buf) end
-  return 0, buf:len()
-end
-
-local function narrow_line_bounds(buf)
-  local n = package.loaded.narrow
-  if n and n.line_bounds then return n.line_bounds(buf) end
-  return 0, buf:line_count() - 1
-end
-
 -- Uncomments lines first..last when every non-blank one is a comment, else comments them.
 local function toggle(buf, first, last, start, finish)
-  local lo, hi = narrow_bounds(buf)
-  local first_line, last_line = narrow_line_bounds(buf)
+  local lo, hi = buf:bounds()
+  local first_line, last_line = buf:line_range()
   first = math.max(first, first_line)
   last = math.min(last, last_line)
   if first > last then return end
@@ -145,7 +133,7 @@ commands.define("comment_dwim", function()
     return
   end
   v:deactivate_mark()
-  local lo, hi = narrow_bounds(buf)
+  local lo, hi = buf:bounds()
   local line_s, line_e = buf:line_bounds(buf:byte_to_line(v:point()))
   local ls, le = math.max(line_s, lo), math.min(line_e, hi)
   if ls > le then
@@ -186,16 +174,16 @@ commands.define("comment_line", function()
   end
   local n = commands.numeric_prefix()
   if n == 0 then return end
-  local first_line, last_line = narrow_line_bounds(buf)
-  local lo, hi = narrow_bounds(buf)
+  local first_line, last_line = buf:line_range()
+  local lo, hi = buf:bounds()
   local line = buf:byte_to_line(v:point())
   local first, last = line, math.min(line + n - 1, last_line)
   if n < 0 then first, last = math.max(first_line, line + n + 1), line end
   toggle(buf, first, last, start, finish)
   v:deactivate_mark()
   -- Re-read bounds after toggle mutated the buffer.
-  first_line, last_line = narrow_line_bounds(buf)
-  lo, hi = narrow_bounds(buf)
+  first_line, last_line = buf:line_range()
+  lo, hi = buf:bounds()
   local target = n > 0 and last + 1 or first - 1
   if target > last_line then
     v:set_point(hi)

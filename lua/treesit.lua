@@ -192,17 +192,19 @@ local expand_stacks = setmetatable({}, { __mode = "k" })
 
 commands.define("expand_region", function()
   local buf, v = buffer.current(), view.current()
-  if not buf or not buf.treesit_lang then
-    echo.show("treesit: no syntax tree in buffer")
-    return
-  end
+  if not buf then return end
   local pt = v:point()
   local s, e = pt, pt
   if v.mark_active then
     local mk = v:mark()
     s, e = math.min(pt, mk), math.max(pt, mk)
   end
-  local ns, ne = core.ts.node_expand(buf.id, s, e)
+  local ns, ne
+  if buf.treesit_lang then
+    ns, ne = core.ts.node_expand(buf.id, s, e)
+  else
+    ns, ne = require("things").around(buf, s, e)
+  end
   if not ns then return end
   local stack = expand_stacks[v]
   if not stack then
@@ -216,7 +218,7 @@ commands.define("expand_region", function()
   v:set_mark(ns)
   v:set_point(ne)
   v.mark_active = true
-end, "Expand the selected region to the enclosing syntax node.")
+end, "Expand the region to the syntax node around it; without a grammar to the word, string, brackets, line ...")
 
 commands.define("contract_region", function()
   local v = view.current()

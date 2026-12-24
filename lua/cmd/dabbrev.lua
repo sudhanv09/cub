@@ -86,15 +86,9 @@ local function is_word_char(ch, wc)
   return ch == "_" or wc(ch)
 end
 
-local function narrow_bounds(buf)
-  local n = package.loaded.narrow
-  if n and n.bounds then return n.bounds(buf) end
-  return 0, buf:len()
-end
-
 -- Start and end of the full word around point, and the prefix before point.
 local function word_context(buf, point)
-  local lo, len = narrow_bounds(buf)
+  local lo, len = buf:bounds()
   local wc, default = word_predicate(buf)
   local function char_at(pos)
     local nxt = buf:next_char(pos)
@@ -260,7 +254,7 @@ end
 -- Segments in search order. `cap_all` caps the current buffer too (dabbrev_completion).
 local function make_segments(buf, word_start, word_end, cap_all)
   local cap = vars.get("dabbrev_max_scan_bytes") or 0
-  local nlo, len = narrow_bounds(buf)
+  local nlo, len = buf:bounds()
   local segs = {}
   local function add(b, dir, lo, hi)
     if hi > lo then segs[#segs + 1] = { buf = b, dir = dir, lo = lo, hi = hi } end

@@ -123,12 +123,6 @@ vars.define("query_replace_preserve_case", {
   doc = "Preserve the case pattern of matched text when query-replace searches for a lowercase string.",
 })
 
-local function narrow_bounds(buf)
-  local n = package.loaded.narrow
-  if n and n.bounds then return n.bounds(buf) end
-  return 0, buf:len()
-end
-
 ---------------------------------------------------------------------------
 -- Grapheme cluster boundaries
 ---------------------------------------------------------------------------
@@ -764,31 +758,6 @@ local function word_start(buf, pos, lo)
   return math.max(pos, lo)
 end
 
-local function symbol_bounds(buf, pos)
-  local lo, hi = narrow_bounds(buf)
-  local function ch_at(p) return buf:read(p, buf:next_char(p) - p) end
-  local start, finish = pos, pos
-  if pos < hi and config.word_char(ch_at(pos)) then
-    while finish < hi and config.word_char(ch_at(finish)) do finish = buf:next_char(finish) end
-    while start > lo do
-      local p = buf:prev_char(start)
-      if not config.word_char(buf:read(p, start - p)) then break end
-      start = p
-    end
-  else
-    while start > lo do
-      local p = buf:prev_char(start)
-      if not config.word_char(buf:read(p, start - p)) then break end
-      start = p
-    end
-    finish = pos
-  end
-  start = math.max(start, lo)
-  finish = math.min(finish, hi)
-  if finish > start then return start, finish end
-  return nil
-end
-
 ---------------------------------------------------------------------------
 -- Sliced search jobs (literal and Lua pattern, forward and backward)
 ---------------------------------------------------------------------------
@@ -999,7 +968,7 @@ local function isearch(backward_init, pattern_mode, initial_opts)
   end
 
   local function bounds()
-    return narrow_bounds(buf)
+    return buf:bounds()
   end
 
   local function job_forward_from(pos)
@@ -1534,7 +1503,7 @@ commands.define("isearch_backward_pattern", function() isearch(true, true) end,
 commands.define("isearch_symbol_at_point", function()
   local v = view.current()
   local buf = v.buf
-  local s, e = symbol_bounds(buf, v:point())
+  local s, e = require("things").symbol(buf, v:point())
   if not s then
     echo.error("No symbol at point")
     return
@@ -1641,7 +1610,7 @@ query_replace_impl = function(pattern_mode, opts)
   end
   v:deactivate_mark()
 
-  local nlo, nhi = narrow_bounds(buf)
+  local nlo, nhi = buf:bounds()
   local lo, hi_marker, search_start
   if region then
     lo = math.max(sel_s, nlo)

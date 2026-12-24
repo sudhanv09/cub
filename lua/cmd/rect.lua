@@ -137,18 +137,6 @@ local function slice(buf, line, left, right, tw)
   }
 end
 
-local function narrow_bounds(buf)
-  local n = package.loaded.narrow
-  if n and n.bounds then return n.bounds(buf) end
-  return 0, buf:len()
-end
-
-local function narrow_line_bounds(buf)
-  local n = package.loaded.narrow
-  if n and n.line_bounds then return n.line_bounds(buf) end
-  return 0, buf:line_count() - 1
-end
-
 local function tab_width(buf)
   return vars.get("tab_width", buf) or vars.get("ui.tab_width")
 end
@@ -160,8 +148,8 @@ local function bounds()
     echo.error("The mark is not set now")
     return nil
   end
-  local lo, hi = narrow_bounds(buf)
-  local first_line, last_line = narrow_line_bounds(buf)
+  local lo, hi = buf:bounds()
+  local first_line, last_line = buf:line_range()
   local mark = math.max(lo, math.min(v:raw_mark(), hi))
   local point = math.max(lo, math.min(v:point(), hi))
   local a = v:column(mark)
@@ -179,7 +167,7 @@ local function bounds()
 end
 
 local function goto_column(r, line, col)
-  local lo, hi = narrow_bounds(r.buf)
+  local lo, hi = r.buf:bounds()
   local start, finish = r.buf:line_bounds(line)
   local pos = locate(r.buf, start, finish, col, r.tw)
   r.view:set_point(math.max(lo, math.min(pos, hi)))
@@ -188,7 +176,7 @@ end
 -- Replaces each line's part by fn(slice, index, line), nil leaving the line alone.
 local function rewrite(r, left, right, fn)
   for line = r.first, r.last do
-    local lo, hi = narrow_bounds(r.buf)
+    local lo, hi = r.buf:bounds()
     local part = slice(r.buf, line, left, right, r.tw)
     if part.s >= lo and part.e <= hi then
       local new = fn(part, line - r.first + 1)
@@ -251,7 +239,7 @@ end
 
 function M.insert(lines)
   local buf, v = buffer.current(), view.current()
-  local lo, hi = narrow_bounds(buf)
+  local lo, hi = buf:bounds()
   local tw = tab_width(buf)
   local at = v:point()
   local col, line = v:column(at), buf:byte_to_line(at)
@@ -265,13 +253,13 @@ function M.insert(lines)
       local len = buf:len()
       if len > hi then break end
       edit.insert(buf, len, "\n")
-      hi = select(2, narrow_bounds(buf))
+      hi = select(2, buf:bounds())
     end
     local p = slice(buf, l, col, col, tw)
     if p.s < lo or p.e > hi then break end
     local new = p.short and string.rep(" ", p.short) .. lines[i] or p.head .. lines[i] .. p.tail
     edit.replace(buf, p.s, p.e, new)
-    hi = select(2, narrow_bounds(buf))
+    hi = select(2, buf:bounds())
     local first = p.s + (p.short or #p.head)
     if i == 1 then mark = first end
     point = first + #lines[i]

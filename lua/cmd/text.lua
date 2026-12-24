@@ -75,6 +75,7 @@ local basic = require "cmd.basic"
 local modes = require "modes"
 local word_mod = require "cmd.word"
 local sexp = require "cmd.sexp"
+local things = require "things"
 
 local M = {}
 
@@ -96,18 +97,6 @@ local function is_ws_byte(b, include_newlines)
   return false
 end
 
-local function narrow_bounds(buf)
-  local n = package.loaded.narrow
-  if n and n.bounds then return n.bounds(buf) end
-  return 0, buf:len()
-end
-
-local function narrow_line_bounds(buf)
-  local n = package.loaded.narrow
-  if n and n.line_bounds then return n.line_bounds(buf) end
-  return 0, buf:line_count() - 1
-end
-
 -- A whitespace run is cut to whole clusters: a space carrying a combining mark, or the "\n" of
 -- a "\r\n", is not part of it.
 local function run_start(buf, pos)
@@ -117,7 +106,7 @@ end
 
 -- Start of the whitespace run around pos (include_newlines controls newline/CR removal).
 local function scan_ws_back(buf, pos, include_newlines)
-  local lo = narrow_bounds(buf)
+  local lo = buf:bounds()
   while pos > lo do
     local n = math.min(CHUNK, pos - lo)
     local chunk = buf:read(pos - n, n)
@@ -133,7 +122,7 @@ end
 
 -- End of the whitespace run around pos.
 local function scan_ws_forward(buf, pos, include_newlines)
-  local _, len = narrow_bounds(buf)
+  local _, len = buf:bounds()
   while pos < len do
     local n = math.min(CHUNK, len - pos)
     local chunk = buf:read(pos, n)
@@ -168,7 +157,7 @@ local function touched_lines(buf, v)
   local first = buf:byte_to_line(s)
   local last = buf:byte_to_line(e)
   if last > first and e == buf:line_to_byte(last) then last = last - 1 end
-  local lo, hi = narrow_bounds(buf)
+  local lo, hi = buf:bounds()
   if buf:line_to_byte(first) < lo then first = first + 1 end
   if select(2, buf:line_bounds(last)) > hi then last = last - 1 end
   return first, last
@@ -217,7 +206,7 @@ end
 
 commands.define("back_to_indentation", function()
   local buf, v = buffer.current(), view.current()
-  local lo, hi = narrow_bounds(buf)
+  local lo, hi = buf:bounds()
   local s, e = buf:line_bounds(buf:byte_to_line(v:point()))
   s = math.max(s, lo)
   e = math.min(e, hi)
@@ -300,8 +289,8 @@ end, "Cycle spacing around point: one space, no space, original spacing")
 
 commands.define("delete_blank_lines", function()
   local buf, v = buffer.current(), view.current()
-  local lo, hi = narrow_bounds(buf)
-  local first_line, last_line = narrow_line_bounds(buf)
+  local lo, hi = buf:bounds()
+  local first_line, last_line = buf:line_range()
   local pos = v:point()
   local cur = buf:byte_to_line(pos)
   if is_blank_line(buf, cur) then
@@ -356,7 +345,7 @@ local function swap_regions(buf, pos1, pos2)
   else
     left_start, left_end, right_start, right_end = a2, b2, a1, b1
   end
-  local lo, hi = narrow_bounds(buf)
+  local lo, hi = buf:bounds()
   if left_end > right_start or left_start < lo or right_end > hi then
     error("Don't have two things to transpose", 0)
   end
@@ -370,7 +359,7 @@ end
 
 -- Moves one character (negative: backward); returns the new position.
 local function char_mover(buf, pos, delta)
-  local lo, hi = narrow_bounds(buf)
+  local lo, hi = buf:bounds()
   if delta >= 0 then
     for _ = 1, delta do
       if pos >= hi then return nil end
@@ -430,7 +419,7 @@ commands.define("transpose_chars", function()
     transpose_zero(buf, v, char_mover)
     return
   end
-  local lo, hi = narrow_bounds(buf)
+  local lo, hi = buf:bounds()
   local pos = v:point()
   -- At end of line move back before the character (Emacs transpose-chars).
   if pos > lo and pos < hi then
@@ -466,8 +455,8 @@ commands.define("transpose_words", function()
 end, "Transpose words around point")
 
 local function forward_line_pos(buf, pos, count)
-  local lo, hi = narrow_bounds(buf)
-  local first_line, last_line = narrow_line_bounds(buf)
+  local lo, hi = buf:bounds()
+  local first_line, last_line = buf:line_range()
   if count > 0 then
     for _ = 1, count do
       local line = buf:byte_to_line(pos)
@@ -499,7 +488,7 @@ local function forward_line_pos(buf, pos, count)
 end
 
 local function line_mover(buf, pos, delta)
-  local lo, hi = narrow_bounds(buf)
+  local lo, hi = buf:bounds()
   if delta > 0 then
     local newpos, left = forward_line_pos(buf, pos, delta)
     if newpos < lo or newpos > hi then return nil end
@@ -523,10 +512,10 @@ commands.define("transpose_lines", function()
   local buf, v = buffer.current(), view.current()
   local nmod = package.loaded.narrow
   if nmod and nmod.active and nmod.active(buf) then
-    local lo, hi = narrow_bounds(buf)
+    local lo, hi = buf:bounds()
     local pos = v:point()
     local line = buf:byte_to_line(pos)
-    local first_line, last_line = narrow_line_bounds(buf)
+    local first_line, last_line = buf:line_range()
     local n = commands.numeric_prefix(1)
     if n ~= 0 and (buf:line_to_byte(line) < lo or select(2, buf:line_bounds(line)) > hi) then
       error("Don't have two things to transpose", 0)
@@ -569,7 +558,7 @@ local function read_one_key()
 end
 
 local function find_nth(buf, ch, from, n, backward)
-  local lo, hi = narrow_bounds(buf)
+  local lo, hi = buf:bounds()
   local opts = { case_fold = not ch:find("%u"), backward = backward }
   local pos = from
   local found
@@ -747,7 +736,7 @@ local function line_prefix(text)
 end
 
 local function fill_paragraph_lines(buf, v, first, last)
-  local lo, hi = narrow_bounds(buf)
+  local lo, hi = buf:bounds()
   local lines = {}
   for line = first, last do
     local s, e = buf:line_bounds(line)
@@ -789,7 +778,7 @@ end
 
 -- Paragraph bounds around line or the next nonblank paragraph at/after it.
 local function paragraph_after(buf, line)
-  local first_line, last_line = narrow_line_bounds(buf)
+  local first_line, last_line = buf:line_range()
   local l = math.max(line, first_line)
   if l > last_line then return nil end
   if is_blank_line(buf, l) then
@@ -804,7 +793,7 @@ end
 
 commands.define("fill_paragraph", function()
   local buf, v = buffer.current(), view.current()
-  local nfirst, nlast = narrow_line_bounds(buf)
+  local nfirst, nlast = buf:line_range()
   local s, e = v:selection()
   if s then
     local first = math.max(nfirst, buf:byte_to_line(s))
@@ -904,7 +893,7 @@ local function auto_fill_line(buf, v, line, col, old_point, typed_space)
     end
   end
   if not abs then return end
-  local lo, hi = narrow_bounds(buf)
+  local lo, hi = buf:bounds()
   if abs < lo or abs + 1 > hi then return end
   local saved = old_point or v:point()
   auto_filling = true
@@ -981,8 +970,8 @@ commands.define("mark_word", function()
 end, "Set the mark at the end of the next word or extend the region")
 
 local function paragraph_end_after(buf, pos, count)
-  local lo, hi = narrow_bounds(buf)
-  local _, last_line = narrow_line_bounds(buf)
+  local lo, hi = buf:bounds()
+  local _, last_line = buf:line_range()
   local line = buf:byte_to_line(pos)
   local cur = pos
   for _ = 1, count do
@@ -1002,8 +991,8 @@ end
 
 commands.define("mark_paragraph", function()
   local buf, v = buffer.current(), view.current()
-  local lo, hi = narrow_bounds(buf)
-  local first_line = narrow_line_bounds(buf)
+  local lo, hi = buf:bounds()
+  local first_line = buf:line_range()
   local pos = v:point()
   local n = commands.numeric_prefix(1)
   if n == 0 then error("Cannot mark zero paragraphs", 0) end
@@ -1177,7 +1166,7 @@ commands.define("align_regexp", function()
     return
   end
   local buf, v = buffer.current(), view.current()
-  local lo, hi = narrow_bounds(buf)
+  local lo, hi = buf:bounds()
   local first, last = touched_lines(buf, v)
   if not first then return end
   local matches = {}
@@ -1268,7 +1257,7 @@ commands.define("count_words", function()
   if s then
     scope = "Region"
   else
-    s, e = narrow_bounds(buf)
+    s, e = buf:bounds()
   end
   local chars, lines_count, words = 0, 0, 0
   local last_byte = nil
@@ -1336,8 +1325,8 @@ commands.define("compare_windows", function()
   local v1, v2 = win.view, other.view
   local b1, b2 = v1.buf, v2.buf
   local p1, p2 = v1:point(), v2:point()
-  local _, len1 = narrow_bounds(b1)
-  local _, len2 = narrow_bounds(b2)
+  local _, len1 = b1:bounds()
+  local _, len2 = b2:bounds()
   local off = 0
   while true do
     local rem1, rem2 = len1 - (p1 + off), len2 - (p2 + off)
@@ -1376,8 +1365,8 @@ local window_line_state = nil
 
 commands.define("move_to_window_line", function()
   local buf, v = buffer.current(), view.current()
-  local first_line, last_line = narrow_line_bounds(buf)
-  local lo, hi = narrow_bounds(buf)
+  local first_line, last_line = buf:line_range()
+  local lo, hi = buf:bounds()
   local top = math.max(first_line, math.min(v.scroll_line, last_line))
   local visible = math.max(1, v:visible_lines())
   local bottom = math.min(top + visible - 1, last_line)
@@ -1483,7 +1472,7 @@ commands.define("reverse_region", function()
     echo.error("There are no full lines in the region")
     return
   end
-  local lo, hi = narrow_bounds(buf)
+  local lo, hi = buf:bounds()
   if first_start < lo or last_end > hi then
     echo.error("There are no full lines in the region")
     return
@@ -1497,51 +1486,10 @@ commands.define("reverse_region", function()
     table.concat(reversed, "\n"))
 end, "Reverse the order of the full lines in the region")
 
-local function pair_map(buf)
-  local spec = modes.get_major(buf.major_mode)
-  return spec and spec.pairs or vars.get("electric_pairs", buf)
-end
-
-local BRACKETS = { ["("] = ")", ["["] = "]", ["{"] = "}" }
-
--- The pair to act on, as the positions of its two characters: the empty one around pos, the
--- string pos is in, the brackets that start at pos, else those around it. Each of the `levels`
--- after the first is the brackets around the one before. nil, and an error when brackets do not
--- match.
-local function find_pair(buf, pos, levels)
-  local lo, hi = narrow_bounds(buf)
-  local map = pair_map(buf)
-  local function closes(open_pos, close_pos)
-    local open = buf:read(open_pos, 1)
-    return (map[open] or BRACKETS[open]) == buf:read(close_pos, 1)
-  end
-  local function around(at)
-    local open, close = sexp.enclosing_bracket(buf, at)
-    if open and close and open >= lo and close < hi and close >= at and closes(open, close) then return open, close end
-  end
-  local function first()
-    if pos > lo and pos < hi and closes(pos - 1, pos) then return pos - 1, pos end
-    local st, en, closed = sexp.string_bounds(buf, pos)
-    if st and closed and st >= lo and en <= hi then return st, en - 1 end
-    if pos < hi and (map[buf:read(pos, 1)] or BRACKETS[buf:read(pos, 1)]) then
-      local after, err = sexp.move(buf, pos, 1)
-      if err then return nil, err end
-      if after and after > pos + 1 and after <= hi and closes(pos, after - 1) then return pos, after - 1 end
-    end
-    return around(pos)
-  end
-  local open, close = first()
-  for _ = 2, levels do
-    if not open then break end
-    open, close = around(open)
-  end
-  return open, close
-end
-
 local function pair_at_point(buf, pos)
-  local open, close = find_pair(buf, pos, math.max(1, commands.numeric_prefix(1)))
-  if open then return open, close end
-  if close then echo.error(close) else echo.show("No pair at point") end
+  local s, e = things.pair(buf, pos, math.max(1, commands.numeric_prefix(1)))
+  if s then return s, e - 1 end
+  if e then echo.error(e) else echo.show("No pair at point") end
 end
 
 -- Asks for a character and returns the pair it stands for: either bracket gives both, any other
@@ -1553,8 +1501,7 @@ local function read_pair(buf, label)
     echo.show("Quit")
     return
   end
-  local map = pair_map(buf)
-  for _, pairs_known in ipairs { map, BRACKETS, { ["<"] = ">" } } do
+  for _, pairs_known in ipairs { things.pairs_of(buf), things.BRACKETS, { ["<"] = ">" } } do
     for open, close in pairs(pairs_known) do
       if key == open or key == close then
         echo.clear()
@@ -1598,10 +1545,8 @@ commands.define("wrap_pair", function()
   local s, e = v:selection()
   local selected = s ~= nil
   if not selected then
-    local lo, hi = narrow_bounds(buf)
-    s, e = pos, pos
-    while s > lo and config.word_char(buf:read(buf:prev_char(s), s - buf:prev_char(s))) do s = buf:prev_char(s) end
-    while e < hi and config.word_char(buf:read(e, buf:next_char(e) - e)) do e = buf:next_char(e) end
+    s, e = things.symbol(buf, pos)
+    if not s then s, e = pos, pos end
   end
   local open, close = read_pair(buf, "Wrap in: ")
   if not open then return end

@@ -88,25 +88,13 @@ local function move(pos, opts)
   view.current():set_point(pos, opts)
 end
 
-local function narrow_bounds(buf)
-  local n = package.loaded.narrow
-  if n and n.bounds then return n.bounds(buf) end
-  return 0, buf:len()
-end
-
-local function narrow_line_bounds(buf)
-  local n = package.loaded.narrow
-  if n and n.line_bounds then return n.line_bounds(buf) end
-  return 0, buf:line_count() - 1
-end
-
 -- Vertical motion by `delta` lines. A proportional view keeps the pixel
 -- goal_x; a monospace view keeps the goal column.
 local function vertical(delta)
   local buf, v = buffer.current(), view.current()
   local pos = v:point()
-  local first_line, last_line = narrow_line_bounds(buf)
-  local lo, hi = narrow_bounds(buf)
+  local first_line, last_line = buf:line_range()
+  local lo, hi = buf:bounds()
   if v.family and v.family ~= 0 then
     v:push()
     local goal = v.goal_x
@@ -159,7 +147,7 @@ define("insert_tab", function() insert_text("\t") end, "Insert a tab")
 
 local function step_chars(delta)
   local buf, v = buffer.current(), view.current()
-  local lo, hi = narrow_bounds(buf)
+  local lo, hi = buf:bounds()
   local pos = v:point()
   if delta > 0 then
     for _ = 1, delta do
@@ -183,7 +171,7 @@ define("delete_backward", function()
   if n == 0 then return end
   local buf, v = buffer.current(), view.current()
   local pos = v:point()
-  local lo, hi = narrow_bounds(buf)
+  local lo, hi = buf:bounds()
   if n > 0 then
     if pos <= lo then return end
     if n == 1 and pos < hi and require("cmd.pairs").delete_pair() then return end
@@ -204,7 +192,7 @@ define("delete_forward", function()
   if n == 0 then return end
   local buf, v = buffer.current(), view.current()
   local pos = v:point()
-  local lo, hi = narrow_bounds(buf)
+  local lo, hi = buf:bounds()
   if n > 0 then
     if pos >= hi then return end
     local nxt = step_chars(n)
@@ -247,9 +235,9 @@ define("line_end", function()
   local _, finish = buf:line_bounds(buf:byte_to_line(view.current():point()))
   move(finish)
 end, "Move to the end of the line")
-define("buffer_start", function() move((narrow_bounds(buffer.current()))) end, "Move to the start of the buffer")
+define("buffer_start", function() move((buffer.current():bounds())) end, "Move to the start of the buffer")
 define("buffer_end", function()
-  local _, hi = narrow_bounds(buffer.current())
+  local _, hi = buffer.current():bounds()
   move(hi)
 end, "Move to the end of the buffer")
 
@@ -400,7 +388,7 @@ end, "Exchange point and mark; with C-u, activate the mark without moving")
 
 define("select_all", function()
   local v = view.current()
-  local lo, hi = narrow_bounds(buffer.current())
+  local lo, hi = buffer.current():bounds()
   v:set_point(hi)
   v:set_mark(lo)
 end, "Select the whole buffer")

@@ -55,6 +55,7 @@ const LuaModule[*] LUA_MODULES = {
   { "doc.markdown", $embed("../lua/doc/markdown.lua") },
   { "treesit", $embed("../lua/treesit.lua") },
   { "fold", $embed("../lua/fold.lua") },
+  { "things", $embed("../lua/things.lua") },
   { "narrow", $embed("../lua/narrow.lua") },
   { "dired", $embed("../lua/dired.lua") },
   { "fileops", $embed("../lua/fileops.lua") },

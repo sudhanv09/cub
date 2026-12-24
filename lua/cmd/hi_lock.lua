@@ -165,32 +165,9 @@ local function add_pattern(buf, query, pattern_mode, symbol)
   return p
 end
 
-local function symbol_bounds(buf, pos)
-  local len = buf:len()
-  local function ch_at(p) return buf:read(p, buf:next_char(p) - p) end
-  local start, finish = pos, pos
-  if pos < len and config.word_char(ch_at(pos)) then
-    while finish < len and config.word_char(ch_at(finish)) do finish = buf:next_char(finish) end
-    while start > 0 do
-      local p = buf:prev_char(start)
-      if not config.word_char(buf:read(p, start - p)) then break end
-      start = p
-    end
-  else
-    while start > 0 do
-      local p = buf:prev_char(start)
-      if not config.word_char(buf:read(p, start - p)) then break end
-      start = p
-    end
-    finish = pos
-  end
-  if finish > start then return start, finish end
-  return nil
-end
-
 commands.define("highlight_symbol_at_point", function()
   local buf, v = buffer.current(), view.current()
-  local s, e = symbol_bounds(buf, v:point())
+  local s, e = require("things").symbol(buf, v:point())
   if not s then
     echo.error("No symbol at point")
     return

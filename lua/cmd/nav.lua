@@ -52,25 +52,13 @@ local function move(pos)
   view.current():set_point(pos, { extend = keymap.shift_held() })
 end
 
-local function narrow_bounds(buf)
-  local n = package.loaded.narrow
-  if n and n.bounds then return n.bounds(buf) end
-  return 0, buf:len()
-end
-
-local function narrow_line_bounds(buf)
-  local n = package.loaded.narrow
-  if n and n.line_bounds then return n.line_bounds(buf) end
-  return 0, buf:line_count() - 1
-end
-
 -- Where the typed line number leads: the position kept inside the narrowed part, and the
 -- start of the line itself. nil when text is not a number.
 local function line_target(buf, text)
   local n = text:match("^%s*([+-]?%d+)%s*$")
   if not n then return nil end
-  local first_line, last_line = narrow_line_bounds(buf)
-  local lo, hi = narrow_bounds(buf)
+  local first_line, last_line = buf:line_range()
+  local lo, hi = buf:bounds()
   local line = math.max(1, math.min(tonumber(n), last_line - first_line + 1))
   local raw = buf:line_to_byte(first_line + line - 1)
   return math.max(lo, math.min(raw, hi)), raw
@@ -97,7 +85,7 @@ commands.define("goto_line", function()
     echo.error("Not a line number")
     return
   end
-  local lo, hi = narrow_bounds(buf)
+  local lo, hi = buf:bounds()
   view.current():set_point(pos)
   p.settle()
   local nmod = package.loaded.narrow
@@ -168,7 +156,7 @@ commands.define("matching_bracket", function()
     v:set_point(found)
     local nmod = package.loaded.narrow
     if nmod and nmod.active and nmod.active(buf) then
-      local lo, hi = narrow_bounds(buf)
+      local lo, hi = buf:bounds()
       if found < lo or found > hi then
         echo.show("Position is outside the narrowed part")
       end
@@ -185,8 +173,8 @@ end
 
 commands.define("forward_paragraph", function()
   local buf, v = buffer.current(), view.current()
-  local _, last = narrow_line_bounds(buf)
-  local _, hi = narrow_bounds(buf)
+  local _, last = buf:line_range()
+  local _, hi = buf:bounds()
   local line = buf:byte_to_line(v:point())
   while line <= last and blank(buf, line) do line = line + 1 end
   while line <= last and not blank(buf, line) do line = line + 1 end
@@ -195,8 +183,8 @@ end, "Move to the next blank line")
 
 commands.define("backward_paragraph", function()
   local buf, v = buffer.current(), view.current()
-  local first = narrow_line_bounds(buf)
-  local lo = narrow_bounds(buf)
+  local first = buf:line_range()
+  local lo = buf:bounds()
   local pos = v:point()
   local line = buf:byte_to_line(pos)
   -- Inside the text of a paragraph its own line is scanned too; at a line start or on a

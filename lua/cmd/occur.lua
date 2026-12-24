@@ -75,18 +75,6 @@ local function release_entries(buf)
   buf._occur_entries = nil
 end
 
-local function narrow_bounds(buf)
-  local n = package.loaded.narrow
-  if n and n.bounds then return n.bounds(buf) end
-  return 0, buf:len()
-end
-
-local function narrow_line_bounds(buf)
-  local n = package.loaded.narrow
-  if n and n.line_bounds then return n.line_bounds(buf) end
-  return 0, buf:line_count() - 1
-end
-
 -- Scans the source buffer line by line and fills occur_buf with entries, markers and spans.
 -- Returns the number of matching lines.
 local function fill_occur(occur_buf, source, query, pattern_mode)
@@ -102,8 +90,8 @@ local function fill_occur(occur_buf, source, query, pattern_mode)
   local parts, spans, entries = {}, {}, {}
   local pos = 0
   local occur_line = 0
-  local nlo, nhi = narrow_bounds(source)
-  local first_line, last_line = narrow_line_bounds(source)
+  local nlo, nhi = source:bounds()
+  local first_line, last_line = source:line_range()
   for line = first_line, last_line do
     local ls = source:line_to_byte(line)
     local le = select(2, source:line_bounds(line))
@@ -540,7 +528,7 @@ modes.define_major("occur-edit-mode", {
 -- stops the scan. text is the part of the line inside the range.
 local function each_target_line(buf, start_pos, end_pos, fn)
   if end_pos <= start_pos then return end
-  local lo, hi = narrow_bounds(buf)
+  local lo, hi = buf:bounds()
   start_pos = math.max(start_pos, lo)
   end_pos = math.min(end_pos, hi)
   if end_pos <= start_pos then return end
@@ -565,14 +553,14 @@ local function each_target_line(buf, start_pos, end_pos, fn)
 end
 
 local function target_range(v)
-  local lo, hi = narrow_bounds(v.buf)
+  local lo, hi = v.buf:bounds()
   local s, e = v:selection()
   if s then return math.max(s, lo), math.min(e, hi) end
   return math.max(v:point(), lo), hi
 end
 
 local function delete_lines(buf, ranges)
-  local lo, hi = narrow_bounds(buf)
+  local lo, hi = buf:bounds()
   for i = #ranges, 1, -1 do
     local s, e = ranges[i].start, ranges[i].finish
     if s >= lo and e <= hi then
@@ -595,7 +583,7 @@ commands.define("flush_lines", function()
     local matches, err = search.line_matches(text, query, pattern_mode)
     if not matches then err_seen = err; return false end
     if #matches > 0 then
-      local lo, hi = narrow_bounds(buf)
+      local lo, hi = buf:bounds()
       if ls >= lo and full_end <= hi then
         ranges[#ranges + 1] = { start = ls, finish = full_end }
       end
@@ -627,7 +615,7 @@ commands.define("keep_lines", function()
     if #matches > 0 then
       kept = kept + 1
     else
-      local lo, hi = narrow_bounds(buf)
+      local lo, hi = buf:bounds()
       if ls >= lo and full_end <= hi then
         ranges[#ranges + 1] = { start = ls, finish = full_end }
       end

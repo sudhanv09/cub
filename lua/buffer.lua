@@ -465,6 +465,20 @@ function Buffer:visit_new(path)
   require("editorconfig").apply(self, path, true)
 end
 
+-- What is shown of the text: all of it, or the narrowed part (lua/narrow.lua).
+function Buffer:bounds()
+  local narrow = package.loaded.narrow
+  if narrow and narrow.bounds then return narrow.bounds(self) end
+  return 0, self:len()
+end
+
+-- The same as first and last line.
+function Buffer:line_range()
+  local narrow = package.loaded.narrow
+  if narrow and narrow.line_bounds then return narrow.line_bounds(self) end
+  return 0, self:line_count() - 1
+end
+
 function Buffer:save(path)
   path = path or self.path
   if not path then return nil, "no_path" end

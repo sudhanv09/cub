@@ -168,11 +168,44 @@ commands.define("yank_pop", function()
   yank = record
 end, "Replace the yanked text by the next older kill ring entry")
 
+-- What the last copy_region without a selection took: { buf, gen, point, s, e }.
+local copied = nil
+
+-- Copies the symbol at point; called again right after, the next larger thing around it.
+local function copy_at_point()
+  local buf, v = buffer.current(), view.current()
+  local pos = v:point()
+  local again = commands.last == "copy_region"
+  local c = copied
+  if again and not c then return end -- a second press after copying a selection
+  copied = nil
+  again = again and c.buf == buf and c.gen == buf.gen and c.point == pos
+  local things = require "things"
+  local s, e, name
+  if not again then
+    s, e = things.symbol(buf, pos)
+    name = "symbol"
+    if not s then s, e, name = things.around(buf, pos, pos) end
+    if not s or not buf:read(s, e - s):find("%S") then return echo.show("Nothing to copy here") end
+  else
+    s, e, name = things.around(buf, c.s, c.e)
+    if not s then s, e, name = c.s, c.e, "buffer" end
+    table.remove(ring, 1) -- one entry for the whole run
+  end
+  local text = buf:read(s, e - s)
+  push(text)
+  copied = { buf = buf, gen = buf.gen, point = pos, s = s, e = e }
+  local line = text:gsub("%s*\n.*", " ...")
+  echo.show("Copied " .. name .. ": " .. line)
+end
+
 commands.define("copy_region", function()
+  if not view.current():selection() then return copy_at_point() end
+  copied = nil
   local n = copy_selection()
   view.current():deactivate_mark()
   if n then echo.show(string.format("Copied %d bytes", n)) end
-end, "Copy the active region to the kill ring and deactivate the mark")
+end, "Copy the region; without one the symbol at point, and a larger piece each time it is repeated")
 
 commands.define("kill_region", function()
   local n = copy_selection(true)

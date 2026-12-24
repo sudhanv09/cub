@@ -180,12 +180,6 @@ local function maybe_auto_enable(buf)
   end
 end
 
-local function narrow_bounds(buf)
-  local narrow = package.loaded.narrow
-  if narrow and narrow.bounds then return narrow.bounds(buf) end
-  return 0, buf:len()
-end
-
 local function visual_vertical(delta)
   local v = view.current()
   v:push()
@@ -211,7 +205,7 @@ local function visual_page(dir)
   -- The screen scrolls along with point; where rows of other heights leave point's row
   -- outside, the next sync scrolls the rest of the way.
   v:set_anchor(core.ui.scroll_by_rows(v.id, delta_rows))
-  local lo, hi = narrow_bounds(buf)
+  local lo, hi = buf:bounds()
   v:set_point(math.max(lo, math.min(moved, hi)), { extend = keymap.shift_held(), keep_goal = true })
   v.goal_x = goal or out_x
 end
@@ -248,7 +242,7 @@ end, "Move to the end of the visual row")
 
 commands.define("kill_visual_line", function()
   local buf, v = buffer.current(), view.current()
-  local lo, hi = narrow_bounds(buf)
+  local lo, hi = buf:bounds()
   local pos = v:point()
   local len = buf:len()
   v:push()
