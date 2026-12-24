@@ -150,6 +150,21 @@ H.eq(ru.underline, true, "underline marker gets an underline")
 local rs = faces.resolve("org_strike")
 H.eq(rs.fg, faces.resolve("shadow").fg, "strike marker uses the muted colour")
 
+-- Heading extras: TODO/DONE keyword, statistics cookie and tags get their own faces.
+reset("* TODO Heading [2/3] :tag:two_2:\n* DONE Finished :x:\n", 0)
+H.view():sync()
+local found = {}
+for _, sp in ipairs(decor.spans(H.view(), "org")) do
+  local rec = faces.get_by_id(sp.face)
+  local text = buf:read(sp.start, sp.finish - sp.start)
+  if rec then found[rec.name .. ":" .. text] = true end
+end
+H.ok(found["org_todo_keyword:TODO"], "TODO keyword has its own face")
+H.ok(found["org_todo_keyword:DONE"], "DONE keyword has its own face")
+H.ok(found["org_cookie:[2/3]"], "heading cookie has its own face")
+H.ok(found["org_tag::tag:two_2:"], "heading tags have their muted face")
+H.eq(faces.resolve("org_tag").fg, faces.resolve("shadow").fg, "tags are muted")
+
 -- Visible range only: a far-away heading is not decorated until scrolled into view.
 local parts = { "* Top\n" }
 for i = 1, 200 do parts[#parts + 1] = "plain line " .. i .. "\n" end

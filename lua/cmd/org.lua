@@ -75,7 +75,7 @@ local ORG = {
     link = "org_link",
     url = "org_link",
     tag_target = "org_link",
-    stat_cookie = "org_keyword",
+    stat_cookie = "org_cookie",
   },
 }
 
@@ -288,6 +288,21 @@ local function compute_spans(buf, tree, first_line, last_line)
       local ls, le = buf:line_bounds(sl)
       local face = "org_heading_" .. math.min(math.max(h.level, 1), 6)
       add(ls, le, face, 0)
+      local line_text = buf:read(ls, le - ls)
+      if h.todo then
+        local prefix = line_text:sub(1, h.title_start)
+        local ts = prefix:find(h.todo, 1, true)
+        if ts then
+          add(ls + ts - 1, ls + ts - 1 + #h.todo, "org_todo_keyword", 1)
+        end
+      end
+      if h.tag_ranges and #h.tag_ranges > 0 then
+        local first_tag = h.tag_ranges[1]
+        local last_tag = h.tag_ranges[#h.tag_ranges]
+        local gs = math.max(0, first_tag.start - 1)
+        local ge = math.min(#line_text, last_tag.finish + 1)
+        if ge > gs then add(ls + gs, ls + ge, "org_tag", 1) end
+      end
       local root = doc.inline(tree, h)
       if root then walk_inline(root.children, sec_start, 1) end
     end
