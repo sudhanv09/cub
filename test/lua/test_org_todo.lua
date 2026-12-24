@@ -98,6 +98,8 @@ H.eq(H.text(), "* P [1/1]" .. string.rep(" ", 65) .. ":é:\n** DONE A\n", "tags 
 reset("* TODO 会議 東京:大阪:\n", 0)
 H.keys("C-c C-t")
 H.eq(H.text(), "* DONE 会議 東京:大阪:\n", "tags need a space before them")
+H.keys("C-c C-q enter")
+H.eq(H.text(), "* DONE 会議 東京:大阪:\n", "and are not offered for editing without one")
 reset("* TODO A\n[[https://x.y][<2027-01-05 Tue +1w>]]\n", 0)
 H.keys("C-c C-t")
 H.eq(H.text(), "* DONE A\n[[https://x.y][<2027-01-05 Tue +1w>]]\n", "a date in a link does not repeat")

@@ -533,39 +533,51 @@ commands.define("notes_rename", function()
     return
   end
 
-  -- The title in the buffer, the file name, then one save; a failure takes back what came
-  -- before it.
-  local old_line = s and text:sub(s + 1, e)
-  local function set_title(from_byte, to_byte, new)
-    undo.boundary(buf)
-    edit.replace(buf, from_byte, to_byte, new, { allow_outside_narrow = true })
-    undo.boundary(buf)
-  end
-  if s and line ~= old_line then set_title(s, e, line) end
-  if on_disk then
-    local ok, err = true, nil
-    if name ~= old_name then ok, err = fileops.move(from, to) end
-    local moved = ok and name ~= old_name
-    if ok and buf:is_dirty() then ok, err = buf:save() end
+  -- The file name, the title in the buffer, then one save. When a later step fails, the name
+  -- goes back first: a wrong title in the buffer can still be undone.
+  local files = require "cmd.files"
+  local keep_autosave = files.autosave_declined(buf)
+  local moved = name ~= old_name
+  if moved and on_disk then
+    local ok, err = fileops.move(from, to)
     if not ok then
-      if s then
-        -- Hooks run by the save may have moved the line.
-        local now_s, now_e = notes.retitle(buf:text(), title, entry.format)
-        if now_s then set_title(now_s, now_e, old_line) end
-      end
-      if moved then
-        local back, berr = fileops.move(to, from)
-        if not back then
-          err = tostring(err) .. "; the file is still named " .. name .. ": " .. tostring(berr)
-        end
-      end
       echo.error("Rename failed: " .. tostring(err))
       return
     end
-    if moved then require("cmd.files").remove_autosave(from) end
-  elseif name ~= old_name then
+  elseif moved then
     buf:set_path(to)
   end
+  local old_line = s and text:sub(s + 1, e)
+  local first, last -- the new title line, wherever hooks run by the save move it
+  local called, ok, err = pcall(function()
+    if s and line ~= old_line then
+      undo.boundary(buf)
+      edit.replace(buf, s, e, line, { allow_outside_narrow = true })
+      undo.boundary(buf)
+      first, last = edit.marker(buf, s, true), edit.marker(buf, s + #line)
+    end
+    if on_disk and buf:is_dirty() then return buf:save() end
+    return true
+  end)
+  if not called then ok, err = false, ok end
+  if not ok then
+    if moved and on_disk then
+      local back, berr = fileops.move(to, from)
+      if not back then
+        err = tostring(err) .. "; the file is still named " .. name .. ": " .. tostring(berr)
+      end
+    elseif moved then
+      buf:set_path(from)
+    end
+    echo.error("Rename failed: " .. tostring(err))
+    if first and last.pos > first.pos then
+      buffer.with_writable(buf, function()
+        edit.replace(buf, first.pos, last.pos, old_line, { allow_outside_narrow = true })
+      end)
+    end
+    return
+  end
+  if moved and on_disk and not keep_autosave then files.remove_autosave(from) end
   echo.show("Renamed to " .. name .. (s and "" or "; the note has no title line"))
 end, "Rename the current note: file name and title together")
 

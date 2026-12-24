@@ -240,6 +240,38 @@ local ok_run, err_run = pcall(function()
       H.eq(h:text(), "#+date: x\n#+title: Old\n\nImportant text\n", "only the title is taken back")
       H.ok(on_disk(id .. "4--old.org"), "file name taken back")
 
+      -- Text put above the front matter, then an error raised while saving, read-only.
+      h.save = function(b)
+        edit.insert(b, 0, "Licence\n")
+        b.read_only = true
+        error("broken")
+      end
+      rename("New"); H.keys("y")
+      h.save, h.read_only = save, false
+      H.eq(h:text(), "Licence\n#+date: x\n#+title: Old\n\nImportant text\n", "title taken back below other text")
+      H.ok(on_disk(id .. "4--old.org"), "file name taken back after an error")
+
+      -- The file cannot be moved: nothing changes, not even the modified mark.
+      local c = open(id .. "9--old.org", "#+title: Old\n")
+      local move = fileops.move
+      fileops.move = function() return nil, "perm" end
+      rename("New")
+      fileops.move = move
+      H.ok(c:text() == "#+title: Old\n" and not c:is_dirty(), "clean note stays clean")
+
+      -- An autosave the user chose to keep outlives the rename; any other goes.
+      local files = require "cmd.files"
+      local declined = files.autosave_declined
+      local kept = notesdir .. "/#" .. id .. "9--old.org#"
+      write_file(kept, "typed before a crash")
+      files.autosave_declined = function() return true end
+      rename("New")
+      files.autosave_declined = declined
+      H.ok(fileops.exists(kept), "kept autosave stays")
+      write_file(notesdir .. "/#" .. id .. "9--new.org#", "x")
+      rename("Newer")
+      H.ok(on_disk(id .. "9--newer.org") and not fileops.exists(notesdir .. "/#" .. id .. "9--new.org#"), "old autosave goes")
+
       -- A hook that writes the file after every save.
       write_file(notesdir .. "/" .. id .. "5--old.org", "#+title: Old\n")
       local k = open(id .. "5--old.org")

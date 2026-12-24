@@ -674,7 +674,8 @@ commands.define("org_set_tags", function()
   local h, sec, sl, ls, le = current_heading(buf, tree)
   if not h then return end
   local line_text = buf:read(ls, le - ls)
-  local current = h.tags or {}
+  local _, tagstr = split_tags(line_text, h)
+  local current = tagstr and h.tags or {}
   local candidates = collect_tags(buf, tree)
   local source = {
     category = "name",

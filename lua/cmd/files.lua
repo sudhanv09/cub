@@ -242,6 +242,7 @@ local function declined(buf)
   local st = autosave_state[buf]
   return st ~= nil and st.suspended == true
 end
+M.autosave_declined = declined
 
 local function autosave(buf)
   reset_autosave(buf)
