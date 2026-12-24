@@ -124,10 +124,25 @@ local names = face_names()
 for _, name in ipairs {
   "org_heading_1", "org_heading_2", "org_strong", "org_italic", "org_underline",
   "org_strike", "org_code", "org_link", "org_keyword", "org_comment", "org_drawer",
-  "org_block", "org_checkbox",
+  "org_block_marker", "org_block_body", "org_checkbox",
 } do
   H.ok(names[name], "highlighted face present: " .. name)
 end
+H.eq(faces.resolve("org_block_body").bg, faces.resolve("code").bg, "block body uses the code background")
+H.eq(faces.resolve("org_block_body").fg, faces.resolve("default").fg, "block body uses default text colour")
+H.eq(faces.resolve("org_block_marker").fg, faces.resolve("shadow").fg, "block markers are muted")
+-- Check the begin/end lines and body of a source block specifically.
+reset("* H\n#+begin_src lua\nprint(1)\n#+end_src\n", 0)
+H.view():sync()
+local body_face, marker_lines = faces.id("org_block_body"), 0
+local marker_face = faces.id("org_block_marker")
+local body_seen = false
+for _, sp in ipairs(decor.spans(H.view(), "org")) do
+  if sp.face == marker_face then marker_lines = marker_lines + 1 end
+  if sp.face == body_face then body_seen = true end
+end
+H.eq(marker_lines, 2, "begin and end lines are muted markers")
+H.ok(body_seen, "source block body has the code background face")
 local ri = faces.resolve("org_italic")
 H.eq(ri.italic, true, "italic marker gets the italic style")
 local ru = faces.resolve("org_underline")

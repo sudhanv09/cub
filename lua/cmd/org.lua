@@ -60,6 +60,11 @@ local ORG = {
     quote = true, verse = true, comment_block = true,
     drawer = true, properties = true,
   },
+  block_body_kinds = { code_block = true, example = true, export = true },
+  block_marker_kinds = {
+    code_block = true, example = true, export = true, block = true,
+    quote = true, verse = true,
+  },
   inline_face = {
     bold = "org_strong",
     italic = "org_italic",
@@ -301,8 +306,18 @@ local function compute_spans(buf, tree, first_line, last_line)
             add(bs, bf, "org_comment", 0)
           elseif kind == "drawer" or kind == "properties" then
             add(bs, bf, "org_drawer", 0)
-          elseif ORG.foldable_blocks[kind] then
-            add(bs, bf, "org_block", 0)
+          end
+          if ORG.block_marker_kinds[kind] then
+            local l1s, l1e = buf:line_bounds(bl)
+            add(l1s, l1e, "org_block_marker", 0)
+            if bel > bl then
+              local l2s, l2e = buf:line_bounds(bel)
+              add(l2s, l2e, "org_block_marker", 0)
+            end
+            if ORG.block_body_kinds[kind] then
+              local cs, ce = sec_start + b.content_start, sec_start + b.content_end
+              if ce > cs then add(cs, ce, "org_block_body", 0) end
+            end
           end
           if kind == "item" and b.checkbox_start then
             add(sec_start + b.checkbox_start, sec_start + b.checkbox_finish, "org_checkbox", 2)
