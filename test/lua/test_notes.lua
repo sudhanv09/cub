@@ -111,14 +111,16 @@ local ok_run, err_run = pcall(function()
   H.ok(notes.parse_name(second).id ~= notes.parse_name(first).id, "two notes same second differ")
   H.keys("C-x C-s")
 
-  -- 3. Journal: first call creates/saves, second opens same and adds heading.
+  -- 3. Journal: first call opens an unsaved note, second uses the same and adds a heading.
   H.keys("C-c n j")
   local jbuf = buffer.current()
-  H.ok(jbuf.path and fileops.exists(jbuf.path), "journal file created")
+  H.ok(jbuf.path and not fileops.exists(jbuf.path), "journal file is written only by saving")
   H.ok(notes.parse_name(jbuf.path:match("([^/]+)$")).tags[1] == "journal", "journal tag")
   H.keys("C-c n j")
   H.eq(buffer.current(), jbuf, "second journal call same buffer")
   H.ok(jbuf:text():find("%* %d%d:%d%d"), "time heading added")
+  H.keys("C-x C-s")
+  H.ok(fileops.exists(jbuf.path), "journal saved")
 
   -- 4. Insert link and follow with C-c C-o, including ::*Heading.
   local target = jbuf.path

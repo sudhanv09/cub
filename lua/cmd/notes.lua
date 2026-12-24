@@ -336,8 +336,7 @@ commands.define("notes_journal", function()
     local content = notes.front_matter({
       title = title, tags = tags, identifier = id, timestamp = t,
     }, format)
-    buf = open_new_note(dir, name, content)
-    commands.run("save", buf)
+    open_new_note(dir, name, content)
     return
   end
 
