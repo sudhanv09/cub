@@ -426,6 +426,7 @@ function View:sync()
   decor.push_layout_spans(self)
   if self.follow and not self:ensure_visible() then self:push() end
   if buf.rectangle_mark or self.rectangle_painted then M.paint_rectangle(self) end
+  require("hooks").run("view_before_decor", self)
   decor.slice_and_push(self)
   -- Inline text is pushed for the lines on screen; it moves text, so point may need
   -- scrolling to again, to other lines.

@@ -36,7 +36,7 @@ H.eq(keymap.lookup("C-c f S-r"), "fold_open_all", "C-c f S-r bound to fold_open_
 
 -- Provider list includes built-in providers sorted by name.
 local plist = fold.providers()
-H.eq(table.concat(plist, ","), "delimiter,indent,marker,treesit", "built-in providers registered")
+H.eq(table.concat(plist, ","), "delimiter,indent,marker,org,treesit", "built-in providers registered")
 
 -- 1. Indent provider: basic close/open/toggle, nested blocks, trailing blank line trim.
 do

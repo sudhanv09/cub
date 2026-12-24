@@ -333,4 +333,22 @@ M.define("diagnostic_warning_text", { fg = 0xa8864a }, "A warning's message at t
 M.define("diagnostic_info_text", { fg = 0x4f86b4 }, "An information's message at the end of its line.")
 M.define("diagnostic_hint_text", { fg = 0x478a94 }, "A hint's message at the end of its line.")
 
+-- Org-mode faces.  Headings differ by level; the rest name the construct so a theme can
+-- style Org without touching syntax faces.
+M.define("org_heading_1", { inherit = "syntax_keyword", bold = true }, "Org heading level 1.")
+M.define("org_heading_2", { inherit = "syntax_function", bold = true }, "Org heading level 2.")
+M.define("org_heading_3", { inherit = "syntax_type", bold = true }, "Org heading level 3.")
+M.define("org_heading_4", { inherit = "syntax_string", bold = true }, "Org heading level 4.")
+M.define("org_heading_5", { inherit = "syntax_constant", bold = true }, "Org heading level 5.")
+M.define("org_heading_6", { inherit = "syntax_variable", bold = true }, "Org heading level 6.")
+M.define("org_emphasis", { inherit = "emphasis" }, "Org emphasised text.")
+M.define("org_strong", { inherit = "strong" }, "Org strongly emphasised text.")
+M.define("org_code", { inherit = "code" }, "Org verbatim and code text.")
+M.define("org_link", { inherit = "link" }, "Org links.")
+M.define("org_keyword", { inherit = "syntax_keyword" }, "Org keywords and cookies.")
+M.define("org_block", { inherit = "syntax_string" }, "Org blocks.")
+M.define("org_drawer", { inherit = "syntax_label" }, "Org drawers.")
+M.define("org_comment", { inherit = "syntax_comment" }, "Org comments.")
+M.define("org_checkbox", { inherit = "syntax_constant" }, "Org checkboxes.")
+
 return M

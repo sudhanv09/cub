@@ -150,6 +150,24 @@ Each language needs its grammar, a library named `libtree-sitter-<language>.so`.
 - `cub.config.treesit_max_bytes`: larger files stay plain text (2 MB); `0` turns highlighting off.
 - `cub.config.treesit_extra_load_path`: one more directory to look for grammars, searched first.
 
+### Org mode (`org-mode`)
+`.org` files open in `org-mode`, coloured from the document model for the visible lines: headings by level, emphasis, code, links, keywords, blocks, drawers, comments and checkboxes.
+
+| Key | Action |
+| :--- | :--- |
+| `Tab` | Cycle a heading (folded, children, subtree); fold a block or drawer at its first line; elsewhere indent |
+| `S-Tab` | Cycle overview, contents, all |
+| `M-Ret` / `C-Ret` | New heading of the same level (or list item) / new heading after the current subtree |
+| `M-Left` / `M-Right` | Promote / demote the heading, or outdent / indent a list item with its children |
+| `M-S-Left` / `M-S-Right` | Promote / demote every heading in the subtree |
+| `M-Up` / `M-Down` | Move the subtree or list item past its sibling |
+| `C-c C-c` | Toggle a checkbox and update parent checkboxes and `[2/5]` / `[40%]` cookies |
+| `C-c C-l` / `C-c C-o` | Insert or edit a link / follow the link at point |
+| `C-c C-x C-f` | Follow with `*`, `/`, `_`, `=`, `~` or `+` to wrap or unwrap the selection |
+| `C-c C-j`, `M-g i` | Pick a heading with preview |
+
+Headings fold through the `org` fold provider (`cub.config.fold_provider = "org"` selects it explicitly). Ordered lists renumber after list commands and respect `[@N]` counters. Links follow web links with `cub.config.org_link_opener` (default `xdg-open`), file links with `::line` and `::*Heading` inside cub, and internal heading, `CUSTOM_ID` and `<<target>>` links; `shell:` and `elisp:` links are refused. `Tab`, `S-Tab`, `M-Up`, `M-Down` and `M-g i` keep their global meanings outside Org buffers.
+
 ### Typing aids
 On by default; turn one off with `M-x electric_pair_mode`, or in `init.lua` with `cub.modes.disable_minor(nil, "electric_pair_mode")`.
 
@@ -453,7 +471,8 @@ cub.hook("after_save", function(buf) cub.echo.show("wrote " .. buf.path) end)
 | `scroll_conservatively` | `10000` | Scroll just far enough when point leaves the window by at most this many rows (`0`: always recenter) |
 | `fill_column` | `80` | Column for `fill_paragraph` and the ruler |
 | `whitespace_style` | `{ "tabs", "trailing" }` | What `whitespace_mode` shows; also `"spaces"` |
-| `fold_provider` | `nil` | How folds are found: `"marker"`, `"delimiter"` or `"indent"` (`nil`: try them in that order) |
+| `fold_provider` | `nil` | How folds are found: `"marker"`, `"delimiter"`, `"indent"`, `"org"` or `"treesit"` (`nil`: try providers by priority) |
+| `org_link_opener` | `nil` | Program that opens web links (`nil`: `xdg-open`) |
 | `ui.pad_x` / `ui.pad_y` | `16` / `12` | Text padding in pixels |
 | `ui.tab_width` | `2` | Columns per tab stop |
 | `ui.line_numbers`, `ui.cursor_style` | `"relative"`, `"bar"` | Gutter and cursor |

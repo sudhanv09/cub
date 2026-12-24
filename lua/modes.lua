@@ -445,7 +445,7 @@ end)
 M.define_major("fundamental-mode", { label = "Fundamental", doc = "Default major mode with no special behavior." })
 M.define_major("text-mode", {
   label = "Text",
-  auto_mode = { "%.txt$", "%.org$" },
+  auto_mode = { "%.txt$" },
   pairs = { ["("] = ")", ["["] = "]", ["{"] = "}", ['"'] = '"', ["`"] = "`" },
   indent_open = {},
   indent_close = {},
