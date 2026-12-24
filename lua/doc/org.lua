@@ -272,9 +272,9 @@ end
 
 -- Finds the matching #+end_name for a block; a column-0 line of stars always
 -- ends the block (leaving it unterminated).
-local function find_block_end(p, begin_idx, name)
+local function find_block_end(p, begin_idx, name, last)
   local want = name:lower()
-  for j = begin_idx + 1, p.n do
+  for j = begin_idx + 1, last or p.n do
     if p.tick and j % 32 == 0 then p.tick() end
     local t = p.lines[j].text
     if t:match("^%*+[ \t]") then return nil end
@@ -1109,7 +1109,7 @@ parse_one = function(p, i, stop_line, parent, opts)
   local bparams = bname and t:match("^[ \t]*#%+[Bb][Ee][Gg][Ii][Nn]_[%w%-_]+[ \t]*(.*)$") or nil
   if bname then
     local b = bname
-    local endline = find_block_end(p, i, b)
+    local endline = find_block_end(p, i, b, stop_line)
     if endline then
       local kind = "block"
       if b == "src" then kind = "code_block"

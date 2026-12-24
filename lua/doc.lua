@@ -383,7 +383,7 @@ function OrgTree:blocks_sync(section)
         section._job = nil
       end
     end
-  elseif section.blocks == nil then
+  elseif section.blocks == nil or section._needs_parse then
     self:blocks(section, { sync = true })
   end
   return section.blocks

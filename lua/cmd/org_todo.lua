@@ -558,6 +558,9 @@ end
 local CLOSED = "%f[%w]CLOSED: *%[[^%]]+%][ \t]*"
 local SCHEDULED = "%f[%w]SCHEDULED: +<[^>]+>[ \t]*"
 
+-- The heading changed last: only the same command on it again is a repetition.
+local last_cycled = setmetatable({}, { __mode = "v" }) -- { buf, line }
+
 -- Moves the heading at `line` (point's without one) to its next state, or to the one chosen
 -- when the document gives its states keys or `ask` is set. Returns what to say, nil when
 -- nothing changed.
@@ -577,7 +580,8 @@ function M.cycle(buf, line, ask)
   if not h then return end
   local old_state, done = h.todo, states.done
   if new_state == nil then
-    new_state = org_agenda.next_state(states, old_state, commands.this and commands.last == commands.this)
+    new_state = org_agenda.next_state(states, old_state,
+      commands.last == commands.this and last_cycled.buf == buf and last_cycled.line == sl)
   end
   new_state = new_state or nil
   local line_text = buf:read(ls, le - ls)
@@ -652,6 +656,7 @@ function M.cycle(buf, line, ask)
   local old_line, old_col
   if shown then old_line, old_col = point_line_col(v, buf) end
   if not apply_edits(buf, edits) then return end
+  last_cycled.buf, last_cycled.line = buf, sl
   if shown then
     set_point_line_col(v, buf, old_line > sl and old_line + line_delta or old_line, old_col)
   end
@@ -874,8 +879,9 @@ function M.realign(line, col)
   return tags and align_tags(body, tags, col) or line
 end
 
--- The property of the section, else of the nearest heading above that has it, else of a
--- "#+NAME: value" line of the file: as in Org the last CATEGORY, the first of others.
+-- The property of the section, else of the nearest heading above that has it, else of the
+-- drawer at the top of the file, else of a "#+NAME: value" line: as in Org the last
+-- CATEGORY, the first of others.
 function M.inherited_property(tree, sec, name)
   local h = sec.heading
   while h do
@@ -883,6 +889,9 @@ function M.inherited_property(tree, sec, name)
     if value then return value end
     h = tree:parent(h)
   end
+  local top = tree.sections[1]
+  local value = not top.heading and own_property(tree, top, name)
+  if value then return value end
   local values = org_agenda.keywords(tree, name)
   return values[name == "CATEGORY" and #values or 1]
 end

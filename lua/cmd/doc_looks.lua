@@ -184,11 +184,19 @@ local KEPT_LINES = 200
 local shown = setmetatable({}, { __mode = "k" })
 
 local function clear(v)
-  if shown[v] then
+  local st = shown[v]
+  if st then
     shown[v] = nil
     inline.clear(v, NS)
+    pictures.release(st.opts.pictures)
   end
 end
+
+hooks.add("view_destroyed", function(v)
+  local st = shown[v]
+  shown[v] = nil
+  if st then pictures.release(st.opts.pictures) end
+end)
 
 -- The items of a part for its section's text of now, which is not parsed yet: those before
 -- and after what has changed.
@@ -298,13 +306,12 @@ local function refresh(v)
   local st = shown[v]
   if not st or st.buf ~= buf or st.mode ~= buf.major_mode or st.opts.hiding ~= hiding
     or st.opts.showing ~= showing or st.opts.max_w ~= max_w or st.opts.max_h ~= max_h then
+    if st then pictures.release(st.opts.pictures) end
     st = { buf = buf, mode = buf.major_mode, kept = {} }
-    -- A strong reference from here would keep a closed view, and its pictures, forever.
-    local ref = setmetatable({ v = v }, { __mode = "v" })
     st.again = function()
-      if ref.v and shown[ref.v] == st then
+      if shown[v] == st then
         st.gen = nil
-        ref.v:invalidate()
+        v:invalidate()
       end
     end
     st.opts = {

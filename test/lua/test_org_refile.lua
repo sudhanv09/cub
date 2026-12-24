@@ -210,6 +210,37 @@ local ok, err = pcall(function()
     archived("path.org"))
   H.eq(disk("path.org"), "* A/B [[http://x.y][Link]] :a:\n** Mid [1/2] :b:\n")
 
+  -- Text after ":END:" stays, and a drawer at the top of the file says where to.
+  write("end.org", ":PROPERTIES:\n:ARCHIVE: top_%s::\n:END:\n* A\n:PROPERTIES:\n:ID: 1\n:END: precious\nbody\n")
+  open("end.org", "* A")
+  H.keys("C-c $")
+  H.ok((disk("top_end.org") or ""):find(":ID: 1\n:END: precious\nbody\n", 1, true), disk("top_end.org") or H.echo())
+
+  -- The last heading, without a final newline, into the same file.
+  write("tail.org", "#+ARCHIVE: %s::\n* A\n* B\nend")
+  open("tail.org", "* B")
+  H.keys("C-c $")
+  H.eq(select(2, disk("tail.org"):gsub("%* B\n", "")), 1, disk("tail.org"))
+
+  -- A save hook that replaces lines or the whole text: a copy too many, never one too few.
+  local hooks = require "hooks"
+  for _, how in ipairs { "line", "whole" } do
+    write("h.org", "#+ARCHIVE: %s::\n* old\ntext\n* Keep\nimportant\n")
+    local h = open("h.org", "* old")
+    local function rewrite(b)
+      local at = b == h and b:text():find("* old", 1, true)
+      if not at then return end
+      if how == "line" then edit.replace(b, at - 1, at + 4, "* Old")
+      else edit.replace(b, 0, b:len(), (b:text():gsub("%* old", "* Old"))) end
+    end
+    hooks.add("before_save", rewrite)
+    H.keys("C-c $")
+    hooks.remove("before_save", rewrite)
+    H.ok(disk("h.org"):find("\ntext\n* Keep\nimportant\n", 1, true), how .. ": " .. disk("h.org"))
+    H.ok(H.echo():find("still here", 1, true), how .. ": " .. H.echo())
+    buffer.kill(h)
+  end
+
   -- Archived again: the properties are replaced where they stand.
   write("again.org", "* T\n:PROPERTIES:\n:ARCHIVE_FILE: old\n:ID: 7\n:ARCHIVE_TIME: old\n:END:\n")
   open("again.org", "* T")

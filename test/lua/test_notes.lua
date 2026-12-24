@@ -355,6 +355,10 @@ local ok_run, err_run = pcall(function()
       ["20250204T100000--old__x.md"] =
         { "---\ntitle: New\ntags:\n  - work\n  - \"home\"\ndate: 2025\n---\n", "20250204T100000--new__work_home.md" },
       ["20250205T100000--old__work.md"] = { "---\ntitle: New\n---\n", "20250205T100000--new__work.md" },
+      ["20250206T100000--old__x.md"] =
+        { "---\ntitle: New\ntags: # why\n  - a # b\n\n  - \"c#d\"\n---\n", "20250206T100000--new__a_cd.md" },
+      ["20250207T100000--old__x.md"] = { "---\ntitle: New\ntags: [a,\n  b]\n---\n", "20250207T100000--new__x.md" },
+      ["20250208T100000--old__x.md"] = { "---\ntitle: New\ntags: [\"a\", b] # c\n---\n", "20250208T100000--new__a_b.md" },
     } do
       write_file(notesdir .. "/" .. from, case[1])
       require("cmd.files").visit(notesdir .. "/" .. from)

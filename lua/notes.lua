@@ -535,6 +535,24 @@ local function parse_tags_yaml(value)
   return out
 end
 
+-- The line without a "# comment" outside of quotes, and without blanks at its end.
+local function without_yaml_comment(line)
+  local quote
+  for i = 1, #line do
+    local c = line:sub(i, i)
+    local starts = i == 1 or line:find("^[%s%[,]", i - 1)
+    if quote then
+      if c == quote then quote = nil end
+    elseif starts and (c == '"' or c == "'") then
+      quote = c
+    elseif starts and c == "#" and not line:find("^[%[,]", i - 1) then
+      line = line:sub(1, i - 1)
+      break
+    end
+  end
+  return line:match("^(.-)%s*$")
+end
+
 local function parse_markdown_front(lines)
   if not lines[1] or not lines[1]:find("^%-%-%-[ \t]*$") then return nil end
   local endi
@@ -551,13 +569,16 @@ local function parse_markdown_front(lines)
       if key == "title" then fields.title = yaml_unquote(value); any = true
       elseif key == "date" then fields.date = yaml_unquote(value); any = true
       elseif key == "tags" then
-        fields.tags = parse_tags_yaml(value)
         any = true
+        value = without_yaml_comment(value)
+        -- A "[" list that goes on below is not read: tags stay unknown.
+        if value:sub(1, 1) ~= "[" or value:sub(-1) == "]" then fields.tags = parse_tags_yaml(value) end
         -- Or one "- tag" below the other.
         for j = i + 1, value == "" and endi - 1 or i do
-          local item = lines[j]:match("^[ \t]*%-[ \t]+(.-)[ \t]*$")
-          if not item then break end
-          item = yaml_unquote(item)
+          local line = without_yaml_comment(lines[j])
+          local item = line:match("^[ \t]*%-[ \t]+(.-)$")
+          if not item and line ~= "" then break end
+          item = item and yaml_unquote(item) or ""
           if item ~= "" then fields.tags[#fields.tags + 1] = item end
         end
       elseif key == "identifier" then fields.identifier = yaml_unquote(value); any = true

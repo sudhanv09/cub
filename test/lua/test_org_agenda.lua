@@ -211,6 +211,14 @@ local ok, err = pcall(function()
   H.eq(on_disk("race.org"), external, "not overwritten")
   H.ok(H.echo():find("changed on disk", 1, true), H.echo())
 
+  -- t on the next heading is not a repetition for the first one.
+  write("types.org", "#+TYP_TODO: Fred Sara | Fin\n* Fred one\n* Fred two\n")
+  H.keys("g")
+  on("Fred one")
+  H.keys("t t")
+  H.ok(on_disk("types.org"):find("* Fin one", 1, true), on_disk("types.org"))
+  H.ok(not on_disk("types.org"):find("* Sara", 1, true), on_disk("types.org"))
+
   -- Nothing to read.
   H.keys("q")
   H.ok(buffer.current().name ~= "*Agenda*", "closed")

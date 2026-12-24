@@ -184,8 +184,27 @@ do
   local left = 0
   for _, id in ipairs(ids) do left = left + (core.ui.image_size(id) and 1 or 0) end
   H.ok(left < 60, "no longer in use: " .. left)
+  -- Many sizes after each other, as while a window is resized: the last one has its pictures.
+  local last
+  for size = 1, 8 do
+    if last then pictures.release(last) end
+    last = pictures.user(function() end)
+    for i = 1, 100 do pictures.get(last, dir .. "/" .. i .. ".png", 50 + size, 50) end
+    pictures.done(last)
+    if size % 2 == 0 then settle() end
+  end
+  local got = 0
+  for i = 1, 100 do got = got + (pictures.get(last, dir .. "/" .. i .. ".png", 58, 50) and 1 or 0) end
+  H.eq(got, 100, "all of the last size")
+  pictures.release(last)
   os.execute("rm -r '" .. dir .. "'")
 end
+
+-- A block that ends outside of the footnote it starts in is no block: nothing is found twice.
+modes.set_major(buf, ORG)
+H.set_text("\n[fn:1] a\n#+begin_quote\n[fn:2] *b* c\n#+end_quote\n", 0)
+H.eq(seen(), "\n[fn:1] a\n#+begin_quote\n[fn:2] b c\n#+end_quote\n")
+modes.set_major(buf, MD)
 
 -- A link definition that goes, in another section.
 H.set_text("\nSee [the text][r]\n\n# Links\n\n[r]: http://x.y\n", 0)

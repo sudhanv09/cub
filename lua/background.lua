@@ -11,7 +11,10 @@
 --       Inserts text and saves the file. place(buf) -> pos, text, or nil and a reason, decides
 --       on the buffer as it is then. A missing file is created with new_text, or refused. A
 --       file open with reasons to keep it unsaved is changed in its buffer only: "unsaved".
---       On nil the file is as it was and the text is not in its buffer.
+--       On nil the file is as it was and the text is not in its buffer, unless the reason says so.
+--   background.still_holds(buf, from, to, text) -> bool
+--       Whether the markers from and to still enclose whole lines that start as text does. A
+--       save hook that replaces lines can leave them elsewhere.
 local buffer = require "buffer"
 local core = require "core"
 local edit = require "edit"
@@ -47,6 +50,12 @@ function M.keep_unsaved(buf)
     or require("cmd.files").autosave_declined(buf) and "an autosave of the file is kept"
     or core.file.lstat(buf.path) and not core.file.writable(buf.path) and "the file is write-protected"
     or nil
+end
+
+function M.still_holds(buf, from, to, text)
+  local first = text:match("^\n*[^\n]*"):gsub("[ \t\r]+$", "")
+  return from.pos + #first <= to.pos and buf:read(from.pos, #first) == first
+    and (to.pos == buf:len() or buf:read(to.pos - 1, 1) == "\n" or buf:read(to.pos, 1) == "\n")
 end
 
 function M.insert(path, place, new_text)
@@ -90,8 +99,15 @@ function M.insert(path, place, new_text)
     return "saved"
   end
   if not called then err = ok end
-  if not opened then edit.delete(buf, from.pos, to.pos, { allow_outside_narrow = true }) end
-  return refuse("cannot save " .. path .. ": " .. tostring(err))
+  local reason = "cannot save " .. path .. ": " .. tostring(err)
+  if not opened then
+    if M.still_holds(buf, from, to, text) then
+      edit.delete(buf, from.pos, to.pos, { allow_outside_narrow = true })
+    else
+      reason = reason .. "; a copy is left in the buffer " .. buf.name
+    end
+  end
+  return refuse(reason)
 end
 
 return M

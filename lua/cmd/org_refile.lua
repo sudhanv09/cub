@@ -27,7 +27,7 @@ local view = require "view"
 
 local M = {}
 
--- The subtree at point: { buf, tree, sec, start, finish, line, last_line, from, to, up }. from,
+-- The subtree at point: { buf, tree, sec, start, finish, line, last_line, text, from, to, up }. from,
 -- to and up (its parent heading) are markers: saving the other file can change this one, when
 -- both are the same.
 local function subtree_at_point()
@@ -49,7 +49,7 @@ local function subtree_at_point()
   local parent = tree:parent(sec)
   return {
     buf = buf, tree = tree, sec = sec, start = start, finish = finish, line = line, last_line = last_line,
-    from = edit.marker(buf, start, true), to = edit.marker(buf, finish),
+    text = sec.text, from = edit.marker(buf, start, true), to = edit.marker(buf, finish),
     up = parent and edit.marker(buf, buf:line_to_byte(tree:line_start_of(parent._section)), true),
   }
 end
@@ -78,6 +78,9 @@ end
 -- cookie. Returns what to add to the message.
 local function take_out(sub, state, count)
   local buf, v = sub.buf, view.current()
+  if not background.still_holds(buf, sub.from, sub.to, sub.text) then
+    return "; it is still here too: saving changed the text around it"
+  end
   local keep = background.keep_unsaved(buf)
   undo.boundary(buf)
   edit.delete(buf, sub.from.pos, sub.to.pos)
@@ -265,7 +268,7 @@ local function with_properties(text, props)
   while pos do
     local line, after = text:match("^([^\n]*\n)()", pos)
     local key = line and line:match("^[ \t]*:([^%s:]+):")
-    if not key then -- not a property drawer
+    if not key or key:upper() == "END" and not line:find("^[ \t]*:%a+:[ \t]*\n") then -- not a property drawer
       lines, line_of = {}, {}
       break
     end
