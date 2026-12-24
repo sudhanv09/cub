@@ -59,6 +59,10 @@
 --       question? (ask before committing), all?, change?, description? (jj) }
 --   commit(job, message, info, cb(r))
 --   stage / unstage(job, paths, cb(r))    only where there is an index
+--   check_diff(job, group, entry, hashes, cb(ok, message))  (Git) the index (and
+--       HEAD for a staged diff, the file for an unstaged one) still matches the
+--       diff's `index` hashes
+--   apply_patch(job, patch, reverse, cb(r))  (Git) git apply --cached, all or nothing
 --   stage_groups(job, wanted, conflicts, cb(r)), unstage_all(job, conflicts, cb(r))
 --       everything of the groups in wanted / of the index, but for the conflicting
 --       paths, without the caller naming the files

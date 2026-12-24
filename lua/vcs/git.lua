@@ -130,7 +130,8 @@ end
 function M.status(job, _, cb) status(job, cb) end
 
 function M.diff(job, group, entry, cb)
-  local argv = read("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short")
+  local argv = read("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short",
+    "--full-index", "--src-prefix=a/", "--dst-prefix=b/")
   if group == "untracked" then
     if entry.path:sub(-1) == "/" then return cb("Binary files: a directory with its own repository") end
     argv[#argv + 1] = "--no-index"
@@ -163,6 +164,74 @@ function M.stage(job, paths, cb) on_paths(job, paths, git("add", "-A"), cb) end
 
 -- "reset" with paths leaves a merge in progress alone and works before the first commit.
 function M.unstage(job, paths, cb) on_paths(job, paths, git("reset", "-q"), cb) end
+
+local function zero_hash(hash) return hash == "" or hash:match("^0+$") ~= nil end
+
+local function index_hash(job, path, cb)
+  job:run(read("ls-files", "-s", "-z", "--", path), PARSE, function(r)
+    if r.code ~= 0 then return cb(nil, failure(r)) end
+    local hash, stage = r.out:match("^%d+ (%x+) (%d+)\t")
+    if not hash then return cb("") end
+    if stage ~= "0" then return cb(nil, "The file has unresolved conflicts") end
+    cb(hash)
+  end)
+end
+
+local function head_hash(job, path, cb)
+  job:run(read("rev-parse", "-q", "--verify", "HEAD"), PARSE, function(h)
+    if h.code ~= 0 then return cb("") end
+    job:run(read("ls-tree", "-z", "HEAD", "--", path), PARSE, function(r)
+      if r.code ~= 0 then return cb(nil, failure(r)) end
+      cb(r.out:match("^%S+ %S+ (%x+)\t") or "")
+    end)
+  end)
+end
+
+-- Checks that the index (and HEAD for a staged diff, and the worktree for an
+-- unstaged one) still matches the diff whose index line named `hashes`.
+function M.check_diff(job, group, entry, hashes, cb)
+  local old, new = hashes.index_old, hashes.index_new
+  local function mismatch(what)
+    return cb(false, "The " .. what .. " changed since the diff was shown; nothing was staged")
+  end
+  index_hash(job, entry.path, function(hash, message)
+    if hash == nil then return cb(false, message) end
+    local want = group == "staged" and new or old
+    if zero_hash(want) then
+      if hash ~= "" then return mismatch("index") end
+    elseif hash ~= want then
+      return mismatch("index")
+    end
+    if group == "staged" then
+      return head_hash(job, entry.orig or entry.path, function(head, hmessage)
+        if head == nil then return cb(false, hmessage) end
+        if zero_hash(old) then
+          if head ~= "" then return mismatch("HEAD") end
+        elseif head ~= old then
+          return mismatch("HEAD")
+        end
+        cb(true)
+      end)
+    end
+    if zero_hash(new) then
+      if core.file.lstat(job.repo.root .. "/" .. entry.path) then return mismatch("file") end
+      return cb(true)
+    end
+    job:run(read("hash-object", "--", entry.path), PARSE, function(r)
+      if r.code ~= 0 then return mismatch("file") end
+      local hash = r.out:match("^(%x+)")
+      if hash ~= new then return mismatch("file") end
+      cb(true)
+    end)
+  end)
+end
+
+-- Applies a patch to the index, all or nothing (git apply refuses the whole input).
+function M.apply_patch(job, text, reverse, cb)
+  local argv = git("apply", "--cached", "--whitespace=nowarn")
+  if reverse then argv[#argv + 1] = "--reverse" end
+  job:run(argv, { stdin = text, log = true }, cb)
+end
 
 -- What git lists for each group, but for the paths in `skip`, onto `into`.
 local LISTS = {
