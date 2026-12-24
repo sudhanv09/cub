@@ -34,6 +34,7 @@ local MODULES = {
   "cmd.doc_looks", -- hidden markers and bullets in Org and Markdown
   "cmd.org_todo",
   "cmd.org_agenda", -- the agenda and todo list (C-c a)
+  "cmd.org_refile", -- moving headings to other files, the archive
   "cmd.search_lines",
   "cmd.grep",    -- rg and fd (M-s r, M-s f)
   "cmd.notes",   -- Denote-style notes (C-c n)

@@ -127,6 +127,8 @@ const LuaModule[*] LUA_MODULES = {
   { "pictures", $embed("../lua/pictures.lua") },
   { "cmd.doc_looks", $embed("../lua/cmd/doc_looks.lua") },
   { "cmd.org_todo", $embed("../lua/cmd/org_todo.lua") },
+  { "background", $embed("../lua/background.lua") },
+  { "cmd.org_refile", $embed("../lua/cmd/org_refile.lua") },
   { "org_date", $embed("../lua/org_date.lua") },
   { "org_agenda", $embed("../lua/org_agenda.lua") },
   { "cmd.org_agenda", $embed("../lua/cmd/org_agenda.lua") },

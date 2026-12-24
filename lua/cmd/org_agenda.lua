@@ -14,6 +14,7 @@
 -- when they changed. t works on files that may not be on screen, so it changes one only while its
 -- text is exactly what the list was made from, and saves it only when nothing speaks against it:
 -- unsaved changes, a kept autosave, write protection.
+local background = require "background"
 local core = require "core"
 local buffer = require "buffer"
 local commands = require "commands"
@@ -376,33 +377,16 @@ commands.define("org_agenda_open", function()
   v:ensure_visible()
 end, "Visit the heading on this line in another window")
 
--- The buffer of a file, opened without showing it.
-local function background_buffer(path)
-  local buf = buffer.find_by_path(path)
-  if buf then return buf end
-  local files = require "cmd.files"
-  if files.newer_autosave(path) or files.newer_autosave(real_path(path)) then
-    echo.error("There is an autosave of " .. path .. "; press RET to open it and decide")
-    return nil
-  end
-  buf = buffer.new()
-  local ok, err = buf:load(path)
-  if not ok then
-    buffer.kill(buf)
-    echo.error("Cannot open " .. path .. ": " .. tostring(err))
-    return nil
-  end
-  hooks.run("buffer_opened", buf)
-  if buf.major_mode ~= "org-mode" then modes.set_major(buf, "org-mode") end
-  return buf
-end
-
 commands.define("org_agenda_todo", function()
   local buf = agenda_buffer()
   local r = buf and current_row(buf)
   if not r then return end
-  local target = background_buffer(r.entry.path)
-  if not target then return end
+  local target, why = background.open(r.entry.path)
+  if not target then
+    echo.error(why:sub(1, 1):upper() .. why:sub(2))
+    return
+  end
+  if target.major_mode ~= "org-mode" then modes.set_major(target, "org-mode") end
   if target:disk_state() ~= "same" then
     echo.error("The file changed on disk; press RET to open it first")
     return
@@ -412,9 +396,7 @@ commands.define("org_agenda_todo", function()
       .. (redraw(buf, true) and "press t again" or "choose the heading again"))
     return
   end
-  local unsaved = target:is_dirty() and "the file had unsaved changes"
-    or require("cmd.files").autosave_declined(target) and "an autosave of the file is kept"
-    or not core.file.writable(target.path) and "the file is write-protected"
+  local unsaved = background.keep_unsaved(target)
   local message = require("cmd.org_todo").cycle(target, r.entry.line)
   if not message then return end
   if not unsaved then
@@ -440,5 +422,8 @@ modes.define_major(MODE, {
   keymap = map,
   doc = "RET visits, t changes the state, f and b go on and back, . today, d day, w week, g reads again, q quits.",
 })
+
+-- The agenda files that exist: { { path, real } }.
+function M.paths() return (agenda_paths()) end
 
 return M

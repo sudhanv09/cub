@@ -830,4 +830,61 @@ if org_spec and org_spec.keymap then
   keymap.bind(map, "S-down", "org_shift_down")
 end
 
+---------------------------------------------------------------------------
+-- For cmd.org_refile
+---------------------------------------------------------------------------
+
+M.tree_of = tree_of
+
+-- The heading point is under: heading, section, line, tree; nil after saying why not.
+function M.heading_at_point(buf)
+  if not org_buffer(buf) then return nil end
+  local tree = tree_of(buf)
+  local h, sec, line = current_heading(buf, tree)
+  if h then return h, sec, line, tree end
+end
+
+-- A heading line with its tags aligned to column col.
+function M.realign(line, col)
+  local sec = doc.parse(line, "org").sections[1]
+  if not sec or not sec.heading then return line end
+  local body, tags = split_tags(line, sec.heading)
+  return tags and align_tags(body, tags, col) or line
+end
+
+-- The property of the section, else of the nearest heading above that has it, else of a
+-- "#+NAME: value" line of the file.
+function M.inherited_property(tree, sec, name)
+  local h = sec.heading
+  while h do
+    for key, value in h._section.text:gmatch("\n[ \t]*:([%w_-]+):[ \t]+([^\n]-)[ \t\r]*%f[\n%z]") do
+      if key:upper() == name then return value end
+    end
+    h = tree:parent(h)
+  end
+  for _, s in ipairs(tree.sections) do
+    for key, value in ("\n" .. s.text):gmatch("\n[ \t]*#%+([%w_-]+):[ \t]*([^\n]-)[ \t\r]*%f[\n%z]") do
+      if key:upper() == name then return value end
+    end
+  end
+end
+
+-- The tags a heading has from its file and the headings above, outermost first.
+function M.inherited_tags(tree, sec)
+  local from = {}
+  local up = tree:parent(sec)
+  while up do
+    table.insert(from, 1, up.tags)
+    up = tree:parent(up)
+  end
+  table.insert(from, 1, org_agenda.file_tags(tree))
+  local out, seen = {}, {}
+  for _, tags in ipairs(from) do
+    for _, tag in ipairs(tags) do
+      if not seen[tag] then out[#out + 1], seen[tag] = tag, true end
+    end
+  end
+  return out
+end
+
 return M

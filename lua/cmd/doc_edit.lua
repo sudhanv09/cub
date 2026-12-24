@@ -61,7 +61,7 @@ vars.define("org_link_opener", {
 -- text syntax lives here; the structural commands below operate on the shared document
 -- model and this table.
 local ORG = {
-  auto_mode = { "%.org$" },
+  auto_mode = { "%.org$", "%.org_archive$" },
   heading = {
     min_level = 1, max_level = nil,
     prefix = function(level) return string.rep("*", level) .. " " end,

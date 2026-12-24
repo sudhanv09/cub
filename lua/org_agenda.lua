@@ -12,6 +12,7 @@
 --       time?, end_time?, last_day?, every?, unit?, warn?, delay? }; days are org_date day
 --       numbers, times minutes into the day. tags include those of the headings above and of
 --       #+filetags.
+--   org_agenda.file_tags(tree) -> tags   of its "#+filetags: :a:b:" lines
 --   org_agenda.todo_states(tree) -> states
 --       The document's todo words, from its #+TODO lines (SEQ_TODO, TYP_TODO), else TODO and
 --       DONE: { words = in order, done = set, seq_of = word -> { words } (its line), key =
@@ -166,8 +167,7 @@ local function has_tag(h, wanted)
   return false
 end
 
--- The tags of "#+filetags: :a:b:" lines.
-local function file_tags(tree)
+function M.file_tags(tree)
   local tags = {}
   for _, sec in ipairs(tree.sections) do
     if sec.text:find("#+", 1, true) then
@@ -184,7 +184,7 @@ end
 
 function M.entries(tree)
   local out = {}
-  local above = { { level = 0, tags = file_tags(tree) } } -- the headings around, outermost first
+  local above = { { level = 0, tags = M.file_tags(tree) } } -- the headings around, outermost first
   local done = M.todo_states(tree).done
   local hidden -- level of a commented or archived heading: its subtree is left out
   for _, sec in ipairs(tree.sections) do

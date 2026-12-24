@@ -26,6 +26,7 @@
 --   notes_inbox_title    title of a new inbox note (default "Inbox"); it is found by its tag
 --
 -- Dired colours the parts of a note's name.
+local background = require "background"
 local buffer = require "buffer"
 local commands = require "commands"
 local core = require "core"
@@ -681,59 +682,27 @@ commands.define("notes_capture", function()
   if not ensure_dir(dir) then return end
 
   local now = os.time()
-  local path = find_inbox(dir)
-  local buf = path and buffer.find_by_path(path)
-  local shown = buf ~= nil
-  if not buf then
-    local format = path and notes.format_for_path(path) or vars.get("notes_format") or "org"
-    if path then
-      buf = buffer.new(basename(path))
-      local ok, err = buf:load(path)
-      if not ok then
-        buffer.kill(buf)
-        echo.error("Not captured: " .. tostring(err))
-        return
-      end
-    else
-      local title = vars.get("notes_inbox_title")
-      local id = notes.unique_id(notes.id_for_time(now), all_ids(dir))
-      local name = notes.build_name({ id = id, title = title, tags = { "inbox" }, format = format })
-      buf = buffer.new(name)
-      buf:visit_new(join(dir, name))
-      edit.insert(buf, 0, notes.front_matter({
-        title = title, tags = { "inbox" }, identifier = id, timestamp = now,
-      }, format), { undo = false })
-    end
+  local path, new_text = find_inbox(dir), nil
+  if not path then
+    local format = vars.get("notes_format") or "org"
+    local title = vars.get("notes_inbox_title")
+    local id = notes.unique_id(notes.id_for_time(now), all_ids(dir))
+    path = join(dir, notes.build_name({ id = id, title = title, tags = { "inbox" }, format = format }))
+    new_text = notes.front_matter({ title = title, tags = { "inbox" }, identifier = id, timestamp = now }, format)
   end
-
-  -- A note that is open with changes of its own is left for its user to save.
-  local other_changes = shown and buf:is_dirty()
-  local ok, err = true, nil
-  if buf.read_only then
-    ok, err = false, "the inbox is read-only"
-  elseif shown and not other_changes and buf:disk_state() ~= "same" then
-    ok, err = false, "the inbox changed on disk; revert it first"
-  else
-    local t = os.date("*t", now)
-    local stamp = ("%04d-%02d-%02d %s %02d:%02d"):format(t.year, t.month, t.day,
-      org_date.day_name(t.year, t.month, t.day), t.hour, t.min)
-    local entry = notes.format_for_path(buf.path) == "markdown" and "# " .. text .. "\n" .. stamp .. "\n"
-      or "* " .. text .. "\n[" .. stamp .. "]\n"
+  local t = os.date("*t", now)
+  local stamp = ("%04d-%02d-%02d %s %02d:%02d"):format(t.year, t.month, t.day,
+    org_date.day_name(t.year, t.month, t.day), t.hour, t.min)
+  local entry = notes.format_for_path(path) == "markdown" and "# " .. text .. "\n" .. stamp .. "\n"
+    or "* " .. text .. "\n[" .. stamp .. "]\n"
+  local done, why = background.insert(path, function(buf)
     local len = buf:len()
-    if len > 0 and buf:read(len - 1, 1) ~= "\n" then entry = "\n" .. entry end
-    undo.boundary(buf)
-    edit.insert(buf, len, entry, { allow_outside_narrow = true })
-    undo.boundary(buf)
-    if not other_changes then ok, err = buf:save() end
-  end
-  local name = basename(buf.path)
-  if not shown then buffer.kill(buf) end
-  if not ok then
-    echo.error("Not captured: " .. tostring(err) .. ". The text is in the prompt's history (M-p)")
-  elseif other_changes then
-    echo.show("Added to " .. name .. ", which has unsaved changes")
+    return len, len > 0 and buf:read(len - 1, 1) ~= "\n" and "\n" .. entry or entry
+  end, new_text)
+  if not done then
+    echo.error("Not captured: " .. why .. ". The text is in the prompt's history (M-p)")
   else
-    echo.show("Captured in " .. name)
+    echo.show("Captured in " .. basename(path) .. (done == "unsaved" and "; not saved: " .. why or ""))
   end
 end, "Add a line to the inbox note without leaving this buffer")
 
