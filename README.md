@@ -568,6 +568,16 @@ return {
 
 `require "hello.words"` loads `words.lua` from the same folder, and `require "my_keys"` loads `~/.config/cub/my_keys.lua`. A package that fails shows its error, and the rest of `init.lua` still runs. A loaded package cannot be unloaded yet: restart cub after changing it.
 
+cub comes with one package, off until you load it:
+
+- **`meow`**, modal editing after [meow](https://github.com/meow-edit/meow) with its QWERTY keys: select first, then act (`w s` kills a word, `x x c` changes two lines). `i`, `a`, `c` start typing and `Escape` goes back. The keypad (`SPC`), grab and BEACON are not there yet.
+
+```lua
+cub.use("meow", { cursor = { normal = "block", insert = "bar" } })
+```
+
+A folder with the same name in `~/.config/cub/pkgs/` is used instead of cub's own.
+
 | Setting | Default | Meaning |
 | :--- | :--- | :--- |
 | `keys` | `"emacs"` | Keybinding preset (`"emacs"` or `"cua"`) |

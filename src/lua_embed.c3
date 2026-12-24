@@ -154,4 +154,7 @@ const LuaModule[*] LUA_MODULES = {
   { "cmd.eval", $embed("../lua/cmd/eval.lua") },
   { "cmd.tutorial", $embed("../lua/cmd/tutorial.lua") },
   { "cmd.tabs", $embed("../lua/cmd/tabs.lua") },
+  // Packages: "pkgs.NAME" is the init.lua, "pkgs.NAME.file" the rest (lua/packages.lua).
+  { "pkgs.meow", $embed("../pkgs/meow/init.lua") },
+  { "pkgs.meow.text", $embed("../pkgs/meow/text.lua") },
 };
