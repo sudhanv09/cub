@@ -113,7 +113,7 @@ local function parse_heading_line(p, idx, todo_set)
   while s > title_start and p.text:sub(s, s):match("[ \t]") do s = s - 1 end
   if s > title_start and p.text:sub(s, s) == ":" then
     local t = s
-    while t > title_start and p.text:sub(t, t):match("[%w_@#%%:%-]") do t = t - 1 end
+    while t > title_start and p.text:sub(t, t):match("[%w_@#%%:%-\128-\255]") do t = t - 1 end
     local cstart
     for off = t, s - 1 do
       if p.text:sub(off + 1, off + 1) == ":" then cstart = off break end

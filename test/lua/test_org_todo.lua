@@ -80,6 +80,21 @@ reset("* P [0/2]\n** DONE A\n** B\n", 1)
 H.keys("C-c C-t")
 H.eq(H.text(), "* P [0/0]\n** A\n** B\n", "done -> none removes from total")
 
+-- Tags in any script; headings with tags and no title.
+reset("* A  :é:日本:\n", 0)
+H.keys("C-c C-q C-a C-k enter")
+H.eq(H.text(), "* A\n", "tags outside ASCII are cleared")
+reset("*  :x:\n", 0)
+before = H.text()
+H.keys("C-c C-t")
+H.eq(H.text(), "* TODO" .. string.rep(" ", 68) .. ":x:\n", "a heading with only tags gets TODO")
+undo_restores(before, "TODO before tags")
+H.keys("C-c C-q C-a C-k enter")
+H.eq(H.text(), "* \n", "clearing its tags leaves a heading")
+reset("* P [0/1]  :é:\n** TODO A\n", 1)
+H.keys("C-c C-t")
+H.eq(H.text(), "* P [1/1]" .. string.rep(" ", 65) .. ":é:\n** DONE A\n", "tags of the parent aligned again")
+
 -- Moving a stamp by its repeater, at a fixed time.
 do
   local now = { year = 2026, month = 12, day = 24, hour = 13, min = 45 }

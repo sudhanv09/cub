@@ -111,26 +111,19 @@ local function current_heading(buf, tree)
   return h, sec, sl, ls, le
 end
 
--- Splits a heading line into the text before its tags and the tag group itself.
+-- Splits a heading line into the text before its tags and the tag group itself. The spaces
+-- between them go, except after bare stars: without one it is no heading.
 local function split_tags(line_text, h)
-  if h and h.tag_ranges and #h.tag_ranges > 0 then
-    local gs = math.max(0, h.tag_ranges[1].start - 1)
-    local ge = math.min(#line_text, h.tag_ranges[#h.tag_ranges].finish + 1)
-    local tagstr = line_text:sub(gs + 1, ge)
-    local body = line_text:sub(1, gs)
-    body = body:gsub("[ \t]+$", "")
-    return body, tagstr
-  end
-  -- The document model's tag scanner is ASCII-only; accept multibyte tags here too.
-  local body, tagstr = line_text:match("^(.-)[ \t]+(:[^ \t]+:)[ \t]*$")
-  if tagstr then
-    body = body:gsub("[ \t]+$", "")
-    return body, tagstr
-  end
-  return line_text, nil
+  local ranges = h.tag_ranges
+  if #ranges == 0 then return line_text, nil end
+  local gs = ranges[1].start - 1
+  local body = line_text:sub(1, gs)
+  if not body:find("^%*+[ \t]*$") then body = body:gsub("[ \t]+$", "") end
+  return body, line_text:sub(gs + 1, ranges[#ranges].finish + 1)
 end
 
 local function align_tags(body, tagstr, col)
+  body = body:gsub("[ \t]+$", "")
   local cw = core.text.width(body)
   local tw = core.text.width(tagstr)
   local start_col = col < 0 and (-col - tw) or col
@@ -531,6 +524,11 @@ commands.define("org_todo", function()
       end
       local new_ptext = replace_cookies(ptext, done, total)
       if new_ptext ~= ptext then
+        local _, ptags = split_tags(ptext, parent)
+        if ptags then
+          local pbody = replace_cookies(split_tags(ptext, parent), done, total)
+          new_ptext = align_tags(pbody, ptags, vars.get("org_tags_column", buf))
+        end
         local lo, hi = narrow.bounds(buf)
         if pls >= lo and ple <= hi then
           edits[#edits + 1] = { pls, ple, new_ptext }
@@ -600,9 +598,7 @@ commands.define("org_priority", function()
     if kw_end then
       new_body = body:sub(1, kw_end) .. " [#" .. choice .. "]" .. body:sub(kw_end + 1)
     else
-      -- A heading with tags only has lost the space after its stars to split_tags.
-      local gap = ws == "" and " " or ""
-      new_body = body:sub(1, content - 1) .. gap .. "[#" .. choice .. "] " .. body:sub(content)
+      new_body = body:sub(1, content - 1) .. "[#" .. choice .. "] " .. body:sub(content)
     end
   end
   local new_line = new_body
@@ -630,16 +626,7 @@ local function collect_tags(buf, tree)
   end
   for _, sec in ipairs(tree.sections) do
     local h = sec.heading
-    if h then
-      if h.tag_ranges and #h.tag_ranges > 0 then
-        for _, t in ipairs(h.tags) do add(t) end
-      elseif sec.heading_line then
-        local _, tagstr = split_tags(sec.heading_line, h)
-        if tagstr then
-          for t in tagstr:gmatch(":([^:]+):") do add(t) end
-        end
-      end
-    end
+    for _, t in ipairs(h and h.tags or {}) do add(t) end
   end
   local text = buf:text()
   local pos = 1
@@ -708,8 +695,7 @@ commands.define("org_set_tags", function()
   if #tags == 0 then
     if not old_str then return end
     local body = split_tags(line_text, h)
-    new_line = body
-    if new_line:match("^%*+$") then new_line = new_line .. " " end
+    new_line = body:gsub("^(%*+)[ \t]*$", "%1 ")
   else
     local body = split_tags(line_text, h)
     local tagstr = ":" .. table.concat(tags, ":") .. ":"
