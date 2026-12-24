@@ -44,7 +44,7 @@ end
 local tmp = os.tmpname()
 os.remove(tmp)
 os.execute("mkdir -p '" .. tmp .. "'")
-local cases, manifest = {}, assert(io.open(tmp .. "/manifest", "w"))
+local cases = {}
 for i = 1, COUNT do
   local lines, columns = random_table()
   local before = rnd(3) == 0 and "Text\n" or ""
@@ -61,22 +61,37 @@ for i = 1, COUNT do
   local f = assert(io.open(case.path, "wb"))
   f:write(case.text)
   f:close()
-  manifest:write(case.path, "\t", case.op, "\t", case.line, "\t", case.cell, "\n")
   cases[i] = case
 end
-manifest:close()
-os.execute(string.format("emacs --batch -Q -l scripts/org_table_oracle.el -- '%s/manifest' '%s/out' >/dev/null 2>'%s/err'",
-  tmp, tmp, tmp))
-local where = {}
-for line in io.lines(tmp .. "/out") do
-  local path, rest = line:match("^(.-)\t(.*)$")
-  where[path] = rest
+-- When Emacs crashes on a case, it goes on with the next one.
+local where, answered, crashed = {}, 0, 0
+while answered < COUNT do
+  local manifest = assert(io.open(tmp .. "/manifest", "w"))
+  for i = answered + 1, COUNT do
+    local c = cases[i]
+    manifest:write(c.path, "\t", c.op, "\t", c.line, "\t", c.cell, "\n")
+  end
+  manifest:close()
+  os.execute(string.format("emacs --batch -Q -l scripts/org_table_oracle.el -- '%s/manifest' '%s/out' >/dev/null 2>'%s/err'",
+    tmp, tmp, tmp))
+  local f = io.open(tmp .. "/out", "rb")
+  for line in (f and f:read("*a") or ""):gmatch("[^\n]+") do
+    local path, rest = line:match("^(.-)\t(.*)$")
+    where[path] = rest
+    answered = answered + 1
+  end
+  if f then f:close() end
+  os.remove(tmp .. "/out")
+  if answered < COUNT then
+    answered, crashed = answered + 1, crashed + 1
+    if crashed > 20 then error("Emacs does not run: see " .. tmp .. "/err", 0) end
+  end
 end
 
 local buf = H.buf()
 modes.set_major(buf, "org-mode")
 local bad = 0
-for i, c in ipairs(cases) do
+for i, c in ipairs(cases) do if where[c.path] then
   H.set_text(c.text, 0)
   local v = view.current()
   -- Put point into the wanted cell of the aligned table, as the other side does.
@@ -122,7 +137,8 @@ for i, c in ipairs(cases) do
         c.text, (tostring(where[c.path]):gsub("\t", " ")), want, (got_where:gsub("\t", " ")), text))
     end
   end
-end
-print(string.format("table operations: %d of %d as in Emacs", COUNT - bad, COUNT))
+end end
+print(string.format("table operations: %d of %d as in Emacs%s", COUNT - crashed - bad, COUNT - crashed,
+  crashed > 0 and " (Emacs crashed on " .. crashed .. ")" or ""))
 os.execute("rm -rf '" .. tmp .. "'")
 if bad > 0 then error("tables differ from Emacs", 0) end
