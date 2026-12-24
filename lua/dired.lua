@@ -31,14 +31,15 @@
 --   dired.set_mark(buf, entry, char|nil)   " " / nil unmarks; "*" mark, "D" flag, any char
 --   dired.hide(buf, entry)             removes the line until the next refresh (k)
 --   dired.set_option(buf, key, value)  buffer-local view option ("sort", "dirs_first",
---                                      "show_hidden", "hide_details", "columns"); re-renders
+--                                      "show_hidden", "hide_details", "columns", "filter");
+--                                      re-renders
 --   dired.escape_name(name) -> text, editable   "\n" -> "\\n", invalid UTF-8 -> "\\xNN";
 --                                      editable = false when anything was escaped
 --   Registries (users add their own):
 --     dired.columns[name] = fn(entry, ctx) -> text, face|nil   ctx = { buf, now_ns, options }
 --       built-ins: mark, mode, nlink, owner, group, size, mtime, name
 --     dired.sorters[name] = fn(a, b) -> bool          built-ins: name, time, size, extension
---     dired.filters[name] = fn(entry, options) -> keep   built-in: hidden
+--     dired.filters[name] = fn(entry, options) -> keep   built-ins: hidden, narrow
 --   Hooks: "dired_after_readin"(buf), "dired_rendered"(buf) after every full re-render
 --   Vars: dired_columns, dired_hide_details, dired_sort, dired_dirs_first, dired_show_hidden,
 --         dired_size_format ("human"|"bytes"), dired_time_format
@@ -338,6 +339,11 @@ M.filters = {
   hidden = function(entry, options)
     if options.show_hidden then return true end
     return not entry.hidden
+  end,
+  -- options.filter: the words typed after "/", as in any list (lua/orderless.lua)
+  narrow = function(entry, options)
+    local words = options.filter
+    return not words or require("orderless").compile(words):match(entry.name)
   end,
 }
 
@@ -901,6 +907,7 @@ end
 
 local SET_OPTION_KEYS = {}
 for i = 1, #OPTION_KEYS do SET_OPTION_KEYS[OPTION_KEYS[i]] = true end
+SET_OPTION_KEYS.filter = true -- no variable: a listing starts unfiltered
 
 function M.set_option(buf, key, value)
   local state = buf and buf.dired

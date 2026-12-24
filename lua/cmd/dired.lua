@@ -1417,6 +1417,26 @@ dired_command("dired_sort_toggle", function(buf)
   echo.show("Sort by: " .. nxt)
 end, "Cycle the sort order between name, time, size, and extension")
 
+dired_command("dired_filter", function(buf)
+  local before = buf.dired.options.filter
+  local function apply(words)
+    if words == "" then words = nil end
+    if buf.alive and words ~= buf.dired.options.filter then dired.set_option(buf, "filter", words) end
+  end
+  local entry = dired.entry_at(buf)
+  local words = prompt.read("Filter", {
+    initial = before or "",
+    on_change = apply,
+  })
+  if not buf.alive then return end
+  apply(words or before or "")
+  local line = words == nil and entry and dired.line_of(buf, entry.name)
+  if line then
+    local s = dired.name_range(buf, line)
+    view.current():set_point(s)
+  end
+end, "Show only the entries matching what is typed; Enter keeps, C-g restores, empty removes")
+
 dired_command("dired_hide_details_mode", function(buf)
   local cur = buf.dired.options and buf.dired.options.hide_details or false
   dired.set_option(buf, "hide_details", not cur)
@@ -1470,7 +1490,7 @@ local BINDINGS = {
 
   -- View toggles
   { "s", "dired_sort_toggle" }, { "(", "dired_hide_details_mode" },
-  { ".", "dired_toggle_hidden" },
+  { ".", "dired_toggle_hidden" }, { "/", "dired_filter" },
 
   -- wdired
   { "C-x C-q", "wdired_change_to_wdired_mode" },
