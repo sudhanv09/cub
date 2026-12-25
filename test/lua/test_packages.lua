@@ -71,7 +71,7 @@ H.eq(cub.use(nil), nil, "no name")
 package.preload["pkgs.shipped"] = function() return { setup = function() from = "cub" end } end
 package.preload["pkgs.shipped.part"] = function() return " with cub's part" end
 package.preload["pkgs.other"] = function() return { setup = function(pkg) other = pkg end } end
-H.eq(table.concat(packages.list(), " "), "broken empty good meow other shipped syntax", "list")
+H.eq(table.concat(packages.list(), " "), "broken empty good indent-outline meow other shipped syntax", "list")
 cub.use("shipped")
 H.eq(from, "user with cub's part", "the user's copy wins; files it lacks come from cub")
 cub.use("other")
@@ -85,7 +85,7 @@ package.path = "./?.lua"
 package.loaded.packages = nil
 packages = require "packages"
 package.preload["pkgs.good"] = function() return { setup = function() from = "cub" end } end
-H.eq(table.concat(packages.list(), " "), "good meow", "--clean lists only compiled packages")
+H.eq(table.concat(packages.list(), " "), "good indent-outline meow", "--clean lists only compiled packages")
 packages.use("good")
 H.eq(from, "cub", "--clean skips the user's copy")
 H.ok(not pcall(require, "my_keys"), "and the user's modules")

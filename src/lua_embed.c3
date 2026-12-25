@@ -161,4 +161,6 @@ const LuaModule[*] LUA_MODULES = {
   { "pkgs.meow.commands", $embed("../pkgs/meow/commands.lua") },
   { "pkgs.meow.keypad", $embed("../pkgs/meow/keypad.lua") },
   { "pkgs.meow.beacon", $embed("../pkgs/meow/beacon.lua") },
+  { "pkgs.indent-outline", $embed("../pkgs/indent-outline/init.lua") },
+  { "pkgs.indent-outline.needs", $embed("../pkgs/indent-outline/needs.lua") },
 };
