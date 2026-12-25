@@ -568,8 +568,13 @@ return {
 
 `require "hello.words"` loads `words.lua` from the same folder, and `require "my_keys"` loads `~/.config/cub/my_keys.lua`. A package that fails shows its error, and the rest of `init.lua` still runs. A loaded package cannot be unloaded yet: restart cub after changing it.
 
-cub comes with one package, off until you load it:
+cub comes with six packages, all off until you load them. Each one's `init.lua` in `pkgs/` describes its options.
 
+- **`avy`**, jumping to any text on screen by its label, after [avy](https://github.com/abo-abo/avy): `M-g c`, `M-g C`, `M-g w`, `M-g l`.
+- **`ace-window`**, going to a window by its label, after [ace-window](https://github.com/abo-abo/ace-window): `M-o`.
+- **`diff-hl`**, changed lines beside the text in Git and jj, after [diff-hl](https://github.com/dgutov/diff-hl), in place of cub's own marks: `C-x v n` `p` `d` `r`.
+- **`apheleia`**, formatters on save or on idle, after [apheleia](https://github.com/radian-software/apheleia): `M-x format_buffer`.
+- **`indent-outline`**, a line at each level of indentation, the current block's brighter: `M-x indent_outline_mode`.
 - **`meow`**, modal editing after [meow](https://github.com/meow-edit/meow) with its QWERTY keys: select first, then act.
 
 | Keys | What they do |
