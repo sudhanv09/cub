@@ -211,6 +211,7 @@ function M.key_of(ev)
   if ev.kind ~= core.EV.KEY then return nil end
   local mods = ev.mods
   local name = ffi.string(ev.key, ev.key_len)
+  if mods == 0 then return name end
   local has_ctrl = band(mods, MOD_CTRL) ~= 0
   local has_alt = band(mods, MOD_ALT) ~= 0
   local has_shift = band(mods, MOD_SHIFT) ~= 0
@@ -386,7 +387,12 @@ local lossage_count = 0
 
 local function record_lossage(key, cmd)
   lossage_head = (lossage_head % LOSSAGE_MAX) + 1
-  lossage_buf[lossage_head] = { key = key, cmd = cmd }
+  local slot = lossage_buf[lossage_head]
+  if slot then
+    slot.key, slot.cmd = key, cmd
+  else
+    lossage_buf[lossage_head] = { key = key, cmd = cmd }
+  end
   if lossage_count < LOSSAGE_MAX then
     lossage_count = lossage_count + 1
   end
@@ -402,7 +408,8 @@ function M.lossage()
   local start = lossage_head - lossage_count + 1
   for i = 0, lossage_count - 1 do
     local idx = ((start + i - 1) % LOSSAGE_MAX) + 1
-    out[#out + 1] = lossage_buf[idx]
+    local e = lossage_buf[idx]
+    out[#out + 1] = { key = e.key, cmd = e.cmd }
   end
   return out
 end
@@ -559,7 +566,13 @@ local function is_ascii_char(text)
   return b >= 32 and b < 127
 end
 
+local single_seq = { nil }
+
 local function pending_with(key)
+  if #pending == 0 then
+    single_seq[1] = key
+    return single_seq
+  end
   local seq = { unpack(pending) }
   seq[#seq + 1] = key
   return seq
@@ -567,17 +580,17 @@ end
 
 -- Consumes one key of the sequence: continues a prefix, runs a command, or reports it unbound.
 local function feed(key)
-  if #pending == 0 then leave_transient(key) end
+  local was_pending = #pending > 0
+  if not was_pending then leave_transient(key) end
   local seq = pending_with(key)
   local node, owner = find(seq)
   if type(node) == "table" then
-    pending = seq
+    pending = seq == single_seq and { key } or seq
     record_lossage(key, nil)
-    echo.show(table.concat(seq, " ") .. "-")
+    echo.show(table.concat(pending, " ") .. "-")
     return
   end
-  local was_pending = #pending > 0
-  pending = {}
+  if was_pending then pending = {} end
   if node ~= nil then
     if was_pending then echo.clear() end
     record_lossage(key, node)

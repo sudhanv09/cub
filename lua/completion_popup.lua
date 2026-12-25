@@ -551,7 +551,10 @@ end)
 -- A word ended by the character just typed counts as used.
 local function note_used()
   local buf, point = buffer.current(), view.current():point()
-  if point < 2 or buf:read(point - 1, 1):find("[%w_\128-\255]") then return end
+  if point < 2 then return end
+  local b = buf:read(point - 1, 1):byte()
+  if not b or b >= 128 or (b >= 97 and b <= 122) or (b >= 65 and b <= 90)
+    or (b >= 48 and b <= 57) or b == 95 then return end
   local start = words.word_start(buf, point - 1)
   if point - 1 - start > 1 then used(buf:read(start, point - 1 - start)) end
 end
@@ -707,9 +710,12 @@ local PATH_DELIMITER = {}
 for c in (" \t\n\r\"'`()[]{}<>=,;|"):gmatch(".") do PATH_DELIMITER[c:byte()] = true end
 
 -- The path before pos as directory part (with its last "/") and where the name part starts.
+-- Reads a short slice first so ordinary typing without "/" does not read 512 bytes or
+-- query line bounds (newlines are already in PATH_DELIMITER).
 local function path_before(buf, pos)
-  local line_start = buf:line_bounds(buf:byte_to_line(pos))
-  local from = math.max(line_start, pos - PATH_SCAN)
+  if pos == 0 then return nil end
+  local limit = math.max(0, pos - PATH_SCAN)
+  local from = math.max(limit, pos - 64)
   local head = buf:read(from, pos - from)
   local slash
   local i = #head
@@ -718,6 +724,18 @@ local function path_before(buf, pos)
     if PATH_DELIMITER[b] then break end
     if b == 47 and not slash then slash = i end
     i = i - 1
+  end
+  if i == 0 and from > limit then
+    from = limit
+    head = buf:read(from, pos - from)
+    slash = nil
+    i = #head
+    while i > 0 do
+      local b = head:byte(i)
+      if PATH_DELIMITER[b] then break end
+      if b == 47 and not slash then slash = i end
+      i = i - 1
+    end
   end
   if not slash then return nil end
   local dir = head:sub(i + 1, slash)

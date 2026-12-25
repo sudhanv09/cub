@@ -258,8 +258,8 @@ local function listed(list, ch)
 end
 
 -- Is `ch`, just typed, a reason to ask?
-local function triggers(buf, ch)
-  for _, c in ipairs(lsp.clients(buf)) do
+local function triggers(clients, ch)
+  for _, c in ipairs(clients) do
     local provider = c:supports("textDocument/signatureHelp") and c.capabilities.signatureHelpProvider
     if type(provider) == "table" then
       if listed(provider.triggerCharacters, ch) then return true end
@@ -271,11 +271,15 @@ end
 
 hooks.add("post_command", function(name)
   if name ~= "self_insert" then return end
-  local buf, v = buffer.current(), view.current()
+  local buf = buffer.current()
+  local clients = lsp.clients(buf)
+  if not clients[1] then return end
+  local v = view.current()
   local point = v:point()
   if point == 0 or minibuffer.depth() > 0 or not vars.get("lsp_signature_help", buf) then return end
-  local ch = buf:read(buf:prev_char(point), point - buf:prev_char(point))
-  if not triggers(buf, ch) then return end
+  local prev = buf:prev_char(point)
+  local ch = buf:read(prev, point - prev)
+  if not triggers(clients, ch) then return end
   local previous = signature
   if previous and previous.handle then previous.handle:cancel() end
   local state = { buf = buf, line = buf:byte_to_line(point), message = previous and previous.message }

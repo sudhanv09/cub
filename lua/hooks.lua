@@ -49,22 +49,30 @@ function M.remove(name, fn)
   lists[name] = list
 end
 
-function M.run(name, ...)
+local echo_mod
+local function report(msg)
+  if not echo_mod then echo_mod = require "echo" end
+  echo_mod.error(msg)
+end
+
+-- Fixed parameters instead of varargs (`...` is NYI in LuaJIT and aborts traces
+-- across every hook on the keystroke path; every hook in cub takes at most 4 args).
+function M.run(name, a, b, c, d)
   local list = lists[name]
   if not list then return end
   for i = 1, #list do
-    local ok, err = pcall(list[i], ...)
-    if not ok then require("echo").error("hook " .. name .. ": " .. tostring(err)) end
+    local ok, err = pcall(list[i], a, b, c, d)
+    if not ok then report("hook " .. name .. ": " .. tostring(err)) end
   end
 end
 
-function M.run_filter(name, value, ...)
+function M.run_filter(name, value, a, b, c)
   local list = lists[name]
   if not list then return value end
   for i = 1, #list do
-    local ok, res = pcall(list[i], value, ...)
+    local ok, res = pcall(list[i], value, a, b, c)
     if not ok then
-      require("echo").error("hook " .. name .. ": " .. tostring(res))
+      report("hook " .. name .. ": " .. tostring(res))
     elseif res == false then
       return false
     elseif res ~= nil then

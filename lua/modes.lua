@@ -348,8 +348,16 @@ function M.mode_line(buf)
   return "(" .. table.concat(parts, " ") .. ")"
 end
 
+local BUILTIN_SEGMENTS = {
+  status = true, buffer_name = true, line_column = true, position = true,
+  line_count = true, region_size = true, line_ending = true, modes = true,
+  vcs = true, binary = true, macro = true, narrow = true,
+  disk_changed = true, lsp_diagnostics = true, lsp_progress = true,
+}
+
 local segments = {} -- name -> segment
 local sides = { left = {}, right = {} } -- sorted by order, then name
+local custom_segments = false
 
 local function segment_before(a, b)
   if a.order ~= b.order then return a.order < b.order end
@@ -357,10 +365,14 @@ local function segment_before(a, b)
 end
 
 function M.update_mode_line() M.gen = M.gen + 1 end
+function M.has_custom_segments() return custom_segments end
 
 function M.define_segment(name, side, order, fn)
   if type(name) ~= "string" or not sides[side] or type(order) ~= "number" or type(fn) ~= "function" then
     error("modes.define_segment: expects (name, \"left\"|\"right\", order, fn)", 2)
+  end
+  if not BUILTIN_SEGMENTS[name] or segments[name] then
+    custom_segments = true
   end
   local old = segments[name]
   if old then

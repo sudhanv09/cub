@@ -135,12 +135,21 @@ state.set_merge("save_place", function(local_t, disk_t)
   return local_t
 end)
 
+local function norm_path(buf)
+  local p = buf.path
+  if buf._place_path_src ~= p then
+    buf._place_path_src = p
+    buf._place_path = buffer.normalize_path(p)
+  end
+  return buf._place_path
+end
+
 local function record_place(buf, v)
   if not buf or not buf.alive or buf.special or not buf.path then return end
   if not v or v.buf ~= buf then return end
   local t = place_data()
   if not t then return end
-  local path = buffer.normalize_path(buf.path)
+  local path = norm_path(buf)
   local point = v:point()
   local scroll_line = v.scroll_line
   local scroll_x = v.scroll_x

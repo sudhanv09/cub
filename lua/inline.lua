@@ -315,6 +315,10 @@ end
 -- Columns
 ---------------------------------------------------------------------------
 
+function M.has_any(view)
+  return states[view.buf] ~= nil or states[view] ~= nil
+end
+
 -- The "at" and "hide" items of the line [ls, le] in showing order, or nil when it has none.
 function M.line_items(view, ls, le)
   if states[view.buf] == nil and states[view] == nil then return nil end

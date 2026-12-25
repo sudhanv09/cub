@@ -20,7 +20,6 @@ local echo = require "echo"
 local faces = require "faces"
 local hooks = require "hooks"
 local inline = require "inline"
-local org = require "doc.org"
 local pictures = require "pictures"
 local timer = require "timer"
 local vars = require "vars"
@@ -306,7 +305,7 @@ local function collect(st, buf, tree)
   -- A changed link definition or radio target elsewhere changes what is a link here. Not while
   -- a section is parsed in the background: this would parse it at once.
   if not waiting then
-    if tree.link_defs then tree:link_defs() else org.radio_targets(tree) end
+    if tree.link_defs then tree:link_defs() else require("doc.org").radio_targets(tree) end
   end
   local sec = tree:section_at_line(st.first)
   while sec do

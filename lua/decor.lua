@@ -531,26 +531,28 @@ function M.push_layout_spans(view)
   end
 
   local nsrc, nwide = 0, 0
-  local function take(st)
-    for i = 1, #st.names do
-      local n = st.by_name[st.names[i]]
-      if has_layout_span(n, prop) then
-        nsrc = nsrc + 1
-        layout_src[nsrc] = n
-        for k = 1, #n.multi do
-          local s = n.multi[k]
-          if is_layout_face(s.face, prop) then
-            nwide = nwide + 1
-            layout_wide[nwide] = s
+  if (bst and #bst.names > 0) or (vst and #vst.names > 0) then
+    local function take(st)
+      for i = 1, #st.names do
+        local n = st.by_name[st.names[i]]
+        if has_layout_span(n, prop) then
+          nsrc = nsrc + 1
+          layout_src[nsrc] = n
+          for k = 1, #n.multi do
+            local s = n.multi[k]
+            if is_layout_face(s.face, prop) then
+              nwide = nwide + 1
+              layout_wide[nwide] = s
+            end
           end
         end
       end
     end
+    if bst then take(bst) end
+    if vst then take(vst) end
   end
-  if bst then take(bst) end
-  if vst then take(vst) end
   for i = #layout_wide, nwide + 1, -1 do layout_wide[i] = nil end
-  table.sort(layout_wide, start_before)
+  if nwide > 1 then table.sort(layout_wide, start_before) end
 
   -- Spans go out in (start, seq) order. A line's bucket holds only spans starting on it,
   -- so walking the lines needs no sort over the whole buffer.
@@ -586,20 +588,36 @@ function M.push_layout_spans(view)
   for i = w, nwide do count, nact = emit(layout_wide[i], count, nact) end
   for i = 1, nsrc do layout_src[i] = nil end
 
+  local prev_count = last and last.count or 0
+  local prev_buf = last and last.buf_id
   if not last then
     last = {}
     view._layout_push = last
   end
-  last.buf_id, last.bgen, last.vgen, last.prop, last.fgen = buf.id, bgen, vgen, prop, fgen
+  last.buf_id, last.bgen, last.vgen, last.prop, last.fgen, last.count = buf.id, bgen, vgen, prop, fgen, count
+  if count == 0 and prev_count == 0 and prev_buf == buf.id then return end
   core.ui.set_layout_spans(view.id, arr, count)
 end
 
 function M.slice_and_push(view)
   local buf = view.buf
-  local s = view._synced
-  if type(view.push) == "function" and (not s or s.gen ~= buf.gen or s.scroll_line ~= view.scroll_line
-    or s.scroll_row_byte ~= view.scroll_row_byte or s.scroll_y_px ~= view.scroll_y_px
-    or s.wrap ~= view.wrap) then
+  local bst, vst = states[buf], states[view]
+  local has_any = (bst and #bst.names > 0) or (vst and #vst.names > 0)
+  local last_push = pushed[view]
+  if not has_any then
+    if not last_push or last_push.n == 0 then return end
+    last_push.buf_id = buf.id
+    last_push.bgen, last_push.vgen = bst and bst.gen or 0, vst and vst.gen or 0
+    last_push.n = 0
+    core.ui.set_spans(view.id, arr, 0)
+    return
+  end
+
+  if type(view.push) == "function" and (view._pushed_gen ~= buf.gen
+    or view._pushed_scroll_line ~= view.scroll_line
+    or view._pushed_scroll_row_byte ~= view.scroll_row_byte
+    or view._pushed_scroll_y_px ~= view.scroll_y_px
+    or view._pushed_wrap ~= view.wrap) then
     view:push()
   end
 
@@ -628,9 +646,7 @@ function M.slice_and_push(view)
     lo, hi = first_byte, last_byte + 1
   end
 
-  local bst, vst = states[buf], states[view]
   local bgen, vgen = bst and bst.gen or 0, vst and vst.gen or 0
-  local last_push = pushed[view]
   if last_push and last_push.buf_id == buf.id and last_push.first_line == first_line
     and last_push.last_line == last_line and last_push.first_byte == first_byte
     and last_push.last_byte == last_byte and last_push.bgen == bgen and last_push.vgen == vgen then
@@ -638,7 +654,7 @@ function M.slice_and_push(view)
   end
 
   ncol = 0
-  if hi > lo and ((bst and #bst.names > 0) or (vst and #vst.names > 0)) then
+  if hi > lo then
     if bst then
       for i = 1, #bst.names do collect(bst.by_name[bst.names[i]], first_line, last_line, lo, hi) end
     end

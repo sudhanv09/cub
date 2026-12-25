@@ -71,6 +71,7 @@ end
 -- command yields without DONE, which suspends the worker until commands.resume.
 local DONE = {}
 local idle = {}
+local idle_info = {}
 
 local function call(fn, n, a, b, c, d)
   if n == 0 then return pcall(fn) end
@@ -176,7 +177,15 @@ local function finish(info)
   M.last = info.name
   M.this = info.outer
   active_frame = info.outer_frame
-  return info.next_cmd
+  local next_cmd = info.next_cmd
+  info.name, info.co, info.outer, info.outer_frame = nil, nil, nil, nil
+  info.waiting, info.keep_prefix, info.prefix_arg, info.next_cmd = false, nil, nil, nil
+  local data = info.data
+  if next(data) ~= nil then
+    for k in pairs(data) do data[k] = nil end
+  end
+  idle_info[#idle_info + 1] = info
+  return next_cmd
 end
 
 local function step(info, ...)
@@ -253,14 +262,24 @@ function M.run(cmd, ...)
   else
     co = coroutine.create(worker)
   end
-  local info = {
-    name = entry.name,
-    co = co,
-    outer = M.this,
-    outer_frame = active_frame,
-    waiting = false,
-    data = {},
-  }
+  local info = idle_info[#idle_info]
+  if info then
+    idle_info[#idle_info] = nil
+    info.name = entry.name
+    info.co = co
+    info.outer = M.this
+    info.outer_frame = active_frame
+    info.waiting = false
+  else
+    info = {
+      name = entry.name,
+      co = co,
+      outer = M.this,
+      outer_frame = active_frame,
+      waiting = false,
+      data = {},
+    }
+  end
   live[co] = info
   M.this = info.name
   active_frame = info

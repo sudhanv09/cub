@@ -1156,17 +1156,19 @@ function ts.needs_retry(buf)
   return C.cub_ts_needs_retry(buf) ~= 0
 end
 
+local ts_cap = 256
+local ts_buf = ffi.new("char[?]", ts_cap)
+
 local function ts_get_string(fn, arg1, arg2)
-  local cap = 256
-  local buf = ffi.new("char[?]", cap)
-  local n = tonumber(arg2 ~= nil and fn(arg1, arg2, buf, cap) or fn(arg1, buf, cap))
+  local n = tonumber(arg2 ~= nil and fn(arg1, arg2, ts_buf, ts_cap) or fn(arg1, ts_buf, ts_cap))
   if n <= 0 then return "" end
-  if n > cap then
-    buf = ffi.new("char[?]", n)
-    n = tonumber(arg2 ~= nil and fn(arg1, arg2, buf, n) or fn(arg1, buf, n))
+  if n > ts_cap then
+    ts_cap = n
+    ts_buf = ffi.new("char[?]", ts_cap)
+    n = tonumber(arg2 ~= nil and fn(arg1, arg2, ts_buf, ts_cap) or fn(arg1, ts_buf, ts_cap))
     if n <= 0 then return "" end
   end
-  return ffi.string(buf, n)
+  return ffi.string(ts_buf, n)
 end
 
 function ts.take_message(buf)

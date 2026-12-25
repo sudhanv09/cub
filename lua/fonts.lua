@@ -70,11 +70,7 @@ end
 
 local function quote(s) return "'" .. s:gsub("'", "'\\''") .. "'" end
 
--- The face fc-match picks for a family and style, or nil.
-local function match(family, bold, italic)
-  local pattern = family:gsub("[\\%-:,]", "\\%0") .. ":weight=" .. (bold and "bold" or "regular")
-    .. ":slant=" .. (italic and "italic" or "roman") .. ":variable=False"
-  local out = query("fc-match -f '%{file}\\t%{index}\\t%{weight}\\t%{slant}\\t%{family}' " .. quote(pattern))
+local function parse_face(out)
   local file, index, weight, slant, families = out:match("^([^\t]+)\t(%d+)\t([^\t]*)\t([^\t]*)\t(.*)$")
   if not file then return nil end
   index = tonumber(index)
@@ -83,6 +79,59 @@ local function match(family, bold, italic)
     instance = index >= 65536, -- a named instance of a variable font
     weight = tonumber(weight), slant = tonumber(slant), families = families,
   }
+end
+
+local function match_pattern(family, bold, italic)
+  return family:gsub("[\\%-:,]", "\\%0") .. ":weight=" .. (bold and "bold" or "regular")
+    .. ":slant=" .. (italic and "italic" or "roman") .. ":variable=False"
+end
+
+-- The face fc-match picks for a family and style, or nil.
+local function match(family, bold, italic)
+  local out = query("fc-match -f '%{file}\\t%{index}\\t%{weight}\\t%{slant}\\t%{family}' "
+    .. quote(match_pattern(family, bold, italic)))
+  return parse_face(out)
+end
+
+-- Runs several fc-match queries in parallel inside one shell when none are cached yet.
+local function match_many(family, styles)
+  local results, pending = {}, {}
+  for i = 1, #styles do
+    local s = styles[i]
+    local cmd = "fc-match -f '%{file}\\t%{index}\\t%{weight}\\t%{slant}\\t%{family}' "
+      .. quote(match_pattern(family, s.bold, s.italic))
+    local cached = queries[cmd]
+    if cached then
+      results[s.key] = parse_face(cached)
+    else
+      pending[#pending + 1] = { key = s.key, cmd = cmd, pat = match_pattern(family, s.bold, s.italic) }
+    end
+  end
+  if #pending == 1 then
+    local p = pending[1]
+    results[p.key] = parse_face(query(p.cmd))
+  elseif #pending > 1 then
+    local parts = {}
+    for i = 1, #pending do
+      local p = pending[i]
+      parts[i] = "fc-match -f '" .. p.key .. "\\t%{file}\\t%{index}\\t%{weight}\\t%{slant}\\t%{family}\\n' "
+        .. quote(p.pat) .. " &"
+    end
+    parts[#parts + 1] = "wait"
+    local raw = output(table.concat(parts, "\n"))
+    local by_key = {}
+    for line in raw:gmatch("[^\n]+") do
+      local key, rest = line:match("^([^\t]+)\t(.*)$")
+      if key then by_key[key] = rest end
+    end
+    for i = 1, #pending do
+      local p = pending[i]
+      local rest = by_key[p.key] or ""
+      queries[p.cmd] = rest
+      results[p.key] = parse_face(rest)
+    end
+  end
+  return results
 end
 
 -- The name in the comma-separated list `families` equal to `name`, ignoring case.
@@ -96,8 +145,7 @@ end
 
 -- A variant is real when it is the family's own face of that weight and slant.
 -- Synthetic obliques name the regular file; stb cannot draw named instances.
-local function variant(family, style, regular)
-  local face = match(family, style.bold, style.italic)
+local function check_variant(face, family, style, regular)
   if not face or face.instance or not face.weight or not face.slant then return nil end
   if not family_in(face.families, family) then return nil end
   -- FC_WEIGHT_DEMIBOLD = 180, FC_SLANT_ITALIC = 100.
@@ -106,12 +154,114 @@ local function variant(family, style, regular)
   return face
 end
 
+-- Disk cache for resolved font families (skips spawning fc-match on warm starts).
+-- Invalidated automatically whenever fontconfig's cache/config/font directories change
+-- or a cached font file disappears.
+local state_mod, merge_registered
+
+local function font_state()
+  if cub_options and cub_options.clean then return nil end
+  if not state_mod then state_mod = require "state" end
+  if not state_mod.is_enabled() then return nil end
+  if not merge_registered then
+    merge_registered = true
+    state_mod.set_merge("fonts", function(loc, disk)
+      if type(disk) ~= "table" or disk.stamp ~= loc.stamp or type(disk.entries) ~= "table" then
+        return loc
+      end
+      if type(loc.entries) ~= "table" then loc.entries = {} end
+      for k, v in pairs(disk.entries) do
+        if loc.entries[k] == nil then loc.entries[k] = v end
+      end
+      return loc
+    end)
+  end
+  return state_mod
+end
+
+local function fc_stamp()
+  local home = os.getenv("HOME")
+  local dirs = { "/var/cache/fontconfig", "/etc/fonts/conf.d", "/etc/fonts/fonts.conf" }
+  if home and home ~= "" then
+    local cache = os.getenv("XDG_CACHE_HOME")
+    local cfg = os.getenv("XDG_CONFIG_HOME")
+    local data = os.getenv("XDG_DATA_HOME")
+    dirs[#dirs + 1] = ((cache and cache ~= "") and cache or (home .. "/.cache")) .. "/fontconfig"
+    dirs[#dirs + 1] = ((cfg and cfg ~= "") and cfg or (home .. "/.config")) .. "/fontconfig"
+    dirs[#dirs + 1] = ((data and data ~= "") and data or (home .. "/.local/share")) .. "/fonts"
+    dirs[#dirs + 1] = home .. "/.fonts"
+  end
+  local parts = {}
+  for i = 1, #dirs do
+    local st = core.file.stat(dirs[i])
+    parts[i] = st and tostring(st.mtime_ns) or "0"
+  end
+  return table.concat(parts, ";")
+end
+
+local function spec_key(spec)
+  return table.concat({
+    spec.family or "", spec.regular or "", spec.bold or "", spec.italic or "", spec.bold_italic or "",
+  }, "\31")
+end
+
+local function cached_resolve(spec)
+  local st = font_state()
+  if not st then return nil end
+  local tbl = st.get("fonts")
+  if type(tbl) ~= "table" or type(tbl.entries) ~= "table" then return nil end
+  local stamp = fc_stamp()
+  if tbl.stamp ~= stamp then return nil end
+  local entry = tbl.entries[spec_key(spec)]
+  if type(entry) ~= "table" or type(entry.regular) ~= "table" then return nil end
+  local out = {}
+  for _, k in ipairs { "regular", "bold", "italic", "bold_italic" } do
+    local f = entry[k]
+    if f ~= nil then
+      if type(f) ~= "table" or type(f.path) ~= "string" or type(f.index) ~= "number" then return nil end
+      if not core.file.stat(f.path) then return nil end
+      out[k] = { path = f.path, index = f.index }
+    end
+  end
+  return out
+end
+
+local function save_resolve(spec, files)
+  local st = font_state()
+  if not st then return end
+  local tbl = st.get("fonts")
+  local stamp = fc_stamp()
+  if tbl.stamp ~= stamp or type(tbl.entries) ~= "table" then
+    tbl.stamp = stamp
+    tbl.entries = {}
+  end
+  local entry = {}
+  for _, k in ipairs { "regular", "bold", "italic", "bold_italic" } do
+    local f = files[k]
+    if f then entry[k] = { path = f.path, index = f.index } end
+  end
+  tbl.entries[spec_key(spec)] = entry
+  st.touch("fonts")
+end
+
 -- spec -> { regular = { path, index }, bold = ..., ... } | nil, err
 local function resolve(spec)
+  local cached = cached_resolve(spec)
+  if cached then return cached end
   local files, family = {}, nil
+  local need_styles = {}
+  for _, style in ipairs(STYLES) do
+    if spec[style.key] then
+      files[style.key] = { path = spec[style.key], index = 0 }
+    else
+      need_styles[#need_styles + 1] = style
+    end
+  end
   if spec.regular then
     files.regular = { path = spec.regular, index = 0 }
-    family = query("fc-scan -f '%{family[0]}\\n' " .. quote(spec.regular)):match("^[^\n]+")
+    if #need_styles > 0 then
+      family = query("fc-scan -f '%{family[0]}\\n' " .. quote(spec.regular)):match("^[^\n]+")
+    end
   else
     local face = match(spec.family, false, false)
     if not face then return nil, "fc-match found no font for " .. spec.family end
@@ -122,14 +272,15 @@ local function resolve(spec)
     end
     files.regular = face
   end
-  for _, style in ipairs(STYLES) do
-    if spec[style.key] then
-      files[style.key] = { path = spec[style.key], index = 0 }
-    elseif family then
-      files[style.key] = variant(family, style, files.regular)
+  if family and #need_styles > 0 then
+    local faces = match_many(family, need_styles)
+    for i = 1, #need_styles do
+      local style = need_styles[i]
+      files[style.key] = check_variant(faces[style.key], family, style, files.regular)
     end
   end
   files.bold_italic = files.bold_italic or files.bold or files.italic
+  save_resolve(spec, files)
   return files
 end
 

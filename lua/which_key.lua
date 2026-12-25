@@ -196,11 +196,14 @@ function M.show_list(title, cells, opts)
 end
 
 local function schedule()
+  local prefix = keymap.pending()
+  if not prefix then
+    if armed then cancel_timer() end
+    return
+  end
   cancel_timer()
   local delay = vars.get("which_key_delay")
   if delay == false or delay == nil then return end
-  local prefix = keymap.pending()
-  if not prefix then return end
   if type(delay) ~= "number" or delay ~= delay or delay < 0 then return end
   armed_prefix = prefix
   armed = timer.after(delay * 1000, function()

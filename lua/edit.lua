@@ -63,10 +63,12 @@ function M.check_guard(buf)
   if guard then guard(buf) end
 end
 
+local undo_mod
 local function record(buf, kind, pos, text, opts)
   if opts and opts.undo == false then return end
-  -- Lazy: undo applies its inverse edits through this module.
-  require("undo").record(buf, kind, pos, text, opts)
+  -- Lazy once: undo applies its inverse edits through this module.
+  if not undo_mod then undo_mod = require "undo" end
+  undo_mod.record(buf, kind, pos, text, opts)
 end
 
 local function check_writable(buf, opts)

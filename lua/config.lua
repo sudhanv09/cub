@@ -261,12 +261,12 @@ local bad_extra = {}
 local colors_proxy = setmetatable({}, {
   __index = function(_, k)
     local name = "ui.colors." .. tostring(k)
-    if vars.info(name) then return vars.get(name) end
+    if vars.exists(name) then return vars.get(name) end
     return nil
   end,
   __newindex = function(_, k, v)
     local name = "ui.colors." .. tostring(k)
-    if vars.info(name) then
+    if vars.exists(name) then
       vars.set_raw(name, v)
       require("themes").user_color(k, v)
     else
@@ -282,7 +282,7 @@ local ui_proxy = setmetatable({}, {
       return colors_proxy
     end
     local name = "ui." .. tostring(k)
-    if vars.info(name) then return vars.get(name) end
+    if vars.exists(name) then return vars.get(name) end
     return nil
   end,
   __newindex = function(_, k, v)
@@ -296,7 +296,7 @@ local ui_proxy = setmetatable({}, {
       return
     end
     local name = "ui." .. tostring(k)
-    if vars.info(name) then
+    if vars.exists(name) then
       vars.set_raw(name, v)
     end
   end,
@@ -361,7 +361,7 @@ setmetatable(M, {
       if raw_overrides.ui ~= nil then return raw_overrides.ui end
       return ui_proxy
     end
-    if vars.info(k) then return vars.get(k) end
+    if vars.exists(k) then return vars.get(k) end
     return nil
   end,
   __newindex = function(t, k, v)
@@ -377,7 +377,7 @@ setmetatable(M, {
     if k == "theme" and require("themes").applied() then
       local ok, err = vars.set(k, v)
       if not ok then echo.error(err) end
-    elseif vars.info(k) then
+    elseif vars.exists(k) then
       vars.set_raw(k, v)
       if k == "keys" and (v == "emacs" or v == "cua") then
         local b = package.loaded.bindings

@@ -212,3 +212,78 @@ H.eq(config.font_path, nil, "explicit font file is dropped")
 H.eq(H.echo(), "Font family: Beta Mono")
 fonts.installed = installed
 config.font_family = "monospace"
+
+-- Font resolution disk cache: warm start uses cached font files without running fc-match,
+-- invalidates when a file disappears, and is skipped under --clean.
+do
+  local state = require "state"
+  local tmp = os.tmpname()
+  os.remove(tmp)
+  assert(core.file.mkdir(tmp, 448))
+  local font_file = tmp .. "/cached.ttf"
+  local f = assert(io.open(font_file, "w"))
+  f:write("dummy")
+  f:close()
+
+  state.enable(tmp)
+  local real_popen = io.popen
+  local real_load, real_set, real_fb, real_free =
+    core.ui.font_load, core.ui.family_set, core.ui.family_fallbacks, core.ui.font_free
+  local seen_loads, popen_calls = {}, 0
+  core.ui.font_load = function(path) seen_loads[#seen_loads + 1] = path; return #seen_loads end
+  core.ui.family_set = function() end
+  core.ui.family_fallbacks = function() end
+  core.ui.font_free = function() end
+  io.popen = function(cmd)
+    popen_calls = popen_calls + 1
+    local out
+    if cmd:find("fc%-match", 1) then
+      if cmd:find("bold\t", 1, true) then
+        out = "bold\t" .. font_file .. "\t0\t80\t0\tTestMono\n"
+          .. "italic\t" .. font_file .. "\t0\t80\t0\tTestMono\n"
+          .. "bold_italic\t" .. font_file .. "\t0\t80\t0\tTestMono\n"
+      else
+        out = font_file .. "\t0\t80\t0\tTestMono"
+      end
+    else
+      out = ""
+    end
+    return { read = function() return out end, close = function() return true end }
+  end
+
+  -- Cold resolve populates the state table.
+  config.font_family = "TestMono"
+  config.font_path, config.font_bold, config.font_italic = nil, nil, nil
+  H.ok(fonts.apply(), "cold font apply")
+  H.ok(popen_calls > 0, "cold resolve queries fc-match")
+  state.save_all()
+
+  -- Simulate a new process: reload fonts module + state from disk; popen must not be called.
+  state.reset()
+  package.loaded.fonts = nil
+  local fonts2 = require "fonts"
+  popen_calls = 0
+  seen_loads = {}
+  H.ok(fonts2.apply(), "warm cached font apply")
+  H.eq(popen_calls, 0, "warm cache skips fc-match")
+  H.eq(seen_loads[1], font_file, "warm cache loads cached regular font")
+
+  -- Removing the cached font file invalidates the cache and falls back to fc-match.
+  os.remove(font_file)
+  state.reset()
+  package.loaded.fonts = nil
+  local fonts3 = require "fonts"
+  popen_calls = 0
+  H.ok(fonts3.apply(), "missing file re-resolves")
+  H.ok(popen_calls > 0, "missing cached file triggers fc-match")
+
+  -- Restore.
+  package.loaded.fonts = fonts
+  io.popen = real_popen
+  core.ui.font_load, core.ui.family_set, core.ui.family_fallbacks, core.ui.font_free =
+    real_load, real_set, real_fb, real_free
+  state.disable()
+  os.remove(tmp .. "/fonts")
+  core.file.rmdir(tmp)
+  config.font_family = "monospace"
+end

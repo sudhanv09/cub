@@ -579,7 +579,14 @@ fn void FcList.parse(&self, String output, String lang)
     face &= 0xFFFF;
 
     bool seen = false;
-    foreach (&font : self.fonts) seen |= font.face == face && self.path(font) == file;
+    foreach (&font : self.fonts)
+    {
+      if (font.face == face && self.path(font) == file)
+      {
+        seen = true;
+        break;
+      }
+    }
     if (seen) continue;
 
     String set = line[tab3 + 1..];

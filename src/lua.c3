@@ -14,9 +14,12 @@ alias LuaState = void; // opaque lua_State
 
 const int LUA_GLOBALSINDEX = -10002;
 const int LUA_REGISTRYINDEX = -10000;
+const int LUA_MULTRET = -1;
 const int LUA_OK = 0;
 const int LUA_NOREF = -2;
 const int LUA_TFUNCTION = 6;
+
+alias LuaCFunction = fn int(LuaState* l);
 
 extern fn LuaState* luaL_newstate();
 extern fn void luaL_openlibs(LuaState* l);
@@ -24,7 +27,10 @@ extern fn void lua_close(LuaState* l);
 extern fn int luaL_loadbuffer(LuaState* l, char* buf, usz len, ZString name);
 extern fn int luaL_loadfile(LuaState* l, ZString path);
 extern fn int lua_pcall(LuaState* l, int nargs, int nresults, int errfunc);
+extern fn void lua_call(LuaState* l, int nargs, int nresults);
+extern fn int lua_error(LuaState* l);
 extern fn ZString lua_tolstring(LuaState* l, int idx, usz* len);
+extern fn sz lua_tointeger(LuaState* l, int idx);
 extern fn int lua_type(LuaState* l, int idx);
 extern fn void lua_settop(LuaState* l, int idx);
 extern fn int lua_gettop(LuaState* l);
@@ -33,6 +39,8 @@ extern fn void lua_remove(LuaState* l, int idx);
 extern fn void lua_getfield(LuaState* l, int idx, ZString key);
 extern fn void lua_setfield(LuaState* l, int idx, ZString key);
 extern fn void lua_pushboolean(LuaState* l, CInt b);
+extern fn void lua_pushinteger(LuaState* l, sz n);
+extern fn void lua_pushcclosure(LuaState* l, LuaCFunction func, int n);
 extern fn void lua_pushlightuserdata(LuaState* l, void* p);
 extern fn void lua_pushlstring(LuaState* l, char* s, usz len);
 extern fn void lua_pushstring(LuaState* l, ZString s);
@@ -50,6 +58,7 @@ macro void lua_pop(LuaState* l, int n) => lua_settop(l, -n - 1);
 macro void lua_getglobal(LuaState* l, ZString name) => lua_getfield(l, LUA_GLOBALSINDEX, name);
 macro void lua_setglobal(LuaState* l, ZString name) => lua_setfield(l, LUA_GLOBALSINDEX, name);
 macro bool lua_isfunction(LuaState* l, int idx) => lua_type(l, idx) == LUA_TFUNCTION;
+macro int lua_upvalueindex(int i) => LUA_GLOBALSINDEX - i;
 
 struct LuaRt
 {
@@ -202,34 +211,50 @@ fn bool LuaRt.call(&self, int nargs, int nres)
   return true;
 }
 
-// Registers every embedded module as a package.preload loader.
+// Lazy loader for embedded modules: parses the source on first require()
+// instead of compiling every embedded file at startup.
+fn int lua_load_embedded(LuaState* l)
+{
+  sz idx = lua_tointeger(l, lua_upvalueindex(1));
+  if (idx < 0 || (usz)idx >= LUA_MODULES.len)
+  {
+    lua_pushstring(l, "invalid embedded module index");
+    return lua_error(l);
+  }
+  LuaModule m = LUA_MODULES[idx];
+  int nargs = lua_gettop(l);
+  int status;
+  @pool()
+  {
+    // Chunk name "@lua/a/b.lua" makes tracebacks point at the source path.
+    DString chunk = dstring::temp("@lua/");
+    foreach (c : m.name) chunk.append_char(c == '.' ? '/' : c);
+    chunk.append(".lua");
+    status = luaL_loadbuffer(l, m.source.ptr, m.source.len, chunk.zstr_view());
+  };
+  // Call outside @pool() so a Lua error unwinding past here never skips pool cleanup.
+  if (status != LUA_OK) return lua_error(l);
+  lua_insert(l, 1);
+  lua_call(l, nargs, LUA_MULTRET);
+  return lua_gettop(l);
+}
+
+// Registers every embedded module as a lazy package.preload loader.
 fn bool LuaRt.register_modules(&self)
 {
   lua_getglobal(self.l, "package");
   lua_getfield(self.l, -1, "preload");
-  bool ok = true;
-  foreach (m : LUA_MODULES)
+  foreach (i, m : LUA_MODULES)
   {
     @pool()
     {
-      // Chunk name "@lua/a/b.lua" makes tracebacks point at the source path.
-      DString chunk = dstring::temp("@lua/");
-      foreach (c : m.name) chunk.append_char(c == '.' ? '/' : c);
-      chunk.append(".lua");
-      if (luaL_loadbuffer(self.l, m.source.ptr, m.source.len, chunk.zstr_view()) != LUA_OK)
-      {
-        self.report_top();
-        ok = false;
-      }
-      else
-      {
-        lua_setfield(self.l, -2, m.name.zstr_tcopy());
-      }
+      lua_pushinteger(self.l, (sz)i);
+      lua_pushcclosure(self.l, &lua_load_embedded, 1);
+      lua_setfield(self.l, -2, m.name.zstr_tcopy());
     };
-    if (!ok) break;
   }
   lua_pop(self.l, 2);
-  return ok;
+  return true;
 }
 
 // The source of an embedded module, by require() name: static data and its length in `size`,

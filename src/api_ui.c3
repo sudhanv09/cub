@@ -1581,6 +1581,100 @@ fn int view_ensure_visible_anchor(UiState* u, UiView* v, TextBuf* text, long pos
   if (max_margin < 0) max_margin = 0;
   if (margin > max_margin) margin = max_margin;
 
+  int avail = vis_rows * u.r.line_h;
+  if (avail < 1) avail = 1;
+
+  // Fast path: unwrapped, unfolded, default monospace family with no layout spans or inline
+  // images -> every logical line is one row of height u.r.line_h (O(log N) instead of O(rows)).
+  if (v.state.wrap == 0 && v.folds.is_empty()
+    && v.layout_spans.is_empty() && v.syntax_layout_spans.is_empty()
+    && v.inl.images.len == 0 && v.state.family == 0 && u.r.line_h > 0)
+  {
+    int base_ascent, base_height;
+    u.r.base_metrics(0, &base_ascent, &base_height);
+    if (base_height == u.r.line_h)
+    {
+      int line_h = u.r.line_h;
+      sz cur_line = clamp_sz(v.state.scroll_line, nb.start_line, nb.end_line);
+      int cur_y_px = v.state.scroll_y_px < 0 ? 0 : v.state.scroll_y_px;
+      if (cur_y_px >= line_h) cur_y_px = line_h - 1;
+      sz target_line = text.byte_to_line(clamp_sz(pos, nb.start_byte, nb.end_byte));
+
+      int top_safe = margin + (cur_y_px > 0 && vis_rows > margin + 1 ? 1 : 0);
+      int bot_safe = vis_rows - 1 - margin;
+      bool shrink = bot_safe < top_safe;
+      if (shrink)
+      {
+        top_safe = 0;
+        bot_safe = vis_rows - 1;
+      }
+
+      long max_rel = (long)vis_rows - (cur_y_px > 0 ? 0 : 1);
+      if (max_rel > 9999) max_rel = 9999;
+      long diff = (long)target_line - (long)cur_line;
+      long rel = (diff >= 0 && diff <= max_rel) ? diff : -1;
+      long rel_top_px = -(long)cur_y_px + diff * (long)line_h;
+
+      if (rel >= 0)
+      {
+        if (shrink)
+        {
+          *out = { .line = (long)cur_line, .row_byte = 0, .y_px = cur_y_px, .reserved = 0 };
+          return CUB_OK;
+        }
+        long before_rows = (long)target_line - (long)nb.start_line;
+        if (before_rows > top_safe) before_rows = top_safe;
+        long after_rows = (long)nb.end_line - (long)target_line;
+        if (after_rows > margin) after_rows = margin;
+        if (rel_top_px >= before_rows * (long)line_h
+          && rel_top_px + (long)line_h + after_rows * (long)line_h <= (long)avail)
+        {
+          *out = { .line = (long)cur_line, .row_byte = 0, .y_px = cur_y_px, .reserved = 0 };
+          return CUB_OK;
+        }
+      }
+
+      bool above = target_line < cur_line || (rel >= 0 && rel < top_safe);
+      bool minimal = conservative >= 10000 || rel >= 0;
+      if (!minimal && conservative > 0)
+      {
+        if (above)
+        {
+          minimal = (long)cur_line - (long)target_line <= (long)margin + (long)conservative;
+        }
+        else
+        {
+          long probe_line = (long)cur_line + max_rel;
+          if (probe_line > (long)nb.end_line) probe_line = (long)nb.end_line;
+          minimal = (long)target_line - probe_line < (long)margin + (long)conservative;
+        }
+      }
+
+      long anchor_line = (long)target_line;
+      if (line_h <= avail)
+      {
+        if (above)
+        {
+          anchor_line -= minimal ? (long)margin : (long)(vis_rows / 2);
+        }
+        else if (minimal)
+        {
+          long after = (long)nb.end_line - (long)target_line;
+          if (after > margin) after = margin;
+          long back = (long)vis_rows - (1 + after);
+          if (back > 0) anchor_line -= back;
+        }
+        else
+        {
+          anchor_line -= (long)(vis_rows / 2);
+        }
+        if (anchor_line < (long)nb.start_line) anchor_line = (long)nb.start_line;
+      }
+      *out = { .line = anchor_line, .row_byte = 0, .y_px = 0, .reserved = 0 };
+      return CUB_OK;
+    }
+  }
+
   int cur_y_px;
   RowCursor cur = normalize_anchor(u, v, text, &nb, wrap_w, v.state.scroll_line, v.state.scroll_row_byte, v.state.scroll_y_px, &cur_y_px);
   RowCursor target = row_cursor_for_pos(u, v, text, &nb, wrap_w, pos);
@@ -1593,12 +1687,6 @@ fn int view_ensure_visible_anchor(UiState* u, UiView* v, TextBuf* text, long pos
     top_safe = 0;
     bot_safe = vis_rows - 1;
   }
-
-  // Capacity in pixels: vis_rows rows of the base height, so a uniform
-  // view behaves exactly as the row-count version did. Tall rows consume
-  // more of it; short rows fit more of them.
-  int avail = vis_rows * u.r.line_h;
-  if (avail < 1) avail = 1;
 
   // Check if target is already inside the viewport. rel_top_px is the
   // target's top offset from the text area top (subtracting the sub-row

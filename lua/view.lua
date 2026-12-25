@@ -53,6 +53,7 @@ local inline = require "inline"
 local modes = require "modes"
 local vars = require "vars"
 local faces = require "faces"
+local hooks = require "hooks"
 
 local View = {}
 View.__index = View
@@ -138,14 +139,14 @@ function View:set_buffer(buf)
   else
     self.scroll_line, self.scroll_row_byte, self.scroll_y_px, self.scroll_x, self.follow = 0, 0, 0, 0, true
   end
-  require("hooks").run("view_buffer_changed", self, buf, old)
+  hooks.run("view_buffer_changed", self, buf, old)
   self:invalidate()
   self:push()
 end
 
 function View:destroy()
   alive[self] = nil
-  require("hooks").run("view_destroyed", self)
+  hooks.run("view_destroyed", self)
   edit.release(self._point)
   edit.release(self._mark)
   decor.forget(self)
@@ -158,27 +159,27 @@ local H_MARGIN = 24 -- px kept between point and the right edge when scrolling s
 function View:point() return self._point.pos end
 
 function View:set_point(pos, opts)
-  opts = opts or {}
   local old = self._point.pos
-  if opts.extend and not self.mark_active then
+  local extend = opts and opts.extend
+  if extend and not self.mark_active then
     self._mark.pos = old
     self.mark_active = "shift"
-  elseif not opts.extend and self.mark_active == "shift" then
+  elseif not extend and self.mark_active == "shift" then
     self.mark_active = false
   end
   local lo, hi = 0, self.buf:len()
   local narrow = package.loaded.narrow
-  if narrow and narrow.bounds and not opts.raw then
+  if narrow and narrow.bounds and not (opts and opts.raw) then
     lo, hi = narrow.bounds(self.buf)
   end
   local clamped = math.max(lo, math.min(pos, hi))
   self._point.pos = clamped
-  if not opts.keep_goal then
+  if not (opts and opts.keep_goal) then
     self.goal_col = nil
     self.goal_x = nil
   end
   self.follow = true
-  require("hooks").run("view_set_point", self, clamped)
+  hooks.run("view_set_point", self, clamped)
 end
 
 function View:mark() return self.mark_active and self._mark.pos or nil end
@@ -228,8 +229,9 @@ end
 -- text does not. A rectangle is made of the buffer's columns.
 function View:visual_column(pos)
   local buf = self.buf
+  if buf.rectangle_mark or not inline.has_any(self) then return self:column(pos) end
   local ls, le = buf:line_bounds(buf:byte_to_line(pos))
-  local items = not buf.rectangle_mark and inline.line_items(self, ls, le)
+  local items = inline.line_items(self, ls, le)
   if not items then return self:column(pos) end
   local tw = effective_tab_width(buf)
   local col, at = 0, ls
@@ -249,8 +251,9 @@ end
 -- character after it.
 function View:pos_at_visual_column(line, goal)
   local buf = self.buf
+  if buf.rectangle_mark or not inline.has_any(self) then return self:pos_at_column(line, goal) end
   local ls, le = buf:line_bounds(line)
-  local items = not buf.rectangle_mark and inline.line_items(self, ls, le)
+  local items = inline.line_items(self, ls, le)
   if not items then return self:pos_at_column(line, goal) end
   if goal <= 0 then return ls end
   local tw = effective_tab_width(buf)
@@ -284,7 +287,7 @@ function View:scroll(lines)
   local a = core.ui.scroll_by_rows(self.id, lines)
   self:set_anchor(a)
   self.follow = false
-  require("hooks").run("view_scrolled", self, lines, 0)
+  hooks.run("view_scrolled", self, lines, 0)
 end
 
 function View:scroll_by_px(delta_px)
@@ -292,7 +295,7 @@ function View:scroll_by_px(delta_px)
   local a = core.ui.scroll_by_px(self.id, delta_px)
   self:set_anchor(a)
   self.follow = false
-  require("hooks").run("view_scrolled", self, 0, delta_px)
+  hooks.run("view_scrolled", self, 0, delta_px)
 end
 
 function View:visible_lines()
@@ -325,23 +328,33 @@ function View:scroll_columns(cols)
 end
 
 function View:push()
-  core.ui.view_set(self.id, {
-    buf = self.buf.id,
-    point = self._point.pos,
-    mark = self._mark.pos,
-    mark_active = self.mark_active and not self.buf.rectangle_mark,
-    scroll_line = self.scroll_line,
-    scroll_row_byte = self.scroll_row_byte,
-    scroll_y_px = self.scroll_y_px,
-    scroll_x = self.scroll_x,
-    wrap = self.wrap,
-    fill_column = self.fill_column,
-    wrap_column = self.wrap_column,
-    show_whitespace = self.show_whitespace,
-    tab_width = vars.get("tab_width", self.buf) or 0,
-    family = self:resolve_family(),
-    cursor_style = vars.get("ui.cursor_style", self.buf),
-  })
+  local st = self._push_state
+  if not st then
+    st = {}
+    self._push_state = st
+  end
+  local buf = self.buf
+  st.buf = buf.id
+  st.point = self._point.pos
+  st.mark = self._mark.pos
+  st.mark_active = self.mark_active and not buf.rectangle_mark
+  st.scroll_line = self.scroll_line
+  st.scroll_row_byte = self.scroll_row_byte
+  st.scroll_y_px = self.scroll_y_px
+  st.scroll_x = self.scroll_x
+  st.wrap = self.wrap
+  st.fill_column = self.fill_column
+  st.wrap_column = self.wrap_column
+  st.show_whitespace = self.show_whitespace
+  st.tab_width = vars.get("tab_width", buf) or 0
+  st.family = self:resolve_family()
+  st.cursor_style = vars.get("ui.cursor_style", buf)
+  core.ui.view_set(self.id, st)
+  self._pushed_gen = buf.gen
+  self._pushed_scroll_line = self.scroll_line
+  self._pushed_scroll_row_byte = self.scroll_row_byte
+  self._pushed_scroll_y_px = self.scroll_y_px
+  self._pushed_wrap = self.wrap
 end
 
 -- The view's base family: the prose family when variable_pitch is on for the
@@ -366,13 +379,18 @@ end
 
 -- Scrolls so point is visible. Pushes the state to core (point_x reads it) and returns
 -- true when the pushed state is current.
-function View:ensure_visible(_line)
-  self:push()
+function View:ensure_visible(_line, already_pushed)
+  if not already_pushed then self:push() end
   local margin = vars.get("scroll_margin") or 0
   local conservative = vars.get("scroll_conservatively") or 10000
   local a = core.ui.ensure_visible(self.id, self._point.pos, margin, conservative)
-  self:set_anchor(a)
-  self:push()
+  local line = a.line or 0
+  local row_byte = a.row_byte or 0
+  local y_px = a.y_px or 0
+  if line ~= self.scroll_line or row_byte ~= self.scroll_row_byte or y_px ~= self.scroll_y_px then
+    self.scroll_line, self.scroll_row_byte, self.scroll_y_px = line, row_byte, y_px
+    self:push()
+  end
   if self.wrap then
     if self.scroll_x ~= 0 then
       self.scroll_x = 0
@@ -422,7 +440,7 @@ local function same_as_last(self, dirty)
 end
 
 function View:sync()
-  require("hooks").run("view_before_sync", self)
+  hooks.run("view_before_sync", self)
   local buf = self.buf
   local dirty = buf:is_dirty()
   if same_as_last(self, dirty) then
@@ -434,17 +452,29 @@ function View:sync()
     return
   end
   local mode_gen = modes.gen
-  local left, right = modes.mode_line_templates(self)
-  self.mode_left, self.mode_right = left, right
-
   local pos = self._point.pos
+  local crlf = core.buf.crlf(buf.id)
+  local prev = self._synced
+  local left, right
+  -- Skip rebuilding the mode-line templates when no custom segments exist and none of the
+  -- built-in segments' inputs changed (C3 expands %l/%c/%L/%p at draw time).
+  if prev and prev.buf == buf and self._pushed_left ~= nil and not modes.has_custom_segments()
+    and prev.name == buf.name and prev.dirty == dirty and prev.read_only == buf.read_only
+    and prev.mode_gen == mode_gen and prev.crlf == crlf
+    and not prev.mark_active and not self.mark_active then
+    left, right = self.mode_left, self.mode_right
+  else
+    left, right = modes.mode_line_templates(self)
+    self.mode_left, self.mode_right = left, right
+  end
+
   -- Row heights and widths come from the layout spans, so core needs the current
   -- ones before it can scroll to point.
   self:push()
   decor.push_layout_spans(self)
-  if self.follow and not self:ensure_visible() then self:push() end
+  if self.follow and not self:ensure_visible(nil, true) then self:push() end
   if buf.rectangle_mark or self.rectangle_painted then M.paint_rectangle(self) end
-  require("hooks").run("view_before_decor", self)
+  hooks.run("view_before_decor", self)
   decor.slice_and_push(self)
   -- Inline text is pushed for the lines on screen; it moves text, so point may need
   -- scrolling to again, to other lines.
@@ -457,7 +487,8 @@ function View:sync()
     core.ui.view_mode_line(self.id, left, right)
   end
 
-  local s = self._synced or {}
+  local s = prev or {}
+  s.buf = buf
   s.gen, s.point, s.mark, s.mark_active = buf.gen, pos, self._mark.pos, self.mark_active
   s.scroll_line, s.scroll_row_byte, s.scroll_y_px = self.scroll_line, self.scroll_row_byte, self.scroll_y_px
   s.scroll_x, s.wrap, s.fill_column, s.show_whitespace = self.scroll_x, self.wrap, self.fill_column, self.show_whitespace
@@ -465,7 +496,7 @@ function View:sync()
   s.tab_width = effective_tab_width(buf)
   s.cursor_style = vars.get("ui.cursor_style", buf)
   s.follow = self.follow
-  s.name, s.dirty, s.read_only, s.mode_gen = buf.name, dirty, buf.read_only, mode_gen
+  s.name, s.dirty, s.read_only, s.mode_gen, s.crlf = buf.name, dirty, buf.read_only, mode_gen, crlf
   s.face_gen = faces.gen()
   s.decor_gen, s.view_decor_gen = decor.generation(self)
   s.inline_gen, s.view_inline_gen = inline.generation(self)

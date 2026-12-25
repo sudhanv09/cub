@@ -82,11 +82,19 @@ local function delete_selection()
 end
 M.delete_selection = delete_selection
 
+local move_opts = { extend = false, keep_goal = false }
 local function move(pos, opts)
-  opts = opts or {}
-  opts.extend = keymap.shift_held()
-  view.current():set_point(pos, opts)
+  if opts then
+    opts.extend = keymap.shift_held()
+    view.current():set_point(pos, opts)
+  else
+    move_opts.extend = keymap.shift_held()
+    move_opts.keep_goal = false
+    view.current():set_point(pos, move_opts)
+  end
 end
+
+local vertical_opts = { extend = false, keep_goal = true }
 
 -- Vertical motion by `delta` lines. A proportional view keeps the pixel
 -- goal_x; a monospace view keeps the goal column.
@@ -99,7 +107,7 @@ local function vertical(delta)
     v:push()
     local goal = v.goal_x
     local dst, out_x = core.ui.visual_move(v.id, pos, delta, goal or -1)
-    move(math.max(lo, math.min(dst, hi)), { keep_goal = true })
+    move(math.max(lo, math.min(dst, hi)), vertical_opts)
     v.goal_x = goal or out_x
     return
   end
@@ -124,11 +132,13 @@ local function vertical(delta)
   else
     line = math.max(first_line, math.min(line + delta, last_line))
   end
-  move(math.max(lo, math.min(v:pos_at_visual_column(line, goal), hi)), { keep_goal = true })
+  move(math.max(lo, math.min(v:pos_at_visual_column(line, goal), hi)), vertical_opts)
   v.goal_col = goal
 end
 
 local function define(name, fn, doc) commands.define(name, fn, doc) end
+
+local pairs_mod, indent_mod
 
 define("self_insert", function(text)
   local n = commands.numeric_prefix()
@@ -136,11 +146,13 @@ define("self_insert", function(text)
   -- A prefixed insert is an undo step of its own, not part of the run of typed text.
   if commands.prefix_arg ~= nil then undo.boundary(buffer.current()) end
   delete_rectangle() -- before pairs, which would wrap the linear region
-  -- Required here: both modules load after this one.
-  if not require("cmd.pairs").insert(text, n) then
+  -- Required lazily once: both modules load after this one.
+  if not pairs_mod then pairs_mod = require "cmd.pairs" end
+  if not pairs_mod.insert(text, n) then
     insert_text(n == 1 and text or text:rep(n))
   end
-  require("cmd.indent").electric_close(text)
+  if not indent_mod then indent_mod = require "cmd.indent" end
+  indent_mod.electric_close(text)
 end, "Insert the typed text")
 define("newline", function() insert_text("\n") end, "Insert a newline")
 define("insert_tab", function() insert_text("\t") end, "Insert a tab")

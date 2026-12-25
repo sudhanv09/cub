@@ -265,6 +265,7 @@ hooks.add("before_change", function(buf, start, finish)
     start_index(buf, x.wc)
     return
   end
+  if not x.complete and start - REACH >= x.done then return end
   local s = word_start(buf, start, x.wc, REACH)
   if not x.complete and s >= x.done then return end
   local e = word_end(buf, finish, x.wc, REACH)

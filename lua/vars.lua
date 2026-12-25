@@ -188,6 +188,10 @@ function M.list()
   return names
 end
 
+function M.exists(name)
+  return registry[name] ~= nil
+end
+
 function M.info(name)
   local e = registry[name]
   if not e then return nil end
