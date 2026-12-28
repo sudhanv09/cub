@@ -366,7 +366,9 @@ local function replacement(root)
 end
 
 local function close_project()
-  local root = ask_root(false)
+  -- For a file of no project the last active one would be a guess: ask.
+  local cur = cub.buffer.current()
+  local root = ask_root(cur.path ~= nil and not buffer_root(cur))
   if not root then return end
   local bufs, dirty, names = {}, {}, {}
   for _, b in ipairs(project_buffers(root, false)) do
@@ -387,10 +389,15 @@ local function close_project()
   if #dirty > 0 then
     local answer = Unsaved.ask(names, true)
     if not answer then return end
-    for i, b in ipairs(dirty) do
-      local why = answer == "save" and Unsaved.save(b)
-      if why then failure = names[i] .. ": " .. why end
-      if why or answer == "keep" then
+    if answer == "save" then
+      for i, b in ipairs(dirty) do
+        local why = b.alive and Unsaved.save(b)
+        if why then failure = names[i] .. ": " .. why end
+      end
+    end
+    -- Looked at again: a save can wait in the clash view while other files are edited.
+    for _, b in ipairs(bufs) do
+      if answer ~= "discard" and b.alive and Unsaved.is(b) then
         kept[b] = true
         -- A commit message stays together with its summary.
         if b.vcs_commit then kept[b.vcs_commit.summary] = true end
@@ -437,6 +444,7 @@ end
 
 local function discover_in(dir, depth, found)
   if depth < 0 then return end
+  dir = N.realpath(dir) or dir
   local st = N.stat(dir)
   if not st or not st.is_dir then return end
   if N.project.root(dir) == dir then

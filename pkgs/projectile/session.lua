@@ -268,8 +268,8 @@ end
 
 local function keep_mine(mine) return mine end
 
-local function activate(name, key, release, bookmarks)
-  active = { name = name, key = key, release = release, held = {} }
+local function activate(name, key, release, bookmarks, restoring)
+  active = { name = name, key = key, release = release, held = {}, restoring = restoring }
   Bookmarks.use(bookmarks)
   -- The table stays marked changed, so every flush captures what is open by then.
   N.state.set_merge(key, keep_mine, function()
@@ -285,9 +285,24 @@ local function deactivate()
   Bookmarks.use({})
 end
 
+-- Runs `fn`, which makes the claimed session `key` the open one. When it does not get there,
+-- the lock goes again.
+local function with_claim(key, release, fn)
+  local ok, err = pcall(fn)
+  if not (active and active.key == key) then
+    N.state.drop(key)
+    release()
+  elseif active.restoring then
+    -- Interrupted halfway (C-g): what is open is not the session and must not replace it.
+    deactivate()
+  end
+  if not ok then error(err, 0) end
+end
+
 -- Saves and closes the open session. False when that was cancelled or failed.
 function M.leave()
   if not active then return true end
+  local leaving = active
   local unsaved, names = {}, {}
   for _, buf in ipairs(cub.buffer.list()) do
     if Unsaved.is(buf) then
@@ -300,9 +315,17 @@ function M.leave()
     if not answer then return false end
     if answer == "save" then
       for i, buf in ipairs(unsaved) do
-        local why = Unsaved.save(buf)
+        local why = buf.alive and Unsaved.save(buf)
+        if active ~= leaving then return false end
         if why then
           cub.echo.error("Session " .. active.name .. " stays open: " .. names[i] .. ": " .. why)
+          return false
+        end
+      end
+      -- Looked at again: a save can wait in the clash view while other files are edited.
+      for _, buf in ipairs(cub.buffer.list()) do
+        if Unsaved.is(buf) then
+          cub.echo.error("Session " .. active.name .. " stays open: " .. buf.name .. " was changed meanwhile")
           return false
         end
       end
@@ -328,26 +351,40 @@ function M.leave()
   return true
 end
 
+-- Adds the bookmarks `from` that are not in `into`.
+local function join(into, from)
+  for root, list in pairs(from) do
+    local mine = into[root] or {}
+    into[root] = mine
+    local known = {}
+    for _, e in ipairs(mine) do known[e.path] = true end
+    for _, e in ipairs(list) do
+      if not known[e.path] then mine[#mine + 1] = e end
+    end
+  end
+  return into
+end
+
 local function open(name)
   local key, release = claim(name)
   if not key then return end
-  N.state.drop(key)
-  local data = N.state.get(key)
-  if data.name ~= name then
-    cub.echo.error("Session " .. name .. " cannot be read")
-  elseif M.leave() then
-    activate(name, key, release, data.bookmarks or {})
-    -- No autosave of a half restored workspace (a prompt may let the timer run).
-    active.restoring = true
+  with_claim(key, release, function()
+    N.state.drop(key)
+    local data = N.state.get(key)
+    if data.name ~= name then
+      cub.echo.error("Session " .. name .. " cannot be read")
+      return
+    end
+    -- What was opened and pinned without a session joins it.
+    local loose = active and {} or Bookmarks.all()
+    if not M.leave() then return end
+    activate(name, key, release, join(data.bookmarks or {}, loose), true)
     restore(data)
     active.restoring = false
     local ok, err = save()
     if not ok then cub.echo.error(tostring(err)) return end
     cub.echo.show("Opened session " .. name)
-    return
-  end
-  N.state.drop(key)
-  release()
+  end)
 end
 
 ---------------------------------------------------------------------------
@@ -393,20 +430,21 @@ function M.new_session()
   end
   local key, release = claim(name)
   if not key then return end
-  local had = active ~= nil
-  if exists(key) then
-    cub.echo.error(taken)
-  elseif M.leave() then
-    N.state.drop(key)
+  with_claim(key, release, function()
+    if exists(key) then
+      cub.echo.error(taken)
+      return
+    end
     -- Without a session before, the bookmarks and buffers at hand become its first content.
-    activate(name, key, release, not had and Bookmarks.all() or {})
+    local bookmarks = active and {} or Bookmarks.all()
+    if not M.leave() then return end
+    N.state.drop(key)
     N.state.get(key).name = name
+    activate(name, key, release, bookmarks)
     local ok, err = save()
     if not ok then cub.echo.error(tostring(err)) return end
     cub.echo.show("New session " .. name)
-    return
-  end
-  release()
+  end)
 end
 
 function M.open_session()
@@ -491,9 +529,9 @@ local function old_tree(node, buffers, seen)
     return a or b
   end
   local leaf
-  if node.path then
+  if type(node.path) == "string" then
     leaf = { kind = "file", path = node.path }
-  elseif node.dired_dir then
+  elseif type(node.dired_dir) == "string" then
     leaf = { kind = "dired", path = node.dired_dir }
   else
     leaf = { special = node.special }
@@ -535,20 +573,22 @@ local function import_old(sessions, bookmarks, written)
     if not layouts[root] then roots[#roots + 1] = root end
   end
   table.sort(roots)
+  local function table_or_empty(v) return type(v) == "table" and v or {} end
   for _, root in ipairs(roots) do
     local name, key, release = free_name(root)
     written[#written + 1] = { key = key, release = release }
     N.state.drop(key)
     local data = N.state.get(key)
-    local old = layouts[root] or {}
+    -- A damaged entry is passed over; the old files are kept.
+    local old = table_or_empty(layouts[root])
     local buffers, tabs, seen = {}, {}, {}
-    for _, tab in ipairs(old.tabs or {}) do
-      local tree = old_tree(tab.tree, buffers, seen)
+    for _, tab in ipairs(table_or_empty(old.tabs)) do
+      local tree = type(tab) == "table" and old_tree(tab.tree, buffers, seen)
       if tree then tabs[#tabs + 1] = { name = tab.label, tree = tree } end
     end
-    data.name, data.buffers, data.tabs, data.active_tab = name, buffers, tabs, old.active_tab
-    data.bookmarks = { [root] = bookmarks[root] }
-    data.used = root == last and os.time() or old.saved_at or 0
+    data.name, data.buffers, data.tabs, data.active_tab = name, buffers, tabs, tonumber(old.active_tab)
+    data.bookmarks = { [root] = table_or_empty(bookmarks[root]) }
+    data.used = root == last and os.time() or tonumber(old.saved_at) or 0
     N.state.touch(key)
     local ok, err = N.state.flush(key)
     N.state.drop(key)
@@ -565,9 +605,12 @@ end
 -- Runs once: the old tables are renamed to *.imported after every session is on disk.
 function M.import()
   if not N.state.is_enabled() or not N.state.dir() or not any_old() then return end
-  -- Another cub holding the lock is importing right now.
-  local unlock = N.state.lock("projectile_import")
-  if not unlock then return end
+  local unlock, lock_err = N.state.lock("projectile_import")
+  if not unlock then
+    -- "busy": another cub is importing right now.
+    if lock_err ~= "busy" then cub.echo.error("Old projectile sessions not imported: " .. lock_err) end
+    return
+  end
   local written = {}
   local ok, result = pcall(function()
     if not any_old() then return 0 end

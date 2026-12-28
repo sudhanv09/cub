@@ -37,6 +37,9 @@ M.minibuffer = minibuffer
 M.visit = files.visit
 M.open_dir = dired.open_dir
 
+-- Whether a Dired buffer holds renames that were not applied.
+M.renaming = require("cmd.wdired").pending
+
 -- Recognizing repositories and reopening their status and history views.
 M.vcs_detect = vcs.detect
 M.status_view = vcs_status.status_view

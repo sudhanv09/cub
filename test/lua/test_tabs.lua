@@ -312,6 +312,22 @@ config.font_px = px
 H.ok(config.apply(), "font restored")
 window.layout()
 
+-- Selecting or closing a tab ends an open prompt; the command that asked may close tabs then.
+for _, act in ipairs({ tabs.select, tabs.close }) do
+  tabs.new()
+  tabs.new()
+  tabs.select(1)
+  commands.run(function()
+    require("prompt").read("Question", {})
+    tabs.close_others()
+  end)
+  act(3)
+  H.eq(tabs.count(), 1, "the other tabs are gone")
+  H.eq(tabs.index(), 1, "a tab that exists is shown")
+  tabs.new()
+  tabs.close()
+end
+
 window.delete_others(window.current())
 buffer.kill(long)
 buffer.kill(help)

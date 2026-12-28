@@ -326,6 +326,30 @@ do
   ]==]):format(a, loose))
   H.eq(read(a), "kept " .. original, "file on disk")
 
+  -- Typed in another file while saving waits in the clash view: the session stays open.
+  write(a, "one\n")
+  write(loose, "two\n")
+  ok_run(state, ([==[
+    local a, loose = %q, %q
+    new("clash")
+    local first, second = visit(a), visit(loose)
+    cub.edit.insert(first, 0, "mine ")
+    local f = assert(io.open(a, "wb"))
+    f:write("theirs, and longer\n")
+    f:close()
+    run("close_session")
+    H.keys("s")
+    H.ok(echo():find("Conflict 1/1", 1, true), echo())
+    local clash = cub.buffer.current()
+    cub.edit.insert(second, 0, "typed meanwhile ")
+    cub.view.current():set_buffer(clash)
+    cub.buffer.set_current(clash)
+    H.keys("t f")
+    H.eq(Session.current(), "clash", "the session stays open")
+    H.ok(second.alive and second:text():find("typed meanwhile", 1, true), "the text is kept")
+    H.ok(echo():find("changed meanwhile", 1, true), echo())
+  ]==]):format(a, loose))
+
   -- A commit message being written is unsaved text too.
   local repo = T .. "/message"
   sh("mkdir -p '" .. repo .. "' && cd '" .. repo .. "' && git init -q && echo x > f && git add f")
@@ -573,6 +597,38 @@ do
 end
 
 ---------------------------------------------------------------------------
+-- Opening that is interrupted (C-g) leaves the saved session and its lock alone; bookmarks
+-- pinned without a session join the one opened.
+---------------------------------------------------------------------------
+do
+  local state = T .. "/state-interrupt"
+  local root = project("interrupt", "a.txt", "b.txt")
+  ok_run(state, ([==[
+    local root = %q
+    new("whole")
+    visit(root .. "/a.txt")
+    Bookmarks.add(root, visit(root .. "/b.txt"), 0)
+    run("close_session")
+    local restore = cub.window.restore
+    cub.window.restore = function() error("Quit: test", 0) end
+    open("whole")
+    cub.window.restore = restore
+    H.eq(Session.current(), nil, "not open")
+    for _, name in ipairs({ "a.txt", "b.txt" }) do
+      local buf = buffer(root .. "/" .. name)
+      if buf then cub.buffer.kill(buf) end
+    end
+    state.save_all()
+    Bookmarks.add(root, visit(root .. "/a.txt"), 0)
+    cub.buffer.kill(buffer(root .. "/a.txt"))
+    open("whole")
+    H.eq(Session.current(), "whole", "opens afterwards: " .. echo())
+    H.ok(buffer(root .. "/a.txt") and buffer(root .. "/b.txt"), "with everything in it")
+    H.eq(#Bookmarks.list(root), 2, "its bookmark and the one pinned before")
+  ]==]):format(root))
+end
+
+---------------------------------------------------------------------------
 -- The per-project sessions and bookmarks of earlier versions are imported once.
 ---------------------------------------------------------------------------
 do
@@ -631,6 +687,18 @@ do
   H.eq(#session_files(broken), 0, "nothing half imported")
   ok_run(broken, "")
   H.eq(#session_files(broken), 3, "imported on the next start")
+
+  -- A damaged entry does not hold up the others.
+  local junk = T .. "/state-junk"
+  sh("mkdir -p '" .. junk .. "'")
+  write(junk .. "/projectile_sessions", string.format(
+    '{["sessions"]={["/x/number"]=5,["/x/tabs"]={["tabs"]="junk"},'
+    .. '[%q]={["active_tab"]="no",["tabs"]={7,{["tree"]={["path"]=%q}}}}}}', two, two .. "/c.txt"))
+  ok_run(junk, ([==[
+    open("app")
+    H.eq(Session.current(), "app", echo())
+    H.ok(buffer(%q), "the good entry is imported")
+  ]==]):format(two .. "/c.txt"))
 end
 
 os.execute("rm -rf " .. T)

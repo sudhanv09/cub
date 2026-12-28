@@ -225,12 +225,22 @@ local function show(i)
   window.show_frame(list[i].frame)
 end
 
+-- Closes prompts before tab i is acted on. The command that asked goes on then and may close
+-- tabs itself: returns where the tab is now, or nil.
+local function settle(i)
+  local tab = list[i]
+  close_transients()
+  for j = 1, #list do
+    if list[j] == tab then return j end
+  end
+end
+
 function M.select(i)
   entries()
   if not list[i] then error("No such tab: " .. tostring(i), 0) end
   if i == current then return end
-  close_transients()
-  show(i)
+  i = settle(i)
+  if i and i ~= current then show(i) end
 end
 
 function M.new()
@@ -245,7 +255,8 @@ function M.close(i)
   i = i or current
   if not list[i] then error("No such tab: " .. tostring(i), 0) end
   if #list == 1 then error("Attempt to delete the sole tab", 0) end
-  close_transients()
+  i = settle(i)
+  if not i or #list == 1 then return end
   if i == current then
     local recent
     for j, tab in ipairs(list) do

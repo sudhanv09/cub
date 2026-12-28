@@ -204,6 +204,66 @@ close(two)
 H.keys("d")
 dead("discard", two)
 
+-- Typed in another file while the clash view waits: never thrown away.
+do
+  two = visit(alpha .. "/two")
+  local three = visit(alpha .. "/three")
+  edit(two, "mine ")
+  write(alpha .. "/two", "theirs once more, longer still\n")
+  close(two)
+  H.keys("s")
+  has(H.echo(), "Conflict 1/1")
+  local clash = H.buf()
+  edit(three, "typed meanwhile ")
+  show(clash)
+  H.keys("t f")
+  dead("the saved one closes", two)
+  alive("edited while the other was saved", three)
+  has(three:text(), "typed meanwhile")
+  has(H.echo(), "kept 1")
+  close(three)
+  H.keys("d")
+  dead("discard", three)
+end
+
+-- File names being edited in Dired are unsaved text too.
+do
+  local listing = assert(require("cmd.dired").open_dir(alpha))
+  show(listing)
+  H.keys("C-x C-q")
+  close(listing)
+  H.eq(H.minibuffer(), nil, "nothing renamed yet")
+  dead("untouched listing", listing)
+  listing = assert(require("cmd.dired").open_dir(alpha))
+  show(listing)
+  H.keys("C-x C-q")
+  local at = assert(listing:text():find("three", 1, true)) - 1
+  cub.edit.insert(listing, at, "re")
+  close(listing)
+  has(H.minibuffer(), "Unsaved: ")
+  H.keys("s")
+  alive("renames wait for C-c C-c", listing)
+  has(H.echo(), "renames not applied")
+  has(listing:text(), "rethree")
+  show(listing)
+  H.keys("C-c C-k")
+  close(listing)
+  dead("after giving up the renames", listing)
+end
+
+-- From a file of no project the last active one is not closed by accident.
+do
+  local kept = visit(alpha .. "/one")
+  write(tmp .. "/loose", "loose\n")
+  local loose = visit(tmp .. "/loose")
+  close(loose)
+  has(H.minibuffer(), "Switch project")
+  H.keys("C-g")
+  alive("alpha untouched", kept)
+  close(kept)
+  cub.buffer.kill(loose)
+end
+
 ---------------------------------------------------------------------------
 -- A commit message being written
 ---------------------------------------------------------------------------

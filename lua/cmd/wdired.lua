@@ -445,6 +445,12 @@ local function restore_dired_mode(buf)
   end
 end
 
+-- Whether buf holds renames that were typed but not applied.
+function M.pending(buf)
+  local st = states[buf]
+  return st ~= nil and buf:text() ~= st.orig_text
+end
+
 local function leave_wdired(buf, st)
   release_state(buf, st)
   if not buf.alive then return false, nil end

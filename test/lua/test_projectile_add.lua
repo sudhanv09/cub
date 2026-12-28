@@ -132,6 +132,12 @@ do
   H.ok(known[all .. "/one"] and known[all .. "/group/two"], "repositories inside it are found")
   H.ok(not known[all .. "/one/vendored"], "nothing inside a repository")
   H.ok(not known[all .. "/plain"], "a plain folder is no project")
+  -- Through a symlink to a repository elsewhere.
+  assert(os.execute("mkdir -p '" .. tmp .. "/elsewhere/.git' && ln -s '" .. tmp .. "/elsewhere' '" .. all .. "/link'") == 0)
+  cub.commands.run("projectile_discover")
+  local linked = false
+  for _, root in ipairs(project.list()) do linked = linked or root == tmp .. "/elsewhere" end
+  H.ok(linked, "a linked repository is found where it really is")
   H.eq(project.root(all .. "/one/x"), all .. "/one", "files belong to the nearest project")
   H.eq(project.root(all .. "/plain/x"), all, "the rest to the added folder")
 end
