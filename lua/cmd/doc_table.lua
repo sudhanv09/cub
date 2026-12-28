@@ -43,11 +43,11 @@ local function table_at(buf, line)
   if not sec then return nil end
   local top = tree:line_start_of(sec)
   for _, b in ipairs(tree:blocks_sync(sec) or {}) do
-    local first, last = top + b.line, top + b.end_line - 1
+    local first, last = top + (b.body_line or b.line), top + b.end_line - 1
     if line >= first and line <= last then
       -- Up to the bar: a bullet or quote marks, then spaces.
       local function prefix()
-        local at = tree:start_of(sec) + b.start - buf:line_to_byte(first)
+        local at = tree:start_of(sec) + (b.body_start or b.start) - buf:line_to_byte(first)
         return at + #buf:line_text(first):match("^[ \t]*", at + 1)
       end
       if b.kind == "table" then

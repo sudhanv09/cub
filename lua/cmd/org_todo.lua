@@ -353,6 +353,22 @@ commands.define("org_deadline", function() set_planning("DEADLINE") end,
 
 -- The timestamp point is on: its start, finish and text.
 local function stamp_at(buf, pos)
+  if buf.major_mode == "org-mode" then
+    local tree = tree_of(buf)
+    local sec = tree:section_at(pos)
+    if sec then
+      local rel = pos - tree:start_of(sec)
+      for _, b in ipairs(tree:blocks_sync(sec) or {}) do
+        if b.start <= rel and rel < b.finish then
+          local k = b.kind
+          if k == "code_block" or k == "example" or k == "export"
+              or k == "comment" or k == "comment_block" or k == "fixed_width" then
+            return nil
+          end
+        end
+      end
+    end
+  end
   local ls, le = buf:line_bounds(buf:byte_to_line(pos))
   local text = buf:read(ls, le - ls)
   for s, stamp, e in text:gmatch("()([<%[]%d%d%d%d%-%d%d%-%d%d[^<>%[%]\n]*[>%]])()") do
@@ -367,6 +383,9 @@ local function shift_command(name, n, by_part, otherwise, description)
     local pos = v:point()
     local s, e, stamp = stamp_at(buf, pos)
     if not s then return commands.run(otherwise) end
+    if buf.read_only then echo.error("Buffer is read-only"); return end
+    local lo, hi = narrow.bounds(buf)
+    if s < lo or e > hi then echo.error("Outside narrowed region"); return end
     local new = org_date.shift_stamp(stamp, by_part and pos - s or nil, n)
     if new == stamp then return end
     edit.replace(buf, s, e, new)
@@ -693,32 +712,36 @@ commands.define("org_priority", function()
   })
   if not choice then return end
   local body, tagstr = split_tags(line_text, h)
-  local pstart, pend, pr = body:find("%[#([A-Z0-9]+)%]")
+  local stars = body:match("^(%*+)")
+  if not stars then echo.error("Not on a heading") return end
+  local rest_start = #stars + 1
+  local ws = body:match("^[ \t]*", rest_start)
+  local content = rest_start + #ws
+  local word = body:match("^%S+", content)
+  local kw_end
+  if word and word == h.todo then
+    local ch = body:sub(content + #word, content + #word)
+    if ch == "" or ch:match("[ \t]") then kw_end = content + #word - 1 end
+  end
+  local slot = content
+  if kw_end then
+    local ws2 = body:match("^[ \t]*", kw_end + 1)
+    slot = kw_end + 1 + #ws2
+  end
+  local pstart, pend, pr = body:find("^%[#([A-Z0-9])%]", slot)
   local new_body
   if pr then
-    local close = body:find("]", pstart, true)
     if choice == "remove" then
-      local after = close
+      local after = pend
       if body:sub(after + 1, after + 1) == " " then after = after + 1 end
       new_body = body:sub(1, pstart - 1) .. body:sub(after + 1)
     else
-      new_body = body:sub(1, pstart - 1) .. "[#" .. choice .. "]" .. body:sub(close + 1)
+      new_body = body:sub(1, pstart - 1) .. "[#" .. choice .. "]" .. body:sub(pend + 1)
     end
   else
     if choice == "remove" then
       echo.error("No priority cookie found in line")
       return
-    end
-    local stars = body:match("^(%*+)")
-    if not stars then echo.error("Not on a heading") return end
-    local rest_start = #stars + 1
-    local ws = body:match("^[ \t]*", rest_start)
-    local content = rest_start + #ws
-    local word = body:match("^%S+", content)
-    local kw_end
-    if word and word == h.todo then
-      local ch = body:sub(content + #word, content + #word)
-      if ch == "" or ch:match("[ \t]") then kw_end = content + #word - 1 end
     end
     if kw_end then
       new_body = body:sub(1, kw_end) .. " [#" .. choice .. "]" .. body:sub(kw_end + 1)

@@ -501,9 +501,11 @@ M.swallowed = false
 function M.reset()
   pending = {}
   twin = nil
+  local co = rks and rks.co or nil
   rks = nil
   deferred = {}
   end_transient()
+  if co then commands.resume(co, nil, nil, nil) end
 end
 
 local function read(single, what)

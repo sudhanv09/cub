@@ -241,12 +241,17 @@ local function accept(at, cand)
   local buf, item, encoding = at.buf, cand.item, cand.client.encoding
   local te = tbl(item.textEdit)
   local start = at.start
+  local finish = at.point
   if te then
-    local from = range_of(te).start
-    start = text.offset(buf, from.line, from.character, encoding)
+    local r = range_of(te)
+    start = text.offset(buf, r.start.line, r.start.character, encoding)
+    local te_end = text.offset(buf, r["end"].line, r["end"].character, encoding)
+    finish = math.max(at.point, te_end)
+    if finish < start then finish = start end
   end
+  local is_crlf = core.buf.crlf(buf.id)
   local new = te and te.newText or str(item.insertText) or str(item.label):match("^%s*(.*)$")
-  if core.buf.crlf(buf.id) then new = new:gsub("\r\n", "\n") end
+  if is_crlf then new = new:gsub("\r\n", "\n") end
   local stop
   if item.insertTextFormat == 2 then new, stop = M.plain_snippet(new) end
 
@@ -254,14 +259,17 @@ local function accept(at, cand)
     local line, character = text.position(buf, pos, encoding)
     return { line = line, character = character }
   end
-  local edits = { { range = { start = position(start), ["end"] = position(at.point) }, newText = new } }
+  local edits = { { range = { start = position(start), ["end"] = position(finish) }, newText = new } }
   local shift = 0
   for _, extra in ipairs(tbl(item.additionalTextEdits) or {}) do
     edits[#edits + 1] = extra
     local from, to = extra.range.start, extra.range["end"]
     local s = text.offset(buf, from.line, from.character, encoding)
     local f = text.offset(buf, to.line, to.character, encoding)
-    if f <= start then shift = shift + #extra.newText - (f - s) end
+    if f <= start then
+      local etext = is_crlf and extra.newText:gsub("\r\n", "\n") or extra.newText
+      shift = shift + #etext - (f - s)
+    end
   end
 
   local mark = undo.mark(buf)

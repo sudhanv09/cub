@@ -85,7 +85,10 @@ local ok, err = pcall(function()
   H.eq(buffer.current().name, "*Agenda*", "still in the agenda")
 
   -- Unsaved changes in the file's buffer count, and are not saved behind the user's back.
-  local work = buffer.find_by_path(path("work.org"))
+  H.eq(buffer.find_by_path(path("work.org")), nil, "temporary buffer was closed after saving")
+  local work = buffer.new("work.org")
+  assert(work:load(path("work.org")))
+  require("hooks").run("buffer_opened", work)
   edit.insert(work, work:len(), "* TODO Typed <2026-12-24 Thu>\n")
   H.keys("g")
   on("Typed")

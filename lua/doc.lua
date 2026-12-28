@@ -17,7 +17,7 @@
 --   preamble.  Use tree:start_of(section) / tree:abs_start(node) for document
 --   positions.  Bodies are parsed on demand and cached in section.blocks.
 --
---   A line matching ^%*+[ \t] starts a section regardless of context, so
+--   A line matching ^%*+  starts a section regardless of context, so
 --   splitting needs no parser context.  Prefix sums of section byte lengths and
 --   line counts are valid up to tree._prefix_n; an edit in section k lowers
 --   _prefix_n to k and they are extended lazily when asked.
@@ -595,7 +595,7 @@ function OrgTree:apply_edit(start, new_finish, old_len, read)
       local new_block = string.sub(old_sec_text, ls + 1, rel_start) .. ins .. string.sub(old_sec_text, rel_end + 1, le)
       local has_heading = false
       for line in (new_block .. "\n"):gmatch("([^\n]*)\n") do
-        if line:match("^%*+[ \t]") then has_heading = true break end
+        if line:match("^%*+ ") then has_heading = true break end
       end
       -- TODO keywords count outside of blocks only, so the lines around a block matter too.
       local todo_hit = false

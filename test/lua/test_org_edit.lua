@@ -374,7 +374,7 @@ H.eq(H.text(), before, "M-Up restores item order")
 reset("* H [0/2]\n- [ ] p [0/2]\n  - [ ] a\n  - [X] b\n", 2, 4)
 before = H.text()
 H.keys("C-c C-c")
-H.eq(H.text(), "* H [0/1]\n- [X] p [2/2]\n  - [X] a\n  - [X] b\n",
+H.eq(H.text(), "* H [1/1]\n- [X] p [2/2]\n  - [X] a\n  - [X] b\n",
   "checkbox toggles and updates parent and cookies")
 undo_restores(before, "checkbox toggle")
 

@@ -329,9 +329,9 @@ function M.kill(b)
     end
   end
   b.alive = false
-  cbuf.free(b.id)
   recompute_file_names()
   hooks.run("buffer_killed", b)
+  cbuf.free(b.id)
 
   if was_current then
     if #buffers > 0 then

@@ -758,16 +758,13 @@ end
 
 local finish
 
--- Ends session s (and any session opened inside it), restores what it replaced and hands
--- `value` to its suspended command.
-function finish(s, value)
-  if s.done then return end
-  while sessions[#sessions] ~= s do finish(sessions[#sessions], nil) end
+local function teardown(s)
   s.done = true
   cancel_async(s)
-  if s.on_done then s.on_done(s.state) end
+  local ok, err = true, nil
+  if s.on_done then ok, err = pcall(s.on_done, s.state) end
   completion_list.hide()
-  sessions[#sessions] = nil
+  if sessions[#sessions] == s then sessions[#sessions] = nil end
   by_buf[s.buf] = nil
   keymap.pop(s.map)
   local outer = sessions[#sessions]
@@ -802,7 +799,17 @@ function finish(s, value)
   s.view:destroy()
   buffer.kill(s.buf)
   echo.clear()
+  return ok, err
+end
+
+-- Ends session s (and any session opened inside it), restores what it replaced and hands
+-- `value` to its suspended command.
+function finish(s, value)
+  if s.done then return end
+  while sessions[#sessions] ~= s do finish(sessions[#sessions], nil) end
+  local ok, err = teardown(s)
   commands.resume(s.co, value)
+  if not ok then error(err, 0) end
 end
 
 -- Accepts value as Enter does: remembers it in the history and ends the session.
@@ -1024,9 +1031,15 @@ function M.read(label, opts)
   buffer.set_current(buf)
   require("window").set_minibuffer(s.view)
   echo.clear()
-  if s.source then refresh_source(s, initial) end
-  draw(s)
-  notify_select(s)
+  local ok, err = pcall(function()
+    if s.source then refresh_source(s, initial) end
+    draw(s)
+    notify_select(s)
+  end)
+  if not ok then
+    teardown(s)
+    error(err, 0)
+  end
   return coroutine.yield()
 end
 

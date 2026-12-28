@@ -731,7 +731,8 @@ test("workspace edits: unopened files, versions, file operations asked first", f
   H.eq(applied, false)
   H.ok(why:match("changed since"), why)
   H.eq(buf:text(), "xalpha\n")
-  H.eq(lsp.buffer_of(u("other.txt")):text(), "beta\n", "nothing applied")
+  H.eq(lsp.buffer_of(u("other.txt")), nil, "unopened buffer closed on abort")
+  H.eq(read_file(dir .. "/other.txt"), "beta\n", "nothing applied")
 
   H.eq(lsp.apply_workspace_edit({ documentChanges = {
     doc_edit("w.txt", c:version(buf), te(0, 0, 0, 1, "")),

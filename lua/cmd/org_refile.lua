@@ -111,7 +111,7 @@ local function add_headings(places, text, file, name, skip_from, skip_to)
   if text:sub(1, 1) ~= "*" and not text:find("\n*", 1, true) then return end
   local line, above = 0, {}
   for content in (text .. "\n"):gmatch("([^\n]*)\n") do
-    local stars, title = content:match("^(%*+)[ \t]+(.-)[ \t\r]*$")
+    local stars, title = content:match("^(%*+) +(.-)[ \t\r]*$")
     if stars and not (skip_from and line >= skip_from and line <= skip_to) then
       title = title:gsub("[ \t]+:[^%s]+:$", "")
       for level = #above, #stars, -1 do above[level] = nil end

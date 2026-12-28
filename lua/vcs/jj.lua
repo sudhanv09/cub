@@ -1005,12 +1005,13 @@ local function text_lines(s)
 end
 
 function M.base(job, path, cb)
-  job:run(read("file", "show", "-r", "@-", "--", path), { parse = true }, function(r)
+  local fs = M.fileset(path)
+  job:run(read("file", "show", "-r", "@-", "--", fs), { parse = true }, function(r)
     if r.code == 0 then return cb(r.out) end
     local message = failure(r)
     if r.code == 127 or not message:find("No such path", 1, true) then return cb(nil, message) end
     -- Not in the parent: a file jj tracks in @ is all new, one it does not list has no marks.
-    job:run(read("file", "list", "-r", "@", "-T", [[self.path() ++ "\0"]], "--", path),
+    job:run(read("file", "list", "-r", "@", "-T", [[self.path() ++ "\0"]], "--", fs),
       { parse = true }, function(l)
         if l.code == 0 then
           for record in l.out:gmatch("([^%z]*)%z") do
@@ -1052,7 +1053,7 @@ end
 
 function M.blame(job, path, content, rev, handlers)
   local revset = rev or "@-"
-  job:run(read("file", "show", "-r", revset, "--", path), { parse = true }, function(shown)
+  job:run(read("file", "show", "-r", revset, "--", M.fileset(path)), { parse = true }, function(shown)
     if shown.code ~= 0 then
       local message = failure(shown)
       if shown.code == 127 then

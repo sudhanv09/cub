@@ -703,7 +703,7 @@ local function replace_ops(buf, e, encoding)
   return out
 end
 
-function M.apply_text_edits(buf, edits, encoding)
+local function validate_text_edits(buf, edits, encoding)
   if not buf.alive then return nil, "the buffer is gone" end
   if buf.read_only then return nil, buf.name .. " is read-only" end
   if text.lone_cr(buf) then
@@ -718,6 +718,12 @@ function M.apply_text_edits(buf, edits, encoding)
     if not ops then return nil, why end
     for _, op in ipairs(ops) do all[#all + 1] = op end
   end
+  return all
+end
+
+function M.apply_text_edits(buf, edits, encoding)
+  local all, message = validate_text_edits(buf, edits, encoding)
+  if not all then return nil, message end
   local mark = undo.mark(buf)
   local ok, err = pcall(function()
     -- From the end, so that the positions of the earlier ones stay right.
@@ -916,14 +922,51 @@ local function run_operations(ops, c, encoding, has_file_ops, known)
     checked[buf] = true
   end
   local ok, err = pcall(function()
-    -- Without file operations everything is checked before anything is changed.
-    if not has_file_ops then
-      for _, op in ipairs(ops) do
-        local buf = edit_target(local_path(op.uri), opened)
-        check(buf)
-        check_version(c, buf, op.version)
-        local list, message = plan(buf, op.edits, encoding)
-        if not list then error(buf.name .. ": " .. message, 0) end
+    -- Pre-validate all operations we can before mutating any buffer or file.
+    local vexists_map = {}
+    local function vexists(path)
+      if vexists_map[path] ~= nil then return vexists_map[path] end
+      return exists(path)
+    end
+    local pre_edited = {}
+    for _, op in ipairs(ops) do
+      if op.kind then
+        local options = op.options or {}
+        if op.kind == "create" then
+          local path = local_path(op.uri)
+          if vexists(path) and not options.overwrite and not options.ignoreIfExists then
+            error(path .. " exists", 0)
+          end
+          vexists_map[path] = true
+        elseif op.kind == "rename" then
+          local from, to = local_path(op.oldUri), local_path(op.newUri)
+          if not vexists(from) then error(from .. ": cannot rename", 0) end
+          if vexists(to) and not options.overwrite and not options.ignoreIfExists then
+            error(to .. " exists", 0)
+          end
+          vexists_map[from] = false
+          vexists_map[to] = true
+        elseif op.kind == "delete" then
+          local path = local_path(op.uri)
+          if not vexists(path) and not options.ignoreIfNotExists then
+            error(path .. " does not exist", 0)
+          end
+          vexists_map[path] = false
+        else
+          error("unknown file operation " .. tostring(op.kind), 0)
+        end
+      else
+        local path = local_path(op.uri)
+        -- If a prior file op touched this path (or an earlier text edit mutated it),
+        -- validate it when we reach it; otherwise fully pre-validate now.
+        if vexists_map[path] == nil and not pre_edited[path] then
+          local buf = edit_target(path, opened)
+          check(buf)
+          check_version(c, buf, op.version)
+          local all, message = validate_text_edits(buf, op.edits, encoding)
+          if not all then error(buf.name .. ": " .. message, 0) end
+          pre_edited[path] = true
+        end
       end
     end
     local versions_checked = {}
@@ -948,7 +991,23 @@ local function run_operations(ops, c, encoding, has_file_ops, known)
   for buf, mark in pairs(marks) do
     if buf.alive then undo.amalgamate(buf, mark) end
   end
-  if ok and c then
+  if not ok then
+    -- Abort: revert any buffer edits applied before the failure and close newly opened buffers.
+    local opened_set = {}
+    for _, buf in ipairs(opened) do opened_set[buf] = true end
+    for buf, old in pairs(before) do
+      if buf.alive and buf.gen ~= old and not opened_set[buf] then
+        pcall(undo.undo, buf)
+      end
+    end
+    for _, buf in ipairs(opened) do
+      if buf.alive then buffer.kill(buf) end
+    end
+    M.log("workspace edit: " .. tostring(err))
+    echo.error("Edit not applied: " .. tostring(err))
+    return false, tostring(err)
+  end
+  if c then
     for buf, old in pairs(before) do
       if buf.alive and buf.gen ~= old then
         for _, guard in ipairs(command_guards[c] or {}) do
@@ -964,11 +1023,6 @@ local function run_operations(ops, c, encoding, has_file_ops, known)
   end
   if unsaved > 0 then
     echo.show(("Edited %d file%s not open before; save with C-x s"):format(unsaved, unsaved == 1 and "" or "s"))
-  end
-  if not ok then
-    M.log("workspace edit: " .. tostring(err))
-    echo.error("Edit not applied: " .. tostring(err))
-    return false, tostring(err)
   end
   return true
 end

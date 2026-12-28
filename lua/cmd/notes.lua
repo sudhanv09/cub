@@ -33,6 +33,7 @@ local core = require "core"
 local decor = require "decor"
 local dired = require "dired"
 local echo = require "echo"
+local narrow = require "narrow"
 local edit = require "edit"
 local faces = require "faces"
 local fileops = require "fileops"
@@ -315,8 +316,17 @@ local function find_open_journal(dir, today)
 end
 
 local function append_time_heading(buf, format, t)
+  if buf.read_only then
+    echo.error("Buffer is read-only")
+    return
+  end
   local heading = (format == "markdown" and "# " or "* ") .. os.date("%H:%M", t)
   local text = buf:text()
+  local lo, hi = narrow.bounds(buf)
+  if #text < lo or #text > hi then
+    echo.error("Outside narrowed region")
+    return
+  end
   local prefix = ""
   if #text > 0 then
     if text:sub(-1) ~= "\n" then prefix = "\n\n"
@@ -479,6 +489,19 @@ local function note_title(entry)
 end
 
 commands.define("notes_insert_link", function()
+  local buf = buffer.current()
+  local v = view.current()
+  if not buf or not v then return end
+  if buf.read_only then
+    echo.error("Buffer is read-only")
+    return
+  end
+  local lo, hi = narrow.bounds(buf)
+  local pos = v:point()
+  if pos < lo or pos > hi then
+    echo.error("Outside narrowed region")
+    return
+  end
   local dir = notes_dir()
   if not dir then return end
   if not dir_exists(dir) then
@@ -492,13 +515,22 @@ commands.define("notes_insert_link", function()
   end
   local cand = prompt_note("Insert note link", entries, false)
   if not cand then return end
-  local buf = buffer.current()
-  local v = view.current()
+  buf = buffer.current()
+  v = view.current()
   if not buf or not v then return end
+  if buf.read_only then
+    echo.error("Buffer is read-only")
+    return
+  end
+  lo, hi = narrow.bounds(buf)
+  pos = v:point()
+  if pos < lo or pos > hi then
+    echo.error("Outside narrowed region")
+    return
+  end
   local entry = cand.data.entry
   local title = note_title(entry)
   local text = notes.format_link(entry.id, title, notes.format_for_buffer(buf))
-  local pos = v:point()
   edit.insert(buf, pos, text)
   v:set_point(pos + #text)
 end, "Insert a link to a note at point")

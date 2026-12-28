@@ -852,10 +852,17 @@ local function compute_spans(buf, tree, first_line, last_line)
                 if ps then add(bs + ps - 1, bs + pe, "org_scheduled", 0) end
               end
             end
+            local bbl = sl + (b.body_line or b.line)
+            if bbl > bl then
+              for al = bl, bbl - 1 do
+                local als, ale = buf:line_bounds(al)
+                add(als, ale, "org_keyword", 0)
+              end
+            end
             if fmt.block_marker_kinds[kind] then
-              local l1s, l1e = buf:line_bounds(bl)
+              local l1s, l1e = buf:line_bounds(bbl)
               add(l1s, l1e, "org_block_marker", 0)
-              if bel > bl then
+              if bel > bbl then
                 local l2s, l2e = buf:line_bounds(bel)
                 add(l2s, l2e, "org_block_marker", 0)
               end
@@ -988,9 +995,10 @@ local function doc_range_at(buf, line)
   end
   local blocks = tree:blocks_sync(sec)
   for _, b in ipairs(blocks or {}) do
-    if fmt.foldable_blocks[b.kind] and sl + b.line == line then
+    local bl = sl + (b.body_line or b.line)
+    if fmt.foldable_blocks[b.kind] and bl == line then
       local e = sl + b.end_line - 1
-      if e > sl + b.line and e < buf:line_count() then return sl + b.line, e end
+      if e > bl and e < buf:line_count() then return bl, e end
     end
   end
   return nil
@@ -1159,7 +1167,8 @@ local function block_at_line(buf, tree, sec, line)
   local sl = tree:line_start_of(sec)
   local blocks = tree:blocks_sync(sec)
   for _, b in ipairs(blocks or {}) do
-    if fmt.foldable_blocks[b.kind] and sl + b.line == line then
+    local bl = sl + (b.body_line or b.line)
+    if fmt.foldable_blocks[b.kind] and bl == line then
       local e = sl + b.end_line - 1
       if e > line and e < buf:line_count() then return line, e end
     end
@@ -2129,15 +2138,16 @@ local function cookie_edits_on_line(buf, line, done, total, edits)
   end
 end
 
-local function item_checkbox_state(item)
+local function item_checkbox_state(item, overrides)
+  if overrides and overrides[item] ~= nil then return overrides[item] end
   return item and item.checkbox or nil
 end
 
-local function count_children(sec, item)
+local function count_children(sec, item, overrides)
   local kids = list_item_children(sec, item)
   local total, done = 0, 0
   for _, k in ipairs(kids) do
-    local st = item_checkbox_state(k)
+    local st = item_checkbox_state(k, overrides)
     if st then
       total = total + 1
       if st == "on" then done = done + 1 end
@@ -2146,13 +2156,13 @@ local function count_children(sec, item)
   return done, total
 end
 
-local function count_heading_items(sec, tree)
+local function count_heading_items(sec, tree, overrides)
   local blocks = tree:blocks_sync(sec)
   local total, done = 0, 0
   for _, b in ipairs(blocks or {}) do
     if b.kind == "list" and b.parent == nil then
       for _, it in ipairs(b.items) do
-        local st = item_checkbox_state(it)
+        local st = item_checkbox_state(it, overrides)
         if st then
           total = total + 1
           if st == "on" then done = done + 1 end
@@ -2165,13 +2175,16 @@ end
 
 collect_parent_updates = function(buf, tree, sec, item, edits)
   local sec_start = tree:start_of(sec)
+  local overrides = {}
   local ancestor = item and item.parent and item.parent.parent
   while ancestor and ancestor.kind == "item" do
-    local done, total = count_children(sec, ancestor)
+    local done, total = count_children(sec, ancestor, overrides)
     if total > 0 then
       if ancestor.checkbox then
         local c = ORG.checkbox
-        local want = done == total and c.on or (done == 0 and c.off or c.trans)
+        local new_state = done == total and "on" or (done == 0 and "off" or "trans")
+        overrides[ancestor] = new_state
+        local want = c[new_state]
         local as = sec_start + ancestor.checkbox_start
         local ae = sec_start + ancestor.checkbox_finish
         if buf:read(as, ae - as) ~= want then
@@ -2184,7 +2197,7 @@ collect_parent_updates = function(buf, tree, sec, item, edits)
     ancestor = ancestor.parent and ancestor.parent.parent
   end
   if sec.heading then
-    local done, total = count_heading_items(sec, tree)
+    local done, total = count_heading_items(sec, tree, overrides)
     if total > 0 then
       cookie_edits_on_line(buf, tree:line_start_of(sec), done, total, edits)
     end

@@ -272,7 +272,11 @@ local keymap_cache = setmetatable({}, { __mode = "k" }) -- buf -> { gen = n, map
 local EMPTY_MAPS = {}
 
 local function non_empty_map(map)
-  return map ~= nil and type(map.keys) == "table" and next(map.keys) ~= nil
+  return map ~= nil and (
+    (type(map.keys) == "table" and next(map.keys) ~= nil)
+    or map.text ~= nil
+    or map.default ~= nil
+  )
 end
 
 function M.keymaps_for(buf)

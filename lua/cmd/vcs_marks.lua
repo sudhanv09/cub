@@ -695,9 +695,18 @@ commands.define("vcs_revert_change", function()
   local old = old_text_of(st, r)
   local h = r.h
   if h[4] == 0 then
-    local at_line = math.min(h[3] - 1, buf:line_count() - 1)
-    local pos = at_line < buf:line_count() and buf:line_to_byte(at_line) or buf:len()
-    edit.insert(buf, pos, old)
+    local at_line = h[3] - 1
+    if at_line >= buf:line_count() then
+      local pos = buf:len()
+      local ins = old
+      if pos > 0 and buf:read(pos - 1, 1) ~= "\n" then
+        ins = "\n" .. ins
+      end
+      edit.insert(buf, pos, ins)
+    else
+      local pos = buf:line_to_byte(math.max(0, at_line))
+      edit.insert(buf, pos, old)
+    end
   else
     local start_line = math.max(0, h[3] - 1)
     local end_line = start_line + h[4]

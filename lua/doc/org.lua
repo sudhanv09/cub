@@ -231,13 +231,13 @@ local function line_starts_element(p, i)
     end
   end
   if is_blank(t) then return true end
-  if t:match("^%*+ ") or t:match("^%*\t") or t == "*" then return true end
+  if t:match("^%*+ ") then return true end
   local bname = block_begin_name(t)
   if bname then
     for j = i + 1, p.n do
       if p.tick and j % 128 == 0 then p.tick() end
       local tt = p.lines[j].text
-      if tt:match("^%*+[ \t]") then break end
+      if tt:match("^%*+ ") then break end
       local en = block_end_name(tt)
       if en and en == bname then return true end
     end
@@ -250,7 +250,7 @@ local function line_starts_element(p, i)
     for j = i + 1, p.n do
       if p.tick and j % 128 == 0 then p.tick() end
       local tt = p.lines[j].text
-      if tt:match("^%*+[ \t]") then break end
+      if tt:match("^%*+ ") then break end
       if tt:match("^[ \t]*:END:[ \t]*$") then return true end
     end
   end
@@ -277,7 +277,7 @@ local function find_block_end(p, begin_idx, name, last)
   for j = begin_idx + 1, last or p.n do
     if p.tick and j % 32 == 0 then p.tick() end
     local t = p.lines[j].text
-    if t:match("^%*+[ \t]") then return nil end
+    if t:match("^%*+ ") then return nil end
     local ename = block_end_name(t)
     if ename and ename == want then return j end
   end
@@ -662,9 +662,11 @@ local function org_inline(p, cs, ce, radio, inside_link)
         local found = string.find(text, close, pos + 3, true)
         if found then
           local close0 = found - 1
-          text_node(pos, pos)
-          push { kind = "math", start = pos, finish = close0 + 2, value = sub(pos, close0 + 2) }
-          consumed = close0 + 2
+          if close0 + 2 <= ce then
+            text_node(pos, pos)
+            push { kind = "math", start = pos, finish = close0 + 2, value = sub(pos, close0 + 2) }
+            consumed = close0 + 2
+          end
         end
       end
     end
@@ -672,12 +674,14 @@ local function org_inline(p, cs, ce, radio, inside_link)
       local found = string.find(text, "}}}", pos + 4, true)
       if found then
         local close0 = found - 1
-        local inner = sub(pos + 4, close0)
-        if inner:match("^[A-Za-z][A-Za-z0-9_-]*$")
-            or inner:match("^[A-Za-z][A-Za-z0-9_-]*%(.*%)$") then
-          text_node(pos, pos)
-          push { kind = "macro", start = pos, finish = close0 + 3, value = sub(pos, close0 + 3) }
-          consumed = close0 + 3
+        if close0 + 3 <= ce then
+          local inner = sub(pos + 4, close0)
+          if inner:match("^[A-Za-z][A-Za-z0-9_-]*$")
+              or inner:match("^[A-Za-z][A-Za-z0-9_-]*%(.*%)$") then
+            text_node(pos, pos)
+            push { kind = "macro", start = pos, finish = close0 + 3, value = sub(pos, close0 + 3) }
+            consumed = close0 + 3
+          end
         end
       end
     end
@@ -685,16 +689,18 @@ local function org_inline(p, cs, ce, radio, inside_link)
       local found = string.find(text, "@@", pos + 3, true)
       if found then
         local close0 = found - 1
-        text_node(pos, pos)
-        push { kind = "export_snippet", start = pos, finish = close0 + 2, value = sub(pos, close0 + 2) }
-        consumed = close0 + 2
+        if close0 + 2 <= ce then
+          text_node(pos, pos)
+          push { kind = "export_snippet", start = pos, finish = close0 + 2, value = sub(pos, close0 + 2) }
+          consumed = close0 + 2
+        end
       end
     end
     if not consumed and c == "$" then
       local close = string.find(text, "$", pos + 2, true)
       if close then
         local close0 = close - 1
-        if close0 <= ce and close0 > pos + 1 then
+        if close0 + 1 <= ce and close0 > pos + 1 then
           local inner = sub(pos + 1, close0)
           if inner ~= "" and not inner:find("\n") and not inner:match("^%s") and not inner:match("%s$") then
             text_node(pos, pos)
@@ -1031,7 +1037,7 @@ parse_elements = function(p, l1, l2, parent, opts)
       while j <= l2 and is_affiliated_line(p.lines[j].text) do j = j + 1 end
       local absorb = false
       if j > aff_start and j <= l2 and not is_blank(p.lines[j].text)
-          and not p.lines[j].text:match("^%*+[ \t]") then
+          and not p.lines[j].text:match("^%*+ ") then
         local nxt = p.lines[j].text
         if not (nxt:match("^[ \t]*#[ \t]") or nxt:match("^[ \t]*#$")) then
           absorb = true
@@ -1045,6 +1051,8 @@ parse_elements = function(p, l1, l2, parent, opts)
         node, nxt = parse_one(p, j, l2, parent, opts)
         p.allow_property_drawer = saved_allow
         if node then
+          node.body_start = node.start
+          node.body_line = node.line
           node.start = p.lines[aff_start].start
           node.line = aff_start - 1
         else
@@ -1127,9 +1135,8 @@ parse_one = function(p, i, stop_line, parent, opts)
             node.arguments = bparams
           else
             node.language = lang
-            local args = {}
             for tok in rest:gmatch("%S+") do
-              if tok:match("^%-") then args.switches[#args.switches + 1] = tok
+              if tok:match("^%-") then node.switches[#node.switches + 1] = tok
               else break end
             end
             -- keep the raw remainder after switches as arguments
@@ -1208,7 +1215,7 @@ parse_one = function(p, i, stop_line, parent, opts)
     local endline
     for j = i + 1, stop_line do
       if p.lines[j].text:match("^[ \t]*:END:[ \t]*$") then endline = j break end
-      if p.lines[j].text:match("^%*+[ \t]") then break end
+      if p.lines[j].text:match("^%*+ ") then break end
     end
     if endline then
       local is_props = dname == "PROPERTIES" and allow_props
@@ -1282,7 +1289,7 @@ parse_one = function(p, i, stop_line, parent, opts)
     for j = i + 1, p.n do
       if p.tick and j % 128 == 0 then p.tick() end
       local tt = p.lines[j].text
-      if tt:match("^%*+[ \t]") then break end
+      if tt:match("^%*+ ") then break end
       if tt:match("^[ \t]*#%+[Ee][Nn][Dd]:?[ \t]*$") then endline = j break end
     end
     if endline then
@@ -1471,9 +1478,9 @@ local function todo_values(text)
       values.typ[#values] = key == "TYP_TODO" or nil
     elseif name and VERBATIM[name] and not unclosed[name] then
       local j = i + 1
-      while lines[j] and not lines[j]:find("^%*+[ \t]") and block_end_name(lines[j]) ~= name do j = j + 1 end
+      while lines[j] and not lines[j]:find("^%*+ ") and block_end_name(lines[j]) ~= name do j = j + 1 end
       if lines[j] and block_end_name(lines[j]) == name then i = j else unclosed[name] = true end
-    elseif line:find("^%*+[ \t]") then
+    elseif line:find("^%*+ ") then
       unclosed = {}
     end
     i = i + 1
@@ -1482,7 +1489,7 @@ local function todo_values(text)
 end
 
 -- Splits an Org document into sections: the preamble (if non-empty), then one
--- section per line matching ^%*+[ \t], whatever stands before it.  Bodies are
+-- section per line matching ^%*+ , whatever stands before it.  Bodies are
 -- not parsed here.  Returns sections and the document's TODO keyword set.
 function M.split(text)
   local sections = {}

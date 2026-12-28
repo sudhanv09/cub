@@ -300,6 +300,7 @@ function M.amalgamate(buf, mark)
   if not step or not done[base + 2] then return end
   step.state = done[#done].state
   st.chain = nil
+  st.narrow_chain = nil
   for i = base + 2, #done do
     local part = done[i]
     done[i] = nil
@@ -701,6 +702,7 @@ function M.undo_in_region(buf, s, e)
     st.chain = { i = #st.done, hunks = {}, s = s, e = e, count = 0 }
   end
   local chain = st.chain
+  if not chain then return nil end
   local narrow = package.loaded.narrow
   if narrow and narrow.active and narrow.active(buf) then
     local lo, hi = narrow.bounds(buf)
@@ -734,6 +736,7 @@ end
 
 function M.redo_region(buf)
   local st = states[buf]
+  if not st or not st.chain or #st.done == 0 then return nil end
   local step = st.done[#st.done]
   local inv = inverse(step)
   check_step_in_narrow(buf, inv)

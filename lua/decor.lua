@@ -344,22 +344,29 @@ end
 hooks.add("before_change", function(buf, start)
   local st = states[buf]
   if st == nil or #st.names == 0 then return end
-  st.pre_line_count = buf:line_count()
-  st.pre_start_line = buf:byte_to_line(start)
+  local stack = st.pre_edits
+  if not stack then
+    stack = {}
+    st.pre_edits = stack
+  end
+  stack[#stack + 1] = {
+    line_count = buf:line_count(),
+    start_line = buf:byte_to_line(start),
+  }
 end)
 
 hooks.add("after_change", function(buf, start, new_finish, old_len)
   local st = states[buf]
-  if st == nil or st.pre_line_count == nil then return end
+  if st == nil or not st.pre_edits or #st.pre_edits == 0 then return end
+  local pre = table.remove(st.pre_edits)
   local delta = new_finish - start - old_len
-  local dl = buf:line_count() - st.pre_line_count
-  st.pre_line_count = nil
+  local dl = buf:line_count() - pre.line_count
   local names, by_name = st.names, st.by_name
   local snapshot = {}
   for i = 1, #names do
     local name = names[i]
     snapshot[i] = name
-    shift_namespace(by_name[name], start, old_len, delta, st.pre_start_line, dl)
+    shift_namespace(by_name[name], start, old_len, delta, pre.start_line, dl)
   end
   st.gen = bump()
   for i = 1, #snapshot do

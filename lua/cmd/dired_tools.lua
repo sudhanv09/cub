@@ -775,9 +775,14 @@ local function unzip_name(path)
   return (path:gsub("[%[%*%?]", "[%0]"))
 end
 
+-- tar treats a leading '-' in a filename as an option.
+local function tar_file(path)
+  return path:sub(1, 1) == "-" and ("./" .. path) or path
+end
+
 local function member_names(task, plan)
   local kind, names = plan.format[2], {}
-  local argv = kind == "tar" and { "tar", "-tf", plan.src }
+  local argv = kind == "tar" and { "tar", "-tf", tar_file(plan.src) }
     or kind == "zip" and { "unzip", "-Z1", unzip_name(plan.src) }
     or { "7z", "l", "-slt", "-ba", "-spd", "-p", "--", plan.src }
   local code, out, err = await(task, argv)
@@ -876,7 +881,7 @@ local function carry_out(task, plan)
   local unsafe = M.unsafe_member(names)
   if unsafe then return nil, "not unpacked, " .. unsafe end
   local kind = plan.format[2]
-  local argv = kind == "tar" and { "tar", "-xf", plan.src, "-C", tmp }
+  local argv = kind == "tar" and { "tar", "-xf", tar_file(plan.src), "-C", tmp }
     or kind == "zip" and { "unzip", "-q", "-^", "-P", "", unzip_name(plan.src), "-d", tmp }
     or { "7z", "x", "-bd", "-y", "-spd", "-p", "-o" .. tmp, "--", plan.src }
   ok, err = run(argv)
@@ -1161,6 +1166,17 @@ local function stop_search()
   return false
 end
 
+local function utf8_truncate(s, max_bytes)
+  if #s <= max_bytes then return s end
+  local n = max_bytes
+  while n > 0 do
+    local b = s:byte(n + 1)
+    if b < 0x80 or b >= 0xC0 then break end
+    n = n - 1
+  end
+  return s:sub(1, n)
+end
+
 local function start_search(buf, query, pattern_mode, files, dir)
   stop_search()
   set_contents(buf, "", nil, "dired_search")
@@ -1211,7 +1227,7 @@ local function start_search(buf, query, pattern_mode, files, dir)
           if not found or not found[1] then return end
           if not counted then counted, matched_files = true, matched_files + 1 end
           local head = visible(label) .. ":" .. number .. ": "
-          local shown = line:sub(1, LINE_SHOWN)
+          local shown = utf8_truncate(line, LINE_SHOWN)
           for _, m in ipairs(found) do
             if m.finish > m.start and m.start < #shown then
               spans[#spans + 1] = {

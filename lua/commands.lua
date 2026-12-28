@@ -313,8 +313,9 @@ local function make_key_event(key)
   local ev = core_mod.ffi.new("CubEvent")
   ev.kind = core_mod.EV.KEY
   ev.mods = mods
-  ev.key_len = #name
-  core_mod.ffi.copy(ev.key, name, math.min(#name, 15))
+  local n = math.min(#name, 15)
+  ev.key_len = n
+  core_mod.ffi.copy(ev.key, name, n)
   return ev
 end
 
@@ -323,8 +324,9 @@ local function make_text_event(text)
   local ev = core_mod.ffi.new("CubEvent")
   ev.kind = core_mod.EV.TEXT
   ev.mods = 0
-  ev.text_len = #text
-  core_mod.ffi.copy(ev.text, text, math.min(#text, 15))
+  local n = math.min(#text, 15)
+  ev.text_len = n
+  core_mod.ffi.copy(ev.text, text, n)
   return ev
 end
 

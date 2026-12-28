@@ -1042,11 +1042,11 @@ parse_blocks = function(p, views, parent, opts)
               item_finish = p.lines[item_views[#item_views].li].finish
             end
             local last_view = item_views[#item_views]
-            local last_li = last_view.li
-            local item = mk(p, "item", list, item_start, p.lines[last_li].finish, vv.li, last_li,
+            local item_last_li = last_view.li
+            local item = mk(p, "item", list, item_start, p.lines[item_last_li].finish, vv.li, item_last_li,
               { bullet = (lm2.ordered and (lm2.bullet .. " ") or (lm2.bullet .. " ")),
                 ordered = lm2.ordered == true, counter = lm2.num, checkbox = item_checkbox,
-                content_start = view_abs_start(p, item_views[1]), content_end = p.lines[last_li].start + #p.lines[last_li].text })
+                content_start = view_abs_start(p, item_views[1]), content_end = p.lines[item_last_li].start + #p.lines[item_last_li].text })
             items[#items + 1] = item
             parse_blocks(p, item_views, item, opts)
             j = k

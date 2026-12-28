@@ -377,7 +377,7 @@ local function press_left(ev)
 end
 
 local function press_middle(ev)
-  local kind, a = hit(ev.x, ev.y)
+  local kind, a, b = hit(ev.x, ev.y)
   local v
   if kind == "minibuffer" then
     v = window.minibuffer_view()
