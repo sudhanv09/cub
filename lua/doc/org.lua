@@ -1712,7 +1712,10 @@ function M.radio_targets(tree)
   for _, sec in ipairs(tree.sections or {}) do
     append_values(section_radio_targets(tree, sec), seen, list)
   end
-  table.sort(list, function(a, b) return #a > #b end)
+  table.sort(list, function(a, b)
+    if #a ~= #b then return #a > #b end
+    return a < b
+  end)
   tree._radio_targets = list
   tree._radio_version = (tree._radio_version or 0) + 1
   return list
@@ -1743,7 +1746,10 @@ function M.sections_changed(tree, removed, added)
       for _, sec in ipairs(tree.sections or {}) do
         append_values(section_radio_targets(tree, sec), seen, list)
       end
-      table.sort(list, function(a, b) return #a > #b end)
+      table.sort(list, function(a, b)
+    if #a ~= #b then return #a > #b end
+    return a < b
+  end)
       tree._radio_targets = list
       tree._radio_version = (tree._radio_version or 0) + 1
     end
