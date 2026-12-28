@@ -171,4 +171,8 @@ const LuaModule[*] LUA_MODULES = {
   { "pkgs.meow.commands", $embed("../pkgs/meow/commands.lua") },
   { "pkgs.meow.keypad", $embed("../pkgs/meow/keypad.lua") },
   { "pkgs.meow.beacon", $embed("../pkgs/meow/beacon.lua") },
+  { "pkgs.projectile", $embed("../pkgs/projectile/init.lua") },
+  { "pkgs.projectile.needs", $embed("../pkgs/projectile/needs.lua") },
+  { "pkgs.projectile.session", $embed("../pkgs/projectile/session.lua") },
+  { "pkgs.projectile.bookmarks", $embed("../pkgs/projectile/bookmarks.lua") },
 };
