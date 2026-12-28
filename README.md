@@ -36,6 +36,15 @@ curl -fsSL https://github.com/sudhanv09/cub/releases/latest/download/cub-linux-x
 
 For a specific version, replace `latest/download` with `download/v0.7.7`.
 
+From `0.8.0` on, the archive also has a desktop entry and icon, for application menus:
+
+```sh
+curl -fsSL https://github.com/sudhanv09/cub/releases/latest/download/cub-linux-x86_64.tar.gz \
+  | tar -xz -C ~/.local --strip-components=1 cub-linux-x86_64/share
+```
+
+From a source checkout: `cp -r share ~/.local/`. The entry starts `cub` from your `PATH`.
+
 ## Build & Test
 
 Requires the [C3 compiler](https://c3-lang.org/) (`c3c`), a C compiler, `make`, and Wayland/X11 dev libraries (`wayland-client`, `wayland-cursor`, `wayland-egl`, `xkbcommon`, `X11`). LuaJIT is vendored in `vendor/luajit` and linked statically.

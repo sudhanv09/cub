@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=cub
+GenericName=Text Editor
+Comment=Edit text and code
+Exec=cub %F
+Icon=cub
+Terminal=false
+StartupNotify=false
+StartupWMClass=cub
+Categories=Utility;TextEditor;
+Keywords=text;editor;code;org;markdown;

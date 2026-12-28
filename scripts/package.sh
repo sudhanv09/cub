@@ -12,6 +12,7 @@ rm -rf "build/$name"
 mkdir -p "build/$name"
 strip -o "build/$name/cub" build/cub
 cp LICENSE "build/$name/"
+cp -r share "build/$name/" # desktop entry and icons, laid out as in ~/.local/share
 cp vendor/luajit/COPYRIGHT "build/$name/LICENSE.luajit"
 cp vendor/tree-sitter/LICENSE "build/$name/LICENSE.tree-sitter"
 "build/$name/cub" --batch test/lua/test_abi.lua # stripping must not lose what LuaJIT looks up by name
