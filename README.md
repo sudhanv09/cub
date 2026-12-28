@@ -35,9 +35,9 @@ curl -fsSL https://github.com/sudhanv09/cub/releases/latest/download/cub-linux-x
   | tar -xz -C ~/.local/bin --strip-components=1 cub-linux-x86_64/cub
 ```
 
-For a specific version, replace `latest/download` with `download/v0.7.7`.
+For a specific version, replace `latest/download` with `download/v0.8.0`.
 
-From `0.8.0` on, the archive also has a desktop entry and icon, for application menus:
+The archive also has a desktop entry and icon, for application menus:
 
 ```sh
 curl -fsSL https://github.com/sudhanv09/cub/releases/latest/download/cub-linux-x86_64.tar.gz \
