@@ -16,7 +16,7 @@ local echo = require "echo"
 
 local DIR = "build/fo" -- short enough that full recent-file paths fit the 76-column row
 os.execute("rm -rf " .. DIR)
-assert(os.execute("mkdir -p " .. DIR) == 0 or true)
+assert(os.execute("mkdir -p " .. DIR) == 0)
 
 local function write_file(path, content)
   local f = assert(io.open(path, "wb"))

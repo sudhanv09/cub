@@ -20,7 +20,7 @@ local old_home = os.getenv("HOME")
 
 local BASE = os.tmpname()
 os.remove(BASE)
-assert(os.execute("mkdir -p '" .. BASE .. "'") == 0 or true)
+assert(os.execute("mkdir -p '" .. BASE .. "'") == 0)
 local function mkdir(path)
   os.execute("mkdir -p '" .. path .. "'")
 end

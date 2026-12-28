@@ -8,7 +8,7 @@ local buffer = require "buffer"
 local DIR = "build/test_fileops_tmp"
 local PWD = assert(os.getenv("PWD"))
 os.execute("rm -rf " .. DIR)
-assert(os.execute("mkdir -p " .. DIR) == 0 or true)
+assert(os.execute("mkdir -p " .. DIR) == 0)
 
 local function write_file(path, content)
   local f = assert(io.open(path, "wb"))

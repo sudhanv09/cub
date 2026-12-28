@@ -15,7 +15,7 @@ require "cmd.nav"
 
 local DIR = "build/slice2_tmp"
 os.execute("rm -rf " .. DIR)
-assert(os.execute("mkdir -p " .. DIR .. "/a/sub " .. DIR .. "/b/sub") == 0 or true)
+assert(os.execute("mkdir -p " .. DIR .. "/a/sub " .. DIR .. "/b/sub") == 0)
 
 local function write_file(path, content)
   local f = assert(io.open(path, "wb"))

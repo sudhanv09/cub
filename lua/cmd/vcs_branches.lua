@@ -88,7 +88,15 @@ local function show_failure(repo, label, r)
   local first = first_line(message)
   echo.error(label .. " failed" .. (first and ": " .. first or "") .. "  ($ shows the output)")
   local log = log_buffer_of(repo)
-  if log and log:len() > 0 then window.display_buffer(log) end
+  if log and log:len() > 0 then
+    window.display_buffer(log)
+    for _, w in ipairs(window.all()) do
+      if not w.deleted and w.view.buf == log then
+        w.view:set_point(log:len())
+        w.view:ensure_visible()
+      end
+    end
+  end
 end
 
 local function queue_action(repo, label, run, ok)

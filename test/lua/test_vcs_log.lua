@@ -596,15 +596,16 @@ do
     H.type("other")
     press("enter")
     idle()
-    local shown_log
+    local shown_log, shown_win
     for _, w in ipairs(window.all()) do
       if not w.deleted and w.view.buf.major_mode == "vcs-log-mode" then
-        shown_log = w.view.buf
+        shown_log, shown_win = w.view.buf, w
       end
     end
     H.ok(shown_log ~= nil, "failed switch displayed a vcs-log buffer")
     H.eq(shown_log.vcs_repo.root, d2, "failed switch showed second repo's log, not first's")
     H.ok(shown_log ~= log1, "distinct log buffer from same-named first repo")
+    H.eq(shown_win.view:point(), shown_log:len(), "failed switch log opened at newest entry")
     window.delete_others()
   end
 

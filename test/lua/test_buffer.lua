@@ -7,7 +7,7 @@ local hooks = require "hooks"
 
 local DIR = "build/w2text_tmp"
 os.execute("rm -rf " .. DIR)
-assert(os.execute("mkdir -p " .. DIR) == 0 or true)
+assert(os.execute("mkdir -p " .. DIR) == 0)
 
 local function write_file(path, content)
   local f = assert(io.open(path, "wb"))
