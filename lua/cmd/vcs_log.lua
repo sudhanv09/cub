@@ -300,7 +300,11 @@ local function build_graph(commits, linear)
         else
           ca.ch = (ca.ch == "├" or ca.ch == "┼") and "┼" or "┤"
         end
-        if vert[pb] then cb.ch = right and "┤" or "├" else cb.ch = right and "╮" or "╭" end
+        if not vert[pb] then
+          cb.ch = right and "╮" or "╭"
+        elseif cb.ch ~= "┼" then
+          cb.ch = right and "┤" or "├"
+        end
       end
     end
 
@@ -423,7 +427,8 @@ local function graph_cell_face(cell, active_id, anc, desc)
     end
     for i = 1, edges and #edges or 0 do
       local e = edges[i]
-      if e.to == active_id or desc[e.to] then return "vcs_lineage_desc" end
+      -- In a filtered history the row above need not be a child.
+      if desc[e.from] and (e.to == active_id or desc[e.to]) then return "vcs_lineage_desc" end
       if (e.from == active_id or anc[e.from]) and anc[e.to] then is_anc = true end
     end
     if is_anc then return "vcs_lineage_anc" end

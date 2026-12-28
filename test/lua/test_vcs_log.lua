@@ -1024,6 +1024,10 @@ do
     .. commit("a", 4, "a", 1)), table.concat({
       "○", "│", "│ ○", "├─┤", "│ ○", "├─╯", "○", " ",
     }, "\n"))
+  -- Both parents are in lanes on the left: the nearer one is crossed.
+  local cross = graph_of("cross", commit("x", 1, "x") .. commit("y", 2, "y") .. commit("m", 3, "m", 2, 1)
+    .. commit("b", 4, "b", 1) .. commit("a", 5, "a", 2) .. commit("t", 6, "t"))
+  H.ok(cross:find("├─┼─╯", 1, true), "the nearer parent's rail is crossed: " .. cross)
   H.eq(graph_of("octopus", commit("x", 1, "x") .. commit("y", 2, "y") .. commit("z", 3, "z")
     .. commit("o", 4, "o", 1, 2, 3)):match("^[^\n]*\n[^\n]*"), "○    \n├─┬─╮")
 end
