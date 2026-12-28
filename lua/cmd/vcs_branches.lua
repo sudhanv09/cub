@@ -16,6 +16,7 @@ local prompt = require "prompt"
 local echo = require "echo"
 local edit = require "edit"
 local undo = require "undo"
+local decor = require "decor"
 local vars = require "vars"
 local preview = require "preview"
 local vcs = require "vcs"
@@ -115,12 +116,22 @@ local function switch_label(repo)
   return "Switch branch (remote creates a local tracking branch)"
 end
 
+local function branch_note(c)
+  local parts = {}
+  if c.current then parts[#parts + 1] = "current"
+  elseif c.conflict then parts[#parts + 1] = "conflict"
+  elseif c.kind == "remote" then parts[#parts + 1] = "remote"
+  else parts[#parts + 1] = "local" end
+  if c.id and c.id ~= "" then parts[#parts + 1] = c.id:sub(1, 8) end
+  return table.concat(parts, "  ")
+end
+
 local function choose_and_switch(repo, list)
   local by_display = {}
   local candidates = {}
   for _, c in ipairs(list) do
     if not by_display[c.display] then by_display[c.display] = c end
-    candidates[#candidates + 1] = { text = c.display, id = c.display }
+    candidates[#candidates + 1] = { text = c.display, id = c.display, note = branch_note(c) }
   end
   if #candidates == 0 then
     echo.error("No branches to switch to")
@@ -142,23 +153,63 @@ local function choose_and_switch(repo, list)
     local serial = state.serial
     if not pb.alive then return end
     fill(pb, "Loading " .. printable(choice.display) .. "...")
+    decor.set(pb, "vcs_branch_preview", { { start = 0, finish = pb:len(), face = "shadow" } })
     p.show(pb)
     local job = vcs.job(repo)
     state.job = job
-    local lines = {}
+    local lines, row_spans = {}, {}
     repo.backend.history(job, { rev = choice.ref, limit = 20, skip = 0 }, function(c)
-      lines[#lines + 1] = string.format("%s  %s  (%s, %s)",
-        c.short, printable(c.subject ~= "" and c.subject or "(no description)"),
-        printable(c.author), printable(c.date))
+      local parts, sp, len = {}, {}, 0
+      local function add(s, face)
+        if not s or s == "" then return end
+        parts[#parts + 1] = s
+        if face then sp[#sp + 1] = { len, len + #s, face } end
+        len = len + #s
+      end
+      if c.change and c.change ~= "" then
+        local pref = c.change_prefix or ""
+        if pref ~= "" and c.change:sub(1, #pref) == pref then
+          add(pref, "vcs_id")
+          add(c.change:sub(#pref + 1), "vcs_id_rest")
+        else
+          add(c.change, "vcs_id")
+        end
+      else
+        add(c.short, "vcs_id")
+      end
+      add("  ")
+      if c.subject ~= "" then
+        add(printable(c.subject))
+      else
+        add("(no description)", "shadow")
+      end
+      add("  ")
+      add(printable(c.author), "vcs_author")
+      add("  ")
+      add(printable(c.date), "vcs_date")
+      lines[#lines + 1] = table.concat(parts)
+      row_spans[#row_spans + 1] = sp
     end, function(err)
       if state.serial ~= serial or not pb.alive then return end
       state.job = nil
+      local spans = {}
       if err then
         lines = { err }
+        spans[1] = { start = 0, finish = #err, face = "error" }
       elseif #lines == 0 then
         lines = { "(no commits)" }
+        spans[1] = { start = 0, finish = #lines[1], face = "shadow" }
+      else
+        local at = 0
+        for i = 1, #lines do
+          for _, s in ipairs(row_spans[i]) do
+            spans[#spans + 1] = { start = at + s[1], finish = at + s[2], face = s[3] }
+          end
+          at = at + #lines[i] + 1
+        end
       end
       fill(pb, table.concat(lines, "\n"))
+      decor.set(pb, "vcs_branch_preview", spans)
       p.show(pb)
     end)
   end

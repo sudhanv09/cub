@@ -233,7 +233,7 @@ do
   write(main .. "/sub/untracked", "u\n")
 
   open_status(main .. "/sub")
-  H.eq(head(), "main  (no upstream)")
+  H.eq(head(), "[git] main  (no upstream)")
   local unstaged, staged, untracked = group("Unstaged changes"), group("Staged changes"), group("Untracked files")
   has(unstaged, "modified   changed")
   has(unstaged, "deleted    gone")
@@ -498,7 +498,7 @@ do
   has(H.minibuffer(), "No upstream; push main to origin")
   press("y")
   H.eq(git(bare, "rev-parse", "main"), git(a, "rev-parse", "main"))
-  H.eq(head(), "main -> origin/main  (up to date)")
+  H.eq(head(), "[git] main -> origin/main  (up to date)")
 
   write(a .. "/f", "2\n")
   commit_all(a, "two")
@@ -627,7 +627,7 @@ do
   H.eq(tip(origin, "topic"), mine)
   H.eq(tip(origin, "main"), first, "main is not touched")
   H.eq(H.echo(), "Pushed topic to origin/topic")
-  H.eq(head(), "topic -> origin/topic  (up to date)")
+  H.eq(head(), "[git] topic -> origin/topic  (up to date)")
   has(log(), "origin refs/heads/topic:refs/heads/topic")
 
   -- a fork: branch.X.pushRemote, then remote.pushDefault; nothing is asked

@@ -50,6 +50,16 @@ faces.define("vcs_chosen", { inherit = "diff_added", bold = true, underline = tr
   "Parts chosen for the next jj commit.")
 
 local DIFF_FACES = { added = "diff_added", removed = "diff_removed", hunk = "diff_hunk" }
+local WORD_FACES = {
+  modified = "vcs_changed",
+  typechange = "vcs_changed",
+  ["new file"] = "vcs_added",
+  copied = "vcs_added",
+  untracked = "vcs_added",
+  deleted = "vcs_removed",
+  renamed = "diff_hunk",
+  conflict = "error",
+}
 
 local views = {} -- repository root -> status buffer
 local logs = {}  -- repository root -> log buffer
@@ -133,10 +143,41 @@ local function printable(name)
   return (name:gsub("%c", function(c) return ESCAPES[c] or string.format("\\x%02x", c:byte()) end))
 end
 
-local function entry_text(e)
-  local name = printable(e.path)
-  if e.orig then name = printable(e.orig) .. " -> " .. name end
-  return string.format("  %-11s%s", e.word, name)
+local function entry_text_and_spans(e, chosen)
+  local word = string.format("%-11s", e.word)
+  local spans = {}
+  local wface = WORD_FACES[e.word]
+  if wface then spans[#spans + 1] = { 2, 2 + #e.word, wface } end
+  local parts = { "  ", word }
+  local pos = 2 + #word
+  local function add_path(p)
+    local pr = printable(p)
+    if chosen then
+      parts[#parts + 1] = pr
+      spans[#spans + 1] = { pos, pos + #pr, "vcs_chosen" }
+      pos = pos + #pr
+      return
+    end
+    local dir, base = pr:match("^(.+/)([^/]+)$")
+    if dir then
+      parts[#parts + 1] = dir
+      spans[#spans + 1] = { pos, pos + #dir, "shadow" }
+      pos = pos + #dir
+      parts[#parts + 1] = base
+      pos = pos + #base
+    else
+      parts[#parts + 1] = pr
+      pos = pos + #pr
+    end
+  end
+  if e.orig then
+    add_path(e.orig)
+    parts[#parts + 1] = " -> "
+    spans[#spans + 1] = { pos, pos + 4, chosen and "vcs_chosen" or "shadow" }
+    pos = pos + 4
+  end
+  add_path(e.path)
+  return table.concat(parts), spans
 end
 
 ---------------------------------------------------------------------------
@@ -160,9 +201,16 @@ local function layout(s)
     for _, group in ipairs(model.groups) do
       if #group.entries > 0 then
         if #lines > 0 then add { key = "blank:" .. group.name, text = "" } end
+        local title = group.title
+        local count_text = " (" .. #group.entries .. ")"
+        local gface = group.name == "conflicts" and "error" or "vcs_section"
         add {
           key = "group:" .. group.name, kind = "group", group = group,
-          text = group.title .. " (" .. #group.entries .. ")", face = "vcs_section",
+          text = title .. count_text,
+          spans = {
+            { 0, #title, gface },
+            { #title, #title + #count_text, "shadow" },
+          },
         }
         local shown = math.min(#group.entries, s.shown[group.name] or vcs.SHOWN)
         for n = 1, shown do
@@ -170,9 +218,10 @@ local function layout(s)
           local key = file_key(group.name, e.path)
           local cf = choice and choice.files[e.path]
           local file_chosen = cf and (cf.whole or (cf.lines and next(cf.lines) ~= nil))
+          local etext, espans = entry_text_and_spans(e, file_chosen)
           add {
-            key = key, kind = "file", group = group, entry = e, text = entry_text(e),
-            face = file_chosen and "vcs_chosen" or nil,
+            key = key, kind = "file", group = group, entry = e, text = etext,
+            spans = espans,
           }
           local diff = s.diffs[key]
           if diff then
@@ -218,7 +267,7 @@ local function layout(s)
         end
       end
     end
-    if #lines == 0 then add { key = "clean", text = model.clean } end
+    if #lines == 0 then add { key = "clean", text = model.clean, face = "shadow" } end
   end
   return lines
 end
@@ -259,6 +308,12 @@ local function render(buf)
     index[line.key] = i - 1
     if line.face and line.text ~= "" then
       spans[#spans + 1] = { start = at, finish = at + #line.text, face = line.face }
+    end
+    if line.spans then
+      for j = 1, #line.spans do
+        local sp = line.spans[j]
+        spans[#spans + 1] = { start = at + sp[1], finish = at + sp[2], face = sp[3] }
+      end
     end
     at = at + #line.text + 1
   end
@@ -1428,7 +1483,7 @@ modes.define_major("vcs-mode", {
   keymap = M.map,
   init = function(buf)
     header_line.set(buf, function(b)
-      local text = printable(b.vcs.head)
+      local text = "[" .. b.vcs.repo.kind .. "] " .. printable(b.vcs.head)
       local n = choice_count(b.vcs.repo)
       if n > 0 then text = text .. "  " .. n .. " chosen" end
       return text

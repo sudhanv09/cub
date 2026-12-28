@@ -233,29 +233,51 @@ do
 
   local hbuf = history_from_probe(repo)
   H.eq(hbuf.name, "*vcs-history: hist*")
+  H.eq(header_line.text(hbuf), "History (git): hist")
   local text = H.text()
   has(text, "third commit")
   has(text, "second commit")
   has(text, "first commit")
-  has(text, "(HEAD -> main, origin/main)") -- hmm tags on first commit
-  has(text, "tag: v1")
-  has(text, "topic")
+  has(text, " HEAD -> main ")
+  has(text, " origin/main ")
+  has(text, " tag: v1 ")
+  has(text, " topic ")
   has(text, "Alice")
   has(text, "just now")
+
+  -- Verify solid rounded pill faces on refs.
+  local decor = require "decor"
+  local function face_of_text(buf, needle)
+    local at = assert(buf:text():find(needle, 1, true), "no " .. needle) - 1
+    for _, sp in ipairs(decor.spans(buf, "vcs_history")) do
+      if sp.start == at and sp.finish == at + #needle then return sp.face end
+    end
+  end
+  H.eq(face_of_text(hbuf, " HEAD -> main "), faces.id("vcs_ref_head"), "HEAD branch uses vcs_ref_head pill")
+  H.eq(face_of_text(hbuf, " origin/main "), faces.id("vcs_ref_remote"), "remote branch uses vcs_ref_remote pill")
+  H.eq(face_of_text(hbuf, " topic "), faces.id("vcs_ref_local"), "local branch uses vcs_ref_local pill")
+  H.eq(face_of_text(hbuf, " tag: v1 "), faces.id("vcs_ref_tag"), "tag uses vcs_ref_tag pill")
+  H.eq(faces.get("vcs_ref_head").spec.pill, true, "vcs_ref_head is a rounded pill")
+
   local function line_of(part)
     local at = assert(H.text():find(part, 1, true), "no " .. part)
     return H.buf():byte_to_line(at - 1)
   end
+  local function current_commit_block()
+    local b = H.buf()
+    local ln = b:byte_to_line(H.point())
+    return b:line_text(ln) .. "\n" .. (ln + 1 < b:line_count() and b:line_text(ln + 1) or "")
+  end
   local third_line = line_of("third commit")
-  H.eq(third_line, 0, "newest first")
+  H.eq(third_line, 1, "newest first (2-line format: subject on line 1)")
   H.keys("n")
-  has(current_line(), "second commit")
+  has(current_commit_block(), "second commit")
   H.keys("p")
-  has(current_line(), "third commit")
+  has(current_commit_block(), "third commit")
   H.keys("n n")
-  has(current_line(), "first commit")
+  has(current_commit_block(), "first commit")
   H.keys("p p")
-  has(current_line(), "third commit")
+  has(current_commit_block(), "third commit")
 
   -- w copies the full id
   local head = git(repo, "rev-parse", "HEAD"):gsub("\n$", "")
@@ -269,7 +291,7 @@ do
   commit_all(repo, "fourth commit")
   press("g")
   has(H.text(), "fourth commit")
-  has(current_line(), "second commit")
+  has(current_commit_block(), "second commit")
 
   -- filter by message, then by author, then clear
   press("f")
@@ -722,10 +744,11 @@ else
   idle()
   window.delete_others()
   H.ok(H.buf().vcs_history, "jj history: " .. tostring(H.echo()))
+  H.eq(header_line.text(H.buf()), "History (jj): jjlog")
   local text = H.text()
-  has(text, "(@)")
-  has(text, "main")
-  has(text, "feature")
+  has(text, " @ ")
+  has(text, " main ")
+  has(text, " feature ")
   has(text, "second jj commit")
   has(text, "first jj commit")
   -- commit view of a jj commit
@@ -882,7 +905,7 @@ do
   has(text, "commit 20000")
   lacks(text, "commit 19900")
   local nlines = H.buf():line_count()
-  H.ok(nlines <= 100 + 1, "only the first page is in the buffer, got " .. nlines)
+  H.ok(nlines <= 200 + 1, "only the first page is in the buffer, got " .. nlines)
   -- scrolling near the end reads more
   press("M->")
   has(H.text(), "commit 19901")
@@ -914,6 +937,58 @@ do
   H.keys("q")
   H.ok(job.cancelled or job.finished, "closing the view stops the read")
   idle()
+end
+
+-- Active commit lineage highlighting: ancestors + descendants light up while
+-- unrelated sibling branches stay quiet.
+do
+  local ldir = new_repo("lineage")
+  write(ldir .. "/a", "base\n")
+  commit_all(ldir, "base commit")
+  git(ldir, "checkout", "-q", "-b", "feat")
+  write(ldir .. "/f", "f1\n")
+  commit_all(ldir, "feat one")
+  write(ldir .. "/f", "f2\n")
+  commit_all(ldir, "feat two")
+  git(ldir, "checkout", "-q", "main")
+  write(ldir .. "/m", "m1\n")
+  commit_all(ldir, "main sibling")
+
+  local lbuf = history_from_probe(ldir)
+  local decor = require "decor"
+  local function node_face_for_subject(subj)
+    local at = assert(lbuf:text():find(subj, 1, true), "no " .. subj)
+    local subj_line = lbuf:byte_to_line(at - 1)
+    local head_start = lbuf:line_to_byte(subj_line - 1)
+    local head_end = lbuf:line_to_byte(subj_line)
+    local head_text = lbuf:line_text(subj_line - 1)
+    local node_pos
+    for _, g in ipairs { "@", "○", "◆", "×" } do
+      local idx = head_text:find(g, 1, true)
+      if idx then node_pos = head_start + idx - 1; break end
+    end
+    assert(node_pos, "no node glyph on: " .. head_text)
+    for _, sp in ipairs(decor.spans(lbuf, "vcs_history")) do
+      if sp.start == node_pos and sp.start < head_end then return sp.face end
+    end
+  end
+
+  -- Select "feat one": feat two is descendant, base commit is ancestor, main sibling is unrelated.
+  goto_line("feat one")
+  H.eq(node_face_for_subject("feat one"), faces.id("vcs_lineage_active"), "active commit node highlighted")
+  H.eq(node_face_for_subject("feat two"), faces.id("vcs_lineage_desc"), "descendant commit node highlighted")
+  H.eq(node_face_for_subject("base commit"), faces.id("vcs_lineage_anc"), "ancestor commit node highlighted")
+  local sib_face = node_face_for_subject("main sibling")
+  H.ok(sib_face ~= faces.id("vcs_lineage_anc") and sib_face ~= faces.id("vcs_lineage_desc")
+    and sib_face ~= faces.id("vcs_lineage_active"), "sibling branch is not in lineage")
+
+  -- Move to "main sibling": base commit stays ancestor, feat commits are no longer in lineage.
+  goto_line("main sibling")
+  H.eq(node_face_for_subject("main sibling"), faces.id("vcs_lineage_active"), "main sibling now active")
+  H.eq(node_face_for_subject("base commit"), faces.id("vcs_lineage_anc"), "base commit still ancestor")
+  H.eq(node_face_for_subject("feat one"), faces.id("vcs_graph"), "feat one no longer highlighted")
+  H.eq(node_face_for_subject("feat two"), faces.id("vcs_graph"), "feat two no longer highlighted")
+  H.keys("q")
 end
 
 no_hook_errors("in all of it")
