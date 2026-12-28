@@ -12,7 +12,7 @@ local minibuffer = require "minibuffer"
 local completion = require "completion"
 local sources = require "completion_sources"
 
-local function sh(cmd) assert(os.execute(cmd .. " >/dev/null 2>&1"), cmd) end
+local function sh(cmd) assert(os.execute(cmd .. " >/dev/null 2>&1") == 0, cmd) end
 local function spit(path, text)
   local f = assert(io.open(path, "wb"))
   f:write(text)

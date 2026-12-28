@@ -88,7 +88,7 @@ H.keys("C-s") -- the failed save left the buffer dirty; save it under its own pa
 -- Helpers for the Wave 4 features
 ---------------------------------------------------------------------------
 
-local function sh(cmd) assert(os.execute(cmd .. " >/dev/null 2>&1"), cmd) end
+local function sh(cmd) assert(os.execute(cmd .. " >/dev/null 2>&1") == 0, cmd) end
 local function spit(path, text)
   local f = assert(io.open(path, "wb"))
   f:write(text)

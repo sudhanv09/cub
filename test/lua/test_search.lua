@@ -1022,7 +1022,7 @@ do
   --    directions, case folding, narrowing, UTF-8, and Lua patterns.
   local rng_state = 0x12345678
   local function rng_next()
-    rng_state = (rng_state * 1103515245 + 12345) % 2147483648
+    rng_state = (rng_state * 48271) % 2147483647
     return rng_state
   end
   local function rng_int(n) return (rng_next() % n) + 1 end
@@ -1049,11 +1049,14 @@ do
     local trace = {}
     for _, op in ipairs(ops) do
       if op.type then
-        H.type(op.type)
+        for ch in op.type:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+          H.type(ch)
+          drain()
+        end
       elseif op.keys then
         H.keys(op.keys)
+        drain()
       end
-      drain()
       trace[#trace + 1] = string.format("%d|%s|%s|%s",
         H.point(), tostring(label()), tostring(st and st.error), spans())
     end
@@ -1065,6 +1068,7 @@ do
 
   local lit_queries = { "ab", "Ab", "foo", "aba", "caf\xc3\xa9", "zzz", "aa", "12" }
   local pat_queries = { "a.", "%d+", "^foo", "bar$", "x*", "caf\xc3\xa9", "z+", "[ab]+" }
+  local seen_lit, seen_pat = {}, {}
 
   for trial = 1, 25 do
     local text = random_text()
@@ -1087,6 +1091,7 @@ do
 
     -- Literal forward & backward with repeats, direction flips, M-c, and DEL
     local q = lit_queries[rng_int(#lit_queries)]
+    seen_lit[q] = true
     local ops = {
       { type = q },
       { keys = "C-s" },
@@ -1104,6 +1109,7 @@ do
 
     -- Pattern forward & backward with repeats, wrap, direction flips, and DEL
     local pq = pat_queries[rng_int(#pat_queries)]
+    seen_pat[pq] = true
     local pops = {
       { type = pq },
       { keys = "C-s" },
@@ -1117,6 +1123,11 @@ do
     local psliced = run_script(text, start_pt, nlo, nhi, pmode, pops, 23)
     H.eq(psliced, pref, "pattern parity trial " .. trial .. " pattern=" .. pq)
   end
+  local nlit, npat = 0, 0
+  for _ in pairs(seen_lit) do nlit = nlit + 1 end
+  for _ in pairs(seen_pat) do npat = npat + 1 end
+  H.ok(nlit >= 4, "randomized search tried distinct literal queries, got " .. nlit)
+  H.ok(npat >= 4, "randomized search tried distinct pattern queries, got " .. npat)
 
   restore_slices()
 end

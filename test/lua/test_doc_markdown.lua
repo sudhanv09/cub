@@ -390,8 +390,9 @@ local md_bits = {
   "\r\n", "\255", "\t.",
 }
 local function md_seed_gen(seed)
+  if seed == 0 then seed = 1 end
   return function(m)
-    seed = (seed * 1103515245 + 12345) % 2147483648
+    seed = (seed * 48271) % 2147483647
     return seed % m
   end
 end

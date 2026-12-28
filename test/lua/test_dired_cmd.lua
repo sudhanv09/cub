@@ -15,7 +15,7 @@ local prompt = require "prompt"
 local dired = require "dired"
 local cmd_dired = require "cmd.dired"
 
-local function sh(cmd) assert(os.execute(cmd .. " >/dev/null 2>&1"), cmd) end
+local function sh(cmd) assert(os.execute(cmd .. " >/dev/null 2>&1") == 0, cmd) end
 local function spit(path, text)
   local f = assert(io.open(path, "wb"))
   f:write(text)

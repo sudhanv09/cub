@@ -25,7 +25,7 @@ end
 local function gen_text(bytes)
   local parts, n, seed = {}, 0, 12345
   local function rnd(m)
-    seed = (seed * 1103515245 + 12345) % 2147483648
+    seed = (seed * 48271) % 2147483647
     return seed % m
   end
   while n < bytes do

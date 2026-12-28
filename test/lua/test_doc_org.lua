@@ -245,7 +245,7 @@ end
 -- tables stay identical
 local seed = 987654321
 local function rnd(m)
-  seed = (seed * 1103515245 + 12345) % 2147483648
+  seed = (seed * 48271) % 2147483647
   return seed % m
 end
 local alphabet = "abcXYZ *_/|#:-\n\t[]()+~123"
@@ -390,7 +390,7 @@ local fact_bits = {
 }
 local fseed = 24680
 local function frnd(m)
-  fseed = (fseed * 1103515245 + 12345) % 2147483648
+  fseed = (fseed * 48271) % 2147483647
   return fseed % m
 end
 local function node_scalar_shape(n)
