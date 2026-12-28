@@ -36,7 +36,14 @@ local function work_run()
   local deadline = core.sys.now() + SLICE_MS
   while #work > 0 and core.sys.now() < deadline do
     local job = work[1]
-    if job.step(job, deadline) then table.remove(work, 1) end
+    local ok, done = pcall(job.step, job, deadline)
+    if not ok then
+      if work[1] == job then table.remove(work, 1) end
+      lsp.log("navigate job failed: " .. tostring(done))
+      echo.error("lsp: " .. tostring(done))
+    elseif done then
+      if work[1] == job then table.remove(work, 1) end
+    end
   end
   if #work > 0 then work_timer = timer.after(0, work_run) end
 end

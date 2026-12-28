@@ -55,6 +55,7 @@
 -- workspace/applyEdit, window/showMessageRequest (M-x lsp_answer),
 -- window/workDoneProgress/create. Others get MethodNotFound.
 local core = require "core"
+local background = require "background"
 local vars = require "vars"
 local hooks = require "hooks"
 local echo = require "echo"
@@ -851,17 +852,9 @@ end
 
 -- The buffer a text edit goes to, opening the file without showing it.
 local function edit_target(path, opened)
-  local buf = buffer.find_by_path(path)
-  if not buf then
-    buf = buffer.new(path:match("[^/]*$"))
-    local ok, err = buf:load(path)
-    if not ok then
-      buffer.kill(buf)
-      error(path .. ": " .. tostring(err), 0)
-    end
-    hooks.run("buffer_opened", buf)
-    opened[#opened + 1] = buf
-  end
+  local buf, is_new = background.open(path)
+  if not buf then error(is_new, 0) end
+  if is_new then opened[#opened + 1] = buf end
   if buf.read_only then error(buf.name .. " is read-only", 0) end
   return buf
 end

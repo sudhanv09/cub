@@ -857,6 +857,73 @@ test("clangd: diagnostics, definition, hover, symbols, rename", function()
   close_all()
 end)
 
+test("a failing diagnostics or navigate work job does not block later large lists", function()
+  use()
+  local lines = {}
+  for i = 1, 220 do lines[i] = "line " .. i end
+  local dir = project { ["big.txt"] = table.concat(lines, "\n") .. "\n" }
+  local buf = ready(open(dir .. "/big.txt"))
+  local c = lsp.clients(buf)[1]
+  local hooks = require "hooks"
+
+  -- 1. Diagnostics queue: >200 items with a malformed range throws inside job.step.
+  local bad = {}
+  for i = 1, 210 do
+    bad[i] = {
+      range = i == 1 and {} or { start = { line = i - 1, character = 0 }, ["end"] = { line = i - 1, character = 4 } },
+      severity = 1,
+      message = "bad " .. i,
+    }
+  end
+  hooks.run("lsp_notification", c, "textDocument/publishDiagnostics", {
+    uri = c.docs[buf].uri, diagnostics = bad,
+  })
+  pump(function() return H.echo():find("lsp:", 1, true) end, "diagnostics failure logged")
+
+  local good = {}
+  for i = 1, 210 do
+    good[i] = {
+      range = { start = { line = i - 1, character = 0 }, ["end"] = { line = i - 1, character = 4 } },
+      severity = 1,
+      message = "good " .. i,
+    }
+  end
+  hooks.run("lsp_notification", c, "textDocument/publishDiagnostics", {
+    uri = c.docs[buf].uri, diagnostics = good,
+  })
+  pump(function() return #diagnostics.of(buf) == 210 end, "later large diagnostics list still ran")
+
+  -- 2. Navigate queue: malformed symbol throws inside document_symbols_job, then valid symbols still open.
+  local orig_gather = lsp.gather
+  local call_n = 0
+  lsp.gather = function(b, method, make_params, done, opts)
+    if method == "textDocument/documentSymbol" then
+      call_n = call_n + 1
+      if call_n == 1 then
+        done({ { c = c, result = { { name = "broken", kind = 12, selectionRange = {} } } } }, nil)
+      else
+        done({ { c = c, result = { {
+          name = "recovered", kind = 12,
+          selectionRange = { start = { line = 0, character = 0 }, ["end"] = { line = 0, character = 4 } },
+        } } } }, nil)
+      end
+      return { cancel = function() end }
+    end
+    return orig_gather(b, method, make_params, done, opts)
+  end
+  local ok_nav, err_nav = pcall(function()
+    commands.run("lsp_symbols")
+    pump(function() return H.echo():find("lsp:", 1, true) end, "navigate failure logged")
+    commands.run("lsp_symbols")
+    prompt("symbol")
+    H.eq(rows(), "recovered")
+    H.keys("C-g")
+  end)
+  lsp.gather = orig_gather
+  assert(ok_nav, err_nav)
+  close_all()
+end)
+
 ---------------------------------------------------------------------------
 
 local failed = 0

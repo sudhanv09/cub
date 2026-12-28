@@ -1003,6 +1003,28 @@ test("a list with file operations edits the same buffer twice when it was clean"
   close_all()
 end)
 
+test("workspace edit refuses an unopened file with a newer autosave", function()
+  local dir = project()
+  local path = dir .. "/saved.txt"
+  local apath = dir .. "/#saved.txt#"
+  write_file(path, "hello\n")
+  assert(os.execute("touch -d '2020-01-01 00:00:00' '" .. path .. "'") == 0)
+  write_file(apath, "newer draft\n")
+  local ok, err = lsp.apply_workspace_edit({
+    changes = {
+      [lsp.uri(path)] = {
+        { range = { start = { line = 0, character = 0 }, ["end"] = { line = 0, character = 5 } }, newText = "world" },
+      },
+    },
+  })
+  H.eq(ok, false)
+  H.ok(tostring(err):find("autosave", 1, true), tostring(err))
+  H.eq(buffer.find_by_path(path), nil, "file was not opened")
+  H.eq(read_file(path), "hello\n")
+  H.eq(read_file(apath), "newer draft\n")
+  close_all()
+end)
+
 ---------------------------------------------------------------------------
 -- Off, and leaving
 ---------------------------------------------------------------------------
