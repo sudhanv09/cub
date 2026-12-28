@@ -19,6 +19,35 @@ const x11::Atom XA_PRIMARY = 1;
 const x11::Atom XA_STRING = 31;
 const x11::Atom XA_ATOM = 4;
 const long SELECTION_TIMEOUT_MS = 500;
+const CInt CUB_EINTR = 4;
+
+// EINTR-safe single-fd poll with a millisecond timeout (< 0 waits forever).
+fn CInt desktop_poll_eintr(Posix_pollfd* fd, double timeout_ms)
+{
+  double deadline = timeout_ms > 0.0 ? cub_sys_now_ms() + timeout_ms : 0.0;
+  bool first = true;
+  while (true)
+  {
+    CInt ms = -1;
+    if (timeout_ms >= 0.0)
+    {
+      double left = deadline - cub_sys_now_ms();
+      if (left <= 0.0)
+      {
+        if (!first) return 0;
+        ms = 0;
+      }
+      else
+      {
+        ms = left >= (double)(CInt::max - 1) ? CInt::max : (CInt)left + 1;
+      }
+    }
+    first = false;
+    CInt r = os::poll(fd, 1, ms);
+    if (r < 0 && libc::errno() == CUB_EINTR) continue;
+    return r;
+  }
+}
 
 fn bool on_wayland() @inline => gfx::_gfx.use_wayland;
 
@@ -388,9 +417,10 @@ fn void wl_selection_send(void* data, wl::WlProxy* source, ZString mime, int fd)
   {
     // At most PIPE_BUF bytes after POLLOUT never blocks, so a stalled reader only
     // costs the timeout.
-    if (os::poll(&ready, 1, (CInt)SELECTION_TIMEOUT_MS) <= 0 || (ready.revents & os::POLLOUT) == 0) return;
+    if (desktop_poll_eintr(&ready, (double)SELECTION_TIMEOUT_MS) <= 0 || (ready.revents & os::POLLOUT) == 0) return;
     sz chunk = min(text.len - sent, (sz)4096);
     sz n = (sz)libc::write(fd, &text[sent], (usz)chunk);
+    if (n < 0 && libc::errno() == CUB_EINTR) continue;
     if (n <= 0) return;
     sent += n;
   }
@@ -474,9 +504,10 @@ fn char[] wl_selection_receive(wl::WlProxy* offer, uint opcode, ZString mime)
     DString text = dstring::temp();
     Posix_pollfd ready = { .fd = pipe[0], .events = os::POLLIN };
     char[4096] buf;
-    while (os::poll(&ready, 1, (CInt)SELECTION_TIMEOUT_MS) > 0)
+    while (desktop_poll_eintr(&ready, (double)SELECTION_TIMEOUT_MS) > 0)
     {
       sz n = (sz)libc::read(pipe[0], &buf, (usz)buf.len);
+      if (n < 0 && libc::errno() == CUB_EINTR) continue;
       if (n <= 0) break;
       text.append_bytes(buf[:n]);
     }
@@ -631,8 +662,9 @@ fn char[] x11_primary_read()
   double deadline = cub_sys_now_ms() + SELECTION_TIMEOUT_MS;
   while (x11::xCheckTypedWindowEvent(d, self_window, 31 /* SelectionNotify */, &event) == 0)
   {
-    if (cub_sys_now_ms() > deadline) return {};
-    os::poll(&ready, 1, 10);
+    double left = deadline - cub_sys_now_ms();
+    if (left <= 0.0) return {};
+    desktop_poll_eintr(&ready, left < 10.0 ? left : 10.0);
   }
   if (event.xselection.property == 0) return {};
 

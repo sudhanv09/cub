@@ -110,6 +110,40 @@ char[PROC_READ_MAX] g_proc_discard;
 
 fn double proc_now() => (double)(ulong)clock::now() / 1.0e6;
 
+fn CInt proc_clamp_poll_ms(double ms)
+{
+  if (ms <= 0.0) return 0;
+  if (ms >= (double)(CInt::max - 1)) return CInt::max;
+  return (CInt)ms + 1;
+}
+
+// EINTR-safe poll() against a monotonic deadline (proc_now() ms).
+fn CInt proc_poll_eintr(Posix_pollfd* fds, Posix_nfds_t nfds, double deadline, bool has_deadline)
+{
+  bool first = true;
+  while (true)
+  {
+    CInt ms = -1;
+    if (has_deadline)
+    {
+      double left = deadline - proc_now();
+      if (left <= 0.0)
+      {
+        if (!first) return 0;
+        ms = 0;
+      }
+      else
+      {
+        ms = proc_clamp_poll_ms(left);
+      }
+    }
+    first = false;
+    CInt r = os::poll(fds, nfds, ms);
+    if (r < 0 && libc::errno() == CUB_EINTR) continue;
+    return r;
+  }
+}
+
 fn void proc_wake_pipe(int fd)
 {
   char b = 1;
@@ -199,15 +233,23 @@ fn void proc_read(Proc* p, int s)
   ProcRing* ring = &p.out[s];
   char* dst = &g_proc_discard;
   sz space = PROC_READ_MAX;
-  if (!p.killed)
+  bool keep = !p.killed;
+  if (keep)
   {
     if (ring.data == null) ring.data = libc::malloc((usz)PROC_PENDING_CAP);
-    if (ring.data == null) return;
-    if (ring.len == 0) ring.head = 0;
-    sz tail = (ring.head + ring.len) % PROC_PENDING_CAP;
-    space = tail < ring.head ? ring.head - tail : PROC_PENDING_CAP - tail;
-    if (space > PROC_READ_MAX) space = PROC_READ_MAX;
-    dst = ring.data + tail;
+    if (ring.data == null)
+    {
+      // Allocation failed: drain into g_proc_discard so poll() does not spin forever.
+      keep = false;
+    }
+    else
+    {
+      if (ring.len == 0) ring.head = 0;
+      sz tail = (ring.head + ring.len) % PROC_PENDING_CAP;
+      space = tail < ring.head ? ring.head - tail : PROC_PENDING_CAP - tail;
+      if (space > PROC_READ_MAX) space = PROC_READ_MAX;
+      dst = ring.data + tail;
+    }
   }
   long n = cub_os_read(p.fd[s + 1], dst, space);
   if (n == 0)
@@ -216,7 +258,7 @@ fn void proc_read(Proc* p, int s)
     return;
   }
   if (n < 0) return;
-  if (!p.killed) ring.len += (sz)n;
+  if (keep) ring.len += (sz)n;
   p.owed[s] -= n;
 }
 
@@ -311,7 +353,7 @@ fn int proc_poll_timeout(double now)
   for (int i = 0; i < g_doomed_len; i++) proc_nearer(&next, g_doomed[i].kill_at);
   if (g_proc_gui && g_proc_signal == SENT) proc_nearer(&next, g_proc_rewake_at);
   if (next < 0.0) return -1;
-  return next <= now ? 0 : (int)(next - now) + 1;
+  return proc_clamp_poll_ms(next - now);
 }
 
 fn int proc_thread_main(void* arg)
@@ -349,9 +391,10 @@ fn int proc_thread_main(void* arg)
       }
     }
     int timeout = proc_poll_timeout(now);
+    double deadline = timeout >= 0 ? now + (double)timeout : 0.0;
 
     g_proc_mu.unlock();
-    int ready = os::poll(&fds, (Posix_nfds_t)n, timeout);
+    CInt ready = proc_poll_eintr(&fds, (Posix_nfds_t)n, deadline, timeout >= 0);
     g_proc_mu.lock();
     if (g_proc_stop) break;
 
@@ -389,11 +432,14 @@ fn int proc_thread_main(void* arg)
 // Whatever ends the process (os.exit in a script), no program is left behind.
 fn void proc_at_exit()
 {
+  if (!g_proc_running) return;
+  g_proc_mu.lock();
   foreach (&p : g_procs)
   {
     if (p.used && !p.exited) cub_os_kill_group(p.pid);
   }
   for (int i = 0; i < g_doomed_len; i++) cub_os_kill_group(g_doomed[i].pgrp);
+  g_proc_mu.unlock();
 }
 
 fn bool proc_start_thread()
@@ -453,8 +499,7 @@ fn void proc_shutdown()
   {
     if (!p.used || p.exited) continue;
     Posix_pollfd fd = { .fd = p.pidfd, .events = os::POLLIN };
-    double left = deadline - proc_now();
-    os::poll(&fd, 1, left > 0.0 ? (CInt)left : 0);
+    proc_poll_eintr(&fd, 1, deadline, true);
   }
   for (int slot = 0; slot < MAX_PROCS; slot++)
   {
@@ -669,21 +714,25 @@ fn double cub_proc_now() @export("cub_proc_now")
 // `timeout_ms` passed or no program is left (0). A negative timeout is none.
 fn int cub_proc_wait(double timeout_ms) @export("cub_proc_wait")
 {
-  double deadline = proc_now() + timeout_ms;
+  if (timeout_ms != timeout_ms) timeout_ms = 0.0; // NaN -> non-blocking check
+  bool has_deadline = timeout_ms >= 0.0;
+  double deadline = has_deadline ? proc_now() + timeout_ms : 0.0;
   while (true)
   {
     if (proc_pending()) return 1;
     bool left_any = false;
     foreach (&p : g_procs) left_any = left_any || p.used;
     if (!left_any) return 0;
-    int ms = -1;
-    if (timeout_ms >= 0.0)
-    {
-      double left = deadline - proc_now();
-      if (left <= 0.0) return 0;
-      ms = (int)left + 1;
-    }
+    if (has_deadline && proc_now() >= deadline) return 0;
     Posix_pollfd fd = { .fd = g_proc_note[0], .events = os::POLLIN };
-    if (os::poll(&fd, 1, ms) > 0) proc_drain_pipe(g_proc_note[0]);
+    CInt r = proc_poll_eintr(&fd, 1, deadline, has_deadline);
+    if (r > 0)
+    {
+      proc_drain_pipe(g_proc_note[0]);
+    }
+    else if (r < 0)
+    {
+      return 0;
+    }
   }
 }
