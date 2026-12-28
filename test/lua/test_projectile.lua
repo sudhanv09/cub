@@ -1,5 +1,5 @@
 -- Tests for pkgs/projectile: discovery, bookmarks (Harpoon-style), session save/restore,
--- project-grouped global buffer switcher, project-scoped buffer list, and kill buffers.
+-- project-grouped global buffer switcher, project-scoped buffer list, and close project.
 local H = dofile("test/lua/helpers.lua")
 
 local root_tmp = cub.buffer.normalize_path("build/test_projectile_tmp")
@@ -149,12 +149,12 @@ H.ok(H.minibuffer() ~= nil, "C-c p b opened project buffer prompt")
 H.keys("enter")
 H.eq(cub.buffer.current().path, b1.path, "C-c p b switches within beta")
 
--- ---- Kill project buffers (leaves other project's buffers alive)
+-- ---- Close project (leaves other project's buffers alive)
 -- Clean a1 so it won't prompt for dirty confirmation
 a1:save()
 cub.view.current():set_buffer(a1)
 cub.buffer.set_current(a1)
-cub.commands.run("projectile_kill_buffers")
+cub.commands.run("projectile_close_project")
 H.ok(not a1.alive and not a2.alive, "alpha buffers killed")
 H.ok(b1.alive and b2.alive, "beta buffers untouched")
 

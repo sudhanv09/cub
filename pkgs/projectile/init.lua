@@ -49,7 +49,7 @@ local function rel_path(root, path)
   return path
 end
 
--- Project root associated with a buffer (file path, Dired dir, or explicit tag).
+-- Project root associated with a buffer (file path, Dired dir, VCS view or explicit tag).
 local function buffer_root(buf)
   if not buf or not buf.alive then return nil end
   if buf.path and buf.path ~= "" then
@@ -57,6 +57,17 @@ local function buffer_root(buf)
   end
   if buf.dired and buf.dired.dir then
     return N.project.root(buf.dired.dir)
+  end
+  -- A VCS view shows its whole repository, so it is not a nested project's.
+  if buf.vcs_repo then
+    return buf.vcs_repo.root
+  end
+  -- *scratch* and the like belong to no project, whatever they were tagged with.
+  if global_set[buf.name] then return nil end
+  -- *Compile* and *Grep* are reused: where they last ran says more than an older tag.
+  local ran_in = buf._compile and buf._compile.root or buf._grep_state and buf._grep_state.dir
+  if ran_in then
+    return N.project.root(ran_in)
   end
   if buf.locals and buf.locals.projectile_root then
     return buf.locals.projectile_root
@@ -353,32 +364,116 @@ local function switch_project()
   end
 end
 
--- ---- Project killing, discovery & removal
+-- ---- Project closing, discovery & removal
 
-local function kill_project_buffers()
+-- Whether closing `buf` would lose text: a modified file, or a commit message being written.
+local function unsaved(buf)
+  if buf.vcs_commit then return buf:text() ~= buf.vcs_commit.initial end
+  return not buf.special and buf:is_dirty()
+end
+
+-- "save" | "discard" | "keep", or nil when cancelled.
+local function ask_unsaved(names)
+  local answer
+  local function reply(value)
+    return function(state)
+      answer = value
+      state.accept()
+    end
+  end
+  local save, discard, keep = reply("save"), reply("discard"), reply("keep")
+  local what = #names <= 3 and table.concat(names, ", ") or (#names .. " files")
+  cub.prompt.read("Unsaved: " .. what .. ". (s)ave, (d)iscard or (k)eep open?", {
+    exclusive = true,
+    keys = { s = save, ["S-s"] = save, d = discard, ["S-d"] = discard, k = keep, ["S-k"] = keep },
+  })
+  return answer
+end
+
+-- Saves `buf` as C-x C-s does. Returns why it is still unsaved, or nil.
+local function try_save(buf)
+  if buf.vcs_commit then return "not committed" end
+  cub.commands.run("save", buf)
+  if buf:is_dirty() then return cub.echo.last end
+end
+
+-- What windows show instead of a closed buffer of `root`.
+local function replacement(root)
+  for _, b in ipairs(cub.buffer.list()) do
+    local r = buffer_root(b)
+    if r ~= root and b.name:sub(1, 1) ~= " " and (r or not b.special) then return b end
+  end
+  return cub.buffer.get("*scratch*") or cub.buffer.new("*scratch*")
+end
+
+local function close_project()
   local root = ask_root(false)
   if not root then return end
-  local bufs = project_buffers(root, false)
+  local bufs, dirty, names = {}, {}, {}
+  for _, b in ipairs(project_buffers(root, false)) do
+    if not global_set[b.name] then
+      bufs[#bufs + 1] = b
+      if unsaved(b) then
+        dirty[#dirty + 1] = b
+        names[#names + 1] = b.path and rel_path(root, b.path) or b.name
+      end
+    end
+  end
   if #bufs == 0 then
     cub.echo.show("No buffers in project " .. project_name(root))
     return
   end
-  local dirty = 0
-  for _, b in ipairs(bufs) do
-    if b:is_dirty() and not b.special then dirty = dirty + 1 end
-  end
-  if dirty > 0 then
-    local msg = string.format("Kill %d buffers in %s (%d modified)?", #bufs, project_name(root), dirty)
-    if not cub.prompt.yes_no(msg) then return end
-  end
-  local killed = 0
-  for _, b in ipairs(bufs) do
-    if b.alive then
-      cub.buffer.kill(b)
-      killed = killed + 1
+
+  local kept, failure = {}, nil
+  if #dirty > 0 then
+    local answer = ask_unsaved(names)
+    if not answer then return end
+    for i, b in ipairs(dirty) do
+      local why = answer == "save" and try_save(b)
+      if why then failure = names[i] .. ": " .. why end
+      if why or answer == "keep" then
+        kept[b] = true
+        -- A commit message stays together with its summary.
+        if b.vcs_commit then kept[b.vcs_commit.summary] = true end
+      end
     end
   end
-  cub.echo.show(string.format("Killed %d buffer(s) in %s", killed, project_name(root)))
+
+  local closing, closed, held = {}, 0, 0
+  for _, b in ipairs(bufs) do
+    if kept[b] then
+      held = held + 1
+    else
+      closing[b] = true
+      closed = closed + 1
+    end
+  end
+  local windows = {}
+  for _, w in ipairs(cub.window.all()) do
+    if closing[w.view.buf] then windows[#windows + 1] = w end
+  end
+  for _, b in ipairs(bufs) do
+    -- A buffer's kill hooks may have killed another one already.
+    if closing[b] and b.alive then cub.buffer.kill(b) end
+  end
+  if #windows > 0 then
+    local other = replacement(root)
+    for _, w in ipairs(windows) do
+      if not w.deleted then cub.window.set_buffer(w, other) end
+    end
+  end
+  if held == 0 and active_root == root then
+    active_root = buffer_root(cub.buffer.current())
+  end
+
+  local msg = string.format("Closed project %s (%d %s)", project_name(root), closed,
+    closed == 1 and "buffer" or "buffers")
+  if held > 0 then msg = msg .. ", kept " .. held end
+  if failure then
+    cub.echo.error(msg .. "; " .. failure)
+  else
+    cub.echo.show(msg)
+  end
 end
 
 local function discover_in(dir, depth, found)
@@ -485,8 +580,8 @@ local function register_commands()
     local root = ask_root(false)
     if root then open_dired(root) end
   end, "Open Dired at the current project root")
-  cub.command("projectile_kill_buffers", kill_project_buffers,
-    "Kill all buffers belonging to the current project")
+  cub.command("projectile_close_project", close_project,
+    "Close every buffer of the current project, asking about unsaved files")
   cub.command("projectile_save_session", function()
     local root = ask_root(false)
     if root and Session.save(root) then
@@ -560,7 +655,7 @@ local function bind_keys()
     cub.bind(p .. "S-b", "projectile_switch_to_buffer_grouped")
     cub.bind(p .. "c", "projectile_compile")
     cub.bind(p .. "d", "projectile_dired")
-    cub.bind(p .. "k", "projectile_kill_buffers")
+    cub.bind(p .. "k", "projectile_close_project")
     cub.bind(p .. "s", "projectile_save_session")
     cub.bind(p .. "S-s", "projectile_restore_session")
     cub.bind(p .. "m", "projectile_bookmark_add")
