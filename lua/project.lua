@@ -177,10 +177,38 @@ local function state_table()
   return data
 end
 
+local forgotten = {}
+
+state.set_merge(STATE_NAME, function(loc, disk)
+  if type(loc) ~= "table" then loc = {} end
+  local out, seen = {}, {}
+  if type(loc.list) == "table" then
+    for i = 1, #loc.list do
+      local v = loc.list[i]
+      if type(v) == "string" and not seen[v] and not forgotten[v] then
+        seen[v] = true
+        out[#out + 1] = v
+      end
+    end
+  end
+  if type(disk) == "table" and type(disk.list) == "table" then
+    for i = 1, #disk.list do
+      local v = disk.list[i]
+      if type(v) == "string" and not seen[v] and not forgotten[v] then
+        seen[v] = true
+        out[#out + 1] = v
+      end
+    end
+  end
+  loc.list = out
+  return loc
+end)
+
 function M.remember(root)
   if type(root) ~= "string" or root == "" then return end
   root = canonical(root)
   if not root or not is_root(root) then return end
+  forgotten[root] = nil
   local data = state_table()
   local out = { root }
   for i = 1, #data.list do
@@ -199,6 +227,23 @@ function M.remember(root)
   end
 end
 
+function M.forget(root)
+  if type(root) ~= "string" or root == "" then return end
+  local canon = canonical(root)
+  forgotten[root] = true
+  if canon then forgotten[canon] = true end
+  local data = state_table()
+  local removed = false
+  for i = #data.list, 1, -1 do
+    local v = data.list[i]
+    if v == root or (canon and v == canon) then
+      table.remove(data.list, i)
+      removed = true
+    end
+  end
+  if removed or state.is_enabled() then state.touch(STATE_NAME) end
+end
+
 function M.list()
   local data = state_table()
   local out, seen, changed = {}, {}, false
@@ -208,6 +253,7 @@ function M.list()
       seen[root] = true
       out[#out + 1] = root
     else
+      if type(root) == "string" and not seen[root] then forgotten[root] = true end
       changed = true
     end
   end

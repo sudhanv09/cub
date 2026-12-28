@@ -10,16 +10,21 @@ local M = {}
 local STATE_KEY = "projectile_bookmarks"
 local CTX_LEN = 16
 local merge_registered = false
+local forgotten = {}
 
 local function store()
   if not merge_registered then
     merge_registered = true
     N.state.set_merge(STATE_KEY, function(loc, disk)
-      if type(disk) ~= "table" then return loc end
       if type(loc) ~= "table" then loc = {} end
+      if type(disk) ~= "table" then return loc end
       local out = {}
-      for k, v in pairs(disk) do out[k] = v end
-      for k, v in pairs(loc) do out[k] = v end
+      for k, v in pairs(disk) do
+        if not forgotten[k] then out[k] = v end
+      end
+      for k, v in pairs(loc) do
+        if not forgotten[k] then out[k] = v end
+      end
       return out
     end)
   end
@@ -77,11 +82,12 @@ function M.list(root)
 end
 
 function M.forget(root)
+  if not root or root == "" then return end
   local tbl = store()
-  if tbl[root] then
-    tbl[root] = nil
-    N.state.touch(STATE_KEY)
-  end
+  forgotten[root] = true
+  local had = tbl[root] ~= nil
+  tbl[root] = nil
+  if had or N.state.is_enabled() then N.state.touch(STATE_KEY) end
 end
 
 -- Pins the current buffer + point into `root`'s bookmark list (updates slot if file is already pinned).
@@ -89,6 +95,7 @@ end
 function M.add(root, buf, point)
   if not root or not buf or not buf.path or buf.path == "" then return nil, "Buffer has no file" end
   local tbl = store()
+  forgotten[root] = nil
   local list = type(tbl[root]) == "table" and tbl[root] or {}
   local pos = point or 0
   local before, after = context_at(buf, pos)
@@ -119,7 +126,10 @@ function M.remove(root, index)
   local list = tbl[root]
   if type(list) ~= "table" or not list[index] then return nil end
   local removed = table.remove(list, index)
-  if #list == 0 then tbl[root] = nil end
+  if #list == 0 then
+    tbl[root] = nil
+    forgotten[root] = true
+  end
   N.state.touch(STATE_KEY)
   return removed
 end

@@ -158,16 +158,68 @@ cub.commands.run("projectile_kill_buffers")
 H.ok(not a1.alive and not a2.alive, "alpha buffers killed")
 H.ok(b1.alive and b2.alive, "beta buffers untouched")
 
--- ---- Remove project actually removes it from project.list()
-local orig_read = cub.prompt.read
-cub.prompt.read = function() return proj_a end
-local ok_rm, err_rm = pcall(cub.commands.run, "projectile_remove_project")
-cub.prompt.read = orig_read
-assert(ok_rm, err_rm)
-local after_rm = {}
-for _, r in ipairs(proj_mod.list()) do after_rm[r] = true end
-H.eq(after_rm[proj_a], nil, "projectile_remove_project removed alpha from project.list()")
-H.ok(after_rm[proj_b], "projectile_remove_project kept beta in project.list()")
+-- ---- Remove project persists across state.save_all() and next session (state.reset()),
+-- along with forgotten sessions, last_project, and bookmarks (including last-bookmark removal).
+do
+  local state = require "state"
+  local state_dir = root_tmp .. "/state"
+  state.enable(state_dir)
+  local proj_c = root_tmp .. "/gamma"
+  assert(os.execute("mkdir -p '" .. proj_c .. "/.git'") == 0)
+
+  -- Seed projects, sessions (with proj_a as last_project), and bookmarks on disk.
+  proj_mod.remember(proj_b)
+  proj_mod.remember(proj_a)
+  H.ok(Session.save(proj_b), "saved beta session to state")
+  H.ok(Session.save(proj_a), "saved alpha session to state")
+  H.eq(Session.last_project(), proj_a, "alpha is last_project before removal")
+  Bookmarks.add(proj_a, b1, 0)
+  Bookmarks.add(proj_b, b1, 0)
+  state.save_all()
+
+  -- Reload, then simulate another process writing proj_c to disk while we remove proj_a.
+  state.reset()
+  local _ = proj_mod.list() -- load {proj_a, proj_b} before disk gains proj_c
+  write(state_dir .. "/projects", string.format('{["list"]={%q,%q,%q}}', proj_c, proj_a, proj_b))
+  local orig_read = cub.prompt.read
+  cub.prompt.read = function() return proj_a end
+  local ok_rm, err_rm = pcall(cub.commands.run, "projectile_remove_project")
+  cub.prompt.read = orig_read
+  assert(ok_rm, err_rm)
+  H.ok(Bookmarks.remove(proj_b, 1) ~= nil, "removed beta's last bookmark")
+
+  -- Save and verify in-memory AND after a simulated restart (state.reset()).
+  state.save_all()
+  local function check_after_remove(label)
+    local set = {}
+    for _, r in ipairs(proj_mod.list()) do set[r] = true end
+    H.eq(set[proj_a], nil, label .. ": alpha stayed removed from project.list()")
+    H.ok(set[proj_b], label .. ": beta preserved in project.list()")
+    H.ok(set[proj_c], label .. ": gamma from disk preserved in project.list()")
+    H.eq(Session.has(proj_a), false, label .. ": alpha session stayed removed")
+    H.ok(Session.has(proj_b), label .. ": beta session preserved")
+    H.ok(Session.last_project() ~= proj_a, label .. ": alpha not restored as last_project")
+    H.eq(#Bookmarks.list(proj_a), 0, label .. ": alpha bookmarks stayed removed")
+    H.eq(#Bookmarks.list(proj_b), 0, label .. ": beta's removed last bookmark stayed removed")
+  end
+  check_after_remove("after save_all")
+  state.reset()
+  check_after_remove("after reset (next session)")
+
+  -- Re-adding a previously removed project/session/bookmark works and persists.
+  proj_mod.remember(proj_a)
+  H.ok(Session.save(proj_a), "re-saved alpha session")
+  Bookmarks.add(proj_a, b1, 0)
+  state.save_all()
+  state.reset()
+  local set2 = {}
+  for _, r in ipairs(proj_mod.list()) do set2[r] = true end
+  H.ok(set2[proj_a], "re-remembered alpha persists across save/reset")
+  H.ok(Session.has(proj_a), "re-saved alpha session persists across save/reset")
+  H.eq(#Bookmarks.list(proj_a), 1, "re-added alpha bookmark persists across save/reset")
+
+  state.disable()
+end
 
 -- Cleanup
 Session.forget(proj_a)

@@ -461,13 +461,7 @@ local function remove_project()
     source = cub.sources.names(function() return known end, "none"),
   })
   if not root or root == "" then return end
-  local tbl = N.state.get("projects")
-  if type(tbl.list) == "table" then
-    for i = #tbl.list, 1, -1 do
-      if tbl.list[i] == root then table.remove(tbl.list, i) end
-    end
-    N.state.touch("projects")
-  end
+  N.project.forget(root)
   Session.forget(root)
   Bookmarks.forget(root)
   if active_root == root then active_root = nil end

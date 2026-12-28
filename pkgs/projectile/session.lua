@@ -8,19 +8,27 @@ local M = {}
 
 local STATE_KEY = "projectile_sessions"
 local merge_registered = false
+local forgotten = {}
+local cleared_last = false
 
 local function store()
   if not merge_registered then
     merge_registered = true
     N.state.set_merge(STATE_KEY, function(loc, disk)
-      if type(disk) ~= "table" then return loc end
       if type(loc) ~= "table" then loc = {} end
-      local out = { last_project = loc.last_project or disk.last_project, sessions = {} }
+      if type(disk) ~= "table" then return loc end
+      local disk_last = disk.last_project
+      if cleared_last or (disk_last and forgotten[disk_last]) then disk_last = nil end
+      local out = { last_project = loc.last_project or disk_last, sessions = {} }
       if type(disk.sessions) == "table" then
-        for k, v in pairs(disk.sessions) do out.sessions[k] = v end
+        for k, v in pairs(disk.sessions) do
+          if not forgotten[k] then out.sessions[k] = v end
+        end
       end
       if type(loc.sessions) == "table" then
-        for k, v in pairs(loc.sessions) do out.sessions[k] = v end
+        for k, v in pairs(loc.sessions) do
+          if not forgotten[k] then out.sessions[k] = v end
+        end
       end
       return out
     end)
@@ -145,6 +153,8 @@ end
 function M.save(root)
   if not root or root == "" then return false end
   local tbl = store()
+  forgotten[root] = nil
+  cleared_last = false
   tbl.sessions[root] = M.capture()
   tbl.last_project = root
   N.state.touch(STATE_KEY)
@@ -158,12 +168,13 @@ function M.has(root)
 end
 
 function M.forget(root)
+  if not root or root == "" then return end
   local tbl = store()
-  if tbl.sessions[root] then
-    tbl.sessions[root] = nil
-    if tbl.last_project == root then tbl.last_project = nil end
-    N.state.touch(STATE_KEY)
-  end
+  forgotten[root] = true
+  local had = tbl.sessions[root] ~= nil or tbl.last_project == root
+  tbl.sessions[root] = nil
+  if tbl.last_project == root then tbl.last_project = nil end
+  if had or N.state.is_enabled() then N.state.touch(STATE_KEY) end
 end
 
 function M.last_project()
@@ -172,6 +183,12 @@ end
 
 function M.set_last_project(root)
   local tbl = store()
+  if root then
+    forgotten[root] = nil
+    cleared_last = false
+  else
+    cleared_last = true
+  end
   if tbl.last_project ~= root then
     tbl.last_project = root
     N.state.touch(STATE_KEY)
@@ -210,6 +227,8 @@ function M.restore(root)
   end
   local target = math.max(1, math.min(tonumber(data.active_tab) or 1, #live_tabs))
   N.tabs.select(target)
+  forgotten[root] = nil
+  cleared_last = false
   tbl.last_project = root
   N.state.touch(STATE_KEY)
   return true
