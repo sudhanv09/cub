@@ -462,9 +462,9 @@ local function remove_project()
   })
   if not root or root == "" then return end
   local tbl = N.state.get("projects")
-  if type(tbl.items) == "table" then
-    for i = #tbl.items, 1, -1 do
-      if tbl.items[i] == root then table.remove(tbl.items, i) end
+  if type(tbl.list) == "table" then
+    for i = #tbl.list, 1, -1 do
+      if tbl.list[i] == root then table.remove(tbl.list, i) end
     end
     N.state.touch("projects")
   end

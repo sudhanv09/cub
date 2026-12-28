@@ -158,6 +158,17 @@ cub.commands.run("projectile_kill_buffers")
 H.ok(not a1.alive and not a2.alive, "alpha buffers killed")
 H.ok(b1.alive and b2.alive, "beta buffers untouched")
 
+-- ---- Remove project actually removes it from project.list()
+local orig_read = cub.prompt.read
+cub.prompt.read = function() return proj_a end
+local ok_rm, err_rm = pcall(cub.commands.run, "projectile_remove_project")
+cub.prompt.read = orig_read
+assert(ok_rm, err_rm)
+local after_rm = {}
+for _, r in ipairs(proj_mod.list()) do after_rm[r] = true end
+H.eq(after_rm[proj_a], nil, "projectile_remove_project removed alpha from project.list()")
+H.ok(after_rm[proj_b], "projectile_remove_project kept beta in project.list()")
+
 -- Cleanup
 Session.forget(proj_a)
 Session.forget(proj_b)
