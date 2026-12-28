@@ -484,8 +484,8 @@ end
 -- History, commits, branches
 ---------------------------------------------------------------------------
 
-local LOG_FMT = "%H%x00%h%x00%an%x00%ae%x00%at%x00%s%x00%B%x00"
-local DETA_FMT = "%H%x00%h%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%P%x00%B"
+local LOG_FMT = "%H%x00%h%x00%an%x00%ae%x00%at%x00%s%x00%B%x00%P%x00"
+local DETA_FMT = "%H%x00%h%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%P%x00%D%x00%B"
 local MAX_DIFF_BYTES = 300000
 
 local COMMIT_WORDS = {
@@ -575,10 +575,10 @@ local function load_refs(job, cb)
     "refs/heads", "refs/tags", "refs/remotes"), PARSE, function(r)
     if r.code ~= 0 then return cb(nil, failure(r)) end
     local refs = {}
-    local function add(oid, label)
+    local function add(oid, label, kind)
       local list = refs[oid]
       if not list then list = {}; refs[oid] = list end
-      list[#list + 1] = label
+      list[#list + 1] = { label = label, kind = kind }
     end
     for line in r.out:gmatch("([^\n]*)\n") do
       local name, oid, peeled = line:match("^([^%z]*)%z([^%z]*)%z([^%z]*)%z$")
@@ -587,9 +587,9 @@ local function load_refs(job, cb)
         local branch = name:match("^refs/heads/(.+)$")
         local tag = name:match("^refs/tags/(.+)$")
         local remote = name:match("^refs/remotes/(.+)$")
-        if branch then add(oid, branch)
-        elseif tag then add(oid, "tag: " .. tag)
-        elseif remote then add(oid, remote) end
+        if branch then add(oid, branch, "local")
+        elseif tag then add(oid, "tag: " .. tag, "tag")
+        elseif remote then add(oid, remote, "remote") end
       end
     end
     job:run(read("symbolic-ref", "-q", "HEAD"), PARSE, function(h)
@@ -652,18 +652,33 @@ function M.history(job, opts, emit, done)
       if client_skip and matched <= skip then return end
       if emitted >= limit then return end
       emitted = emitted + 1
-      local labels = {}
+      local labels, ref_items = {}, {}
+      local is_current = false
       local source = refs[f[1]]
       if source then
         for i = 1, #source do
-          local label = source[i]
-          if head_branch and label == head_branch then label = "HEAD -> " .. label end
+          local item = source[i]
+          local label, kind = item.label, item.kind
+          if head_branch and kind == "local" and label == head_branch then
+            label = "HEAD -> " .. label
+            kind = "head"
+            is_current = true
+          end
           labels[#labels + 1] = label
+          ref_items[#ref_items + 1] = { label = label, kind = kind }
         end
       end
-      if not head_branch and head_oid == f[1] then table.insert(labels, 1, "HEAD") end
+      if not head_branch and head_oid == f[1] then
+        table.insert(labels, 1, "HEAD")
+        table.insert(ref_items, 1, { label = "HEAD", kind = "head" })
+        is_current = true
+      end
+      local parents = {}
+      for parent in (f[8] or ""):gmatch("%S+") do parents[#parents + 1] = parent end
       emit {
-        id = f[1], short = f[2], refs = labels, subject = f[6], author = f[3],
+        id = f[1], short = f[2], refs = labels, ref_items = ref_items,
+        current = is_current, parents = parents,
+        subject = f[6], author = f[3],
         date = relative_date(tonumber(f[5])),
       }
       if filter and emitted >= limit then
@@ -676,7 +691,7 @@ function M.history(job, opts, emit, done)
       if nfields == 0 and value:sub(1, 1) == "\n" then value = value:sub(2) end
       nfields = nfields + 1
       fields[nfields] = value
-      if nfields == 7 then
+      if nfields == 8 then
         emit_record(fields)
         fields, nfields = {}, 0
       end
@@ -766,11 +781,24 @@ function M.commit_detail(job, id, cb)
     PARSE, function(r)
       if r.code ~= 0 then return cb(nil, failure(r)) end
       local f = split_nul(r.out)
-      if #f < 10 then return cb(nil, "Could not read commit " .. id) end
-      local message = f[10]
+      if #f < 11 then return cb(nil, "Could not read commit " .. id) end
+      local message = f[11]
       local subject = message:match("^([^\n]*)") or ""
       local parents = {}
       for parent in f[9]:gmatch("%S+") do parents[#parents + 1] = parent end
+      local ref_items = {}
+      if f[10] and f[10] ~= "" then
+        for raw in (f[10] .. ", "):gmatch("(.-), ") do
+          local label = raw:match("^%s*(.-)%s*$")
+          if label ~= "" then
+            local kind = "local"
+            if label == "HEAD" or label:sub(1, 8) == "HEAD -> " then kind = "head"
+            elseif label:sub(1, 5) == "tag: " then kind = "tag"
+            elseif label:find("/", 1, true) then kind = "remote" end
+            ref_items[#ref_items + 1] = { label = label, kind = kind }
+          end
+        end
+      end
       local root = #parents == 0
       local author = f[3] .. (f[4] ~= "" and (" <" .. f[4] .. ">") or "")
       local committer = f[6] .. (f[7] ~= "" and (" <" .. f[7] .. ">") or "")
@@ -780,6 +808,7 @@ function M.commit_detail(job, id, cb)
         committer = committer, committer_date = f[8],
         committer_differs = (f[3] ~= f[6] or f[4] ~= f[7]),
         parents = parents, root = root, merge = #parents > 1,
+        ref_items = ref_items,
       }
       local tree_argv = read("-c", "core.quotePath=false", "diff-tree", "-r", "--no-commit-id",
         "--raw", "--numstat", "-z", "--find-renames", "--no-ext-diff", "--no-textconv",

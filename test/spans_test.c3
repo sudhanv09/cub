@@ -211,3 +211,21 @@ fn void test_spans_random() @test
     }
   }
 }
+
+fn void test_spans_pill() @test
+{
+  faces_reset();
+  sp_face(1, CUB_FACE_HAS_FG | CUB_FACE_HAS_BG | CUB_FACE_PILL | CUB_FACE_BOLD, 0x111111, 0x98c379, 0);
+  SpanSet set;
+  defer set.free();
+  CubSpan[1] s = { { 10, 16, 1, 0 } };
+  assert(set.set(&s, 1) == CUB_OK);
+  SpanCursor c;
+  c.init(&set, 0);
+  assert(!c.at(9).bg_pill);
+  Composed* inside = c.at(10);
+  assert(inside.has_bg && inside.bg_pill && inside.bg_start == 10 && inside.bg_end == 16);
+  Composed* mid = c.at(13);
+  assert(mid.has_bg && mid.bg_pill && mid.bg_start == 10 && mid.bg_end == 16);
+  assert(!c.at(16).bg_pill);
+}

@@ -774,7 +774,13 @@ local LOG_T = [[commit_id ++ "\0" ++ commit_id.short(8) ++ "\0"
     ++ if(b.conflict(), "?", "")).join(" ") ++ "\0"
   ++ if(current_working_copy, "@") ++ "\0" ++ description.first_line() ++ "\0"
   ++ author.name() ++ "\0" ++ author.email() ++ "\0" ++ author.timestamp().ago() ++ "\0"
-  ++ description ++ "\0"]]
+  ++ description ++ "\0"
+  ++ change_id.short(8) ++ "\0" ++ change_id.shortest(1).prefix() ++ "\0"
+  ++ parents.map(|p| p.commit_id()).join(" ") ++ "\0"
+  ++ working_copies ++ "\0"
+  ++ tags.map(|t| t.name()).join(" ") ++ "\0"
+  ++ if(immutable, "1", "0") ++ "\0"
+  ++ if(empty, "1", "0") ++ if(conflict, "1", "0") ++ "\0"]]
 
 local DETA_T = [[commit_id ++ "\0" ++ change_id.short(8) ++ "\0" ++ commit_id.short(8) ++ "\0"
   ++ description.first_line() ++ "\0" ++ description ++ "\0"
@@ -782,6 +788,10 @@ local DETA_T = [[commit_id ++ "\0" ++ change_id.short(8) ++ "\0" ++ commit_id.sh
   ++ committer.name() ++ "\0" ++ committer.email() ++ "\0" ++ committer.timestamp() ++ "\0"
   ++ parents.map(|p| p.commit_id()).join(" ") ++ "\0"
   ++ if(empty, "1") ++ "\0" ++ if(conflict, "1") ++ "\0"
+  ++ bookmarks.map(|b| b.name() ++ if(b.remote(), "@" ++ b.remote(), "")
+    ++ if(b.conflict(), "?", "")).join(" ") ++ "\0"
+  ++ tags.map(|t| t.name()).join(" ") ++ "\0"
+  ++ if(current_working_copy, "@") ++ "\0"
   ++ self.diff().stat().files().map(|f| f.path() ++ "\0" ++ f.lines_added() ++ "\0"
     ++ f.lines_removed() ++ "\0").join("")]]
 
@@ -888,11 +898,41 @@ function M.history(job, opts, emit, done)
     if matched <= skip then return end
     if emitted >= limit then return end
     emitted = emitted + 1
-    local labels = {}
-    if f[4] == "@" then labels[#labels + 1] = "@" end
-    for name in f[3]:gmatch("%S+") do labels[#labels + 1] = name end
+    local labels, ref_items = {}, {}
+    local is_current = (f[4] == "@")
+    if is_current then
+      labels[#labels + 1] = "@"
+      ref_items[#ref_items + 1] = { label = "@", kind = "head" }
+    end
+    for name in f[3]:gmatch("%S+") do
+      labels[#labels + 1] = name
+      local kind = name:find("@", 1, true) and "remote" or "local"
+      ref_items[#ref_items + 1] = { label = name, kind = kind }
+    end
+    for tag in f[14]:gmatch("%S+") do
+      labels[#labels + 1] = "tag: " .. tag
+      ref_items[#ref_items + 1] = { label = "tag: " .. tag, kind = "tag" }
+    end
+    if not is_current then
+      for ws in f[13]:gmatch("%S+") do
+        labels[#labels + 1] = ws
+        ref_items[#ref_items + 1] = { label = ws, kind = "workspace" }
+      end
+    end
+    local parents = {}
+    for parent in f[12]:gmatch("%S+") do
+      if not parent:match("^0+$") then parents[#parents + 1] = parent end
+    end
+    local flags = f[16] or ""
     emit {
-      id = f[1], short = f[2], refs = labels, subject = subject, author = author, date = f[8],
+      id = f[1], short = f[2], change = f[10], change_prefix = f[11],
+      refs = labels, ref_items = ref_items,
+      current = is_current,
+      immutable = (f[15] == "1"),
+      empty = (flags:sub(1, 1) == "1"),
+      conflict = (flags:sub(2, 2) == "1"),
+      parents = parents,
+      subject = subject, author = author, date = f[8],
     }
     if filter and emitted >= limit then
       stopped = true
@@ -902,7 +942,7 @@ function M.history(job, opts, emit, done)
   local feed = vcs.records(function(data, from, to)
     nfields = nfields + 1
     fields[nfields] = data:sub(from, to)
-    if nfields == 9 then
+    if nfields == 16 then
       emit_record(fields)
       fields, nfields = {}, 0
     end
@@ -917,14 +957,22 @@ function M.commit_detail(job, id, cb)
   job:run(read("log", "--no-graph", "-r", id, "-T", DETA_T), PARSE, function(r)
     if r.code ~= 0 then return cb(nil, failure(r)) end
     local f = split_nul(r.out)
-    if #f < 14 then return cb(nil, "Could not read commit " .. id) end
+    if #f < 17 then return cb(nil, "Could not read commit " .. id) end
     local parents = {}
     for parent in f[12]:gmatch("%S+") do
       if not parent:match("^0+$") then parents[#parents + 1] = parent end
     end
     local root = #parents == 0
+    local ref_items = {}
+    if f[17] == "@" then ref_items[#ref_items + 1] = { label = "@", kind = "head" } end
+    for name in f[15]:gmatch("%S+") do
+      ref_items[#ref_items + 1] = { label = name, kind = name:find("@", 1, true) and "remote" or "local" }
+    end
+    for tag in f[16]:gmatch("%S+") do
+      ref_items[#ref_items + 1] = { label = "tag: " .. tag, kind = "tag" }
+    end
     local stats = {}
-    local i = 15
+    local i = 18
     while f[i] do
       stats[f[i]] = { added = tonumber(f[i + 1]) or 0, removed = tonumber(f[i + 2]) or 0 }
       i = i + 3
@@ -936,6 +984,8 @@ function M.commit_detail(job, id, cb)
       committer = f[9] .. (f[10] ~= "" and (" <" .. f[10] .. ">") or ""), committer_date = f[11],
       committer_differs = (f[9] ~= f[6] or f[10] ~= f[7]),
       parents = parents, root = root, merge = #parents > 1,
+      empty = (f[13] == "1"), conflict = (f[14] == "1"),
+      ref_items = ref_items,
     }
     job:run(read("diff", "--from", from, "--to", id, "-T", FILES_T), PARSE, function(d)
       if d.code ~= 0 then return cb(nil, failure(d)) end
