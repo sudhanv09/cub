@@ -566,6 +566,48 @@ do
   -- discard the edit for the rest
   write(dir .. "/f", "one\ntwo\nthree\n")
 
+  -- two repositories with the same basename: a failed switch in the second shows its own log
+  do
+    local d1 = new_repo("dup_a/same")
+    write(d1 .. "/x", "a\n")
+    commit_all(d1, "init a")
+    local d2 = new_repo("dup_b/same")
+    write(d2 .. "/x", "b\n")
+    commit_all(d2, "init b")
+    git(d2, "checkout", "-q", "-b", "other")
+    write(d2 .. "/x", "other\n")
+    commit_all(d2, "other b")
+    git(d2, "checkout", "-q", "main")
+    -- Create a log entry in d1 first so *vcs-log: same* belongs to d1.
+    probe(d1)
+    H.keys("C-x v c")
+    idle()
+    H.type("main")
+    press("enter")
+    idle()
+    window.delete_others()
+    local log1 = buffer.get("*vcs-log: same*")
+    H.ok(log1 and log1.vcs_repo and log1.vcs_repo.root == d1, "first repo owns *vcs-log: same*")
+    -- Now fail a switch in d2; the displayed log window must be d2's log, not d1's.
+    write(d2 .. "/x", "dirty\n")
+    probe(d2)
+    H.keys("C-x v b")
+    idle()
+    H.type("other")
+    press("enter")
+    idle()
+    local shown_log
+    for _, w in ipairs(window.all()) do
+      if not w.deleted and w.view.buf.major_mode == "vcs-log-mode" then
+        shown_log = w.view.buf
+      end
+    end
+    H.ok(shown_log ~= nil, "failed switch displayed a vcs-log buffer")
+    H.eq(shown_log.vcs_repo.root, d2, "failed switch showed second repo's log, not first's")
+    H.ok(shown_log ~= log1, "distinct log buffer from same-named first repo")
+    window.delete_others()
+  end
+
   -- create a branch at the current commit and switch to it
   probe(dir)
   H.keys("C-x v c")

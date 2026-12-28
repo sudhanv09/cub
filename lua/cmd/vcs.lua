@@ -202,7 +202,7 @@ local function layout(s)
                 end
               end
               add {
-                key = key .. "\0" .. i, file = key, kind = "diff", group = group, entry = e,
+                key = key .. "\0" .. i, file = key, kind = "diff", dkind = d.kind, group = group, entry = e,
                 text = d.text, face = chosen and "vcs_chosen" or DIFF_FACES[d.kind],
                 line = d.line, raw = d.raw, op = d.op, hunk = d.hunk,
               }
@@ -385,7 +385,7 @@ local function pending_position(buf, s)
   if not p then return end
   s.pending = nil
   for i, line in ipairs(s.lines) do
-    if line.kind == "hunk" and line.file == p.file and line.hunk then
+    if line.kind == "diff" and line.dkind == "hunk" and line.file == p.file and line.hunk then
       local start = p.side == "new" and line.hunk.new_start or line.hunk.old_start
       if start >= p.start then
         move_to_line(buf, i - 1)

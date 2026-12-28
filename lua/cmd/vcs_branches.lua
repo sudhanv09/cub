@@ -74,11 +74,20 @@ local function first_line(text)
   return (text or ""):match("[^\r\n]+")
 end
 
+local function log_buffer_of(repo)
+  for _, b in ipairs(buffer.list()) do
+    if b.alive and b.major_mode == "vcs-log-mode"
+        and b.vcs_repo and b.vcs_repo.root == repo.root then
+      return b
+    end
+  end
+end
+
 local function show_failure(repo, label, r)
   local message = (r.err and r.err ~= "") and r.err or (r.out or "")
   local first = first_line(message)
   echo.error(label .. " failed" .. (first and ": " .. first or "") .. "  ($ shows the output)")
-  local log = buffer.get("*vcs-log: " .. repo.name .. "*")
+  local log = log_buffer_of(repo)
   if log and log:len() > 0 then window.display_buffer(log) end
 end
 

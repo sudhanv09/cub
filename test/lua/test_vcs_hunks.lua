@@ -1377,6 +1377,27 @@ if have_jj then
   os.tmpname = orig_tmpname
 end
 
+-- Regression: staging a hunk moves point to the next remaining hunk header.
+do
+  local dir = new_repo("next_hunk")
+  local lines = {}
+  for i = 1, 30 do lines[i] = "line " .. i end
+  write(dir .. "/m.txt", table.concat(lines, "\n") .. "\n")
+  commit_all(dir, "base")
+  lines[2] = "LINE TWO"
+  lines[28] = "LINE TWENTY-EIGHT"
+  write(dir .. "/m.txt", table.concat(lines, "\n") .. "\n")
+  open_status(dir)
+  goto_line("modified   m.txt")
+  press("tab")
+  goto_line("+LINE TWO")
+  press("s")
+  local cur = current_line()
+  H.ok(cur:find("^@@ ", 1) ~= nil and cur:find("%+25,", 1) ~= nil,
+    "cursor moved to next hunk header after staging hunk 1, got: " .. tostring(cur))
+  H.keys("q")
+end
+
 no_hook_errors("in the end")
 local out, code = run({ "rm", "-rf", tmp })
 H.ok(code == 0, out)
