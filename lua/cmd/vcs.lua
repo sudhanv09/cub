@@ -297,9 +297,9 @@ local function render(buf)
   end
 end
 
-local function store_diff(s, key, entry, text, message, diffs, patches, hashes)
+local function store_diff(s, key, entry, text, message, cut, diffs, patches, hashes)
   if text then
-    local parsed = patch.parse(text, MAX_DIFF_LINES)
+    local parsed = patch.parse(text, MAX_DIFF_LINES, cut)
     diffs[key] = parsed.lines
     patches[key] = parsed
     hashes[key] = {
@@ -330,8 +330,8 @@ local function load_diffs(job, s, done)
       if s.unfolded[key] then
         unfolded[key] = true
         pending = pending + 1
-        job.repo.backend.diff(job, group.name, e, function(text, message)
-          store_diff(s, key, e, text, message, diffs, patches, hashes)
+        job.repo.backend.diff(job, group.name, e, function(text, message, cut)
+          store_diff(s, key, e, text, message, cut, diffs, patches, hashes)
           one_less()
         end)
       end
@@ -487,7 +487,7 @@ vcs.on_change = modes.update_mode_line
 
 -- Shows the output of a failed action without taking the focus.
 local function failed(repo, label, r)
-  local first = (r.err ~= "" and r.err or r.out):match("[^\r\n]+")
+  local first = vcs.reason(r)
   echo.error(label .. " failed" .. (first and ": " .. first or "") .. "  ($ shows the output)")
   local buf = log_buffer(repo)
   if buf:len() > 0 then
@@ -572,9 +572,9 @@ status_command("vcs_toggle_diff", function(buf, s)
     return render(buf)
   end
   s.unfolded[key] = true
-  s.repo.backend.diff(vcs.job(s.repo), line.group.name, line.entry, function(text, message)
+  s.repo.backend.diff(vcs.job(s.repo), line.group.name, line.entry, function(text, message, cut)
     if not (buf.alive and s.unfolded[key]) then return end
-    store_diff(s, key, line.entry, text, message, s.diffs, s.patches, s.workhash)
+    store_diff(s, key, line.entry, text, message, cut, s.diffs, s.patches, s.workhash)
     render(buf)
   end)
 end, "Show or hide the diff of the file at point")
@@ -660,16 +660,74 @@ local function chosen(buf, s)
   return found
 end
 
+local function name_or_count(names)
+  return #names == 1 and printable(names[1]) or #names .. " files"
+end
+
+-- Git and jj read the disk: offers to save the changed buffers of `paths` (a set), or of all
+-- files that are not ignored.
+local function offer_save(s, paths)
+  local root = s.repo.root:gsub("/$", "") .. "/"
+  local found, names = {}, {}
+  for _, buf in ipairs(buffer.list()) do
+    if buf.alive and buf.path and buf:is_dirty() then
+      local path = core.file.realpath(buf.path) or buf.path
+      local name = path:sub(1, #root) == root and path:sub(#root + 1)
+      if name and (paths and paths[name]
+        or not paths and not (s.model and s.model.tree and vcs.ignored(s.model.tree, name))) then
+        found[#found + 1], names[#names + 1] = buf, name
+      end
+    end
+  end
+  if #found == 0 then return end
+  local answer
+  local function reply(value)
+    return function(state)
+      answer = value
+      state.accept()
+    end
+  end
+  local yes, no = reply("y"), reply("n")
+  prompt.read("Unsaved changes in " .. name_or_count(names) .. ". Save first? (y/n)", {
+    exclusive = true, keys = { y = yes, ["S-y"] = yes, n = no, ["S-n"] = no },
+  })
+  if not answer then error("Cancelled", 0) end
+  if answer == "n" then return end
+  for i = 1, #found do
+    commands.run("save", found[i])
+    if found[i]:is_dirty() then error(printable(names[i]) .. " was not saved", 0) end
+  end
+end
+
+local function has_markers(path)
+  local f = io.open(path, "rb")
+  if not f then return false end
+  local text = "\n" .. (f:read("*a") or "")
+  f:close()
+  return text:find("\n<<<<<<<", 1, true) ~= nil and text:find("\n>>>>>>>", 1, true) ~= nil
+end
+
 local function stage(s, files)
   local backend = index_of(s.repo)
-  local paths = {}
+  local paths, set, unresolved = {}, {}, {}
   for _, f in ipairs(files) do
     if f.group ~= "staged" then
       paths[#paths + 1] = f.entry.path
       paths[#paths + 1] = f.entry.orig
+      set[f.entry.path] = true
     end
   end
   if #paths == 0 then error("Nothing to stage here", 0) end
+  offer_save(s, set)
+  for _, f in ipairs(files) do
+    if f.group == "conflicts" and has_markers(file_abs(s.repo, f.entry.path)) then
+      unresolved[#unresolved + 1] = f.entry.path
+    end
+  end
+  if #unresolved > 0
+    and not prompt.yes_no("Conflict markers left in " .. name_or_count(unresolved) .. ". Mark as resolved?") then
+    return
+  end
   action(s.repo, "git add", function(job, done) backend.stage(job, paths, done) end)
 end
 
@@ -706,6 +764,7 @@ end
 local function stage_groups(s, wanted)
   local backend = index_of(s.repo)
   local conflicts = whole(s, wanted, "stage")
+  offer_save(s)
   action(s.repo, "git add", function(job, done) backend.stage_groups(job, wanted, conflicts, done) end)
 end
 
@@ -801,8 +860,21 @@ local function change_count(parsed, selected)
   return n
 end
 
+-- A link's target is not lines of text: it is staged whole.
+local function is_link(parsed)
+  return (parsed.mode or parsed.new_mode or parsed.deleted_mode) == "120000"
+end
+
+-- Whether s and u on a line of the diff mean the whole file.
+local function means_file(target, parsed)
+  if not parsed then return target.kind == "point" end
+  return is_link(parsed) or target.kind == "point" and not parsed.binary and not parsed.combined
+    and not parsed.truncated and #parsed.hunks == 0
+end
+
 local function patch_header(parsed, selected, direction, entry)
   if direction == "stage" then
+    if entry.word == "new file" then return "new" end -- git add -N
     if entry.word == "deleted" then
       local all, any = true, false
       for _, h in ipairs(parsed.hunks) do
@@ -917,6 +989,9 @@ end
 
 local function jj_ops(buf, s)
   local target = diff_target(buf, s)
+  for _, f in ipairs(target and { { group = target.group.name } } or chosen(buf, s)) do
+    if f.group == "refused" then error("Left out by jj: larger than snapshot.max-new-file-size", 0) end
+  end
   if target then
     local parsed = s.patches[target.file]
     local shown = jj_file_kind(s, target.file, target.entry)
@@ -1080,16 +1155,10 @@ status_command("vcs_stage", function(buf, s)
   end
   index_of(s.repo)
   local target = diff_target(buf, s)
-  if target then
-    local parsed = s.patches[target.file]
-    local whole_file = target.kind == "point" and (not parsed
-      or (not parsed.binary and not parsed.combined and not parsed.truncated
-        and #parsed.hunks == 0))
-    if not whole_file then
-      git_patch_action(buf, s, target, "stage")
-      view.current():deactivate_mark()
-      return
-    end
+  if target and not means_file(target, s.patches[target.file]) then
+    git_patch_action(buf, s, target, "stage")
+    view.current():deactivate_mark()
+    return
   end
   local group = title_at(buf, s)
   if group == "staged" then error("Nothing to stage here", 0) end
@@ -1105,16 +1174,10 @@ status_command("vcs_unstage", function(buf, s)
   end
   index_of(s.repo)
   local target = diff_target(buf, s)
-  if target then
-    local parsed = s.patches[target.file]
-    local whole_file = target.kind == "point" and (not parsed
-      or (not parsed.binary and not parsed.combined and not parsed.truncated
-        and #parsed.hunks == 0))
-    if not whole_file then
-      git_patch_action(buf, s, target, "unstage")
-      view.current():deactivate_mark()
-      return
-    end
+  if target and not means_file(target, s.patches[target.file]) then
+    git_patch_action(buf, s, target, "unstage")
+    view.current():deactivate_mark()
+    return
   end
   local group = title_at(buf, s)
   if group and group ~= "staged" then error("Nothing to unstage here", 0) end
@@ -1216,6 +1279,7 @@ local function summary_text(info)
   local lines = { info.all and "To be committed (every change to a tracked file):" or "To be committed:" }
   for i = 1, #info.files do lines[i + 1] = printable(info.files[i]) end
   if info.count > #info.files then lines[#lines + 1] = "  " .. info.count - #info.files .. " more" end
+  if info.note then lines[#lines + 1] = "\n" .. printable(info.note) end
   return table.concat(lines, "\n")
 end
 
@@ -1251,6 +1315,12 @@ status_command("vcs_commit", function(_, s)
   local repo = s.repo
   if commits[repo.root] then return open_commit(repo) end
   repo.choice = choice_of(repo)
+  -- With an index or chosen parts, what is committed was picked before.
+  local picked = repo.choice ~= nil
+  for _, group in ipairs(s.model and s.model.groups or {}) do
+    if group.name == "staged" and #group.entries > 0 then picked = true end
+  end
+  if not picked then offer_save(s) end
   vcs.enqueue(repo, nil, function(job)
     repo.backend.commit_info(job, function(info, message)
       job:done()
@@ -1277,7 +1347,9 @@ local function recheck(c, info)
   c.info = info
   if c.summary.alive then fill(c.summary, summary_text(info)) end
   local theirs = info.description
-  if theirs and theirs ~= "" and (info.change ~= before.change or theirs ~= before.description) then
+  -- (It is this message when a commit was cancelled between describing @ and leaving it.)
+  if theirs and theirs ~= "" and (info.change ~= before.change or theirs ~= before.description)
+    and theirs:gsub("%s+$", "") ~= c.msg:text():gsub("%s+$", "") then
     edit.insert(c.msg, c.msg:len(), "\n" .. theirs)
     echo.error("Not committed: @ has another description now, added to the message. C-c C-c again commits")
   else
@@ -1319,7 +1391,8 @@ commands.define("vcs_commit_finish", function()
       repo.choice = nil
     end
     close_commit(c, buffer.current() == msg)
-    echo.show(r.out:match("[^\n]+") or r.err:match("[^\n]+") or "Committed")
+    -- jj says it on stderr, after its warnings.
+    echo.show(r.out:match("[^\n]+") or r.err:match("Working copy[^\n]*") or r.err:match("[^\n]+") or "Committed")
     check_files()
   end)
   job.on_cancel = writable

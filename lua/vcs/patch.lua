@@ -24,8 +24,8 @@ local function split_ranges(token)
 end
 
 -- Parses the first file diff in `text`, showing at most `max` lines as
--- vcs.parse_diff does.
-function M.parse(text, max)
+-- vcs.parse_diff does. `cut`: the text ends before the diff does.
+function M.parse(text, max, cut)
   local lines, notes, hunks = {}, {}, {}
   local meta = {
     lines = lines, hunks = hunks, truncated = false, combined = false, binary = false,
@@ -173,6 +173,11 @@ function M.parse(text, max)
   end
   finish_hunk()
 
+  if cut and not meta.truncated then
+    meta.truncated = true
+    if hunks[1] then hunks[#hunks].complete = false end
+    lines[#lines + 1] = { text = "(diff cut: too large)", line = 1 }
+  end
   if #lines == 0 then lines = notes end
   if #lines == 0 then lines = { { text = "(no textual changes)", line = 1 } } end
   meta.lines = lines

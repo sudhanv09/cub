@@ -20,10 +20,14 @@ local function read(...)
 end
 
 local PARSE = { parse = true }
+local failure = vcs.failure
 
-local function failure(r)
-  local message = r.err ~= "" and r.err or r.out
-  return (message:gsub("%s+$", ""))
+local function read_file(path)
+  local f = io.open(path, "rb")
+  if not f then return nil end
+  local s = f:read("*a")
+  f:close()
+  return s
 end
 
 local WORDS = {
@@ -105,6 +109,27 @@ local function head_line(head)
   return line .. "  (ahead " .. ahead .. ", behind " .. behind .. ")"
 end
 
+-- What git is in the middle of, by the file it keeps meanwhile. A rebase also has some of the
+-- later ones.
+local UNDER_WAY = {
+  { "rebase-apply/applying", "applying patches" }, { "rebase-apply", "rebasing" },
+  { "rebase-merge", "rebasing" }, { "MERGE_HEAD", "merging" },
+  { "CHERRY_PICK_HEAD", "cherry-picking" }, { "REVERT_HEAD", "reverting" }, { "BISECT_LOG", "bisecting" },
+}
+
+local function under_way(root)
+  local dir = root .. "/.git"
+  local st = core.file.stat(dir)
+  if st and not st.is_dir then -- a worktree or submodule
+    dir = (read_file(dir) or ""):match("^gitdir: ([^\n]+)") or dir
+    if dir:sub(1, 1) ~= "/" then dir = root .. "/" .. dir end
+  end
+  for i = 1, #UNDER_WAY do
+    if core.file.stat(dir .. "/" .. UNDER_WAY[i][1]) then return "  (" .. UNDER_WAY[i][2] .. ")" end
+  end
+  return ""
+end
+
 local function status(job, cb)
   local feed, head, tree, unstaged, staged, untracked, conflicts = status_parser()
   job:run(read("status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--renames",
@@ -113,7 +138,7 @@ local function status(job, cb)
     function(r)
       if r.code ~= 0 then return cb(nil, failure(r)) end
       cb({
-        head = head_line(head),
+        head = head_line(head) .. under_way(job.repo.root),
         tree = tree,
         branch = head.head ~= "(detached)" and head.head or nil,
         clean = "Nothing to commit, working tree clean",
@@ -131,7 +156,7 @@ function M.status(job, _, cb) status(job, cb) end
 
 function M.diff(job, group, entry, cb)
   local argv = read("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short",
-    "--full-index", "--src-prefix=a/", "--dst-prefix=b/")
+    "--full-index", "--src-prefix=a/", "--dst-prefix=b/", "--unified=3")
   if group == "untracked" then
     if entry.path:sub(-1) == "/" then return cb("Binary files: a directory with its own repository") end
     argv[#argv + 1] = "--no-index"
@@ -142,12 +167,10 @@ function M.diff(job, group, entry, cb)
   argv[#argv + 1] = "--"
   if group == "untracked" then argv[#argv + 1] = "/dev/null" end
   argv[#argv + 1] = entry.orig
-  argv[#argv + 1] = entry.path
-  job:run(argv, PARSE, function(r)
-    -- --no-index exits with 1 when the files differ.
-    if r.code > (group == "untracked" and 1 or 0) then return cb(nil, failure(r)) end
-    cb(r.out)
-  end)
+  -- "-" would be the standard input.
+  argv[#argv + 1] = group == "untracked" and entry.path == "-" and "./-" or entry.path
+  -- --no-index exits with 1 when the files differ.
+  job:run_bounded(argv, vcs.DIFF_BYTES, group == "untracked" and 1 or 0, cb)
 end
 
 local function nul_list(paths)
@@ -166,6 +189,13 @@ function M.stage(job, paths, cb) on_paths(job, paths, git("add", "-A"), cb) end
 function M.unstage(job, paths, cb) on_paths(job, paths, git("reset", "-q"), cb) end
 
 local function zero_hash(hash) return hash == "" or hash:match("^0+$") ~= nil end
+
+-- The index has an empty file for one added with "git add -N", which a diff shows as missing.
+-- For a file that really is empty there, git apply refuses to create it.
+local EMPTY_BLOB = {
+  e69de29bb2d1d6434b8b29ae775ad8c2e48c5391 = true,
+  ["473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"] = true, -- SHA-256
+}
 
 local function index_hash(job, path, cb)
   job:run(read("ls-files", "-s", "-z", "--", path), PARSE, function(r)
@@ -198,7 +228,7 @@ function M.check_diff(job, group, entry, hashes, cb)
     if hash == nil then return cb(false, message) end
     local want = group == "staged" and new or old
     if zero_hash(want) then
-      if hash ~= "" then return mismatch("index") end
+      if hash ~= "" and not (group == "unstaged" and EMPTY_BLOB[hash]) then return mismatch("index") end
     elseif hash ~= want then
       return mismatch("index")
     end
@@ -291,19 +321,14 @@ local function summary(info, list)
   end
 end
 
-local function read_file(path)
-  local f = io.open(path, "rb")
-  if not f then return nil end
-  local s = f:read("*a")
-  f:close()
-  return s
-end
-
--- A name for the commit "stash create" makes and drops; the user's may be missing.
-local STASHER = {
-  GIT_AUTHOR_NAME = "cub", GIT_AUTHOR_EMAIL = "cub@localhost",
-  GIT_COMMITTER_NAME = "cub", GIT_COMMITTER_EMAIL = "cub@localhost",
-}
+-- The tree "git commit -a" would make, worked out in a copy of the index.
+local TREE_OF_ALL = [[
+index=$(mktemp) || exit 1
+trap 'rm -f "$index" "$index.lock"' EXIT
+trap 'exit 1' HUP INT TERM
+cp "$(git rev-parse --git-path index)" "$index" || exit 1
+export GIT_INDEX_FILE="$index"
+git add -u && git write-tree]]
 
 -- The tree a commit would have now, on top of which commit: cb(state).
 local function commit_state(job, all, cb)
@@ -314,12 +339,7 @@ local function commit_state(job, all, cb)
         cb(head.out .. r.out)
       end)
     end
-    if not all then return tree(git("write-tree")) end
-    job:run(git("stash", "create"), { parse = true, env = STASHER }, function(r)
-      if r.code ~= 0 then return cb(nil, failure(r)) end
-      if r.out == "" then return cb(head.out) end
-      tree(git("rev-parse", (r.out:gsub("\n$", "")) .. "^{tree}"))
-    end)
+    tree(all and { "sh", "-c", TREE_OF_ALL } or git("write-tree"))
   end)
 end
 
@@ -327,14 +347,15 @@ function M.commit_info(job, cb)
   status(job, function(model, message)
     if not model then return cb(nil, message) end
     if #entries(model, "conflicts") > 0 then return cb(nil, "Resolve and stage the conflicts first") end
-    job:run(read("rev-parse", "--git-path", "MERGE_HEAD", "--git-path", "MERGE_MSG"), PARSE, function(r)
-      local head_path, msg_path = r.out:match("^([^\n]*)\n([^\n]*)")
+    job:run(read("rev-parse", "--git-path", "MERGE_HEAD", "--git-path", "MERGE_MSG", "--git-path", "SQUASH_MSG"),
+        PARSE, function(r)
+      local head_path, msg_path, squash_path = r.out:match("^([^\n]*)\n([^\n]*)\n([^\n]*)")
       local function absolute(p) return p:sub(1, 1) == "/" and p or job.repo.root .. "/" .. p end
       local merging = head_path and core.file.stat(absolute(head_path)) ~= nil
       local info = { files = {}, initial = "" }
-      if merging then
-        info.initial = (read_file(absolute(msg_path)) or ""):gsub("\n#[^\n]*", ""):gsub("%s+$", "") .. "\n"
-      end
+      -- Of a merge, cherry-pick, revert or squash that waits for its commit.
+      local prepared = head_path and (read_file(absolute(msg_path)) or read_file(absolute(squash_path)))
+      if prepared then info.initial = prepared:gsub("\n#[^\n]*", ""):gsub("%s+$", "") .. "\n" end
       local staged, unstaged = entries(model, "staged"), entries(model, "unstaged")
       if #staged > 0 or merging then
         summary(info, staged)
@@ -489,6 +510,11 @@ local function stop_job(job)
   for p in pairs(job.procs) do p:kill() end
 end
 
+-- A diff's own lines; those of the file start with "+", "-" or a space.
+local function is_binary(diff)
+  return diff:find("\nBinary files ", 1, true) ~= nil or diff:find("\nGIT binary patch", 1, true) ~= nil
+end
+
 -- git's C-style quoting of a path in diff headers, with core.quotePath=false.
 local QESC = {
   ["\a"] = "\\a", ["\b"] = "\\b", ["\t"] = "\\t", ["\n"] = "\\n", ["\v"] = "\\v",
@@ -538,7 +564,7 @@ local function split_sections(text, files, header_for)
     local stop = (spans[i + 1] and spans[i + 1].pos or #text + 1) - 1
     local f = spans[i].file
     local body = text:sub(spans[i].pos, stop)
-    if body:find("Binary files ", 1, true) or body:find("GIT binary patch", 1, true) then f.binary = true end
+    if is_binary(body) then f.binary = true end
     diffs[#diffs + 1] = { path = f.path, orig = f.orig, text = body }
   end
   return diffs
@@ -600,6 +626,7 @@ function M.history(job, opts, emit, done)
         server_limit = true
       end
     else
+      argv[#argv + 1] = "--exclude=refs/stash" -- the two commits git makes for one are no history
       argv[#argv + 1] = "--all"
       if not filter then
         argv[#argv + 1] = "--skip=" .. skip
@@ -680,26 +707,6 @@ local function split_nul(s)
   local out = {}
   for field in (s .. "\0"):gmatch("([^%z]*)%z") do out[#out + 1] = field end
   return out
-end
-
-local function read_bounded(job, argv, cb)
-  local parts, bytes, truncated = {}, 0, false
-  job:run(argv, { parse = true, on_stdout = function(chunk)
-    if truncated then return end
-    local room = MAX_DIFF_BYTES - bytes
-    if #chunk > room then
-      parts[#parts + 1] = chunk:sub(1, room)
-      bytes = bytes + room
-      truncated = true
-      stop_job(job)
-    else
-      parts[#parts + 1] = chunk
-      bytes = bytes + #chunk
-    end
-  end }, function(r)
-    if r.code ~= 0 and not truncated then return cb(nil, failure(r)) end
-    cb(table.concat(parts), truncated)
-  end)
 end
 
 local function parse_diff_tree(out)
@@ -797,8 +804,8 @@ function M.commit_detail(job, id, cb)
           diff_argv[#diff_argv + 1] = parents[1]
         end
         diff_argv[#diff_argv + 1] = id
-        read_bounded(job, diff_argv, function(text, truncated)
-          if not text then return cb(nil, truncated) end
+        job:run_bounded(diff_argv, MAX_DIFF_BYTES, 0, function(text, message, truncated)
+          if not text then return cb(nil, message) end
           detail.truncated = truncated
           detail.diffs = split_sections(text or "", files, function(file)
             return "diff --git " .. git_quote("a/" .. (file.orig or file.path))
@@ -904,7 +911,6 @@ function M.base(job, path, cb)
     end)
 end
 
-local ZERO = string.rep("0", 40)
 local UNCOMMITTED = { uncommitted = true, id = nil, author = "", time = nil, has_parent = false }
 
 local function line_count(text)
@@ -940,7 +946,7 @@ function M.blame(job, path, content, rev, handlers)
   local meta -- metadata being collected for pending.sha
   local function finish_pending()
     if not pending then return end
-    local m = pending.sha == ZERO and UNCOMMITTED or known[pending.sha]
+    local m = zero_hash(pending.sha) and UNCOMMITTED or known[pending.sha]
     if not m then
       m = meta or { id = pending.sha, author = "", time = nil, has_parent = true }
       known[pending.sha] = m
@@ -952,7 +958,7 @@ function M.blame(job, path, content, rev, handlers)
   local function header(sha, orig, final, count)
     finish_pending()
     pending = { sha = sha, first = tonumber(final) - 1, count = tonumber(count) }
-    meta = sha ~= ZERO and not known[sha] and { id = sha, author = "", time = nil, has_parent = true } or nil
+    meta = not zero_hash(sha) and not known[sha] and { id = sha, author = "", time = nil, has_parent = true } or nil
   end
   local function metadata(line)
     if not meta then return end

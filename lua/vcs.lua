@@ -20,6 +20,9 @@
 --                     stdin, env, parse (LC_ALL=C), log (reported to vcs.on_log),
 --                     on_stdout(chunk) (r.out is then ""). A cancelled job calls no
 --                     callback and ends. Nothing runs once the repository is gone.
+--   job:run_bounded(argv, max, good, cb)   for output that can be huge: the program is stopped
+--                     after max bytes. cb(text, nil, cut) with whole lines, or
+--                     cb(nil, message) when the exit code is above `good`
 --   job:done()
 --   job:kill()                             kills the job's programs; no more callbacks
 --   vcs.network_env(job, cb)              cb(env) for a program that may ask for a password:
@@ -30,6 +33,8 @@
 --   vcs.entry(group, i) -> entry          the i-th of group.entries
 --   vcs.parse_diff(text, max) -> lines    { text, kind = "hunk"|"added"|"removed"|nil,
 --                     line = 1-based line in the new file } without the file headers
+--   vcs.failure(r) -> text                all that a failed program said
+--   vcs.reason(r) -> line | nil           the line of it that says why
 --   vcs.on_log(repo, argv, r), vcs.on_change()   set by cmd.vcs
 --
 -- The status is read once for all who show it:
@@ -72,10 +77,11 @@
 --       model = { head, tree, groups = { { name, title, entries = { { path, orig?, word } } } } }
 --       An entry may be left as its path (a string) until vcs.entry asks for it,
 --       which takes the group's `word`: building tens of thousands is slow.
---   diff(job, group, entry, cb(text | nil, message))
+--   diff(job, group, entry, cb(text | nil, message, cut))   cut: only the first vcs.DIFF_BYTES
 --   commit_info(job, cb(info | nil, message))   info = { files = { line } (at most
 --       vcs.SHOWN), count, initial, state (differs when what would be committed does),
---       question? (ask before committing), all?, change?, description? (jj) }
+--       question? (ask before committing), all?, note? (below the files), change?,
+--       description? (jj) }
 --   commit(job, message, info, cb(r))
 --   stage / unstage(job, paths, cb(r))    only where there is an index
 --   check_diff(job, group, entry, hashes, cb(ok, message))  (Git) the index (and
@@ -110,6 +116,21 @@ local M = {}
 
 -- How many files of a group are listed before "N more".
 M.SHOWN = 500
+
+-- How much of one file's diff is read; the view cuts it after some thousand lines anyway.
+M.DIFF_BYTES = 4 * 1024 * 1024
+
+function M.failure(r)
+  local message = r.err ~= "" and r.err or r.out
+  return (message:gsub("%s+$", ""))
+end
+
+-- Git and jj start with where they push to, hints and warnings.
+function M.reason(r)
+  local text = "\n" .. ((r.err or "") ~= "" and r.err or r.out or ""):gsub("\r", "\n")
+  return text:match("\n%s*(! %[[^\n]+)") or text:match("\n(fatal: [^\n]+)")
+    or text:match("\n([Ee]rror: [^\n]+)") or text:match("[^\n]+")
+end
 
 local function exists(path) return core.file.stat(path) end
 
@@ -218,6 +239,25 @@ function Job:run(argv, opts, cb)
     return finish(127)
   end
   self.procs[p] = true
+  return p
+end
+
+function Job:run_bounded(argv, max, good, cb)
+  local parts, bytes, cut, p = {}, 0, false, nil
+  p = self:run(argv, { parse = true, on_stdout = function(chunk)
+    if cut then return end
+    parts[#parts + 1] = chunk
+    bytes = bytes + #chunk
+    if bytes > max then
+      cut = true
+      p:kill()
+    end
+  end }, function(r)
+    if r.code > good and not cut then return cb(nil, M.failure(r)) end
+    local text = table.concat(parts)
+    if cut then text = text:sub(1, max):match("^.*\n") or "" end
+    cb(text, nil, cut)
+  end)
 end
 
 function M.enqueue(repo, label, fn)

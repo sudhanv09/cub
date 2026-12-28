@@ -18,11 +18,7 @@ local function read(...)
 end
 
 local PARSE = { parse = true }
-
-local function failure(r)
-  local message = r.err ~= "" and r.err or r.out
-  return (message:gsub("%s+$", ""))
-end
+local failure = vcs.failure
 
 local HEAD = [[change_id.short(8) ++ "\0" ++ bookmarks.join(" ") ++ "\0"
   ++ if(current_working_copy, "@") ++ "\0" ++ if(empty, "empty") ++ "\0" ++ if(conflict, "conflict") ++ "\0"
@@ -90,11 +86,27 @@ local function add_ignored(job, tree, done)
     "--exclude-standard", "--directory" }, { parse = true, on_stdout = feed }, done)
 end
 
+-- jj leaves large new files out and only warns, each time it takes a snapshot.
+local function refused_files(err)
+  local list = {}
+  if err:find("Refused to snapshot", 1, true) then
+    for path in err:gmatch("\n  ([^\n]-): [%d.]+%a+ %(%d+ bytes%); the maximum") do
+      list[#list + 1] = { path = path, word = "too large" }
+    end
+  end
+  return list
+end
+
 function M.status(job, snapshot, cb)
   local argv = (snapshot and jj or read)("log", "--no-graph", "-r", "@ | parents(@)", "-T", HEAD)
   job:run(argv, PARSE, function(r)
     if r.code ~= 0 then return cb(nil, failure(r)) end
     local working, parents, conflicts = parse_head(r.out)
+    local refused = {}
+    if snapshot then job.repo.refused = refused_files("\n" .. r.err) end
+    for _, e in ipairs(job.repo.refused or {}) do
+      if core.file.lstat(job.repo.root .. "/" .. e.path) then refused[#refused + 1] = e end
+    end
     local head = "@ " .. commit_text(working)
     for _, parent in ipairs(parents) do head = head .. "  |  parent " .. commit_text(parent) end
     local skip, tree = {}, vcs.tree()
@@ -113,6 +125,7 @@ function M.status(job, snapshot, cb)
         groups = {
           { name = "conflicts", title = "Conflicts", entries = conflicts },
           { name = "changes", title = "Changes", entries = changes },
+          { name = "refused", title = "Left out by jj, too large", entries = refused },
         },
       }
       add_ignored(job, tree, function() cb(model) end)
@@ -128,18 +141,18 @@ function M.fileset(path)
   end) .. '"'
 end
 
-function M.diff(job, _, entry, cb)
+function M.diff(job, group, entry, cb)
+  if group == "refused" then
+    return cb(nil, "Not in the working copy commit. To add it: jj config set --repo snapshot.max-new-file-size BYTES")
+  end
   local argv = read("diff", "--git", "-r", "@", "--", M.fileset(entry.path))
   if entry.orig then argv[#argv + 1] = M.fileset(entry.orig) end
-  job:run(argv, PARSE, function(r)
-    if r.code ~= 0 then return cb(nil, failure(r)) end
-    cb(r.out)
-  end)
+  job:run_bounded(argv, vcs.DIFF_BYTES, 0, cb)
 end
 
 -- The change and commit id of @ (the latter differs with every change of its tree,
--- description or parents) and its description.
-local NOW = [[change_id ++ "\0" ++ commit_id ++ "\0" ++ description]]
+-- description or parents), whether another commit has the same change id, and its description.
+local NOW = [[change_id ++ "\0" ++ commit_id ++ "\0" ++ if(divergent, "1") ++ "\0" ++ description]]
 
 local function choice_signature(choice)
   local files = {}
@@ -175,12 +188,14 @@ function M.commit_info(job, cb)
     end
     job:run(read("log", "--no-graph", "-r", "@", "-T", NOW), PARSE, function(r)
       if r.code ~= 0 then return cb(nil, failure(r)) end
-      local change, commit, description = r.out:match("^(%w+)%z(%w+)%z(.*)$")
-      local files, count = {}, 0
+      local change, commit, divergent, description = r.out:match("^(%w+)%z(%w+)%z(1?)%z(.*)$")
+      local files, count, left_out = {}, 0, {}
       local chosen = has_choice(choice) and choice or nil
       for _, group in ipairs(model.groups) do
         for _, e in ipairs(group.entries) do
-          if not chosen or chosen.files[e.path] then
+          if group.name == "refused" then
+            left_out[#left_out + 1] = e.path
+          elseif not chosen or chosen.files[e.path] then
             count = count + 1
             if count <= vcs.SHOWN then
               files[count] = string.format("  %-11s%s%s", e.word, e.orig and (e.orig .. " -> ") or "", e.path)
@@ -195,6 +210,8 @@ function M.commit_info(job, cb)
       cb({
         files = files, count = count, initial = description, description = description,
         change = change, state = state, model = model,
+        target = divergent == "1" and "@" or change, -- its change id would name two commits
+        note = #left_out > 0 and "NOT committed, too large for jj: " .. table.concat(left_out, ", ") or nil,
       })
     end)
   end)
@@ -481,6 +498,36 @@ local function write_file(path, data)
   f:close()
 end
 
+-- Of a merge the text before it is on the left side that jj lays out for a diff program;
+-- no revision has it. "1" and the text, "0" when @ adds the file, nothing when it leaves it alone.
+local LEFT_SIDE = [[if [ -e "$1/$CUB_PATH" ]; then printf 1; cat "$1/$CUB_PATH"; elif [ -e "$2/$CUB_PATH" ]; then printf 0; fi]]
+
+local function is_merge(message) return message:find("resolved to more than one revision", 1, true) ~= nil end
+
+-- The text of path below @: cb(text), cb(nil) when it is not there, or cb(nil, message).
+local function parent_text(job, path, cb)
+  local fs = M.fileset(path)
+  local function show(rev, other)
+    job:run(read("file", "show", "-r", rev, "--", fs), PARSE, function(r)
+      if r.code == 0 then return cb(r.out) end
+      local message = failure(r)
+      if r.code ~= 127 and message:find("No such path", 1, true) then return cb(nil) end
+      if other and is_merge(message) then return other() end
+      cb(nil, message)
+    end)
+  end
+  show("@-", function()
+    job:run(read("diff", "-r", "@", "--tool", "cub-left",
+      "--config", 'merge-tools.cub-left.program="sh"',
+      "--config", 'merge-tools.cub-left.diff-args=["-c", ' .. toml_string(LEFT_SIDE) .. ', "sh", "$left", "$right"]',
+      "--", fs), { parse = true, env = { CUB_PATH = path } }, function(r)
+        if r.code ~= 0 then return cb(nil, failure(r)) end
+        if r.out == "" then return show("@") end
+        cb(r.out:sub(1, 1) == "1" and r.out:sub(2) or nil)
+      end)
+  end)
+end
+
 local function commit_chosen(job, message, info, choice, cb)
   local patch = require "vcs.patch"
   local repo = job.repo
@@ -518,14 +565,6 @@ local function commit_chosen(job, message, info, choice, cb)
     file_count = file_count + 1
     write_file(prep .. "/files/" .. file_count, data)
     return tostring(file_count)
-  end
-
-  local function parent_content(path, done)
-    job:run(read("file", "show", "-r", "@-", "--", M.fileset(path)), PARSE, function(r)
-      if r.code == 0 then return done(r.out) end
-      if r.err:find("No such path", 1, true) then return done(nil) end
-      return done(nil, failure(r))
-    end)
   end
 
   local paths = {}
@@ -598,7 +637,7 @@ local function commit_chosen(job, message, info, choice, cb)
     end
     if count == 0 then return fail("Nothing chosen in " .. path) end
     if parsed.mode == "160000" then return fail("Submodules cannot be chosen by parts") end
-    return parent_content(path, function(parent, perr)
+    return parent_text(job, path, function(parent, perr)
       if perr then return fail(perr) end
       local target, terr = patch.apply_stage(parsed, selected, parent or "")
       if not target then return fail(terr) end
@@ -636,9 +675,9 @@ end
 function M.commit(job, message, info, cb)
   local choice = job.repo.choice
   if not has_choice(choice) then
-    job:run(jj("describe", "--stdin", "-r", info.change), { stdin = message, log = true }, function(r)
+    job:run(jj("describe", "--stdin", "-r", info.target), { stdin = message, log = true }, function(r)
       if r.code ~= 0 then return cb(r) end
-      job:run(jj("new", info.change), { log = true }, cb)
+      job:run(jj("new", info.target), { log = true }, cb)
     end)
     return
   end
@@ -748,12 +787,13 @@ local DETA_T = [[commit_id ++ "\0" ++ change_id.short(8) ++ "\0" ++ commit_id.sh
 
 local FILES_T = [[path ++ "\0" ++ source.path() ++ "\0" ++ status_char ++ "\0"]]
 
+-- stringify: a name by itself is quoted where a revset needs it.
 local BRANCHES_T = [[if(remote,
-  "R\0" ++ name ++ "\0" ++ remote ++ "\0" ++ if(conflict, "1", "0") ++ "\0"
+  "R\0" ++ stringify(name) ++ "\0" ++ stringify(remote) ++ "\0" ++ if(conflict, "1", "0") ++ "\0"
     ++ if(normal_target, normal_target.commit_id(), "") ++ "\0"
     ++ if(tracked, tracking_ahead_count.lower(), "0") ++ "\0"
     ++ if(tracked, tracking_behind_count.lower(), "0") ++ "\0",
-  "L\0" ++ name ++ "\0" ++ if(conflict, "1", "0") ++ "\0" ++ if(present, "1", "0") ++ "\0"
+  "L\0" ++ stringify(name) ++ "\0" ++ if(conflict, "1", "0") ++ "\0" ++ if(present, "1", "0") ++ "\0"
     ++ if(normal_target, normal_target.commit_id(), "") ++ "\0")]]
 
 local STATUS_WORDS = {
@@ -799,30 +839,25 @@ local function split_sections(text, files)
     local stop = (spans[i + 1] and spans[i + 1].pos or #text + 1) - 1
     local f = spans[i].file
     local body = text:sub(spans[i].pos, stop)
-    if body:find("Binary files ", 1, true) or body:find("GIT binary patch", 1, true) then f.binary = true end
+    -- The lines of the file start with "+", "-" or a space.
+    if body:find("\nBinary files ", 1, true) or body:find("\nGIT binary patch", 1, true) then f.binary = true end
     diffs[#diffs + 1] = { path = f.path, orig = f.orig, text = body }
   end
   return diffs
 end
 
-local function read_bounded(job, argv, cb)
-  local parts, bytes, truncated = {}, 0, false
-  job:run(argv, { parse = true, on_stdout = function(chunk)
-    if truncated then return end
-    local room = MAX_DIFF_BYTES - bytes
-    if #chunk > room then
-      parts[#parts + 1] = chunk:sub(1, room)
-      bytes = bytes + room
-      truncated = true
-      stop_job(job)
-    else
-      parts[#parts + 1] = chunk
-      bytes = bytes + #chunk
+-- jj counts the lines of a merge against its merged parents, but it is shown against the first.
+local function count_lines(files, diffs)
+  local by_path = {}
+  for _, f in ipairs(files) do by_path[f.path] = f end
+  for _, d in ipairs(diffs) do
+    local added, removed = 0, 0
+    local body = d.text:match("\n(@@ .*)$") or ""
+    for sign in body:gmatch("\n([+-])") do
+      if sign == "+" then added = added + 1 else removed = removed + 1 end
     end
-  end }, function(r)
-    if r.code ~= 0 and not truncated then return cb(nil, failure(r)) end
-    cb(table.concat(parts), truncated)
-  end)
+    by_path[d.path].added, by_path[d.path].removed = added, removed
+  end
 end
 
 function M.history(job, opts, emit, done)
@@ -922,10 +957,11 @@ function M.commit_detail(job, id, cb)
       detail.files = files
       detail.empty = #files == 0
       local diff_argv = read("diff", "--git", "--from", from, "--to", id)
-      read_bounded(job, diff_argv, function(text, truncated)
-        if not text then return cb(nil, truncated) end
+      job:run_bounded(diff_argv, MAX_DIFF_BYTES, 0, function(text, message, truncated)
+        if not text then return cb(nil, message) end
         detail.truncated = truncated
-        detail.diffs = split_sections(text or "", files)
+        detail.diffs = split_sections(text, files)
+        if detail.merge then count_lines(files, detail.diffs) end
         cb(detail)
       end)
     end)
@@ -985,8 +1021,16 @@ function M.switch(job, choice, cb)
   end)
 end
 
+-- As a string literal where jj would not take the name for a symbol.
+local function bookmark_arg(name)
+  if name:find("[^%w_/.+%-\128-\255]") or name:find("^[.+-]") or name:find("[.+-]$") or name:find("[.+-][.+-]") then
+    return rev_string(name)
+  end
+  return name
+end
+
 function M.create_branch(job, name, cb)
-  job:run(jj("bookmark", "create", "-r", "@", "--", name), { log = true }, cb)
+  job:run(jj("bookmark", "create", "-r", "@", "--", bookmark_arg(name)), { log = true }, cb)
 end
 
 ---------------------------------------------------------------------------
@@ -1005,13 +1049,10 @@ local function text_lines(s)
 end
 
 function M.base(job, path, cb)
-  local fs = M.fileset(path)
-  job:run(read("file", "show", "-r", "@-", "--", fs), { parse = true }, function(r)
-    if r.code == 0 then return cb(r.out) end
-    local message = failure(r)
-    if r.code == 127 or not message:find("No such path", 1, true) then return cb(nil, message) end
+  parent_text(job, path, function(text, message)
+    if text or message then return cb(text, message) end
     -- Not in the parent: a file jj tracks in @ is all new, one it does not list has no marks.
-    job:run(read("file", "list", "-r", "@", "-T", [[self.path() ++ "\0"]], "--", fs),
+    job:run(read("file", "list", "-r", "@", "-T", [[self.path() ++ "\0"]], "--", M.fileset(path)),
       { parse = true }, function(l)
         if l.code == 0 then
           for record in l.out:gmatch("([^%z]*)%z") do
@@ -1024,7 +1065,8 @@ function M.base(job, path, cb)
 end
 
 local BLAME = [[commit.change_id() ++ "\0" ++ commit.commit_id() ++ "\0" ++ commit.author().name()
-  ++ "\0" ++ commit.author().timestamp().format("%s") ++ "\0" ++ commit.parents().len() ++ "\0"]]
+  ++ "\0" ++ commit.author().timestamp().format("%s") ++ "\0" ++ commit.parents().len() ++ "\0"
+  ++ if(commit.current_working_copy(), "@") ++ "\0"]]
 
 local UNCOMMITTED = { uncommitted = true, id = nil, author = "", time = nil, has_parent = false }
 
@@ -1051,11 +1093,15 @@ local function intervals_from_hunks(hunks, R)
   return out
 end
 
-function M.blame(job, path, content, rev, handlers)
-  local revset = rev or "@-"
+-- `merged`: @ has several parents, so its own lines are read too and count as not committed.
+local function blame(job, path, content, rev, handlers, merged)
+  local revset = merged and "@" or rev or "@-"
   job:run(read("file", "show", "-r", revset, "--", M.fileset(path)), { parse = true }, function(shown)
     if shown.code ~= 0 then
       local message = failure(shown)
+      if not rev and not merged and is_merge(message) then
+        return blame(job, path, content, nil, handlers, true)
+      end
       if shown.code == 127 then
         if handlers.flush then handlers.flush() end
         return handlers.done(false, message)
@@ -1104,9 +1150,10 @@ function M.blame(job, path, content, rev, handlers)
       end
       local function take_line()
         local change_id, commit_id, author, epoch, parents = fields[1], fields[2], fields[3], fields[4], fields[5]
+        local own = merged and fields[6] == "@"
         fields = {}
         local key = change_id .. "\0" .. commit_id
-        local meta = metas[key]
+        local meta = metas[key] or own and UNCOMMITTED
         if not meta then
           meta = {
             id = change_id, commit_id = commit_id, author = author, time = tonumber(epoch),
@@ -1136,7 +1183,7 @@ function M.blame(job, path, content, rev, handlers)
         if not feed then
           feed = vcs.records(function(data, from, to)
             fields[#fields + 1] = data:sub(from, to)
-            if #fields == 5 then take_line() end
+            if #fields == 6 then take_line() end
           end)
         end
         feed(chunk)
@@ -1181,6 +1228,10 @@ function M.blame(job, path, content, rev, handlers)
     end
     step()
   end)
+end
+
+function M.blame(job, path, content, rev, handlers)
+  blame(job, path, content, rev, handlers, false)
 end
 
 function M.commit_message(job, id, cb)

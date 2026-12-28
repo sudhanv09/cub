@@ -1192,6 +1192,438 @@ do
   H.keys("q")
 end
 
+---------------------------------------------------------------------------
+-- What goes wrong
+---------------------------------------------------------------------------
+
+local function yes() press("y") end
+local function no() press("n") end
+local function prompted(part) has(tostring(H.minibuffer()), part) end
+local function message_buffer()
+  H.ok(H.buf().vcs_commit, "no commit message: " .. tostring(H.echo()))
+end
+
+-- cub as the editor of a `git commit` elsewhere: git's variables do not lead it there
+do
+  local mine, other = new_repo("env_mine"), new_repo("env_other")
+  write(mine .. "/f", "1\n")
+  commit_all(mine, "one")
+  write(mine .. "/f", "2\n")
+  write(other .. "/g", "1\n")
+  commit_all(other, "one")
+  write(tmp .. "/env.lua", string.format([[
+    local vcs, proc = require "vcs", require "proc"
+    local repo = vcs.repo("git", %q)
+    repo.backend.status(vcs.job(repo), false, function(model)
+      for _, g in ipairs(model.groups) do
+        for i = 1, #g.entries do print(g.name .. " " .. vcs.entry(g, i).path) end
+      end
+      repo.backend.stage_groups(vcs.job(repo), { unstaged = true, untracked = true }, {}, function(r) print("staged", r.code) end)
+    end)
+    proc.wait(nil, 20000)
+  ]], mine))
+  local out, code = run({ "env", "GIT_DIR=" .. other .. "/.git", "GIT_INDEX_FILE=" .. other .. "/.git/index",
+    "GIT_WORK_TREE=" .. other, core.file.readlink("/proc/self/exe"), "--batch", tmp .. "/env.lua" })
+  H.eq(code, 0, out)
+  H.eq(out, "unstaged f\nstaged\t0\n", "status and stage in the asked repository")
+  H.eq(git(mine, "status", "--porcelain"), "M  f\n", "staged there")
+  H.eq(git(other, "status", "--porcelain"), "", "the other one is untouched")
+end
+
+-- conflict markers are not staged without asking
+do
+  local dir = new_repo("markers")
+  write(dir .. "/f", "base\n")
+  commit_all(dir, "base")
+  git(dir, "checkout", "-q", "-b", "other")
+  write(dir .. "/f", "theirs\n")
+  commit_all(dir, "The picked message")
+  git(dir, "checkout", "-q", "main")
+  write(dir .. "/f", "ours\n")
+  commit_all(dir, "ours")
+  run({ "git", "cherry-pick", "other" }, dir)
+  open_status(dir)
+  has(head(), "(cherry-picking)")
+  goto_line("conflict   f")
+  press("s")
+  prompted("Conflict markers left in f")
+  no()
+  has(group("Conflicts"), "conflict   f")
+  goto_line("conflict   f")
+  press("s")
+  yes()
+  lacks(H.text(), "Conflicts")
+  -- the message of a cherry-pick is offered like that of a merge
+  write(dir .. "/f", "both\n")
+  press("g")
+  press("S-s")
+  press("c")
+  message_buffer()
+  H.eq(H.text(), "The picked message\n")
+  press("C-c C-c")
+  H.eq(git(dir, "log", "-1", "--format=%s"), "The picked message\n")
+  press("g")
+  lacks(head(), "cherry-picking")
+  git(dir, "checkout", "-q", "-b", "third", "HEAD~1")
+  write(dir .. "/f", "third\n")
+  commit_all(dir, "third")
+  local tree = tmp .. "/markers_tree"
+  git(dir, "worktree", "add", "-q", "--detach", tree, "third")
+  run({ "git", "rebase", "main" }, tree)
+  open_status(tree)
+  has(head(), "(rebasing)")
+end
+
+-- unsaved buffers: saved first, or knowingly not
+do
+  local dir = new_repo("unsaved")
+  write(dir .. "/f", "1\n")
+  write(dir .. "/g", "1\n")
+  write(dir .. "/.gitignore", "ignored\n")
+  write(dir .. "/ignored", "1\n")
+  commit_all(dir, "one")
+  write(dir .. "/f", "2\n")
+  local f = require("cmd.files").visit(dir .. "/f")
+  local ignored = require("cmd.files").visit(dir .. "/ignored")
+  local edit = require "edit"
+  edit.insert(f, 0, "typed\n")
+  edit.insert(ignored, 0, "x")
+  open_status(dir)
+  goto_line("modified   f")
+  press("s")
+  prompted("Unsaved changes in f. Save first?")
+  press("C-g")
+  H.eq(git(dir, "show", ":f"), "1\n", "C-g: nothing is staged")
+  press("s")
+  prompted("Unsaved changes in f. Save first?")
+  no()
+  H.eq(git(dir, "show", ":f"), "2\n", "no: what is on disk")
+  H.ok(f:is_dirty())
+  edit.insert(f, 0, "more\n")
+  write(dir .. "/g", "2\n")
+  press("g")
+  press("S-s")
+  prompted("Unsaved changes in f.")
+  yes()
+  H.eq(git(dir, "show", ":f"), "more\ntyped\n2\n", "yes: what was typed")
+  H.eq(git(dir, "show", ":g"), "2\n")
+  -- with something staged, c commits just that
+  edit.insert(f, 0, "later\n")
+  press("c")
+  message_buffer()
+  press("C-c C-k")
+  git(dir, "commit", "-q", "-m", "two")
+  open_status(dir)
+  press("c")
+  prompted("Unsaved changes in f.")
+  yes()
+  prompted("Nothing staged. Commit all")
+  yes()
+  message_buffer()
+  has(tostring(buffer.get("*commit summary: unsaved*"):text()), "modified   f")
+  press("C-c C-k")
+  buffer.kill(f)
+  edit.delete(ignored, 0, 1)
+  ignored.saved_gen = ignored.gen
+  buffer.kill(ignored)
+end
+
+-- files added with git add -N, links, diff.context = 0
+do
+  local dir = new_repo("parts")
+  local lines = {}
+  for i = 1, 20 do lines[i] = "line " .. i end
+  write(dir .. "/f", table.concat(lines, "\n") .. "\n")
+  run({ "ln", "-s", "one", dir .. "/link" })
+  commit_all(dir, "one")
+  write(dir .. "/new", "x\ny\n")
+  write(dir .. "/empty", "")
+  git(dir, "add", "-N", "new")
+  git(dir, "add", "empty")
+  git(dir, "commit", "-q", "-m", "empty", "--", "empty")
+  open_status(dir)
+  press("c")
+  prompted("Nothing staged. Commit all")
+  yes()
+  message_buffer()
+  H.type("all")
+  H.keys("C-c C-c")
+  idle()
+  H.eq(git(dir, "show", "HEAD:new"), "x\ny\n", "a file added with -N is part of all")
+  write(dir .. "/new2", "x\ny\n")
+  git(dir, "add", "-N", "new2")
+  open_status(dir)
+  goto_line("new file   new2")
+  press("tab")
+  goto_line("+x")
+  H.keys("C-space")
+  H.keys("down")
+  press("s")
+  H.eq(git(dir, "show", ":new2"), "x\n", "one line of a file added with -N")
+
+  run({ "ln", "-sfn", "two", dir .. "/link" })
+  press("g")
+  goto_line("modified   link")
+  press("tab")
+  goto_line("+two")
+  press("s")
+  H.eq(git(dir, "show", ":link"), "two", "a link is staged from its diff")
+  goto_line("modified   link")
+  press("tab")
+  goto_line("+two")
+  press("u")
+  H.eq(git(dir, "show", ":link"), "one", "and unstaged")
+
+  git(dir, "config", "diff.context", "0")
+  lines[5], lines[15] = "FIVE", "FIFTEEN"
+  write(dir .. "/f", table.concat(lines, "\n") .. "\n")
+  press("g")
+  goto_line("modified   f")
+  press("tab")
+  goto_line("+FIVE")
+  press("s")
+  local staged = git(dir, "show", ":f")
+  has(staged, "FIVE")
+  lacks(staged, "FIFTEEN")
+end
+
+-- a diff too large to read whole
+do
+  local dir = new_repo("large")
+  write(dir .. "/x", "1\n")
+  commit_all(dir, "one")
+  write(dir .. "/short.log", ("a line of a log\n"):rep(1000000))
+  write(dir .. "/one_line.js", ("x"):rep(6 * 1024 * 1024))
+  write(dir .. "/wide.txt", "start\n" .. ((("y"):rep(1024 * 1024) .. "\n"):rep(6)))
+  local got = {}
+  local repo = vcs.repo("git", dir)
+  local job = vcs.job(repo)
+  for _, name in ipairs { "short.log", "one_line.js", "wide.txt", "x" } do
+    repo.backend.diff(job, name == "x" and "unstaged" or "untracked", { path = name }, function(text, message, cut)
+      got[name] = { text = text, cut = cut, parsed = require("vcs.patch").parse(text, 5000, cut) }
+    end)
+  end
+  idle()
+  for _, name in ipairs { "short.log", "one_line.js", "wide.txt" } do
+    H.ok(got[name].cut and #got[name].text <= vcs.DIFF_BYTES, name .. " is cut")
+    has(got[name].parsed.lines[#got[name].parsed.lines].text, "(diff cut")
+    H.ok(got[name].parsed.truncated)
+    for _, h in ipairs(got[name].parsed.hunks) do H.eq(h.complete, false) end
+  end
+  H.eq(got.x.cut, false, "stopping one leaves the others of the job alone")
+end
+
+-- a file called "-", the reason of a refused push, stashes, "Binary files" as text, SHA-256
+do
+  local dir = new_repo("rest")
+  write(dir .. "/README", "x\n")
+  commit_all(dir, "one")
+  write(dir .. "/-", "dash\n")
+  open_status(dir)
+  goto_line("untracked  -")
+  press("tab")
+  has(H.text(), "+dash")
+  os.remove(dir .. "/-")
+
+  git(tmp, "init", "-q", "--bare", tmp .. "/rest.git")
+  git(dir, "remote", "add", "origin", tmp .. "/rest.git")
+  git(dir, "push", "-q", "-u", "origin", "main")
+  git(tmp, "clone", "-q", tmp .. "/rest.git", tmp .. "/rest_clone")
+  write(tmp .. "/rest_clone/other", "1\n")
+  commit_all(tmp .. "/rest_clone", "theirs")
+  git(tmp .. "/rest_clone", "push", "-q")
+  write(dir .. "/README", "x\nBinary files differ\n")
+  commit_all(dir, "two")
+  open_status(dir)
+  press("S-p")
+  has(H.echo(), "git push failed: ! [rejected]")
+  open_status(dir)
+  press("S-f")
+  has(H.echo(), "git pull failed: fatal: Not possible to fast-forward")
+
+  write(dir .. "/README", "stashed\n")
+  git(dir, "stash")
+  local repo, subjects = vcs.repo("git", dir), {}
+  repo.backend.history(vcs.job(repo), {}, function(c) subjects[#subjects + 1] = c.subject end, function() end)
+  local detail
+  repo.backend.commit_detail(vcs.job(repo), "HEAD", function(d) detail = d end)
+  idle()
+  table.sort(subjects)
+  H.eq(table.concat(subjects, " "), "one theirs two")
+  H.eq(detail.files[1].binary, nil, "text that mentions binary files")
+
+  local sha = tmp .. "/sha256"
+  git(tmp, "init", "-q", "--object-format=sha256", sha)
+  write(sha .. "/f", "1\n2\n")
+  commit_all(sha, "one")
+  local marks = {}
+  repo = vcs.repo("git", sha)
+  repo.backend.blame(vcs.job(repo), "f", "1\nnew\n2\n", nil, {
+    group = function(first, count, meta) for i = first, first + count - 1 do marks[i + 1] = meta.uncommitted and "-" or meta.author end end,
+    done = function(done_ok, message) H.ok(done_ok, message) end,
+  })
+  idle()
+  H.eq(table.concat(marks, " "), "Test - Test")
+end
+
+if have_jj then
+  local function jj_repo(name)
+    local dir = tmp .. "/" .. name
+    jj(tmp, "git", "init", "--no-colocate", dir)
+    return dir
+  end
+  local function finish(message)
+    message_buffer()
+    if message then H.type(message) end
+    H.keys("C-c C-c")
+    idle()
+  end
+
+  -- a file above jj's size limit is listed, and the commit says that it is missing
+  do
+    local dir = jj_repo("jj_large")
+    write(dir .. "/small", "1\n")
+    write(dir .. "/too large.c", ("x"):rep(2 * 1024 * 1024))
+    open_status(dir)
+    has(group("Left out by jj, too large"), "too large  too large.c")
+    lacks(group("Changes"), "too large.c")
+    goto_line("too large  too")
+    press("s")
+    has(H.echo(), "snapshot.max-new-file-size")
+    press("tab")
+    has(H.text(), "jj config set --repo")
+    vcs.invalidate(H.buf().vcs.repo, false) -- a read without a snapshot has no warning
+    idle()
+    has(group("Left out by jj, too large"), "too large.c")
+    press("c")
+    has(buffer.get("*commit summary: jj_large*"):text(), "NOT committed, too large for jj: too large.c")
+    finish("small one")
+    has(H.echo(), "Working copy")
+    os.remove(dir .. "/too large.c")
+    press("g")
+    lacks(H.text(), "Left out")
+  end
+
+  -- a working copy with two parents: change marks, blame, chosen lines
+  do
+    local dir = jj_repo("jj_merged")
+    write(dir .. "/f", "1\n2\n3\n4\n5\n6\n7\n8\n")
+    write(dir .. "/same", "same\n")
+    jj(dir, "commit", "-m", "base")
+    write(dir .. "/f", "left\n2\n3\n4\n5\n6\n7\n8\n")
+    write(dir .. "/l", "l\nl\n")
+    jj(dir, "commit", "-m", "left")
+    jj(dir, "new", 'description(substring:"base")')
+    write(dir .. "/f", "1\n2\n3\n4\n5\n6\n7\nright\n")
+    jj(dir, "commit", "-m", "right")
+    jj(dir, "new", 'description(substring:"left")', 'description(substring:"right")')
+    write(dir .. "/f", "left\n2\n3\nmine\n4\n5\n6\n7\nright\nalso mine\n")
+    write(dir .. "/new", "n\n")
+    os.remove(dir .. "/l")
+    jj(dir, "status")
+    local repo, base = vcs.repo("jj", dir), {}
+    for _, name in ipairs { "f", "same", "new", "l", "nowhere" } do
+      repo.backend.base(vcs.job(repo), name, function(text, message) base[name] = text or message or "none" end)
+    end
+    local marks = {}
+    repo.backend.blame(vcs.job(repo), "f", "left\n2\n3\nmine\n4\n5\n6\n7\nright\nalso mine\nunsaved\n", nil, {
+      group = function(first, count, meta) for i = first, first + count - 1 do marks[i + 1] = meta.uncommitted and "-" or "x" end end,
+      done = function(done_ok, message) H.ok(done_ok, message) end,
+    })
+    idle()
+    H.eq(base.f, "left\n2\n3\n4\n5\n6\n7\nright\n", "the merged text")
+    H.eq(base.same, "same\n", "a file @ leaves alone")
+    H.eq(base.new, "", "a file @ adds")
+    H.eq(base.l, "l\nl\n", "a file @ deletes")
+    H.eq(base.nowhere, "none")
+    H.eq(table.concat(marks), "xxx-xxxxx--")
+    open_status(dir)
+    goto_line("modified   f")
+    press("tab")
+    goto_line("+mine")
+    H.keys("C-space")
+    H.keys("down")
+    press("s")
+    press("c")
+    finish("only one line")
+    H.eq(jj(dir, "file", "show", "-r", "@-", "f"), "left\n2\n3\nmine\n4\n5\n6\n7\nright\n")
+    H.eq(read(dir .. "/f"), "left\n2\n3\nmine\n4\n5\n6\n7\nright\nalso mine\n", "the file keeps the rest")
+    -- a merge is shown against its first parent, and so counted
+    jj(dir, "new", 'description(substring:"left")', 'description(substring:"right")', "-m", "a merge")
+    local id = jj(dir, "log", "--no-graph", "-r", "@", "-T", "commit_id")
+    local detail
+    repo.backend.commit_detail(vcs.job(repo), id, function(d) detail = d end)
+    idle()
+    H.ok(#detail.files > 0)
+    for _, f in ipairs(detail.files) do H.ok(f.added + f.removed > 0, f.path .. " has no counts") end
+  end
+
+  -- bookmark names that jj quotes
+  do
+    local dir = jj_repo("jj_names")
+    write(dir .. "/f", "1\n")
+    jj(dir, "commit", "-m", "one")
+    local repo = vcs.repo("jj", dir)
+    local names = { "plain", "fix#12", "it's", "wip(1)", "feat/x+y", "#123-login", "my feature", "-dash", 'a"b\\c', "v1.0", "ünï" }
+    for _, name in ipairs(names) do
+      repo.backend.create_branch(vcs.job(repo), name, function(r) H.eq(r.code, 0, name .. ": " .. r.err) end)
+      idle()
+    end
+    local list
+    repo.backend.branches(vcs.job(repo), function(l, message) list = l or error(message) end)
+    idle()
+    local got = {}
+    for _, b in ipairs(list) do got[b.name] = b end
+    for _, name in ipairs(names) do
+      H.ok(got[name], name .. " is listed by its name")
+      local shown = 0
+      repo.backend.history(vcs.job(repo), { rev = got[name].ref, limit = 1 }, function() shown = shown + 1 end,
+        function(message) H.eq(message, nil) end)
+      repo.backend.switch(vcs.job(repo), got[name], function(r) H.eq(r.code, 0, name .. ": " .. tostring(r.err)) end)
+      idle()
+      H.eq(shown, 1, "preview of " .. name)
+    end
+  end
+
+  -- a change with two versions; a commit cancelled halfway
+  do
+    local dir = jj_repo("jj_twice")
+    write(dir .. "/f", "1\n")
+    jj(dir, "describe", "-m", "a")
+    local op = jj(dir, "op", "log", "--no-graph", "-n1", "-T", "id.short()"):match("%x+")
+    jj(dir, "describe", "-m", "b")
+    jj(dir, "--at-op", op, "describe", "-m", "c")
+    open_status(dir)
+    press("c")
+    finish()
+    has(H.echo(), "Working copy")
+    H.eq(jj(dir, "log", "--no-graph", "-r", "@", "-T", "description"), "", "a new change on top")
+    H.ok(jj(dir, "log", "--no-graph", "-r", "@-", "-T", "description"):find("^[bc]\n$"))
+
+    write(dir .. "/f", "2\n")
+    open_status(dir)
+    press("c")
+    message_buffer()
+    H.type("half")
+    local log = vcs.on_log
+    vcs.on_log = function(repo, argv, r)
+      if argv[4] == "describe" then vcs.cancel(repo) end
+      return log(repo, argv, r)
+    end
+    H.keys("C-c C-c")
+    idle()
+    vcs.on_log = log
+    message_buffer()
+    H.keys("C-c C-c") -- the description is this message already
+    idle()
+    has(H.echo(), "Check the summary")
+    H.eq(H.text(), "half", "the message is not doubled")
+    H.keys("C-c C-c")
+    idle()
+    H.eq(jj(dir, "log", "--no-graph", "-r", "@-", "-T", "description"), "half\n")
+  end
+end
+
 no_hook_errors("in all of it")
 local out, code = run({ "rm", "-rf", tmp })
 H.ok(code == 0, out)
