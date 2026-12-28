@@ -486,7 +486,8 @@ fn char[] wl_primary_read()
 {
   // Reading our own selection would deadlock: its send event is dispatched by us.
   if (g_primary_source != null || g_primary_offer == null) return {};
-  return wl_selection_receive(g_primary_offer, 0, "text/plain;charset=utf-8");
+  char[] text = wl_selection_receive(g_primary_offer, 0, "text/plain;charset=utf-8");
+  return text.len > 0 ? text : wl_selection_receive(g_primary_offer, 0, "text/plain");
 }
 
 // The offer's text of type `mime` as a heap copy; `opcode` is the offer's receive request.
