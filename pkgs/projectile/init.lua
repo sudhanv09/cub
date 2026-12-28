@@ -388,7 +388,8 @@ local function discover_in(dir, depth, found)
   if N.project.root(dir) == dir then
     N.project.remember(dir)
     found[#found + 1] = dir
-    return
+    -- A folder the user added may hold repositories of its own.
+    if N.project.has_marker(dir) then return end
   end
   if depth == 0 then return end
   local entries = N.list_dir(dir) or {}

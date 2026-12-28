@@ -8,6 +8,7 @@
 --     $HOME are canonical (symlinks resolved). The walk stops at $HOME and never looks into its
 --     parent. Results are cached per directory, recomputed when the cached root stopped being
 --     one, and dropped by add and forget.
+--   project.has_marker(dir) -> bool   whether dir itself holds a marker (added folders need none)
 --   project.addable(dir) -> root | nil, err
 --     The canonical directory project.add would register. Refused: a non-directory, /, $HOME
 --     and the parents of $HOME.
@@ -119,14 +120,17 @@ local function is_dir(path)
   return st ~= nil and st.is_dir
 end
 
-local function is_root(dir)
-  if state_table().added[dir] and is_dir(dir) then return true end
+function M.has_marker(dir)
   local names = marker_names()
   for i = 1, #names do
     local st = core.file.lstat(join_path(dir, names[i]))
     if st then return true end
   end
   return false
+end
+
+local function is_root(dir)
+  return state_table().added[dir] and is_dir(dir) or M.has_marker(dir)
 end
 
 -- Path or buffer -> path string and whether it is a directory.

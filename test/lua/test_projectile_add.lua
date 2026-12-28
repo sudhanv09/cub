@@ -24,7 +24,7 @@ write(notes .. "/n.txt", "n\n")
 write(repo .. "/sub/r.txt", "r\n")
 local scratch = cub.buffer.current()
 state.enable(tmp .. "/state")
-cub.use("projectile", {})
+cub.use("projectile", { search_paths = { tmp .. "/all" } })
 H.eq(cub.keymap.lookup("C-c p a"), "projectile_add_project", "C-c p a bound")
 
 local function show(buf)
@@ -118,6 +118,23 @@ out = other_cub(string.format([[
 H.ok(out:find("RESULT\t" .. docs .. "\t", 1, true), "the other cub's folder kept: " .. out)
 H.ok(not out:find(notes, 1, true), "the removed folder stays removed: " .. out)
 H.eq(project.root(docs), docs, "and this cub sees it after saving")
+
+-- Discovery looks inside an added folder, but not inside a repository.
+do
+  local all = tmp .. "/all"
+  assert(os.execute("mkdir -p '" .. all .. "/one/.git' '" .. all .. "/one/vendored/.git' '"
+    .. all .. "/group/two/.git' '" .. all .. "/plain'") == 0)
+  H.eq(project.add(all), all, "the parent folder is added")
+  cub.commands.run("projectile_discover")
+  local known = {}
+  for _, root in ipairs(project.list()) do known[root] = true end
+  H.ok(known[all], "the added folder stays a project")
+  H.ok(known[all .. "/one"] and known[all .. "/group/two"], "repositories inside it are found")
+  H.ok(not known[all .. "/one/vendored"], "nothing inside a repository")
+  H.ok(not known[all .. "/plain"], "a plain folder is no project")
+  H.eq(project.root(all .. "/one/x"), all .. "/one", "files belong to the nearest project")
+  H.eq(project.root(all .. "/plain/x"), all, "the rest to the added folder")
+end
 
 state.disable()
 os.execute("rm -rf '" .. tmp .. "'")
