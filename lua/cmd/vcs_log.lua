@@ -184,172 +184,162 @@ local function base_node_face(c)
   return "vcs_graph"
 end
 
-local function copy_edges(srcs, target)
-  local out = {}
-  for i = 1, #srcs do out[i] = { from = srcs[i], to = target } end
-  return out
-end
+-- Lanes drawn before the rest share one last column, so that a repository with hundreds of
+-- open branches keeps its commits on screen and its rows small.
+local MAX_LANES = 12
 
-local function append_edge(list, from, to)
+local function append_edge(cell, from, to)
+  local list = cell.edges
+  if not list then list = {}; cell.edges = list end
   list[#list + 1] = { from = from, to = to }
 end
 
--- Computes a 2-row-per-commit Unicode graph with per-cell edge metadata so
--- lineage highlighting lights up only true ancestor/descendant connections.
+-- Computes a 2-row-per-commit Unicode graph. A cell knows what passes through it, so that
+-- lineage highlighting lights up only true ancestor/descendant connections:
+--   lane, n   a lane { target, srcs }, whose first n children are above this row
+--   edges     further { from = child, to = parent } connections
 local function build_graph(commits, linear)
-  local rows = {} -- rows[i] = { head_cells, body_cells }
+  local rows = {} -- rows[i] = { head = cells, body = cells }
   if linear then
     local n = #commits
     for i = 1, n do
       local c = commits[i]
-      local h = { { ch = node_glyph(c), node = c.id, commit = c } }
-      local b = {}
-      if i < n then
-        b[1] = { ch = "│", edges = { { from = c.id, to = commits[i + 1].id } } }
-      else
-        b[1] = { ch = " " }
-      end
-      rows[i] = { head = h, body = b }
+      local b = { ch = " " }
+      if i < n then b = { ch = "│", edges = { { from = c.id, to = commits[i + 1].id } } } end
+      rows[i] = { head = { { ch = node_glyph(c), node = c.id, commit = c } }, body = { b } }
     end
     return rows
   end
 
-  local lanes = {} -- lanes[k] = { target = id, srcs = { child_id, ... } } or false (vacant)
-  local function find_lane(id)
-    for k = 1, #lanes do
-      if lanes[k] and lanes[k].target == id then return k end
-    end
+  local BLANK = { ch = " " }
+  local OVER = { ch = "…", over = true }
+  local LAST = 2 * MAX_LANES + 1
+  local lanes = {}   -- lanes[k] = { target = id, srcs = { child_id, ... } } or false (vacant)
+  local lane_of = {} -- target id -> k
+  local function put_lane(k, target, src)
+    lanes[k] = { target = target, srcs = { src } }
+    lane_of[target] = k
   end
   local function alloc_lane(prefer_after)
-    if prefer_after then
-      for k = prefer_after + 1, #lanes do
-        if not lanes[k] then return k end
-      end
+    for k = (prefer_after or 0) + 1, #lanes do
+      if not lanes[k] then return k end
     end
-    for k = 1, #lanes do
+    for k = 1, prefer_after or 0 do
       if not lanes[k] then return k end
     end
     return #lanes + 1
   end
-  local function trim_lanes()
-    while #lanes > 0 and not lanes[#lanes] do lanes[#lanes] = nil end
+  local function pos_of(k) return math.min(2 * k - 1, LAST) end
+  local function passing(k)
+    return { ch = "│", lane = lanes[k], n = #lanes[k].srcs }
   end
 
   for i = 1, #commits do
     local c = commits[i]
-    local col = find_lane(c.id)
+    local col = lane_of[c.id]
     if not col then
-      col = alloc_lane(nil)
+      col = alloc_lane()
       lanes[col] = { target = c.id, srcs = {} }
     end
-    local n_head = #lanes
-    local head_cells = {}
-    for k = 1, n_head do
-      if k == col then
-        head_cells[2 * k - 1] = { ch = node_glyph(c), node = c.id, commit = c }
-      elseif lanes[k] then
-        head_cells[2 * k - 1] = { ch = "│", edges = copy_edges(lanes[k].srcs, lanes[k].target) }
-      else
-        head_cells[2 * k - 1] = { ch = " " }
-      end
-      if k < n_head then head_cells[2 * k] = { ch = " " } end
-    end
+    lane_of[c.id] = nil
+    local here = pos_of(col)
 
-    -- Build Line 2 (connector row) and advance lanes to c's parents.
-    local parents = c.parents or {}
-    local body_cells = {}
+    local head = {}
+    if #lanes > MAX_LANES then head[LAST] = OVER end
+    for k = 1, math.min(#lanes, MAX_LANES) do
+      if lanes[k] and k ~= col then head[2 * k - 1] = passing(k) end
+    end
+    head[here] = { ch = node_glyph(c), node = c.id, commit = c }
+
+    -- Line 2: connectors, while the lanes move on to c's parents.
+    local body = {}
     local vert = {} -- pos -> true when a vertical rail passes through pos
-    local function ensure_cell(pos)
-      local cell = body_cells[pos]
+    local function cell_at(pos)
+      local cell = body[pos]
       if not cell then
-        cell = { ch = " ", edges = {} }
-        body_cells[pos] = cell
+        cell = { ch = " " }
+        body[pos] = cell
       end
       return cell
     end
-    -- Passing lanes stay vertical.
-    for k = 1, #lanes do
+    for k = 1, math.min(#lanes, MAX_LANES) do
       if k ~= col and lanes[k] then
-        local pos = 2 * k - 1
-        body_cells[pos] = { ch = "│", edges = copy_edges(lanes[k].srcs, lanes[k].target) }
-        vert[pos] = true
+        body[2 * k - 1] = passing(k)
+        vert[2 * k - 1] = true
       end
     end
 
-    local function connect_horiz(a_col, b_col, from_id, to_id, kind)
-      -- Draws horizontal connection between a_col (source col) and b_col (target col).
-      -- kind: "merge_into" (col closes into existing dest) or "branch_to" (col branches to dest).
-      local lo, hi = math.min(a_col, b_col), math.max(a_col, b_col)
-      for p = 2 * lo, 2 * hi - 2 do
-        local cell = ensure_cell(p)
-        append_edge(cell.edges, from_id, to_id)
+    -- Draws from c's column to column `to_col`: into a lane already there ("merge_into",
+    -- c's own lane ends) or out to a further parent ("branch_to").
+    local function connect(to_col, parent, kind)
+      local pa, pb = here, pos_of(to_col)
+      if pa == pb then return end -- both in the last column
+      for p = math.min(pa, pb) + 1, math.max(pa, pb) - 1 do
+        local cell = cell_at(p)
+        append_edge(cell, c.id, parent)
         if vert[p] then
           cell.ch = "┼"
-        elseif cell.ch == " " or cell.ch == "─" then
+        elseif cell.ch == "╮" or cell.ch == "╭" then
+          cell.ch = "┬"
+        elseif cell.ch == " " then
           cell.ch = "─"
         end
       end
-      local pa, pb = 2 * a_col - 1, 2 * b_col - 1
-      local ca, cb = ensure_cell(pa), ensure_cell(pb)
-      append_edge(ca.edges, from_id, to_id)
-      append_edge(cb.edges, from_id, to_id)
+      local ca, cb = cell_at(pa), cell_at(pb)
+      append_edge(ca, c.id, parent)
+      append_edge(cb, c.id, parent)
+      local right = pb > pa
       if kind == "merge_into" then
-        if b_col < a_col then
-          ca.ch = "╯"
-          cb.ch = (cb.ch == "┤" or cb.ch == "┼") and "┼" or "├"
-        else
-          ca.ch = "╰"
-          cb.ch = (cb.ch == "├" or cb.ch == "┼") and "┼" or "┤"
-        end
+        ca.ch = right and "╰" or "╯"
+        cb.ch = right and "┤" or "├"
       else
-        if b_col > a_col then
+        if ca.ch == "╯" or ca.ch == "╰" or ca.ch == "┴" then
+          if (ca.ch == "╯") == right then ca.ch = "┴" end
+        elseif right then
           ca.ch = (ca.ch == "┤" or ca.ch == "┼") and "┼" or "├"
-          cb.ch = vert[pb] and "┤" or "╮"
         else
           ca.ch = (ca.ch == "├" or ca.ch == "┼") and "┼" or "┤"
-          cb.ch = vert[pb] and "├" or "╭"
         end
+        if vert[pb] then cb.ch = right and "┤" or "├" else cb.ch = right and "╮" or "╭" end
       end
     end
 
-    if #parents == 0 then
-      lanes[col] = false
-    else
-      local p1 = parents[1]
-      local dest1 = find_lane(p1)
-      if dest1 and dest1 ~= col then
-        lanes[dest1].srcs[#lanes[dest1].srcs + 1] = c.id
-        lanes[col] = false
-        connect_horiz(col, dest1, c.id, p1, "merge_into")
-      else
-        lanes[col] = { target = p1, srcs = { c.id } }
-        local pos = 2 * col - 1
-        body_cells[pos] = { ch = "│", edges = { { from = c.id, to = p1 } } }
-        vert[pos] = true
-      end
-      for pi = 2, #parents do
-        local pk = parents[pi]
-        local dest = find_lane(pk)
-        if dest and dest ~= col then
-          lanes[dest].srcs[#lanes[dest].srcs + 1] = c.id
-          connect_horiz(col, dest, c.id, pk, "branch_to")
-        elseif not dest then
-          local new_col = alloc_lane(col)
-          lanes[new_col] = { target = pk, srcs = { c.id } }
-          connect_horiz(col, new_col, c.id, pk, "branch_to")
+    lanes[col] = false
+    for pi, parent in ipairs(c.parents or {}) do
+      local dest = lane_of[parent]
+      if dest and dest ~= col then
+        local srcs = lanes[dest].srcs
+        srcs[#srcs + 1] = c.id
+        connect(dest, parent, pi == 1 and "merge_into" or "branch_to")
+      elseif not dest and pi == 1 then
+        put_lane(col, parent, c.id)
+        body[here] = { ch = "│", edges = { { from = c.id, to = parent } } }
+        vert[here] = true
+      elseif not dest then
+        local new_col = alloc_lane(col)
+        put_lane(new_col, parent, c.id)
+        if new_col == col then
+          -- The first parent left through a side; this one goes on straight down.
+          local cell = cell_at(here)
+          append_edge(cell, c.id, parent)
+          cell.ch = cell.ch == "╯" and "┤" or cell.ch == "╰" and "├" or cell.ch
+          vert[here] = true
+        else
+          connect(new_col, parent, "branch_to")
         end
       end
     end
+    while #lanes > 0 and not lanes[#lanes] do lanes[#lanes] = nil end
+    if #lanes > MAX_LANES and not body[LAST] then body[LAST] = OVER end
 
-    local max_len = math.max(#head_cells, 2 * #lanes - 1)
-    for k in pairs(body_cells) do if k > max_len then max_len = k end end
-    if max_len < 1 then max_len = 1 end
-    for p = 1, max_len do
-      if not head_cells[p] then head_cells[p] = { ch = " " } end
-      if not body_cells[p] then body_cells[p] = { ch = " " } end
+    local len = 1
+    for p in pairs(head) do if p > len then len = p end end
+    for p in pairs(body) do if p > len then len = p end end
+    for p = 1, len do
+      head[p] = head[p] or BLANK
+      body[p] = body[p] or BLANK
     end
-    trim_lanes()
-    rows[i] = { head = head_cells, body = body_cells }
+    rows[i] = { head = head, body = body }
   end
   return rows
 end
@@ -397,6 +387,21 @@ local function compute_lineage(commits, active_id)
   return anc, desc
 end
 
+-- Whether one of the first n children of a lane is the active commit or an ancestor of it.
+-- The first such child is looked up once per lineage.
+local function from_lineage(lane, n, active_id, anc)
+  if lane.asked ~= anc then
+    lane.asked, lane.first = anc, math.huge
+    for i, id in ipairs(lane.srcs) do
+      if id == active_id or anc[id] then
+        lane.first = i
+        break
+      end
+    end
+  end
+  return lane.first <= n
+end
+
 local function graph_cell_face(cell, active_id, anc, desc)
   if cell.node then
     if active_id then
@@ -406,20 +411,24 @@ local function graph_cell_face(cell, active_id, anc, desc)
     end
     return base_node_face(cell.commit)
   end
-  if cell.edges and #cell.edges > 0 then
-    if active_id then
-      local is_desc, is_anc = false, false
-      for i = 1, #cell.edges do
-        local e = cell.edges[i]
-        if desc and desc[e.from] and (e.to == active_id or desc[e.to]) then is_desc = true end
-        if anc and (e.from == active_id or anc[e.from]) and anc[e.to] then is_anc = true end
-      end
-      if is_desc then return "vcs_lineage_desc" end
-      if is_anc then return "vcs_lineage_anc" end
+  if cell.over then return "shadow" end
+  local lane, edges = cell.lane, cell.edges
+  if not lane and not edges then return nil end
+  if active_id then
+    -- A child of the active commit, or of a descendant, is itself a descendant.
+    local is_anc = false
+    if lane then
+      if cell.n > 0 and (lane.target == active_id or desc[lane.target]) then return "vcs_lineage_desc" end
+      is_anc = anc[lane.target] and from_lineage(lane, cell.n, active_id, anc)
     end
-    return "vcs_graph"
+    for i = 1, edges and #edges or 0 do
+      local e = edges[i]
+      if e.to == active_id or desc[e.to] then return "vcs_lineage_desc" end
+      if (e.from == active_id or anc[e.from]) and anc[e.to] then is_anc = true end
+    end
+    if is_anc then return "vcs_lineage_anc" end
   end
-  return nil
+  return "vcs_graph"
 end
 
 local function history_layout(st)
@@ -454,7 +463,7 @@ local function history_layout(st)
         local cell = g.head[p]
         local ch = cell.ch
         b1.add(ch)
-        if cell.node or (cell.edges and #cell.edges > 0) then
+        if cell.ch ~= " " then
           g1_cells[#g1_cells + 1] = { s = g1_off, e = g1_off + #ch, cell = cell }
         end
         g1_off = g1_off + #ch
@@ -513,7 +522,7 @@ local function history_layout(st)
         local cell = g.body[p]
         local ch = cell.ch
         b2.add(ch)
-        if cell.node or (cell.edges and #cell.edges > 0) then
+        if cell.ch ~= " " then
           g2_cells[#g2_cells + 1] = { s = g2_off, e = g2_off + #ch, cell = cell }
         end
         g2_off = g2_off + #ch
@@ -556,36 +565,42 @@ local function active_commit_id(buf, st)
   return nil
 end
 
-local function apply_history_spans(buf, st)
-  local lines = st.lines
+-- Colours of the text, which stay the same until it is rendered again.
+local function apply_text_spans(buf, st)
+  local spans, at = {}, 0
+  for _, line in ipairs(st.lines) do
+    if line.face and line.text ~= "" then
+      spans[#spans + 1] = { start = at, finish = at + #line.text, face = line.face }
+    end
+    for _, sp in ipairs(line.spans or {}) do
+      spans[#spans + 1] = { start = at + sp[1], finish = at + sp[2], face = sp[3] }
+    end
+    at = at + #line.text + 1
+  end
+  decor.set(buf, "vcs_history_text", spans)
+end
+
+-- Colours that follow the active commit: the graph and the commit's subject.
+local function apply_lineage_spans(buf, st)
   local active_id = st.active_id
   local anc, desc
   if active_id and #st.commits > 0 then
     anc, desc = compute_lineage(st.commits, active_id)
   end
-  local spans = {}
-  local at = 0
-  for i = 1, #lines do
-    local line = lines[i]
-    if line.face and line.text ~= "" then
-      spans[#spans + 1] = { start = at, finish = at + #line.text, face = line.face }
-    end
-    if line.graph_cells then
-      for j = 1, #line.graph_cells do
-        local gc = line.graph_cells[j]
-        local face = graph_cell_face(gc.cell, active_id, anc, desc)
-        if face then
-          spans[#spans + 1] = { start = at + gc.s, finish = at + gc.e, face = face }
-        end
+  local spans, at = {}, 0
+  for _, line in ipairs(st.lines) do
+    local rail -- the last span while only rails of its face follow
+    for _, gc in ipairs(line.graph_cells or {}) do
+      local face = graph_cell_face(gc.cell, active_id, anc, desc)
+      if rail and rail.face == face and not gc.cell.node then
+        rail.finish = at + gc.e
+      elseif face then
+        local span = { start = at + gc.s, finish = at + gc.e, face = face }
+        spans[#spans + 1] = span
+        rail = not gc.cell.node and span or nil
       end
     end
-    if line.spans then
-      for j = 1, #line.spans do
-        local sp = line.spans[j]
-        spans[#spans + 1] = { start = at + sp[1], finish = at + sp[2], face = sp[3] }
-      end
-    end
-    if active_id and line.commit and line.commit.id == active_id and line.subj_start and line.subj_end then
+    if active_id and line.subj_start and line.commit.id == active_id then
       spans[#spans + 1] = { start = at + line.subj_start, finish = at + line.subj_end, face = "strong" }
     end
     at = at + #line.text + 1
@@ -600,7 +615,7 @@ local function update_active_lineage(buf, st, pos)
   local cid = line and line.kind == "commit" and line.commit and line.commit.id or nil
   if cid ~= st.active_id then
     st.active_id = cid
-    apply_history_spans(buf, st)
+    apply_lineage_spans(buf, st)
   end
 end
 
@@ -627,7 +642,8 @@ local function render_history(buf)
       end
     end
     st.active_id = active_commit_id(buf, st)
-    apply_history_spans(buf, st)
+    apply_text_spans(buf, st)
+    apply_lineage_spans(buf, st)
     return
   end
   local saved = {}
@@ -657,7 +673,8 @@ local function render_history(buf)
     end
   end
   st.active_id = active_commit_id(buf, st)
-  apply_history_spans(buf, st)
+  apply_text_spans(buf, st)
+  apply_lineage_spans(buf, st)
 end
 
 local function history_header(buf)

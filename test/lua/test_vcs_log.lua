@@ -249,7 +249,7 @@ do
   local decor = require "decor"
   local function face_of_text(buf, needle)
     local at = assert(buf:text():find(needle, 1, true), "no " .. needle) - 1
-    for _, sp in ipairs(decor.spans(buf, "vcs_history")) do
+    for _, sp in ipairs(decor.spans(buf, "vcs_history_text")) do
       if sp.start == at and sp.finish == at + #needle then return sp.face end
     end
   end
@@ -937,6 +937,138 @@ do
   H.keys("q")
   H.ok(job.cancelled or job.finished, "closing the view stops the read")
   idle()
+end
+
+-- Hundreds of open branches: the graph stays narrow, and loading and moving stay quick.
+do
+  local dir = new_repo("manybranches")
+  local parts, mark = { "feature done\n" }, 0
+  local function commit(ref, from, time)
+    mark = mark + 1
+    parts[#parts + 1] = string.format("commit refs/heads/%s\nmark :%d\ncommitter T <t@example.com> %d +0000\n",
+      ref, mark, 1700000000 + time)
+    local msg = ref .. " " .. mark
+    parts[#parts + 1] = string.format("data %d\n%s\n", #msg, msg)
+    if from then parts[#parts + 1] = "from :" .. from .. "\n" end
+    return mark
+  end
+  local base = {}
+  for i = 1, 50 do base[i] = commit("main", base[i - 1], i) end
+  for b = 1, 300 do
+    local first = commit("b" .. b, base[b % 50 + 1], 1000 + b)
+    commit("b" .. b, first, 5000 + b)
+  end
+  parts[#parts + 1] = "done\n"
+  local out, code = run({ "git", "fast-import", "--quiet" }, dir, table.concat(parts))
+  H.ok(code == 0, "fast-import: " .. out)
+
+  probe(dir)
+  H.keys("C-x v l")
+  idle()
+  window.delete_others()
+  local hbuf, st = H.buf(), H.buf().vcs_history
+  local worst = 0
+  local function timed(keys)
+    local t = core.sys.now()
+    H.keys(keys)
+    idle()
+    worst = math.max(worst, core.sys.now() - t)
+  end
+  while not st.done do
+    local n = #st.commits
+    press("M->")
+    H.ok(#st.commits > n or st.done, "paging goes on")
+  end
+  H.eq(#st.commits, 650, "all commits")
+  for _ = 1, 10 do timed("p") end
+  for i = 0, hbuf:line_count() - 1 do
+    local line = st.lines[i + 1]
+    if line and line.is_head then
+      local graph = hbuf:line_text(i):match("^(.-)  " .. line.commit.short)
+      H.ok(graph, "id after the graph: " .. hbuf:line_text(i))
+      local width = select(2, graph:gsub("[^\128-\191]", ""))
+      H.ok(width <= 25, "graph is " .. width .. " columns wide")
+    end
+  end
+  has(H.text(), "…")
+  print(string.format("300 branches: one move %.1f ms", worst))
+  H.ok(worst < 60, "a move took " .. worst .. " ms")
+  H.keys("q")
+end
+
+-- The rails of merges join up.
+do
+  local function graph_of(name, script)
+    local dir = new_repo(name)
+    local out, code = run({ "git", "fast-import", "--quiet" }, dir, script)
+    H.ok(code == 0, "fast-import: " .. out)
+    local hbuf = history_from_probe(dir)
+    local rows = {}
+    for i, line in ipairs(hbuf.vcs_history.lines) do
+      local text = hbuf:line_text(i - 1)
+      rows[i] = line.is_head and text:match("^(.-)  " .. line.commit.short)
+        or text:match("^(.-)  " .. line.commit.subject .. "$")
+    end
+    H.keys("q")
+    return table.concat(rows, "\n")
+  end
+  local function commit(ref, mark, subject, from, ...)
+    local s = string.format("commit refs/heads/%s\nmark :%d\ncommitter T <t@example.com> %d +0000\ndata %d\n%s\n",
+      ref, mark, 1700000000 + mark, #subject, subject)
+    if from then s = s .. "from :" .. from .. "\n" end
+    for _, m in ipairs({ ... }) do s = s .. "merge :" .. m .. "\n" end
+    return s
+  end
+  -- The first parent is in a lane already, the second is new.
+  H.eq(graph_of("rail", commit("x", 1, "x") .. commit("y", 2, "y", 1) .. commit("m", 3, "m", 1, 2)
+    .. commit("a", 4, "a", 1)), table.concat({
+      "○", "│", "│ ○", "├─┤", "│ ○", "├─╯", "○", " ",
+    }, "\n"))
+  H.eq(graph_of("octopus", commit("x", 1, "x") .. commit("y", 2, "y") .. commit("z", 3, "z")
+    .. commit("o", 4, "o", 1, 2, 3)):match("^[^\n]*\n[^\n]*"), "○    \n├─┬─╮")
+end
+
+-- A branch with a slash is no remote one, in the commit view as in the history.
+do
+  local dir = new_repo("slash")
+  write(dir .. "/a", "1\n")
+  commit_all(dir, "only")
+  git(dir, "branch", "x/a")
+  git(dir, "tag", "v/1")
+  git(dir, "update-ref", "refs/remotes/origin/x", "HEAD")
+  local shallow = tmp .. "/shallow"
+  write(dir .. "/a", "2\n")
+  commit_all(dir, "second")
+  local out, code = run({ "git", "clone", "-q", "--depth", "1", "file://" .. dir, shallow })
+  H.ok(code == 0, out)
+  local function refs(where, rev)
+    local repo, got = vcs.repo("git", where), nil
+    repo.backend.commit_detail(vcs.job(repo), rev, function(d, err)
+      got = {}
+      for _, it in ipairs(assert(d, err).ref_items) do got[#got + 1] = it.kind .. "=" .. it.label end
+      table.sort(got)
+    end)
+    idle()
+    return table.concat(got, " ")
+  end
+  H.eq(refs(dir, "HEAD~1"), "local=x/a remote=origin/x tag=tag: v/1")
+  H.ok(not refs(shallow, "HEAD"):find("grafted", 1, true), "a shallow clone has no branch \"grafted\"")
+end
+
+-- jj names with a space stay one name.
+if have_jj then
+  local dir = tmp .. "/jjnames"
+  jj(tmp, "git", "init", dir)
+  jj(dir, "commit", "-m", "first")
+  jj(dir, "bookmark", "create", "-r", "@-", '"a b"')
+  jj(dir, "workspace", "add", "--name", "w s", "-r", "@-", tmp .. "/jjnames2")
+  local repo, labels = vcs.repo("jj", dir), {}
+  repo.backend.history(vcs.job(repo), { skip = 0, limit = 50, filter = "" }, function(c)
+    for _, it in ipairs(c.ref_items) do labels[#labels + 1] = it.kind .. "=" .. it.label end
+  end, function(err) H.eq(err, nil) end)
+  idle()
+  table.sort(labels)
+  H.eq(table.concat(labels, " | "), 'head=@ | local="a b" | workspace="w s"@')
 end
 
 -- Active commit lineage highlighting: ancestors + descendants light up while

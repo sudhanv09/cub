@@ -776,8 +776,31 @@ local function parse_diff_tree(out)
   return files
 end
 
+local REF_KINDS = { heads = "local", remotes = "remote", tags = "tag" }
+
+-- The refs in a full decoration (%D): "HEAD -> refs/heads/main, tag: refs/tags/v1, grafted".
+-- What is no ref (grafted, replaced) is left out.
+local function decoration_items(text)
+  local items = {}
+  for raw in (text .. ", "):gmatch("(.-), ") do
+    local head, ref = raw:match("^(HEAD %-> )(.*)$")
+    ref = ref or raw:match("^tag: (.*)$") or raw
+    local space, name = ref:match("^refs/([^/]+)/(.+)$")
+    if raw == "HEAD" then
+      items[#items + 1] = { label = "HEAD", kind = "head" }
+    elseif space then
+      items[#items + 1] = {
+        label = (head or space == "tags" and "tag: " or "") .. name,
+        kind = head and "head" or REF_KINDS[space] or "remote",
+      }
+    end
+  end
+  return items
+end
+
 function M.commit_detail(job, id, cb)
-  job:run(read("show", "-s", "--no-show-signature", "--no-color", "--format=" .. DETA_FMT, id, "--"),
+  job:run(read("show", "-s", "--no-show-signature", "--no-color", "--decorate=full",
+      "--format=" .. DETA_FMT, id, "--"),
     PARSE, function(r)
       if r.code ~= 0 then return cb(nil, failure(r)) end
       local f = split_nul(r.out)
@@ -786,19 +809,6 @@ function M.commit_detail(job, id, cb)
       local subject = message:match("^([^\n]*)") or ""
       local parents = {}
       for parent in f[9]:gmatch("%S+") do parents[#parents + 1] = parent end
-      local ref_items = {}
-      if f[10] and f[10] ~= "" then
-        for raw in (f[10] .. ", "):gmatch("(.-), ") do
-          local label = raw:match("^%s*(.-)%s*$")
-          if label ~= "" then
-            local kind = "local"
-            if label == "HEAD" or label:sub(1, 8) == "HEAD -> " then kind = "head"
-            elseif label:sub(1, 5) == "tag: " then kind = "tag"
-            elseif label:find("/", 1, true) then kind = "remote" end
-            ref_items[#ref_items + 1] = { label = label, kind = kind }
-          end
-        end
-      end
       local root = #parents == 0
       local author = f[3] .. (f[4] ~= "" and (" <" .. f[4] .. ">") or "")
       local committer = f[6] .. (f[7] ~= "" and (" <" .. f[7] .. ">") or "")
@@ -808,7 +818,7 @@ function M.commit_detail(job, id, cb)
         committer = committer, committer_date = f[8],
         committer_differs = (f[3] ~= f[6] or f[4] ~= f[7]),
         parents = parents, root = root, merge = #parents > 1,
-        ref_items = ref_items,
+        ref_items = decoration_items(f[10]),
       }
       local tree_argv = read("-c", "core.quotePath=false", "diff-tree", "-r", "--no-commit-id",
         "--raw", "--numstat", "-z", "--find-renames", "--no-ext-diff", "--no-textconv",

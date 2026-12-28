@@ -771,14 +771,14 @@ local MAX_DIFF_BYTES = 300000
 
 local LOG_T = [[commit_id ++ "\0" ++ commit_id.short(8) ++ "\0"
   ++ bookmarks.map(|b| b.name() ++ if(b.remote(), "@" ++ b.remote(), "")
-    ++ if(b.conflict(), "?", "")).join(" ") ++ "\0"
+    ++ if(b.conflict(), "?", "")).join("\n") ++ "\0"
   ++ if(current_working_copy, "@") ++ "\0" ++ description.first_line() ++ "\0"
   ++ author.name() ++ "\0" ++ author.email() ++ "\0" ++ author.timestamp().ago() ++ "\0"
   ++ description ++ "\0"
   ++ change_id.short(8) ++ "\0" ++ change_id.shortest(1).prefix() ++ "\0"
   ++ parents.map(|p| p.commit_id()).join(" ") ++ "\0"
   ++ working_copies ++ "\0"
-  ++ tags.map(|t| t.name()).join(" ") ++ "\0"
+  ++ tags.map(|t| t.name()).join("\n") ++ "\0"
   ++ if(immutable, "1", "0") ++ "\0"
   ++ if(empty, "1", "0") ++ if(conflict, "1", "0") ++ "\0"]]
 
@@ -789,8 +789,8 @@ local DETA_T = [[commit_id ++ "\0" ++ change_id.short(8) ++ "\0" ++ commit_id.sh
   ++ parents.map(|p| p.commit_id()).join(" ") ++ "\0"
   ++ if(empty, "1") ++ "\0" ++ if(conflict, "1") ++ "\0"
   ++ bookmarks.map(|b| b.name() ++ if(b.remote(), "@" ++ b.remote(), "")
-    ++ if(b.conflict(), "?", "")).join(" ") ++ "\0"
-  ++ tags.map(|t| t.name()).join(" ") ++ "\0"
+    ++ if(b.conflict(), "?", "")).join("\n") ++ "\0"
+  ++ tags.map(|t| t.name()).join("\n") ++ "\0"
   ++ if(current_working_copy, "@") ++ "\0"
   ++ self.diff().stat().files().map(|f| f.path() ++ "\0" ++ f.lines_added() ++ "\0"
     ++ f.lines_removed() ++ "\0").join("")]]
@@ -904,19 +904,24 @@ function M.history(job, opts, emit, done)
       labels[#labels + 1] = "@"
       ref_items[#ref_items + 1] = { label = "@", kind = "head" }
     end
-    for name in f[3]:gmatch("%S+") do
+    for name in f[3]:gmatch("[^\n]+") do
       labels[#labels + 1] = name
       local kind = name:find("@", 1, true) and "remote" or "local"
       ref_items[#ref_items + 1] = { label = name, kind = kind }
     end
-    for tag in f[14]:gmatch("%S+") do
+    for tag in f[14]:gmatch("[^\n]+") do
       labels[#labels + 1] = "tag: " .. tag
       ref_items[#ref_items + 1] = { label = "tag: " .. tag, kind = "tag" }
     end
     if not is_current then
-      for ws in f[13]:gmatch("%S+") do
+      -- "one@ two@"; a name with a space is quoted: "\"a b\"@".
+      local rest = f[13]
+      while rest:find("%S") do
+        local ws, after = rest:match('^%s*("[^"]*"@)(.*)$')
+        if not ws then ws, after = rest:match("^%s*(%S+)(.*)$") end
         labels[#labels + 1] = ws
         ref_items[#ref_items + 1] = { label = ws, kind = "workspace" }
+        rest = after
       end
     end
     local parents = {}
@@ -965,10 +970,10 @@ function M.commit_detail(job, id, cb)
     local root = #parents == 0
     local ref_items = {}
     if f[17] == "@" then ref_items[#ref_items + 1] = { label = "@", kind = "head" } end
-    for name in f[15]:gmatch("%S+") do
+    for name in f[15]:gmatch("[^\n]+") do
       ref_items[#ref_items + 1] = { label = name, kind = name:find("@", 1, true) and "remote" or "local" }
     end
-    for tag in f[16]:gmatch("%S+") do
+    for tag in f[16]:gmatch("[^\n]+") do
       ref_items[#ref_items + 1] = { label = "tag: " .. tag, kind = "tag" }
     end
     local stats = {}
