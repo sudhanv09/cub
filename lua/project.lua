@@ -3,15 +3,23 @@
 -- API
 --   project.root(path_or_buf?) -> dir | nil
 --     Nearest parent directory holding .jj, .git, .hg or a name from the variable
---     project_markers (a table of names, default {}). path_or_buf: a path, a buffer (file or
---     Dired) or nil for the current buffer. Paths and $HOME are canonical (symlinks resolved).
---     The walk stops at $HOME and never looks into its parent. Results are cached per directory
---     and recomputed when the marker of the cached root vanished.
+--     project_markers (a table of names, default {}), or added with project.add.
+--     path_or_buf: a path, a buffer (file or Dired) or nil for the current buffer. Paths and
+--     $HOME are canonical (symlinks resolved). The walk stops at $HOME and never looks into its
+--     parent. Results are cached per directory, recomputed when the cached root stopped being
+--     one, and dropped by add and forget.
+--   project.addable(dir) -> root | nil, err
+--     The canonical directory project.add would register. Refused: a non-directory, /, $HOME
+--     and the parents of $HOME.
+--   project.add(dir) -> root | nil, err
+--     Register a directory as a project, marker or not, and remember it.
 --   project.remember(root)          remember a project, most recent first (lua/state.lua table
 --                                   "projects"); called by the buffer_opened hook for every
 --                                   file opened in a project
---   project.list() -> { dir, ... }  known projects, most recent first, without vanished ones
---                                   (missing directory or marker); vanished ones are forgotten
+--   project.list() -> { dir, ... }  known projects, most recent first. One whose directory is
+--                                   missing (unplugged drive) is hidden but kept; one that lost
+--                                   its marker and was not added is forgotten
+--   project.forget(root)            forget a remembered or added project
 --   project.buffers(root) -> bufs   live non-special buffers visiting a file under root
 --   project.file_source(root, list_files?) -> source, stop
 --     Streamed completion source (source.start, lua/completion.lua) over the files of root,
@@ -99,7 +107,20 @@ local function marker_names()
   return names
 end
 
+local function state_table()
+  local data = state.get(STATE_NAME)
+  if type(data.list) ~= "table" then data.list = {} end
+  if type(data.added) ~= "table" then data.added = {} end
+  return data
+end
+
+local function is_dir(path)
+  local st = core.file.stat(path)
+  return st ~= nil and st.is_dir
+end
+
 local function is_root(dir)
+  if state_table().added[dir] and is_dir(dir) then return true end
   local names = marker_names()
   for i = 1, #names do
     local st = core.file.lstat(join_path(dir, names[i]))
@@ -128,11 +149,7 @@ local function start_dir(path, force_dir)
   local p = buffer.normalize_path(path)
   local real = core.file.realpath(p)
   if real then p = real end
-  if p ~= "/" then
-    local st = core.file.stat(p)
-    local is_dir = force_dir or (st and st.is_dir)
-    if not is_dir then p = parent_dir(p) end
-  end
+  if p ~= "/" and not force_dir and not is_dir(p) then p = parent_dir(p) end
   return p
 end
 
@@ -171,12 +188,6 @@ end
 -- Remembered projects
 ---------------------------------------------------------------------------
 
-local function state_table()
-  local data = state.get(STATE_NAME)
-  if type(data.list) ~= "table" then data.list = {} end
-  return data
-end
-
 -- Removed since the last save. Kept no longer: another cub may use the project again.
 local forgotten = {}
 
@@ -202,6 +213,17 @@ state.set_merge(STATE_NAME, function(loc, disk)
     end
   end
   loc.list = out
+  local added = {}
+  local function take(set)
+    if type(set) ~= "table" then return end
+    for v in pairs(set) do
+      if type(v) == "string" and not forgotten[v] then added[v] = true end
+    end
+  end
+  take(loc.added)
+  take(type(disk) == "table" and disk.added)
+  loc.added = added
+  cache = {} -- another cub may have added a nearer root
   return loc
 end, function() forgotten = {} end)
 
@@ -228,6 +250,37 @@ function M.remember(root)
   end
 end
 
+function M.addable(dir)
+  local root = canonical(dir)
+  if not root then return nil, "No directory given" end
+  local home = home_dir()
+  local why
+  if not is_dir(root) then
+    why = "it is not a directory"
+  elseif root == "/" then
+    why = "it is the whole file system"
+  elseif root == home then
+    why = "it is your home folder"
+  elseif home and is_under(home, root) then
+    why = "it contains your home folder"
+  end
+  if why then return nil, "Cannot add " .. root .. " as a project: " .. why end
+  return root
+end
+
+function M.add(dir)
+  local root, err = M.addable(dir)
+  if not root then return nil, err end
+  local data = state_table()
+  if not data.added[root] then
+    data.added[root] = true
+    state.touch(STATE_NAME)
+  end
+  cache = {}
+  M.remember(root)
+  return root
+end
+
 function M.forget(root)
   if type(root) ~= "string" or root == "" then return end
   local canon = canonical(root)
@@ -242,24 +295,31 @@ function M.forget(root)
       removed = true
     end
   end
+  data.added[root] = nil
+  if canon then data.added[canon] = nil end
+  cache = {}
   if removed or state.is_enabled() then state.touch(STATE_NAME) end
 end
 
 function M.list()
   local data = state_table()
-  local out, seen, changed = {}, {}, false
+  local out, kept, seen = {}, {}, {}
   for i = 1, #data.list do
     local root = data.list[i]
-    if type(root) == "string" and not seen[root] and is_root(root) then
+    if type(root) == "string" and not seen[root] then
       seen[root] = true
-      out[#out + 1] = root
-    else
-      if type(root) == "string" and not seen[root] then forgotten[root] = true end
-      changed = true
+      if not is_dir(root) then
+        kept[#kept + 1] = root
+      elseif is_root(root) then
+        kept[#kept + 1] = root
+        out[#out + 1] = root
+      else
+        forgotten[root] = true
+      end
     end
   end
-  if changed then
-    data.list = out
+  if #kept ~= #data.list then
+    data.list = kept
     state.touch(STATE_NAME)
   end
   return out

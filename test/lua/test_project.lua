@@ -290,4 +290,110 @@ do
   stop()
   H.eq(answer, "a.txt", "selected candidate accepted")
 end
+-- Added folders: projects without a marker.
+do
+  local dir = BASE .. "/add_state"
+  mkdir(dir)
+  state.enable(dir)
+  local A = canonical(BASE) .. "/added"
+  mkdir(A .. "/inner/deep")
+  write(A .. "/inner/deep/f.txt", "f")
+  write(A .. "/file.txt", "x")
+
+  -- Refused: home, its parent, /, a file, a missing path.
+  local home = canonical(BASE) .. "/hh/home"
+  mkdir(home)
+  ffi.C.setenv("HOME", home, 1)
+  for _, case in ipairs({
+    { home, "home folder" },
+    { home .. "/..", "contains your home" },
+    { "/", "whole file system" },
+    { A .. "/file.txt", "not a directory" },
+    { A .. "/nope", "not a directory" },
+  }) do
+    local root, err = project.add(case[1])
+    H.eq(root, nil, "refused " .. case[1])
+    H.ok(err:find(case[2], 1, true), case[1] .. ": " .. tostring(err))
+  end
+  H.eq(#project.list(), 0, "nothing was remembered")
+  -- A marked $HOME (dotfiles) is still a project.
+  mkdir(home .. "/.git")
+  H.eq(project.root(home), home, "marked $HOME still a root")
+  ffi.C.setenv("HOME", old_home, 1)
+
+  -- add and forget are seen at once although roots are cached per directory.
+  H.eq(project.root(A .. "/inner/deep/f.txt"), nil, "unmarked before add")
+  H.eq(project.add(A), A, "added")
+  H.eq(project.root(A .. "/inner/deep/f.txt"), A, "added folder is a root")
+  H.eq(table.concat(project.list(), "|"), A, "added folder listed")
+  H.eq(project.add(A .. "/inner/"), A .. "/inner", "added inside an added folder")
+  H.eq(project.root(A .. "/inner/deep/f.txt"), A .. "/inner", "nearest added folder wins")
+  H.eq(project.root(A .. "/file.txt"), A, "outer folder unchanged")
+  project.forget(A .. "/inner")
+  H.eq(project.root(A .. "/inner/deep/f.txt"), A, "forgotten folder no longer a root")
+  mkdir(A .. "/inner/.git")
+  H.eq(project.add(A .. "/inner/deep"), A .. "/inner/deep", "added inside a marked project")
+  H.eq(project.root(A .. "/inner/deep/f.txt"), A .. "/inner/deep", "added folder is nearer")
+  project.forget(A .. "/inner/deep")
+  H.eq(project.root(A .. "/inner/deep/f.txt"), A .. "/inner", "nearest marked folder again")
+  project.forget(A .. "/inner")
+  os.execute("rm -rf '" .. A .. "/inner/.git'")
+
+  -- A missing directory is hidden, not forgotten, and listing it changes nothing.
+  state.save_all()
+  local function saved() local f = assert(io.open(dir .. "/projects")); local t = f:read("*a"); f:close(); return t end
+  os.execute("mv '" .. A .. "' '" .. A .. ".away'")
+  H.eq(project.root(A .. "/file.txt"), nil, "missing added folder is no root")
+  H.eq(#project.list(), 0, "missing project hidden")
+  os.remove(dir .. "/projects.keep")
+  os.rename(dir .. "/projects", dir .. "/projects.keep")
+  state.save_all()
+  H.ok(not exists(dir .. "/projects"), "listing a hidden project leaves the state clean")
+  os.rename(dir .. "/projects.keep", dir .. "/projects")
+  project.remember(PB) -- any later change saves the hidden one too
+  state.save_all()
+  H.ok(saved():find(A, 1, true), "saved file still holds the missing project")
+  state.enable(dir)
+  os.execute("mv '" .. A .. ".away' '" .. A .. "'")
+  H.eq(table.concat(project.list(), "|"), PB .. "|" .. A, "back with its directory")
+  H.eq(project.root(A .. "/file.txt"), A, "and a root again after the restart")
+
+  -- Commands outside a project: offer to add the chosen folder.
+  local N = canonical(BASE) .. "/notyet"
+  mkdir(N)
+  write(N .. "/n.txt", "n")
+  local out = require("cmd.files").visit(BASE .. "/outside.txt")
+  local function ask(path)
+    local fresh = os.tmpname()
+    os.remove(fresh)
+    mkdir(fresh)
+    state.enable(fresh)
+    view.current():set_buffer(out)
+    buffer.set_current(out)
+    H.keys("C-x p d")
+    H.eq(H.minibuffer(), "Project root: ", "outside a project asks")
+    H.type(path)
+    H.keys("enter")
+    os.execute("rm -rf '" .. fresh .. "'")
+  end
+  ask(N)
+  H.eq(H.minibuffer(), "notyet is not a project. Add it? (y/n): ", "asks before adding")
+  H.keys("n")
+  H.eq(buffer.current(), out, "n cancels the command")
+  H.eq(project.root(N), nil, "n adds nothing")
+  ask(N)
+  H.keys("y")
+  H.eq(buffer.current().dired and buffer.current().dired.dir, N, "y opens the added folder")
+  H.eq(project.root(N .. "/n.txt"), N, "y adds it")
+
+  ffi.C.setenv("HOME", home, 1)
+  os.execute("rm -rf '" .. home .. "/.git'")
+  ask(home)
+  H.eq(H.minibuffer(), nil, "home is not offered")
+  H.ok(H.echo():find("it is your home folder", 1, true), "home refused: " .. H.echo())
+  H.eq(buffer.current(), out, "no fallback to the folder")
+  ffi.C.setenv("HOME", old_home, 1)
+  state.disable()
+end
+
 os.execute("rm -rf '" .. BASE .. "'")

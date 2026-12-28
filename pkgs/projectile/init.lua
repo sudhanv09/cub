@@ -75,37 +75,7 @@ local function current_root()
 end
 
 local function ask_root(always)
-  if not always then
-    local r = current_root()
-    if r then return r end
-  end
-  local known = N.project.list()
-  local files = cub.sources.files({ dirs_only = true })
-  local source = {
-    category = "file",
-    boundary = files.boundary,
-    styles = files.styles,
-    sort = "none",
-    preselect = #known > 0 and "first" or nil,
-    candidates = function(prefix, field, match)
-      if prefix == "" and field == "" and #known > 0 then
-        local out = {}
-        for i = 1, #known do out[i] = { text = known[i] } end
-        local more = files.candidates(prefix, field, match)
-        if more then
-          for i = 1, #more do out[#out + 1] = more[i] end
-        end
-        return out
-      end
-      return files.candidates(prefix, field, match)
-    end,
-  }
-  local text = cub.prompt.read("Switch project", { source = source })
-  if not text or text == "" then return nil end
-  local path = cub.sources.expand(text)
-  local root = N.project.root(path) or cub.buffer.normalize_path(path)
-  if root then N.project.remember(root) end
-  return root
+  return N.ask_root(not always and current_root() or nil, "Switch project")
 end
 
 local function switch_current(target)
@@ -468,6 +438,24 @@ local function remove_project()
   cub.echo.show("Removed project " .. root)
 end
 
+local function add_project()
+  local buf = cub.buffer.current()
+  local dir = buf.dired and buf.dired.dir
+    or buf.path and buf.path:match("^(.*)/")
+    or cub.buffer.normalize_path(".")
+  local text = cub.prompt.read("Add project", {
+    initial = dir:sub(-1) == "/" and dir or (dir .. "/"),
+    source = cub.sources.files({ dirs_only = true, preselect = "prompt" }),
+  })
+  if not text or text == "" then return end
+  local root, err = N.project.add(cub.sources.expand(text))
+  if not root then
+    cub.echo.error(err)
+    return
+  end
+  cub.echo.show("Added project " .. root)
+end
+
 -- ---- Commands & setup
 
 local function register_commands()
@@ -517,6 +505,8 @@ local function register_commands()
     "Scan search_paths for projects and add them to the known-projects list")
   cub.command("projectile_remove_project", remove_project,
     "Remove a project from the known list and clear its saved session and bookmarks")
+  cub.command("projectile_add_project", add_project,
+    "Add a directory to the known projects, with or without a .git, .jj or .hg marker")
 
   -- Harpoon-style per-project bookmarks
   cub.command("projectile_bookmark_add", function()
@@ -561,6 +551,7 @@ local function bind_keys()
   if opts.prefix and opts.prefix ~= "" then
     local p = opts.prefix .. " "
     cub.bind(p .. "p", "projectile_switch_project")
+    cub.bind(p .. "a", "projectile_add_project")
     cub.bind(p .. "f", "projectile_find_file")
     cub.bind(p .. "g", "projectile_rg")
     cub.bind(p .. "r", "projectile_rg")

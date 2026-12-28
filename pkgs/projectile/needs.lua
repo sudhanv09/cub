@@ -14,6 +14,9 @@ local M = {}
 -- Project detection, known-projects list, and streaming file source.
 M.project = project
 
+-- The shared "which project?" prompt.
+M.ask_root = require("cmd.project").ask_root
+
 -- Persistent state under $XDG_STATE_HOME/cub/<name> (atomic, multi-process merge).
 M.state = state
 

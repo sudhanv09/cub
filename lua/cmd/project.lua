@@ -7,7 +7,12 @@
 --   project_kill_buffers C-x p k   kill the project's buffers; asks once for modified ones
 --   project_find_file    C-x p f   find a file by name in the project
 -- Outside a project these commands ask for one ("Project root": known projects first when
--- there are any, otherwise file completion over directories).
+-- there are any, otherwise file completion over directories). A chosen folder that is in no
+-- project is added after a y/n question; home and / are refused.
+--
+-- API
+--   M.ask_root(current?, label?) -> dir | nil   `current`, or the project of the folder picked
+--                                                at the "label" prompt (also used by projectile)
 -- project_find_file is the same command as find_file_in_project (M-s f): it uses
 -- project.file_source (fd when available, timer-sliced walk otherwise) through the streaming
 -- completion source; the prompt opens at once and its list grows without moving the selection.
@@ -22,13 +27,8 @@ local view = require "view"
 
 local M = {}
 
--- The current project's root, or a prompt for one when outside a project (always prompts
--- when `always` is true).
-local function ask_root(always)
-  if not always then
-    local root = project.root()
-    if root then return root end
-  end
+function M.ask_root(current, label)
+  if current then return current end
   local known = project.list()
   local files = sources.files({ dirs_only = true })
   local source = {
@@ -50,10 +50,21 @@ local function ask_root(always)
       return files.candidates(prefix, field, match)
     end,
   }
-  local text = prompt.read("Project root", { source = source })
+  local text = prompt.read(label or "Project root", { source = source })
   if text == nil or text == "" then return nil end
   local path = sources.expand(text)
-  return project.root(path) or buffer.normalize_path(path)
+  local root = project.root(path)
+  if root then
+    project.remember(root)
+    return root
+  end
+  local dir, err = project.addable(path)
+  if dir then
+    if not prompt.yes_no((dir:match("[^/]+$")) .. " is not a project. Add it?") then return nil end
+    root, err = project.add(dir)
+  end
+  if not root then echo.error(err) end
+  return root
 end
 
 local function open_dired(dir)
@@ -66,7 +77,7 @@ local function open_dired(dir)
 end
 
 commands.define("project_switch", function()
-  local root = ask_root(true)
+  local root = M.ask_root()
   if not root then return end
   open_dired(root)
 end, "Choose a project and open its directory in Dired")
@@ -86,7 +97,7 @@ local function project_buffer_names(root)
 end
 
 commands.define("project_buffer", function()
-  local root = ask_root(false)
+  local root = M.ask_root(project.root())
   if not root then return end
   local source = {
     category = "buffer",
@@ -124,13 +135,13 @@ commands.define("project_buffer", function()
 end, "Switch to another buffer of this project")
 
 commands.define("project_dired", function()
-  local root = ask_root(false)
+  local root = M.ask_root(project.root())
   if not root then return end
   open_dired(root)
 end, "Open Dired at the project root")
 
 commands.define("project_kill_buffers", function()
-  local root = ask_root(false)
+  local root = M.ask_root(project.root())
   if not root then return end
   local bufs = project.buffers(root)
   if #bufs == 0 then
