@@ -152,10 +152,9 @@ H.eq(t.sections[1].blocks[1].kind, "front_matter")
 local EDITS = tonumber(os.getenv("EDITS") or "1500")
 
 -- CommonMark 0.31.2 examples (stored JSON, no Emacs or network needed).
--- Known failures (allowed, 647/652 pass):
+-- Known failures (allowed, 648/652 pass):
 --   1,2,3  Tabs: indented code expands tabs into spaces instead of preserving
 --          internal tab columns.
---   354    Emphasis: Unicode currency punctuation flanking (*£* / *€*).
 --   611    Autolinks: GFM extended autolinks intentionally link a bare URL at
 --          paragraph start (CommonMark 0.31.2 has no extended autolinks).
 local data = json.decode(io.open("test/data/doc/commonmark_examples.json"):read("*a"))
@@ -175,7 +174,63 @@ for _, ex in ipairs(data) do
 end
 print(string.format("CommonMark 0.31.2 examples: %d/%d pass", pass, total))
 if os.getenv("FAILS") then local ff=io.open("/tmp/cfails.txt","w"); ff:write(table.concat(fails," ")); ff:close() end
-H.ok(pass >= 645, "CommonMark pass count regressed")
+H.ok(pass >= 648, "CommonMark pass count regressed")
+
+-- Regression tests: Greek link labels, italics inside curly quotes, HTML blocks,
+-- and top-level headings present as sections (visible to folding).
+do
+  -- 1. Greek link labels (including Π/Ρ across UTF-8 boundary and uppercase references)
+  H.eq(render(doc.parse("[αγω]: /foo\n\n[ΑΓΩ]\n", "markdown")),
+    '<p><a href="/foo">ΑΓΩ</a></p>\n', "uppercase Greek ref matches lowercase def")
+  H.eq(render(doc.parse("[ΠΡ]: /pi\n\n[πρ]\n", "markdown")),
+    '<p><a href="/pi">πρ</a></p>\n', "Greek Pi/Rho ref matches def")
+  H.eq(render(doc.parse("[σ]: /s\n\n[ς]\n", "markdown")),
+    '<p><a href="/s">ς</a></p>\n', "Greek final sigma folds to sigma")
+
+  -- 2. Italics inside curly quotes (UTF-8 prev_char preserves leading byte)
+  H.eq(render(doc.parse("“_foo_”\n", "markdown")),
+    "<p>“<em>foo</em>”</p>\n", "underscore italics inside curly quotes")
+  H.eq(render(doc.parse("“*‘bar’*”\n", "markdown")),
+    "<p>“<em>‘bar’</em>”</p>\n", "asterisk italics around inner curly quotes")
+  H.eq(render(doc.parse("foo *“bar”*\n", "markdown")),
+    "<p>foo <em>“bar”</em></p>\n", "asterisk italics around curly-quoted word")
+  H.eq(render(doc.parse("foo*“bar”*\n", "markdown")),
+    "<p>foo*“bar”*</p>\n", "word before *“ does not open emphasis (CommonMark flanking)")
+
+  -- 3. HTML blocks (lowercase doctype, boolean attributes, <pre/> excluded, quote interruption)
+  H.eq(render(doc.parse("<!doctype html>\nfoo\n", "markdown")),
+    "<!doctype html>\n<p>foo</p>\n", "lowercase <!doctype html> is HTML block 4")
+  H.eq(render(doc.parse("<a foo bar>\nfoo\n", "markdown")),
+    "<a foo bar>\nfoo\n", "boolean attributes in type 7 HTML block")
+  H.eq(render(doc.parse('<span disabled id="x">\nfoo\n', "markdown")),
+    '<span disabled id="x">\nfoo\n', "boolean attribute before key=val in type 7 HTML block")
+  H.eq(render(doc.parse("<pre/>\nfoo\n", "markdown")),
+    "<p><pre/>\nfoo</p>\n", "<pre/> is neither HTML block 1 nor 7")
+  H.eq(render(doc.parse("> quote\n<!--\n# Not heading\n-->\n# Real heading\n", "markdown")),
+    "<blockquote>\n<p>quote</p>\n</blockquote>\n<!--\n# Not heading\n-->\n<h1>Real heading</h1>\n",
+    "HTML comment interrupts blockquote without splitting fake heading")
+
+  -- 4. Headings missing from folding (every top-level heading must be a section heading)
+  local function section_headings(src)
+    local tr = doc.parse(src, "markdown")
+    local titles = {}
+    for _, sec in ipairs(tr.sections) do
+      local bs = tr:blocks_sync(sec)
+      if sec.heading then titles[#titles + 1] = sec.heading.title end
+      for _, b in ipairs(bs) do
+        H.ok(not (b.kind == "heading" and not b.parent),
+          "top-level heading stranded in section body: " .. tostring(b.title) .. " in " .. string.format("%q", src))
+      end
+    end
+    return table.concat(titles, "|")
+  end
+  H.eq(section_headings("---\n\n# H1\n"), "H1", "unclosed --- does not hide headings")
+  H.eq(section_headings("---\nFoo\n---\nBar\n---\nBaz\n"), "Foo|Bar", "non-YAML --- does not hide setext headings")
+  H.eq(section_headings("---\ntitle: x\n# yaml comment\n---\n# H1\n"), "H1", "valid YAML front matter still hides # comments")
+  H.eq(section_headings("- a\n  ```\n  x\n    ```\n# H1\n"), "H1", "fence inside list does not swallow following heading")
+  H.eq(section_headings("1.   item\n\n   # H1\n"), "H1", "ordered list content_col accounts for delimiter")
+  H.eq(section_headings("> quote\n```\ncode\n```\npara\n====\n"), "para", "fence after blockquote clears quote state")
+end
 -- Incremental Markdown edits: sections, fences, setext headings and link
 -- reference definitions compared with a fresh parse, blocks and inline objects.
 local function md_flat(v)

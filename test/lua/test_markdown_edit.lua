@@ -799,7 +799,7 @@ H.eq(H.text(), "# A\npara\n```lua\n", "no undo step left by refusal (next undo r
 
 -- TAB fallback indent breaking front matter is refused; a heading inside a closed fence
 -- is placed after the fence.
-fresh("---\n=====\n  # A\n    - n\n", 0, 0)
+fresh("---\ntitle: doc\n  # A\n---\n    - n\n", 0, 0)
 local before_tab = H.text()
 H.keys("tab")
 H.eq(H.text(), before_tab, "guard refuses indent that exposes a heading from front matter")

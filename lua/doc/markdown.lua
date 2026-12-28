@@ -105,12 +105,16 @@ local function norm_label(s)
   s = s:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", ""):lower()
   s = s:gsub("\195\159", "ss"):gsub("\225\186\158", "ss")
   -- Greek uppercase to lowercase (CommonMark case folding).
-  s = s:gsub("\206([\145-\161])", function(b)
+  -- U+0391..U+039F (0xCE 0x91..0x9F) -> U+03B1..U+03BF (0xCE 0xB1..0xBF)
+  s = s:gsub("\206([\145-\159])", function(b)
     return "\206" .. string.char(string.byte(b) + 32)
   end)
-  s = s:gsub("\206([\163-\169])", function(b)
+  -- U+03A0..U+03A1, U+03A3..U+03A9 (0xCE 0xA0..0xA1, 0xA3..0xA9) -> U+03C0..U+03C1, U+03C3..U+03C9 (0xCF 0x80..0x81, 0x83..0x89)
+  s = s:gsub("\206([\160-\161\163-\169])", function(b)
     return "\207" .. string.char(string.byte(b) - 32)
   end)
+  -- Final sigma U+03C2 (0xCF 0x82) -> sigma U+03C3 (0xCF 0x83)
+  s = s:gsub("\207\130", "\207\131")
   return s
 end
 
@@ -218,6 +222,7 @@ local function complete_tag(s)
   if ch() == "/" then closing = true i = i + 1 end
   local name = s:match("^[A-Za-z][A-Za-z0-9-]*", i)
   if not name then return false end
+  if not closing and HTML_BLOCK_1[name:lower()] then return false end
   i = i + #name
   if closing then
     while i <= n and (ch() == " " or ch() == "\t") do i = i + 1 end
@@ -242,6 +247,7 @@ local function complete_tag(s)
       local attr = s:match("^[A-Za-z_:][A-Za-z0-9_.:-]*", i)
       if not attr then return false end
       i = i + #attr
+      local after_attr = i
       while i <= n and (ch() == " " or ch() == "\t") do i = i + 1 end
       if ch() == "=" then
         i = i + 1
@@ -256,6 +262,8 @@ local function complete_tag(s)
           if not val then return false end
           i = i + #val
         end
+      else
+        i = after_attr
       end
       ::continue_loop::
     else
@@ -265,25 +273,32 @@ local function complete_tag(s)
   return false
 end
 
-local function html_block_start(p, v)
-  local ind, t = vindent(p, v)
+local function match_html_start(t)
+  local ind = #t:match("^ *")
   if ind > 3 then return nil end
   local rest = t:sub(ind + 1)
   local low = rest:lower()
   local prefix, tag = low:match("^(</?)([a-z][a-z0-9]*)")
   if tag then
     local after = rest:sub(#prefix + #tag + 1)
-    local valid_after = after == "" or after:match("^[%s>]") ~= nil or after:match("^/%s*>") ~= nil
-    if prefix == "<" and HTML_BLOCK_1[tag] and valid_after then return 1 end
-    if HTML_BLOCK_6[tag] and valid_after then return 6 end
+    if prefix == "<" and HTML_BLOCK_1[tag] and (after == "" or after:match("^[ \t>]") ~= nil) then
+      return 1
+    end
+    if HTML_BLOCK_6[tag] and (after == "" or after:match("^[ \t>]") ~= nil or after:match("^/>") ~= nil) then
+      return 6
+    end
   end
   if low:match("^<!%-%-") then return 2 end
   if low:match("^<%?") then return 3 end
-  if rest:match("^<![A-Z]") then return 4 end
+  if rest:match("^<![A-Za-z]") then return 4 end
   if rest:match("^<!%[CDATA%[") then return 5 end
   -- type 7: a complete open or closing tag alone on the line
-  if complete_tag(rest:gsub("%s+$", "")) then return 7 end
+  if rest:sub(1, 1) == "<" and complete_tag(rest:gsub("[ \t]+$", "")) then return 7 end
   return nil
+end
+
+local function html_block_start(p, v)
+  return match_html_start(vtext(p, v))
 end
 
 local function html_block_end(kind, t)
@@ -772,7 +787,7 @@ parse_blocks = function(p, views, parent, opts)
       local ind, t = vindent(p, v)
       local rest = t:sub(ind + 1)
       -- front matter only at the very start of the document
-      if not opts.no_front and i == 1 and v.li == 1 and rest == "---" then
+      if not opts.no_front and i == 1 and v.li == 1 and ind == 0 and rest == "---" then
         local j = i + 1
         local endv
         local yaml_like = false
@@ -1234,57 +1249,39 @@ local function raw_fence_close(t, f)
 end
 
 local function raw_html_start(t)
-  local ind = raw_indent(t)
-  if ind > 3 then return nil end
-  local rest = t:sub(ind + 1)
-  local low = rest:lower()
-  local prefix, tag = low:match("^(</?)([a-z][a-z0-9]*)")
-  if tag then
-    local after = rest:sub(#prefix + #tag + 1)
-    local valid_after = after == "" or after:match("^[%s>]") ~= nil or after:match("^/%s*>") ~= nil
-    if prefix == "<" and HTML_BLOCK_1[tag] and valid_after then return 1 end
-    if HTML_BLOCK_6[tag] and valid_after then return 6 end
-  end
-  if low:match("^<!%-%-") then return 2 end
-  if low:match("^<%?") then return 3 end
-  if rest:match("^<![A-Z]") then return 4 end
-  if rest:match("^<!%[CDATA%[") then return 5 end
-  if rest:sub(1, 1) == "<" and complete_tag(rest:gsub("%s+$", "")) then return 7 end
-  return nil
+  return match_html_start(t)
 end
 
 local function raw_html_end(kind, t)
-  local low = t:lower()
   if kind == 6 or kind == 7 then return false end
-  if kind == 1 then
-    return low:find("</script>", 1, true) or low:find("</pre>", 1, true)
-      or low:find("</style>", 1, true) or low:find("</textarea>", 1, true)
-  elseif kind == 2 then return low:find("-->", 1, true)
-  elseif kind == 3 then return low:find("?>", 1, true)
-  elseif kind == 4 then return low:find(">", 1, true)
-  elseif kind == 5 then return low:find("]]>", 1, true) end
-  return false
+  return html_block_end(kind, t)
 end
 
 local function raw_list_marker(t)
   local ind = raw_indent(t)
   if ind > 3 then return nil end
   local r = t:sub(ind + 1)
-  local bullet = r:match("^([-+*])[ \t]") or (r == "-" and "-") or (r == "+" and "+") or (r == "*" and "*")
-  if bullet then
-    local after = r:sub(#bullet + 1)
-    local spaces = #(after:match("^[ \t]*"))
-    local ci = ind + #bullet + (spaces > 0 and math.min(spaces, 4) or 1)
-    return ci
+  local bullet, after = r:match("^([%-%+%*])( +.*)$")
+  if not bullet and r:match("^[%-%+%*] *$") then bullet, after = r:sub(1, 1), "" end
+  local ordered, num
+  if not bullet then
+    local delim
+    num, delim, after = r:match("^(%d+)([%.)])( +.*)$")
+    if not num then
+      num, delim = r:match("^(%d+)([%.)]) *$")
+      if num then after = "" end
+    end
+    if num and #num <= 9 then ordered = true else num = nil end
   end
-  local num, delim = r:match("^(%d+)([.)])[ \t]")
-  if not num then num, delim = r:match("^(%d+)([.)])$") end
-  if num then
-    local after = r:sub(#num + 1)
-    local spaces = #(after:match("^[ \t]*"))
-    return ind + #num + 1 + (spaces > 0 and math.min(spaces, 4) or 1)
+  if not bullet and not ordered then return nil end
+  local marker_len = ordered and (#num + 1) or 1
+  local spaces = 0
+  if after then
+    spaces = #after:match("^ *")
+    if after:match("^ *$") then spaces = 1 end
   end
-  return nil
+  local spaces_used = spaces >= 5 and 1 or spaces
+  return ind + marker_len + spaces_used, ordered, ordered and tonumber(num) or nil, after:match("^ *$") ~= nil
 end
 
 local function raw_refdef(t)
@@ -1295,12 +1292,18 @@ local function raw_refdef(t)
 end
 
 local function raw_interrupts_para(t)
+  if t:match("^ *$") then return true end
+  if raw_atx(t) then return true end
+  if raw_fence_open(t) then return true end
+  if raw_thematic(t) then return true end
+  local ht = raw_html_start(t)
+  if ht and ht ~= 7 then return true end
   local ind = raw_indent(t)
   if ind > 3 then return false end
   local r = t:sub(ind + 1)
-  if r:match("^>") or r:match("^[-+*][ \t]") or r:match("^%d+[.)][ \t]") then return true end
-  if r:match("^#") or r:match("^```") or r:match("^~~~") then return true end
-  if raw_thematic(t) then return true end
+  if r:sub(1, 1) == ">" then return true end
+  local lm, ordered, num, empty = raw_list_marker(t)
+  if lm and not empty and (not ordered or num == 1) then return true end
   return false
 end
 
@@ -1381,7 +1384,33 @@ local function builder_section(b)
   return sec
 end
 
+local scan_line
+
+local function replay_front_matter(scanner)
+  local b = scanner.builder
+  local replay = scanner.front_lines
+  for k = #b.lines, scanner.front_base + 1, -1 do b.lines[k] = nil end
+  b.length = scanner.front_len
+  scanner.state.front = false
+  scanner.front_lines = nil
+  scanner.front_yaml = false
+  scanner.front_base = nil
+  scanner.front_len = nil
+  scanner.in_para = false
+  if replay then
+    for k = 1, #replay do
+      local e = replay[k]
+      scan_line(scanner, e.raw, e.text, e.start_pos, e.finish_pos, e.line_index)
+      if scanner.stopped then break end
+    end
+  end
+end
+
 local function finalize_builder(scanner, force)
+  if scanner.state.front and scanner.front_lines then
+    replay_front_matter(scanner)
+    if scanner.stopped then return end
+  end
   local b = scanner.builder
   if b and (#b.lines > 0 or force) then
     scanner.sections[#scanner.sections + 1] = builder_section(b)
@@ -1406,23 +1435,41 @@ local function scanner_boundary(scanner, pos, kind, state, line_index)
   return false
 end
 
-local function scan_line(scanner, raw, text, start_pos, finish_pos, line_index)
+scan_line = function(scanner, raw, text, start_pos, finish_pos, line_index)
   if scanner.stopped then return end
   local st = scanner.state
   local b = scanner.builder
   local function add()
     builder_add(b, raw, text, start_pos, finish_pos, line_index)
   end
-  local function finish_line()
-    st = scanner.state
-    b = scanner.builder
-  end
-  local fb0 = string.byte(text, 1)
-  local blank = not fb0 or ((fb0 == 32 or fb0 == 9) and text:match("^[ \t]*$") ~= nil)
+  local exp = text:find("\t", 1, true) and (expand_line(text)) or text
+  local fb0 = string.byte(exp, 1)
+  local blank = not fb0 or (fb0 == 32 and exp:match("^ *$") ~= nil)
 
   -- Front matter only at the very first line of the document.
   if st.front then
-    if text == "---" or text == "..." then st.front = false end
+    if scanner.front_lines then
+      scanner.front_lines[#scanner.front_lines + 1] = {
+        raw = raw, text = text, start_pos = start_pos, finish_pos = finish_pos, line_index = line_index,
+      }
+    end
+    local trimmed = text:match("^%s*(.-)%s*$")
+    if trimmed == "---" or trimmed == "..." then
+      if scanner.front_yaml or not scanner.front_lines then
+        st.front = false
+        scanner.front_lines = nil
+        scanner.front_yaml = false
+        scanner.front_base = nil
+        scanner.front_len = nil
+        scanner.in_para = false
+        add()
+        scanner.line_index = line_index + 1
+      else
+        replay_front_matter(scanner)
+      end
+      return
+    end
+    if trimmed:match("^[%w_%-]+%s*:") then scanner.front_yaml = true end
     scanner.in_para = false
     add()
     scanner.line_index = line_index + 1
@@ -1431,12 +1478,16 @@ local function scan_line(scanner, raw, text, start_pos, finish_pos, line_index)
     st.front = true
     scanner.in_para = false
     add()
+    scanner.front_base = #b.lines
+    scanner.front_len = b.length
+    scanner.front_lines = {}
+    scanner.front_yaml = false
     scanner.line_index = line_index + 1
     return
   end
 
   if st.fence_char then
-    if raw_fence_close(text, { ch = st.fence_char, len = st.fence_len, indent = st.fence_indent }) then
+    if raw_fence_close(exp, { ch = st.fence_char, len = st.fence_len, indent = st.fence_indent }) then
       st.fence_char = false
     end
     scanner.in_para = false
@@ -1448,7 +1499,7 @@ local function scan_line(scanner, raw, text, start_pos, finish_pos, line_index)
   if st.html then
     if st.html == 6 or st.html == 7 then
       if blank then st.html = nil end
-    elseif raw_html_end(st.html, text) then
+    elseif raw_html_end(st.html, exp) then
       st.html = nil
     end
     scanner.in_para = false
@@ -1459,9 +1510,9 @@ local function scan_line(scanner, raw, text, start_pos, finish_pos, line_index)
 
   -- Fast path for ordinary paragraph lines in a clean top-level context.
   if not st.quote and not st.list_indent and not blank then
-    local fb = string.byte(text, 1)
+    local fb = string.byte(exp, 1)
     if fb == 35 then
-      if raw_atx(text) then
+      if raw_atx(exp) then
         finalize_builder(scanner)
         local bst = snapshot_state(st)
         if scanner_boundary(scanner, start_pos, "atx", bst, line_index) then return end
@@ -1506,16 +1557,8 @@ local function scan_line(scanner, raw, text, start_pos, finish_pos, line_index)
     end
   end
 
-  local ind = raw_indent(text)
-  local r = text:sub(ind + 1)
-  local f = raw_fence_open(text)
-  if f and not blank then
-    st.fence_char, st.fence_len, st.fence_indent = f.ch, f.len, f.indent
-    scanner.in_para = false
-    add()
-    scanner.line_index = line_index + 1
-    return
-  end
+  local ind = raw_indent(exp)
+  local r = exp:sub(ind + 1)
 
   if st.quote then
     if blank then
@@ -1529,7 +1572,7 @@ local function scan_line(scanner, raw, text, start_pos, finish_pos, line_index)
       add()
       scanner.line_index = line_index + 1
       return
-    elseif not raw_interrupts_para(text) then
+    elseif not raw_interrupts_para(exp) then
       scanner.in_para = false
       add()
       scanner.line_index = line_index + 1
@@ -1546,8 +1589,10 @@ local function scan_line(scanner, raw, text, start_pos, finish_pos, line_index)
       scanner.line_index = line_index + 1
       return
     end
-    local li = #text:match("^[ ]*")
-    if li >= st.list_indent or raw_list_marker(text) then
+    local li = #exp:match("^ *")
+    local lm_next = not raw_thematic(exp) and raw_list_marker(exp)
+    if li >= st.list_indent or lm_next then
+      if lm_next then st.list_indent = lm_next end
       scanner.in_para = false
       add()
       scanner.line_index = line_index + 1
@@ -1555,6 +1600,15 @@ local function scan_line(scanner, raw, text, start_pos, finish_pos, line_index)
     else
       st.list_indent = nil
     end
+  end
+
+  local f = raw_fence_open(exp)
+  if f and not blank then
+    st.fence_char, st.fence_len, st.fence_indent = f.ch, f.len, f.indent
+    scanner.in_para = false
+    add()
+    scanner.line_index = line_index + 1
+    return
   end
 
   if blank then
@@ -1565,7 +1619,7 @@ local function scan_line(scanner, raw, text, start_pos, finish_pos, line_index)
   end
 
   -- Setext underline for the open top-level paragraph.
-  if scanner.in_para and raw_setext(text) and not raw_atx(text) then
+  if scanner.in_para and raw_setext(exp) and not raw_atx(exp) then
     local para_b = scanner.builder
     local pidx = scanner.para_index or 1
     local moved = {}
@@ -1595,7 +1649,7 @@ local function scan_line(scanner, raw, text, start_pos, finish_pos, line_index)
   end
 
   -- ATX heading boundary.
-  if raw_atx(text) then
+  if raw_atx(exp) then
     finalize_builder(scanner)
     local bst = snapshot_state(st)
     if scanner_boundary(scanner, start_pos, "atx", bst, line_index) then return end
@@ -1621,17 +1675,17 @@ local function scan_line(scanner, raw, text, start_pos, finish_pos, line_index)
   end
 
   -- HTML block start (type 7 cannot interrupt a paragraph).
-  local ht = raw_html_start(text)
+  local ht = raw_html_start(exp)
   if ht and not (scanner.in_para and ht == 7) then
-    if not (ht <= 5 and raw_html_end(ht, text)) then st.html = ht end
+    if not (ht <= 5 and raw_html_end(ht, exp)) then st.html = ht end
     scanner.in_para = false
     add()
     scanner.line_index = line_index + 1
     return
   end
 
-  local lm = raw_list_marker(text)
-  if lm and not raw_thematic(text) then
+  local lm = raw_list_marker(exp)
+  if lm and not raw_thematic(exp) then
     st.list_indent = lm
     scanner.in_para = false
     add()
@@ -1639,20 +1693,20 @@ local function scan_line(scanner, raw, text, start_pos, finish_pos, line_index)
     return
   end
 
-  if raw_thematic(text) then
+  if raw_thematic(exp) then
     scanner.in_para = false
     add()
     scanner.line_index = line_index + 1
     return
   end
 
-  if not scanner.in_para and raw_refdef(text) then
+  if not scanner.in_para and raw_refdef(exp) then
     add()
     scanner.line_index = line_index + 1
     return
   end
 
-  if not scanner.in_para and #text:match("^[ \t]*") >= 4 then
+  if not scanner.in_para and #exp:match("^ *") >= 4 then
     add()
     scanner.line_index = line_index + 1
     return
@@ -2381,8 +2435,10 @@ local function prev_char(text, off)
   if b < 128 then return string.sub(text, off, off) end
   local s = off
   while s > 1 do
-    local bb = string.byte(text, s - 1)
-    if bb < 0x80 or bb >= 0xC0 then break end
+    local cur = string.byte(text, s)
+    if cur < 0x80 or cur >= 0xC0 then break end
+    local prev = string.byte(text, s - 1)
+    if prev < 0x80 then break end
     s = s - 1
   end
   return string.sub(text, s, off)
@@ -2394,12 +2450,6 @@ local function next_char(text, off, n)
   local len = 1
   if b >= 0xF0 then len = 4 elseif b >= 0xE0 then len = 3 elseif b >= 0xC0 then len = 2 end
   return string.sub(text, off + 1, math.min(n, off + len))
-end
-
-local function norm_label(s)
-  s = s:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", ""):lower()
-  s = s:gsub("\195\159", "ss"):gsub("\225\186\158", "ss")
-  return s
 end
 
 -- Builds the virtual inline string and boundary map for a block node.
