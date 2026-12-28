@@ -210,7 +210,7 @@ fn int image_thread(void* arg)
 
 fn int cub_image_load(char* path, long len, int max_w, int max_h) @export("cub_image_load")
 {
-  if (path == null || len <= 0 || max_w <= 0 || max_h <= 0) return CUB_E_INVALID;
+  if (!api_path_valid(path, len) || max_w <= 0 || max_h <= 0) return CUB_E_INVALID;
   for (int slot = 0; slot < MAX_IMAGES; slot++)
   {
     ImageSlot* s = &g_images[slot];

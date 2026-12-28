@@ -180,3 +180,26 @@ fn void test_utf8_malformed_bytes_stay_navigable() @test
   assert(text.next_char_boundary(11) == 12);
 }
 
+fn void test_utf8_truncate_len_respects_boundaries() @test
+{
+  // 4 x 4-byte emoji = 16 bytes; truncating to 15 must back off to 12.
+  String emojis = "\U0001F600\U0001F600\U0001F600\U0001F600";
+  assert(emojis.len == 16);
+  assert(utf8_truncate_len(emojis.ptr, (int)emojis.len, 15) == 12);
+
+  // 5 x 3-byte chars = 15 bytes + 1 ASCII = 16 bytes; 15 is an exact boundary.
+  String three = "\u2603\u2603\u2603\u2603\u2603x";
+  assert(three.len == 16);
+  assert(utf8_truncate_len(three.ptr, (int)three.len, 15) == 15);
+
+  // 14 ASCII + 2-byte char = 16 bytes; truncating to 15 must back off to 14.
+  String two = "0123456789abcd\u00E9";
+  assert(two.len == 16);
+  assert(utf8_truncate_len(two.ptr, (int)two.len, 15) == 14);
+
+  // platform_compose_apply_utf8 must also truncate on a valid UTF-8 boundary.
+  CubKeyResult res;
+  assert(platform_compose_apply_utf8(0, emojis.ptr, (int)emojis.len, &res));
+  assert(res.text_len == 12);
+}
+

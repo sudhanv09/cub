@@ -52,6 +52,13 @@ fn char[] api_bytes(char* p, long len) @inline
   return p[:(sz)len];
 }
 
+// Rejects null, empty, and embedded-NUL path arguments before passing to POSIX C APIs.
+fn bool api_path_valid(char* path, long len) @inline
+{
+  if (path == null || len <= 0) return false;
+  return libc::memchr(path, 0, (usz)len) == null;
+}
+
 fn long cub_buf_new() @export("cub_buf_new") => @pool()
 {
   return api_buf_alloc();
@@ -322,7 +329,7 @@ fn int cub_file_load(long buf, char* path, long path_len) @export("cub_file_load
 {
   TextBuf* t = api_buf(buf);
   if (t == null) return CUB_E_BAD_HANDLE;
-  if (path == null || path_len <= 0) return CUB_E_INVALID;
+  if (!api_path_valid(path, path_len)) return CUB_E_INVALID;
   CubStat st;
   int stat_rc = cub_file_stat(path, path_len, &st);
   if (stat_rc != CUB_OK) return stat_rc;
@@ -332,16 +339,40 @@ fn int cub_file_load(long buf, char* path, long path_len) @export("cub_file_load
   int result = CUB_OK;
   @pool()
   {
-    if (try bytes = file::load(mem, p))
+    CFile cf = cub_fopen_regular(p.zstr_tcopy());
+    if (cf == null)
     {
-      char[] text = bytes;
-      t.crlf = decode_crlf(&text);
-      t.load_bytes(text);
-      free(bytes);
+      result = CUB_E_IO;
     }
     else
     {
-      result = CUB_E_IO;
+      defer libc::fclose(cf);
+      List{char} data;
+      sz init_cap = st.size > 0 && st.size < (1L << 30) ? (sz)st.size : 0;
+      data.init(mem, init_cap);
+      defer data.free();
+      char[16384] chunk;
+      bool read_ok = true;
+      while (true)
+      {
+        usz got = libc::fread(&chunk[0], 1, chunk.len, cf);
+        if (got > 0) data.push_all(chunk[:got]);
+        if (got < chunk.len)
+        {
+          if (libc::ferror(cf) != 0) read_ok = false;
+          break;
+        }
+      }
+      if (read_ok)
+      {
+        char[] text = data.array_view();
+        t.crlf = decode_crlf(&text);
+        t.load_bytes(text);
+      }
+      else
+      {
+        result = CUB_E_IO;
+      }
     }
   };
   return result;
@@ -368,7 +399,7 @@ fn int cub_file_write(long buf, char* path, long path_len, int mode) @export("cu
 {
   TextBuf* t = api_buf(buf);
   if (t == null) return CUB_E_BAD_HANDLE;
-  if (path == null || path_len <= 0 || mode > 0o7777) return CUB_E_INVALID;
+  if (!api_path_valid(path, path_len) || mode > 0o7777) return CUB_E_INVALID;
   if (catch write_text_atomic(t, (String)api_bytes(path, path_len), mode)) return CUB_E_IO;
   return CUB_OK;
 }
@@ -376,7 +407,7 @@ fn int cub_file_write(long buf, char* path, long path_len, int mode) @export("cu
 // A missing path is not an error: out.exists = 0 and CUB_OK.
 fn int cub_file_stat(char* path, long path_len, CubStat* out) @export("cub_file_stat")
 {
-  if (path == null || path_len <= 0 || out == null) return CUB_E_INVALID;
+  if (!api_path_valid(path, path_len) || out == null) return CUB_E_INVALID;
   String p = (String)api_bytes(path, path_len);
   int result = CUB_OK;
   *out = {};
@@ -408,7 +439,7 @@ fn int cub_file_stat(char* path, long path_len, CubStat* out) @export("cub_file_
 // Missing -> CUB_E_NOT_FOUND; a directory -> CUB_E_IS_DIR.
 fn int cub_file_remove(char* path, long path_len) @export("cub_file_remove")
 {
-  if (path == null || path_len <= 0) return CUB_E_INVALID;
+  if (!api_path_valid(path, path_len)) return CUB_E_INVALID;
   String p = (String)api_bytes(path, path_len);
   CInt rc;
   @pool() { rc = cub_fs_remove(p.zstr_tcopy()); };
@@ -426,7 +457,7 @@ fn int cub_file_remove(char* path, long path_len) @export("cub_file_remove")
 // Missing path -> CUB_E_NOT_FOUND; a path that is not a directory -> CUB_E_IS_DIR.
 fn long cub_dir_list(char* path, long path_len, char* out, long cap) @export("cub_dir_list")
 {
-  if (path == null || path_len <= 0 || cap < 0) return CUB_E_INVALID;
+  if (!api_path_valid(path, path_len) || cap < 0) return CUB_E_INVALID;
   String p = (String)api_bytes(path, path_len);
   char* list;
   long len;
@@ -451,7 +482,7 @@ fn long cub_dir_list(char* path, long path_len, char* out, long cap) @export("cu
 
 fn int cub_file_lstat(char* path, long len, CubLstat* out) @export("cub_file_lstat")
 {
-  if (path == null || len <= 0 || out == null) return CUB_E_INVALID;
+  if (!api_path_valid(path, len) || out == null) return CUB_E_INVALID;
   String p = (String)api_bytes(path, len);
   *out = {};
   CInt type, mode, nlink, uid, gid, target_is_dir, rc;
@@ -475,7 +506,7 @@ fn int cub_file_lstat(char* path, long len, CubLstat* out) @export("cub_file_lst
 // 1 when the path is writable (a directory: entries can be created in it), else 0.
 fn int cub_file_writable(char* path, long len) @export("cub_file_writable")
 {
-  if (path == null || len <= 0) return CUB_E_INVALID;
+  if (!api_path_valid(path, len)) return CUB_E_INVALID;
   String p = (String)api_bytes(path, len);
   CInt rc;
   @pool() { rc = cub_fs_writable(p.zstr_tcopy()); };
@@ -485,7 +516,7 @@ fn int cub_file_writable(char* path, long len) @export("cub_file_writable")
 // CUB_E_IO when the path is not a readable regular file.
 fn int cub_file_hash(char* path, long len, long* out) @export("cub_file_hash")
 {
-  if (path == null || len <= 0 || out == null) return CUB_E_INVALID;
+  if (!api_path_valid(path, len) || out == null) return CUB_E_INVALID;
   String p = (String)api_bytes(path, len);
   CInt rc;
   @pool() { rc = cub_fs_hash(p.zstr_tcopy(), out); };
@@ -495,7 +526,7 @@ fn int cub_file_hash(char* path, long len, long* out) @export("cub_file_hash")
 // Full length of the canonical name; copies only when it fits in cap.
 fn long cub_file_realpath(char* path, long len, char* out, long cap) @export("cub_file_realpath")
 {
-  if (path == null || len <= 0 || cap < 0) return CUB_E_INVALID;
+  if (!api_path_valid(path, len) || cap < 0) return CUB_E_INVALID;
   String p = (String)api_bytes(path, len);
   CInt rc;
   long n;
@@ -509,7 +540,7 @@ fn long cub_file_realpath(char* path, long len, char* out, long cap) @export("cu
 
 fn long cub_file_readlink(char* path, long len, char* out, long cap) @export("cub_file_readlink")
 {
-  if (path == null || len <= 0 || cap < 0) return CUB_E_INVALID;
+  if (!api_path_valid(path, len) || cap < 0) return CUB_E_INVALID;
   String p = (String)api_bytes(path, len);
   CInt rc;
   long n;
@@ -523,7 +554,7 @@ fn long cub_file_readlink(char* path, long len, char* out, long cap) @export("cu
 
 fn int cub_file_rename(char* from, long flen, char* to, long tlen) @export("cub_file_rename")
 {
-  if (from == null || flen <= 0 || to == null || tlen <= 0) return CUB_E_INVALID;
+  if (!api_path_valid(from, flen) || !api_path_valid(to, tlen)) return CUB_E_INVALID;
   String a = (String)api_bytes(from, flen);
   String b = (String)api_bytes(to, tlen);
   CInt rc;
@@ -536,7 +567,7 @@ fn int cub_file_rename(char* from, long flen, char* to, long tlen) @export("cub_
 
 fn int cub_file_copy(char* from, long flen, char* to, long tlen) @export("cub_file_copy")
 {
-  if (from == null || flen <= 0 || to == null || tlen <= 0) return CUB_E_INVALID;
+  if (!api_path_valid(from, flen) || !api_path_valid(to, tlen)) return CUB_E_INVALID;
   String a = (String)api_bytes(from, flen);
   String b = (String)api_bytes(to, tlen);
   CInt rc;
@@ -549,7 +580,7 @@ fn int cub_file_copy(char* from, long flen, char* to, long tlen) @export("cub_fi
 
 fn int cub_dir_create(char* path, long len, int mode) @export("cub_dir_create")
 {
-  if (path == null || len <= 0 || mode < 0 || mode > 0o7777) return CUB_E_INVALID;
+  if (!api_path_valid(path, len) || mode < 0 || mode > 0o7777) return CUB_E_INVALID;
   String p = (String)api_bytes(path, len);
   CInt rc;
   @pool()
@@ -561,7 +592,7 @@ fn int cub_dir_create(char* path, long len, int mode) @export("cub_dir_create")
 
 fn int cub_dir_remove(char* path, long len) @export("cub_dir_remove")
 {
-  if (path == null || len <= 0) return CUB_E_INVALID;
+  if (!api_path_valid(path, len)) return CUB_E_INVALID;
   String p = (String)api_bytes(path, len);
   CInt rc;
   @pool()
@@ -573,7 +604,7 @@ fn int cub_dir_remove(char* path, long len) @export("cub_dir_remove")
 
 fn int cub_file_chmod(char* path, long len, int mode) @export("cub_file_chmod")
 {
-  if (path == null || len <= 0 || mode < 0 || mode > 0o7777) return CUB_E_INVALID;
+  if (!api_path_valid(path, len) || mode < 0 || mode > 0o7777) return CUB_E_INVALID;
   String p = (String)api_bytes(path, len);
   CInt rc;
   @pool()
@@ -585,7 +616,7 @@ fn int cub_file_chmod(char* path, long len, int mode) @export("cub_file_chmod")
 
 fn int cub_file_symlink(char* target, long tlen, char* link, long llen) @export("cub_file_symlink")
 {
-  if (target == null || tlen <= 0 || link == null || llen <= 0) return CUB_E_INVALID;
+  if (!api_path_valid(target, tlen) || !api_path_valid(link, llen)) return CUB_E_INVALID;
   String a = (String)api_bytes(target, tlen);
   String b = (String)api_bytes(link, llen);
   CInt rc;
@@ -598,7 +629,7 @@ fn int cub_file_symlink(char* target, long tlen, char* link, long llen) @export(
 
 fn int cub_file_touch(char* path, long len) @export("cub_file_touch")
 {
-  if (path == null || len <= 0) return CUB_E_INVALID;
+  if (!api_path_valid(path, len)) return CUB_E_INVALID;
   String p = (String)api_bytes(path, len);
   CInt rc;
   @pool()

@@ -1419,3 +1419,94 @@ fn void test_ui_point_x_checkpoint_drop() @test
     assert(ui_view(view) == null);
   };
 }
+
+fn void test_view_switch_clears_spans_folds_narrow() @test
+{
+  long buf1;
+  long view = open_test_view("line1\nline2\nline3\nline4\n", &buf1);
+  defer close_test_view(buf1);
+
+  long buf2 = cub_buf_new();
+  defer cub_buf_free(buf2);
+  String t2 = "other\n";
+  assert(cub_buf_insert(buf2, 0, t2.ptr, (long)t2.len) == CUB_OK);
+
+  CubFace face = { .fg = 0xFF0000, .flags = CUB_FACE_HAS_FG | CUB_FACE_BOLD, .scale = 1.5f };
+  assert(cub_ui_set_face(1, &face) == CUB_OK);
+
+  CubSpan[1] sp = { { .start = 0, .end = 5, .face = 1, .priority = 10 } };
+  assert(cub_view_set_spans(view, &sp[0], 1) == CUB_OK);
+  assert(cub_view_set_layout_spans(view, &sp[0], 1) == CUB_OK);
+
+  CubFoldRange[1] fl = { { .start_line = 1, .end_line = 2 } };
+  assert(cub_view_set_folds(view, &fl[0], 1) == CUB_OK);
+  assert(cub_view_set_narrow(view, 6, 18) == CUB_OK);
+
+  UiView* v = ui_view(view);
+  assert(v.syntax_spans.set(&sp[0], 1) == CUB_OK);
+  assert(v.syntax_layout_spans.set(&sp[0], 1) == CUB_OK);
+  v.syntax_key.valid = true;
+
+  assert(!v.spans.is_empty());
+  assert(!v.layout_spans.is_empty());
+  assert(!v.syntax_spans.is_empty());
+  assert(!v.syntax_layout_spans.is_empty());
+  assert(!v.folds.is_empty());
+  assert(v.narrowed);
+
+  ulong old_lay_gen = v.layout_gen;
+  ulong old_fold_gen = v.folds_gen;
+  ulong old_nar_gen = v.narrow_gen;
+
+  // Switching the view to buf2 must clear all buffer-bound decorations and narrowing.
+  set_view(view, buf2, 0);
+  assert(v.spans.is_empty());
+  assert(v.layout_spans.is_empty());
+  assert(v.syntax_spans.is_empty());
+  assert(v.syntax_layout_spans.is_empty());
+  assert(!v.syntax_key.valid);
+  assert(v.folds.is_empty());
+  assert(!v.narrowed && v.narrow_start == 0 && v.narrow_end == 0);
+  assert(v.layout_gen > old_lay_gen);
+  assert(v.folds_gen > old_fold_gen);
+  assert(v.narrow_gen > old_nar_gen);
+}
+
+fn void test_view_scroll_int_min_no_overflow() @test
+{
+  long buf;
+  long view = open_test_view("one\ntwo\nthree\nfour\nfive\n", &buf);
+  defer close_test_view(buf);
+
+  CubViewState st = { .buf = buf, .point = 14, .scroll_line = 3, .tab_width = 4 };
+  assert(cub_view_set(view, &st) == CUB_OK);
+
+  CubScrollAnchor anchor;
+  assert(cub_view_scroll_by_rows(view, int::min, &anchor) == CUB_OK);
+  assert(anchor.line == 0 && anchor.row_byte == 0 && anchor.y_px == 0);
+
+  long dst = cub_view_visual_move(view, 14, int::min, -1, null);
+  assert(dst >= 0 && dst < 4, "int::min visual move must reach first row");
+}
+
+fn void test_ui_set_face_first_time_bumps_layout_gen() @test
+{
+  long buf;
+  long view = open_test_view("abc\n", &buf);
+  defer close_test_view(buf);
+  (void)view;
+
+  ulong before = ui_state().layout_gen;
+  CubFace scaled = { .scale = 1.5f };
+  assert(cub_ui_set_face(7, &scaled) == CUB_OK);
+  assert(ui_state().layout_gen == before + 1, "first-time scaled face must bump layout_gen");
+
+  ulong after_scaled = ui_state().layout_gen;
+  CubFace color_only = { .fg = 0x112233, .flags = CUB_FACE_HAS_FG };
+  assert(cub_ui_set_face(8, &color_only) == CUB_OK);
+  assert(ui_state().layout_gen == after_scaled, "color-only face need not bump layout_gen");
+
+  CubFace bold = { .flags = CUB_FACE_BOLD };
+  assert(cub_ui_set_face(9, &bold) == CUB_OK);
+  assert(ui_state().layout_gen == after_scaled + 1, "first-time bold face must bump layout_gen");
+}

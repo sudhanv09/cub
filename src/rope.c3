@@ -3,6 +3,7 @@ import std;
 
 const sz MAX_LEAF_BYTES = 1024;
 const sz MAX_CHILDREN   = 16;
+const sz MIN_CHILDREN   = MAX_CHILDREN / 2;
 
 struct TextSummary
 {
@@ -934,6 +935,60 @@ fn bool try_merge_nodes(Node* left, Node* right)
   return true;
 }
 
+fn void rebalance_children(InternalNode* inner)
+{
+  if (inner.len < 2 || inner.children[0].kind != INTERNAL) return;
+  sz i = 0;
+  while (i < inner.len && inner.len >= 2)
+  {
+    InternalNode* child = as_internal(inner.children[i]);
+    if (child.len >= MIN_CHILDREN)
+    {
+      i += 1;
+      continue;
+    }
+    sz li = i > 0 ? i - 1 : 0;
+    InternalNode* left  = as_internal(inner.children[li]);
+    InternalNode* right = as_internal(inner.children[li + 1]);
+    bool left_was_one   = left.len == 1;
+    bool right_was_one  = right.len == 1;
+    sz total = left.len + right.len;
+    if (total <= MAX_CHILDREN)
+    {
+      for (sz k = 0; k < right.len; k++)
+      {
+        left.children[left.len + k] = right.children[k];
+      }
+      left.len = total;
+      left.header.recompute();
+      free(right);
+      for (sz k = li + 1; k + 1 < inner.len; k++)
+      {
+        inner.children[k] = inner.children[k + 1];
+      }
+      inner.len -= 1;
+      if (left_was_one || right_was_one) rebalance_children(left);
+      i = li;
+    }
+    else
+    {
+      Node*[MAX_CHILDREN * 2] tmp;
+      for (sz k = 0; k < left.len; k++) tmp[k] = left.children[k];
+      for (sz k = 0; k < right.len; k++) tmp[left.len + k] = right.children[k];
+      sz mid = total / 2;
+      for (sz k = 0; k < mid; k++) left.children[k] = tmp[k];
+      left.len = mid;
+      left.header.recompute();
+      for (sz k = 0; k < total - mid; k++) right.children[k] = tmp[mid + k];
+      right.len = total - mid;
+      right.header.recompute();
+      if (left_was_one) rebalance_children(left);
+      if (right_was_one) rebalance_children(right);
+      i = li + 2;
+    }
+  }
+}
+
 fn void delete_node(Node* node, sz start, sz end)
 {
   if (node.kind == LEAF)
@@ -988,17 +1043,22 @@ fn void delete_node(Node* node, sz start, sz end)
   sz merged = 0;
   for (sz i = 0; i < inner.len; i++)
   {
-    if (merged > 0 && try_merge_nodes(inner.children[merged - 1], inner.children[i]))
+    if (merged > 0)
     {
-      free(inner.children[i]);
+      bool was_one = inner.children[merged - 1].kind == INTERNAL
+        && (inner.children[merged - 1].len == 1 || inner.children[i].len == 1);
+      if (try_merge_nodes(inner.children[merged - 1], inner.children[i]))
+      {
+        free(inner.children[i]);
+        if (was_one) rebalance_children(as_internal(inner.children[merged - 1]));
+        continue;
+      }
     }
-    else
-    {
-      inner.children[merged] = inner.children[i];
-      merged += 1;
-    }
+    inner.children[merged] = inner.children[i];
+    merged += 1;
   }
   inner.len = merged;
+  rebalance_children(inner);
   node.recompute();
 }
 
@@ -1414,9 +1474,14 @@ fn bool utf8_straddles(char[] s, sz cut)
   return false;
 }
 
+fn bool crlf_straddles(char[] s, sz cut) @inline
+{
+  return cut > 0 && cut < s.len && s[cut - 1] == '\r' && s[cut] == '\n';
+}
+
 // Whether replacing [start, end) with `inserted` can be told in characters: both ends
 // are between characters and stay so, so the bytes around them keep their meaning.
-// Only malformed UTF-8 or a split "\r\n" fails this.
+// Only malformed UTF-8 or a split/newly-formed "\r\n" fails this.
 fn bool TextBuf.change_expressible(&self, sz start, sz end, char[] inserted)
 {
   if (self.unit_start(start) != start || self.unit_start(end) != end) return false;
@@ -1434,7 +1499,8 @@ fn bool TextBuf.change_expressible(&self, sz start, sz end, char[] inserted)
   }
   sz seam = n;
   n += self.read(end, win[n:3]);
-  return !utf8_straddles(win[:n], left) && !utf8_straddles(win[:n], seam);
+  return !utf8_straddles(win[:n], left) && !utf8_straddles(win[:n], seam)
+      && !crlf_straddles(win[:n], left) && !crlf_straddles(win[:n], seam);
 }
 
 fn bool is_one_char(char[] s)

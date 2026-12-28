@@ -448,7 +448,12 @@ fn uint platform_compose_feed(uint sym, bool* consumed, char* utf8_out, int* utf
       if (utf8_out != null && utf8_len != null)
       {
         int n = cub_xkb_compose_state_get_utf8(g_compose_state, utf8_out, 16);
-        if (n > 0) *utf8_len = n > 15 ? 15 : n;
+        if (n > 0)
+        {
+          int fit = utf8_truncate_len(utf8_out, n, 15);
+          utf8_out[fit] = 0;
+          *utf8_len = fit;
+        }
       }
       return (uint)wl::xkb_compose_state_get_one_sym(g_compose_state);
     case 1: // COMPOSING
@@ -468,7 +473,9 @@ fn void platform_compose_reset()
 fn bool platform_compose_apply_utf8(uint mods, char* utf8, int utf8_len, CubKeyResult* res)
 {
   if ((mods & (CUB_MOD_CTRL | CUB_MOD_ALT)) != 0 || utf8 == null || utf8_len <= 0) return false;
-  *res = { .mods = mods, .text_len = utf8_len > 15 ? 15 : utf8_len };
+  int fit = utf8_truncate_len(utf8, utf8_len, 15);
+  if (fit <= 0) return false;
+  *res = { .mods = mods, .text_len = fit };
   mem::copy(&res.text, utf8, (usz)res.text_len);
   return true;
 }
@@ -591,19 +598,51 @@ const int WL_SURFACE_OUTPUTS_MAX = 16;
 wl::WlProxy*[WL_SURFACE_OUTPUTS_MAX] g_surface_outputs;
 int g_surface_outputs_len;
 
+fn GfxMonitorNode* wl_find_live_output(wl::WlProxy* output)
+{
+  GfxMonitorNode* node = gfx::_gfx.monitors.list.head;
+  while (node != null)
+  {
+    if (node.output == output) return node;
+    node = node.next;
+  }
+  return null;
+}
+
+fn bool wl_prune_dead_outputs()
+{
+  bool pruned = false;
+  int i = 0;
+  while (i < g_surface_outputs_len)
+  {
+    if (wl_find_live_output(g_surface_outputs[i]) == null)
+    {
+      g_surface_outputs[i] = g_surface_outputs[--g_surface_outputs_len];
+      pruned = true;
+      continue;
+    }
+    i += 1;
+  }
+  return pruned;
+}
+
 fn void wl_recompute_integer_scale(GfxWindow* win)
 {
   if (g_fractional_mode) return;
   int iscale = 0;
-  for (int i = 0; i < g_surface_outputs_len; i++)
+  int i = 0;
+  while (i < g_surface_outputs_len)
   {
-    GfxMonitorNode* node = (GfxMonitorNode*)wl::wl_proxy_get_user_data(g_surface_outputs[i]);
-    if (node != null)
+    GfxMonitorNode* node = wl_find_live_output(g_surface_outputs[i]);
+    if (node == null)
     {
-      float s = node.mon.scale.x;
-      int si = s >= 1.0f ? (int)(s + 0.5f) : 1;
-      if (si > iscale) iscale = si;
+      g_surface_outputs[i] = g_surface_outputs[--g_surface_outputs_len];
+      continue;
     }
+    float s = node.mon.scale.x;
+    int si = s >= 1.0f ? (int)(s + 0.5f) : 1;
+    if (si > iscale) iscale = si;
+    i += 1;
   }
   if (iscale < 1 && win != null && win.src.active_monitor != null)
   {
@@ -679,6 +718,7 @@ fn void wl_surface_enter_hook(void* data, wl::WlProxy* surface, wl::WlProxy* out
     {
       if (g_surface_outputs[i] == output) { seen = true; break; }
     }
+    if (!seen && g_surface_outputs_len >= WL_SURFACE_OUTPUTS_MAX) wl_prune_dead_outputs();
     if (!seen && g_surface_outputs_len < WL_SURFACE_OUTPUTS_MAX)
     {
       g_surface_outputs[g_surface_outputs_len++] = output;
@@ -746,6 +786,10 @@ fn void wl_window_scale_hooks(GfxWindow* win)
       }
     }
     node = node.next;
+  }
+  if (wl_prune_dead_outputs() && !g_fractional_mode && win != null)
+  {
+    wl_recompute_integer_scale(win);
   }
 }
 

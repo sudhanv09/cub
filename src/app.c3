@@ -22,6 +22,9 @@ fn int lua_run_batch(String script, String[] args, bool jit = true)
   return rt.run_file(script) ? 0 : 1;
 }
 
+// Cap finite wait deadlines well below Duration's signed 64-bit nanosecond limit (~9.2e12 ms).
+const double MAX_WAIT_MS = 1.0e11;
+
 // Shortest wait until the next pending parse slice, Lua timer, key repeat, drop
 // pump or delivery of program output. A pending parse only shortens the wait.
 fn Duration state_wait_time(bool pending, double timer_ms, double repeat_ms, double drop_ms, double proc_ms = -1.0)
@@ -30,8 +33,9 @@ fn Duration state_wait_time(bool pending, double timer_ms, double repeat_ms, dou
   double[4] deadlines = { timer_ms, repeat_ms, drop_ms, proc_ms };
   foreach (ms : deadlines)
   {
-    if (ms < 0.0) continue;
-    Duration d = time::us((long)(ms * 1000.0) + 1);
+    if (!(ms >= 0.0)) continue; // skips negative and NaN
+    double clamped = ms > MAX_WAIT_MS ? MAX_WAIT_MS : ms;
+    Duration d = time::us((long)(clamped * 1000.0) + 1);
     if (wait_for == gfx::WAIT_FOREVER || d < wait_for) wait_for = d;
   }
   return wait_for;

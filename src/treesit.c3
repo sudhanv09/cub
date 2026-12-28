@@ -1092,7 +1092,7 @@ fn TsInjection* ts_injection_for(TsBuf* tb, TsGrammar* grammar, TsByteRange[] ra
         if (inj.seen_pass < tb.injections[oldest].seen_pass) oldest = i;
       }
       TsInjection* old = tb.injections[oldest];
-      if (old.seen_gen == tb.gen) return null;
+      if (old.seen_pass == tb.inj_pass) return null;
       if (tb.inj_parsing == old) ts_injection_cancel(tb);
       ts_injection_free(old);
       tb.injections.remove_at(oldest);
@@ -2171,15 +2171,49 @@ fn void ts_set_view_spans(SpanSet* set, List{CubSpan}* list)
   }
 }
 
-fn void ts_update_view_syntax(UiView* v, TextBuf* text, List{TsByteRange}* ranges)
+fn bool ts_spans_equal(Span[] a, Span[] b)
+{
+  if (a.len != b.len) return false;
+  for (sz i = 0; i < a.len; i++)
+  {
+    if (a[i].start != b[i].start || a[i].end != b[i].end
+      || a[i].face != b[i].face || a[i].priority != b[i].priority) return false;
+  }
+  return true;
+}
+
+fn bool ts_set_view_spans_changed(SpanSet* set, List{CubSpan}* list)
+{
+  if (list.len() == 0)
+  {
+    if (set.is_empty()) return false;
+    set.free();
+    return true;
+  }
+  SpanSet next;
+  CubSpan[] arr = list.array_view();
+  if (next.set(arr.ptr, (int)arr.len) != CUB_OK) return false;
+  if (ts_spans_equal(set.spans, next.spans))
+  {
+    next.free();
+    return false;
+  }
+  set.free();
+  *set = next;
+  return true;
+}
+
+// Returns true when v.syntax_layout_spans changed.
+fn bool ts_update_view_syntax(UiView* v, TextBuf* text, List{TsByteRange}* ranges)
 {
   TsBuf* tb = text != null ? (TsBuf*)text.ts : null;
   if (tb == null || tb.tree == null || tb.grammar == null || tb.grammar.failed)
   {
+    bool had_lay = !v.syntax_layout_spans.is_empty();
     if (!v.syntax_spans.is_empty()) v.syntax_spans.free();
-    if (!v.syntax_layout_spans.is_empty()) v.syntax_layout_spans.free();
+    if (had_lay) v.syntax_layout_spans.free();
     v.syntax_key = {};
-    return;
+    return had_lay;
   }
 
   TsState* st = ts_state();
@@ -2212,7 +2246,7 @@ fn void ts_update_view_syntax(UiView* v, TextBuf* text, List{TsByteRange}* range
     && v.syntax_key.range_count == key.range_count
     && v.syntax_key.range_hash == key.range_hash)
   {
-    return;
+    return false;
   }
 
   List{CubSpan} spans;
@@ -2236,8 +2270,9 @@ fn void ts_update_view_syntax(UiView* v, TextBuf* text, List{TsByteRange}* range
   ts_cap_overlap(&lay_spans);
 
   ts_set_view_spans(&v.syntax_spans, &spans);
-  ts_set_view_spans(&v.syntax_layout_spans, &lay_spans);
+  bool lay_changed = ts_set_view_spans_changed(&v.syntax_layout_spans, &lay_spans);
   v.syntax_key = key;
+  return lay_changed;
 }
 
 // ---------------------------------------------------------------------------
@@ -2248,7 +2283,7 @@ fn int cub_ts_attach(long buf, char* lang_ptr, long lang_len) @export("cub_ts_at
 {
   TextBuf* text = api_buf(buf);
   if (text == null) return CUB_E_BAD_HANDLE;
-  if (lang_ptr == null || lang_len <= 0) return CUB_E_INVALID;
+  if (!api_path_valid(lang_ptr, lang_len)) return CUB_E_INVALID;
   String lang = (String)api_bytes(lang_ptr, lang_len);
 
   TsState* st = ts_state();
@@ -2296,6 +2331,7 @@ fn int cub_ts_set_extra_path(char* path_ptr, long path_len) @export("cub_ts_set_
 {
   TsState* st = ts_state();
   if (path_len < 0) return CUB_E_INVALID;
+  if (path_len > 0 && !api_path_valid(path_ptr, path_len)) return CUB_E_INVALID;
   if (st.extra_path.len > 0) free(st.extra_path);
   st.extra_path = (path_ptr != null && path_len > 0) ? ((String)api_bytes(path_ptr, path_len)).copy(mem) : "";
   st.warned_relative = false;
@@ -2531,7 +2567,7 @@ fn int cub_ts_verify_fresh(long buf) @export("cub_ts_verify_fresh")
 // Copies the grammar failure reason ("missing", "abi", "symbol") for `lang`.
 fn long cub_ts_grammar_status(char* lang_ptr, long lang_len, char* out, long cap) @export("cub_ts_grammar_status")
 {
-  if (lang_ptr == null || lang_len <= 0 || cap < 0) return CUB_E_INVALID;
+  if (!api_path_valid(lang_ptr, lang_len) || cap < 0) return CUB_E_INVALID;
   String lang = (String)api_bytes(lang_ptr, lang_len);
   TsGrammar* g = ts_load_grammar(lang, false);
   String status = (g == null) ? "missing" : (g.failed ? g.fail_reason : "ok");

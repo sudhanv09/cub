@@ -554,3 +554,92 @@ fn void test_edit_tracking() @test
   buf.load_bytes("");
   assert(buf.edits == 9 && buf.last_edit_pos == 0);
 }
+
+fn sz tree_depth(Node* node)
+{
+  if (node == null) return 0;
+  if (node.kind == LEAF) return 1;
+  InternalNode* inner = as_internal(node);
+  sz max_d = 0;
+  for (sz i = 0; i < inner.len; i++)
+  {
+    sz d = tree_depth(inner.children[i]);
+    if (i > 0) assert(d == max_d, "rope B-tree must keep uniform leaf depth");
+    max_d = d;
+  }
+  return max_d + 1;
+}
+
+fn void test_rope_asymmetric_depth_bounded() @test
+{
+  TextBuf buf;
+  defer buf.free();
+
+  char[MAX_LEAF_BYTES] chunk;
+  for (sz i = 0; i < chunk.len; i++) chunk[i] = (char)('a' + (i % 26));
+
+  // Seed with enough leaves to create multiple internal levels.
+  for (int i = 0; i < 40; i++) buf.append_bytes(chunk[..]);
+
+  // Repeatedly append on the right and delete on the left. Without rebalancing
+  // internal nodes during delete_node, depth would grow past MAX_TREE_DEPTH (32).
+  for (int i = 0; i < 2000; i++)
+  {
+    buf.append_bytes(chunk[..]);
+    buf.delete(0, chunk.len);
+  }
+  assert(buf.len() == 40 * MAX_LEAF_BYTES);
+  sz d1 = tree_depth(buf.root);
+  assert(d1 <= 6, "depth must stay bounded under right-insert / left-delete");
+
+  // Also test the mirror direction: insert on the left, delete on the right.
+  for (int i = 0; i < 2000; i++)
+  {
+    buf.insert_bytes(0, chunk[..]);
+    buf.delete(buf.len() - chunk.len, buf.len());
+  }
+  assert(buf.len() == 40 * MAX_LEAF_BYTES);
+  sz d2 = tree_depth(buf.root);
+  assert(d2 <= 6, "depth must stay bounded under left-insert / right-delete");
+
+  // Iterating the whole buffer must succeed without hitting MAX_TREE_DEPTH.
+  ChunkIter it = buf.iter();
+  sz seen = 0;
+  while (true)
+  {
+    char[] c = it.next();
+    if (c.len == 0) break;
+    seen += c.len;
+  }
+  assert(seen == buf.len());
+}
+
+fn void test_change_expressible_newly_formed_crlf() @test
+{
+  TextBuf buf;
+  defer buf.free();
+
+  // Inserting '\n' right after '\r' forms a new "\r\n" across the left boundary.
+  buf.load_bytes("a\r");
+  assert(!buf.change_expressible(2, 2, "\nb"));
+
+  // Inserting '\r' right before '\n' forms a new "\r\n" across the right boundary.
+  buf.load_bytes("\nb");
+  assert(!buf.change_expressible(0, 0, "a\r"));
+
+  // Deleting between '\r' and '\n' joins them into "\r\n".
+  buf.load_bytes("a\rx\nb");
+  assert(!buf.change_expressible(2, 3, {}));
+
+  // Long insertion (> 8 bytes) forming "\r\n" at either boundary.
+  buf.load_bytes("a\r\nb");
+  assert(buf.change_expressible(1, 3, "0123456789"));
+  buf.load_bytes("a\r");
+  assert(!buf.change_expressible(2, 2, "\n1234567890"));
+  buf.load_bytes("\nb");
+  assert(!buf.change_expressible(0, 0, "1234567890\r"));
+
+  // Plain ASCII edits remain expressible.
+  buf.load_bytes("hello\nworld");
+  assert(buf.change_expressible(5, 5, " there"));
+}

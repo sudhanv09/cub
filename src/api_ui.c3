@@ -674,9 +674,7 @@ fn void ui_draw_view(UiState* u, UiView* v, CubViewRect* rect, String mode_left,
       ranges.init(mem);
       defer ranges.free();
       build_view_query_ranges(u, v, text, &layout, &vcfg, &ranges);
-      bool had_lay = !v.syntax_layout_spans.is_empty();
-      ts_update_view_syntax(v, text, &ranges);
-      if (had_lay != !v.syntax_layout_spans.is_empty() || !v.syntax_layout_spans.is_empty())
+      if (ts_update_view_syntax(v, text, &ranges))
       {
         v.row_key.valid = false;
         vcfg = view_cfg(u, v);
@@ -946,6 +944,18 @@ fn int cub_view_set(long view, CubViewState* state) @export("cub_view_set")
   }
   if (v.state.buf != state.buf)
   {
+    v.spans.free();
+    v.syntax_spans.free();
+    v.syntax_layout_spans.free();
+    v.syntax_key = {};
+    v.layout_spans.free();
+    v.layout_gen += 1;
+    v.folds.free();
+    v.folds_gen += 1;
+    v.narrowed = false;
+    v.narrow_start = 0;
+    v.narrow_end = 0;
+    v.narrow_gen += 1;
     v.inl.free(); // its positions belong to the old text
     if (v.marks.len > 0) free(v.marks);
     v.marks = {};
@@ -1541,7 +1551,8 @@ fn int cub_view_scroll_by_rows(long view, int delta_rows, CubScrollAnchor* out) 
   }
   else if (delta_rows < 0)
   {
-    for (int i = 0; i < -delta_rows; i++)
+    long steps = -(long)delta_rows;
+    for (long i = 0; i < steps; i++)
     {
       if (!prev_row_cursor(u, v, text, &f.nb, f.wrap_w, &cur)) break;
     }
@@ -1900,7 +1911,8 @@ fn long cub_view_visual_move(long view, long pos, int delta_rows, int goal_x, in
     }
     else if (delta_rows < 0)
     {
-      for (int i = 0; i < -delta_rows; i++)
+      long steps = -(long)delta_rows;
+      for (long i = 0; i < steps; i++)
       {
         if (!prev_row_cursor(u, v, text, &f.nb, f.wrap_w, &cur)) break;
       }
@@ -1924,7 +1936,8 @@ fn long cub_view_visual_move(long view, long pos, int delta_rows, int goal_x, in
   }
   else if (delta_rows < 0)
   {
-    for (int i = 0; i < -delta_rows; i++)
+    long steps = -(long)delta_rows;
+    for (long i = 0; i < steps; i++)
     {
       if (!prev_row_cursor(u, v, text, &f.nb, f.wrap_w, &cur)) break;
     }

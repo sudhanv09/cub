@@ -39,6 +39,22 @@ fn sz utf8_seq_len(char lead) @inline
   return 1;
 }
 
+// Largest prefix length <= min(len, max_len) that does not split a UTF-8 sequence.
+// Assumes at least min(len, max_len) valid bytes are readable at `s`.
+fn int utf8_truncate_len(char* s, int len, int max_len)
+{
+  if (len <= 0 || max_len <= 0) return 0;
+  if (len <= max_len) return len;
+  int n = max_len;
+  int lead = n;
+  while (lead > 0 && is_utf8_cont(s[lead - 1])) lead--;
+  if (lead == 0) return 0;
+  lead--;
+  sz seq = utf8_seq_len(s[lead]);
+  if ((sz)(n - lead) < seq) return lead;
+  return n;
+}
+
 // Decodes seq, which must be exactly one announced sequence (utf8_seq_len bytes);
 // false when it is overlong, out of range or a surrogate.
 fn bool utf8_decode_seq(char[] seq, uint* cp)

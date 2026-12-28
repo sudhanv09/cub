@@ -680,3 +680,64 @@ fn void test_positions_and_watch() @test
   assert(cub_watch_free(b, w) == CUB_OK);
   assert(cub_watch_take(b, w, &changes, &text) == CUB_E_NOT_FOUND);
 }
+
+extern fn CInt test_mkfifo(ZString path, uint mode) @cname("mkfifo");
+
+fn void test_embedded_nul_paths_rejected() @test
+{
+  long b = cub_buf_new();
+  defer cub_buf_free(b);
+
+  char[9] bad = { 'f', 'o', 'o', 0, 'b', 'a', 'r', 0, 'x' };
+  String ok = "/tmp/cub_nul_test_ok";
+  CubStat st;
+  CubLstat lst;
+  long h;
+  char[64] out;
+
+  assert(cub_file_load(b, &bad[0], 7) == CUB_E_INVALID);
+  assert(cub_file_write(b, &bad[0], 7, -1) == CUB_E_INVALID);
+  assert(cub_file_stat(&bad[0], 7, &st) == CUB_E_INVALID);
+  assert(cub_file_remove(&bad[0], 7) == CUB_E_INVALID);
+  assert(cub_dir_list(&bad[0], 7, &out[0], out.len) == CUB_E_INVALID);
+  assert(cub_file_lstat(&bad[0], 7, &lst) == CUB_E_INVALID);
+  assert(cub_file_writable(&bad[0], 7) == CUB_E_INVALID);
+  assert(cub_file_hash(&bad[0], 7, &h) == CUB_E_INVALID);
+  assert(cub_file_realpath(&bad[0], 7, &out[0], out.len) == CUB_E_INVALID);
+  assert(cub_file_readlink(&bad[0], 7, &out[0], out.len) == CUB_E_INVALID);
+  assert(cub_file_rename(&bad[0], 7, ok.ptr, (long)ok.len) == CUB_E_INVALID);
+  assert(cub_file_rename(ok.ptr, (long)ok.len, &bad[0], 7) == CUB_E_INVALID);
+  assert(cub_file_copy(&bad[0], 7, ok.ptr, (long)ok.len) == CUB_E_INVALID);
+  assert(cub_file_copy(ok.ptr, (long)ok.len, &bad[0], 7) == CUB_E_INVALID);
+  assert(cub_dir_create(&bad[0], 7, 0o755) == CUB_E_INVALID);
+  assert(cub_dir_remove(&bad[0], 7) == CUB_E_INVALID);
+  assert(cub_file_chmod(&bad[0], 7, 0o644) == CUB_E_INVALID);
+  assert(cub_file_symlink(&bad[0], 7, ok.ptr, (long)ok.len) == CUB_E_INVALID);
+  assert(cub_file_symlink(ok.ptr, (long)ok.len, &bad[0], 7) == CUB_E_INVALID);
+  assert(cub_file_touch(&bad[0], 7) == CUB_E_INVALID);
+  assert(cub_image_load(&bad[0], 7, 64, 64) == CUB_E_INVALID);
+  assert(cub_ts_attach(b, &bad[0], 7) == CUB_E_INVALID);
+  assert(cub_ts_set_extra_path(&bad[0], 7) == CUB_E_INVALID);
+  assert(cub_ts_grammar_status(&bad[0], 7, &out[0], out.len) == CUB_E_INVALID);
+}
+
+fn void test_file_load_rejects_fifo_and_dev_zero() @test
+{
+  long b = cub_buf_new();
+  defer cub_buf_free(b);
+
+  String fifo = "build/test_cub_load_fifo";
+  (void)cub_file_remove(fifo.ptr, (long)fifo.len);
+  @pool()
+  {
+    assert(test_mkfifo(fifo.zstr_tcopy(), 0o600) == 0);
+  };
+  defer (void)cub_file_remove(fifo.ptr, (long)fifo.len);
+
+  // Must fail immediately with CUB_E_IO instead of blocking forever on open/read.
+  assert(cub_file_load(b, fifo.ptr, (long)fifo.len) == CUB_E_IO);
+
+  // /dev/zero is a character device, not a regular file: must fail instead of OOMing.
+  String devzero = "/dev/zero";
+  assert(cub_file_load(b, devzero.ptr, (long)devzero.len) == CUB_E_IO);
+}

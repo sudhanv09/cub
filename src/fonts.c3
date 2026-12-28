@@ -1,5 +1,6 @@
 module cub;
 import std;
+import libc;
 
 struct StbttBuf
 {
@@ -681,25 +682,45 @@ struct Fallback
   Atomic{bool} read; // the thread is done
   char[16] lang;     // fc_locale_lang's, taken on the main thread
   sz lang_len;
+  char* raw;         // stdout bytes from fc-match (libc-allocated on worker, freed on main)
+  sz raw_len;
   FcList list;
 }
 
 Fallback g_fallback;
 
+// Runs on the fallback worker thread: libc's allocator only (no C3 `mem` calls).
 fn int fallback_read(void* arg)
 {
-  DString out;
-  out.init(mem);
-  defer out.free();
+  char* buf = null;
+  sz len = 0;
+  sz cap = 0;
   char[4096] chunk;
   while (true)
   {
     sz? n = g_fallback.process.read_stdout(&chunk, chunk.len);
     if (catch n) break;
     if (n == 0) break;
-    out.append((String)chunk[:n]);
+    if (len + n > cap)
+    {
+      sz new_cap = cap == 0 ? 8192 : cap * 2;
+      while (new_cap < len + n) new_cap *= 2;
+      char* grown = (char*)libc::realloc(buf, (usz)new_cap);
+      if (grown == null)
+      {
+        libc::free(buf);
+        buf = null;
+        len = 0;
+        break;
+      }
+      buf = grown;
+      cap = new_cap;
+    }
+    mem::copy(buf + len, &chunk[0], n);
+    len += n;
   }
-  g_fallback.list.parse(out.str_view(), (String)g_fallback.lang[:g_fallback.lang_len]);
+  g_fallback.raw = buf;
+  g_fallback.raw_len = len;
   g_fallback.read.store(true);
   return 0;
 }
@@ -739,7 +760,16 @@ fn bool fallback_ready(bool wait)
   (void)g_fallback.thread.join();
   CInt? status = g_fallback.process.join();
   (void)g_fallback.process.destroy();
-  if (@catch(status) || status!! != 0) g_fallback.list.free();
+  if (!@catch(status) && status!! == 0 && g_fallback.raw != null && g_fallback.raw_len > 0)
+  {
+    g_fallback.list.parse((String)g_fallback.raw[:g_fallback.raw_len], (String)g_fallback.lang[:g_fallback.lang_len]);
+  }
+  if (g_fallback.raw != null)
+  {
+    libc::free(g_fallback.raw);
+    g_fallback.raw = null;
+    g_fallback.raw_len = 0;
+  }
   g_fallback.ready = true;
   return true;
 }
