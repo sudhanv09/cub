@@ -720,6 +720,31 @@ H.eq(slurp(rdir .. "/a.lua"), "T", "% R swap moved a.txt -> a.lua")
 H.eq(slurp(rdir .. "/a.txt"), "A", "% R swap moved a.lua -> a.txt")
 H.type("U")
 
+-- % R two-phase rollback: if step 2 fails after vacating to .dired-tmp-N, restore original name
+spit(rdir .. "/rb1.txt", "RB1")
+spit(rdir .. "/rb2.txt", "RB2")
+dired.refresh(rbuf)
+local rb_hook = hooks.add("dired_before_apply", function()
+  return {
+    { op = "rename", from = rdir .. "/rb2.txt", to = rdir .. "/no_such_dir/rb2.txt" },
+    { op = "rename", from = rdir .. "/rb1.txt", to = rdir .. "/rb2.txt" },
+  }
+end)
+goto_name("rb1.txt"); H.type("m")
+H.type("%R")
+H.type("rb1%.txt")
+H.keys("enter")
+H.type("unused.txt")
+H.keys("enter")
+hooks.remove("dired_before_apply", rb_hook)
+H.eq(echo.last_error, true, "% R failed step 2 reports error")
+H.eq(slurp(rdir .. "/rb2.txt"), "RB2", "% R restored vacated rb2.txt after step 2 failed")
+H.eq(slurp(rdir .. "/rb1.txt"), "RB1", "% R kept rb1.txt intact when rb2.txt was restored")
+for _, name in ipairs(core.file.list(rdir) or {}) do
+  H.ok(not name:match("^%.dired%-tmp%-"), "% R left no temp file behind: " .. name)
+end
+H.type("U")
+
 -- (b) create_empty_file / create_directory honour dired_before_apply replacement plans
 local rep_touch = hooks.add("dired_before_apply", function()
   return { { op = "touch", from = rdir .. "/replaced.txt", to = nil } }

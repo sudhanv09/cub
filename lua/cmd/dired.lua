@@ -1188,6 +1188,13 @@ local function run_rename_plan(buf, plan, errors, extra_dirs)
       if pdir ~= buf.dired.dir then refresh_dirs[pdir] = true end
     else
       local msg = tostring(oerr or ("rename failed for " .. m.from))
+      if current_path[i] ~= m.from and not failed_stage1[i] then
+        local bok, berr = fileops.move(current_path[i], m.from)
+        if not bok then
+          msg = msg .. "; failed to restore " .. current_path[i] .. " -> "
+            .. m.from .. ": " .. tostring(berr)
+        end
+      end
       errors[#errors + 1] = msg
       add_result(results, "rename", m.from, m.to, false, msg)
     end
