@@ -230,6 +230,10 @@ do
   H.eq(section_headings("- a\n  ```\n  x\n    ```\n# H1\n"), "H1", "fence inside list does not swallow following heading")
   H.eq(section_headings("1.   item\n\n   # H1\n"), "H1", "ordered list content_col accounts for delimiter")
   H.eq(section_headings("> quote\n```\ncode\n```\npara\n====\n"), "para", "fence after blockquote clears quote state")
+  H.eq(section_headings("- a\n  - b\n\n  # H\n"), "", "heading inside outer item after nested list stays in list")
+  H.eq(section_headings("- a\n  - b\n\n  # H\n# Top\n"), "Top", "top-level heading after nested list still splits")
+  H.eq(section_headings("1. a\n   - b\n\n   # H\n# Top\n"), "Top", "heading inside ordered outer item after nested list stays in list")
+  H.eq(section_headings("para\n10. m\n===\n"), "para\n10. m", "non-1 ordered marker under paragraph still forms setext heading")
 end
 -- Incremental Markdown edits: sections, fences, setext headings and link
 -- reference definitions compared with a fresh parse, blocks and inline objects.

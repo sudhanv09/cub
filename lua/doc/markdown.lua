@@ -1592,7 +1592,7 @@ scan_line = function(scanner, raw, text, start_pos, finish_pos, line_index)
     local li = #exp:match("^ *")
     local lm_next = not raw_thematic(exp) and raw_list_marker(exp)
     if li >= st.list_indent or lm_next then
-      if lm_next then st.list_indent = lm_next end
+      if lm_next and li < st.list_indent then st.list_indent = lm_next end
       scanner.in_para = false
       add()
       scanner.line_index = line_index + 1
@@ -1684,8 +1684,8 @@ scan_line = function(scanner, raw, text, start_pos, finish_pos, line_index)
     return
   end
 
-  local lm = raw_list_marker(exp)
-  if lm and not raw_thematic(exp) then
+  local lm, lm_ordered, lm_num, lm_empty = raw_list_marker(exp)
+  if lm and not raw_thematic(exp) and not (scanner.in_para and (lm_empty or (lm_ordered and lm_num ~= 1))) then
     st.list_indent = lm
     scanner.in_para = false
     add()
