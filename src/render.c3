@@ -1325,6 +1325,79 @@ fn void Renderer.draw_rect(&self, int x, int y, int w, int h, char[3] rgb, Clip 
   }
 }
 
+// Draws one cell's slice of a rounded pill background (CUB_FACE_PILL).
+// Vertical inset separates stacked lines; left/right ends get anti-aliased rounded caps.
+fn void Renderer.draw_pill_cell(&self, int x, int y, int w, int h, char[3] rgb,
+  bool round_left, bool round_right, Clip clip)
+{
+  if (w <= 0 || h <= 0) return;
+  int pad_y = scale_px(1, g_display_scale);
+  if (h <= 2 * pad_y + 2) pad_y = 0;
+  int py0 = y + pad_y;
+  int ph = h - 2 * pad_y;
+  int r = min(scale_px(5, g_display_scale), ph / 2);
+  if (round_left && round_right)
+  {
+    if (r > w / 2) r = w / 2;
+  }
+  else if (round_left || round_right)
+  {
+    if (r > w) r = w;
+  }
+  if (r <= 1 || (!round_left && !round_right))
+  {
+    self.draw_rect(x, py0, w, ph, rgb, clip);
+    return;
+  }
+  Clip c = self.bound(clip).meet({ x, py0, clamp_int((long)x + (long)w), clamp_int((long)py0 + (long)ph) });
+  float rf = (float)r;
+  float top_cy = (float)py0 + rf;
+  float bot_cy = (float)(py0 + ph) - rf;
+  float left_cx = (float)x + rf;
+  float right_cx = (float)(x + w) - rf;
+  for (int py = c.y0; py < c.y1; py++)
+  {
+    float fy = (float)py + 0.5f;
+    bool in_top = fy < top_cy;
+    bool in_bot = fy > bot_cy;
+    float dy = in_top ? (top_cy - fy) : (in_bot ? (fy - bot_cy) : 0.0f);
+    for (int px = c.x0; px < c.x1; px++)
+    {
+      float fx = (float)px + 0.5f;
+      int alpha = 255;
+      if (in_top || in_bot)
+      {
+        bool in_l = round_left && fx < left_cx;
+        bool in_r = round_right && fx > right_cx;
+        if (in_l || in_r)
+        {
+          float dx = in_l ? (left_cx - fx) : (fx - right_cx);
+          float dist = math::sqrt(dx * dx + dy * dy);
+          float cov = rf + 0.5f - dist;
+          if (cov <= 0.0f) continue;
+          if (cov < 1.0f) alpha = (int)(cov * 255.0f + 0.5f);
+        }
+      }
+      sz idx = ((sz)py * self.fb_w + px) * 4;
+      if (alpha >= 255)
+      {
+        self.pixels[idx + 0] = rgb[2];
+        self.pixels[idx + 1] = rgb[1];
+        self.pixels[idx + 2] = rgb[0];
+        self.pixels[idx + 3] = 255;
+      }
+      else
+      {
+        int inv = 255 - alpha;
+        self.pixels[idx + 0] = (char)((rgb[2] * alpha + self.pixels[idx + 0] * inv + 127) / 255);
+        self.pixels[idx + 1] = (char)((rgb[1] * alpha + self.pixels[idx + 1] * inv + 127) / 255);
+        self.pixels[idx + 2] = (char)((rgb[0] * alpha + self.pixels[idx + 2] * inv + 127) / 255);
+        self.pixels[idx + 3] = 255;
+      }
+    }
+  }
+}
+
 // Draws text on one line; does nothing without a font. Used for gutter, prompt, mode line, echo.
 // Control characters are "^X" in the escape face's foreground.
 fn void Renderer.draw_string(&self, String text, int x, int y, float pixel_size, char[3] fg_rgb, Clip clip = NO_CLIP,
@@ -2464,7 +2537,17 @@ fn int Renderer.draw_inline(&self, UiConfig* cfg, UiLayout* layout, InlineItem* 
     bg = swap;
     has_bg = true;
   }
-  if (has_bg) self.draw_text_rect_h(x, y_top, width, row_h, bg, layout);
+  if (has_bg)
+  {
+    if (c.bg_pill && !c.inverse)
+    {
+      self.draw_pill_cell(x, y_top, width, row_h, bg, true, true, layout.clip_text);
+    }
+    else
+    {
+      self.draw_text_rect_h(x, y_top, width, row_h, bg, layout);
+    }
+  }
   if (c.underline != NONE)
   {
     self.draw_underline(c.underline, x, width, y_top, c.has_ul_color ? c.ul_color : fg, layout, row_h, baseline);
@@ -2736,7 +2819,19 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
         bg = swap;
         has_bg = true;
       }
-    if (has_bg) self.draw_text_rect_h(cell_x, y_top, w, row_h, bg, layout);
+    if (has_bg)
+    {
+      if (span_bg && c.bg_pill && !c.inverse)
+      {
+        bool round_l = start <= (sz)c.bg_start || start == row_start;
+        bool round_r = start + it.n >= (sz)c.bg_end || start + it.n >= row_end;
+        self.draw_pill_cell(cell_x, y_top, w, row_h, bg, round_l, round_r, layout.clip_text);
+      }
+      else
+      {
+        self.draw_text_rect_h(cell_x, y_top, w, row_h, bg, layout);
+      }
+    }
     if (c != null && c.underline != NONE)
     {
       self.draw_underline(c.underline, cell_x, w, y_top, c.has_ul_color ? c.ul_color : fg, layout, row_h, row_baseline);

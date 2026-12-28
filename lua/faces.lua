@@ -53,7 +53,7 @@ local face_out = { fg = 0, bg = 0, ul_color = 0, flags = 0, family_id = 0 }
 local SPEC_KEYS = {
   fg = "color", bg = "color", ul_color = "color", underline = "underline",
   inverse = "boolean", extend = "boolean", bold = "boolean", italic = "boolean",
-  family = "string", inherit = "string", scale = "number",
+  pill = "boolean", family = "string", inherit = "string", scale = "number",
 }
 
 -- The spec in effect.
@@ -133,6 +133,7 @@ local function push(rec)
   if attr(spec, "extend") then flags = flags + FACE.EXTEND end
   if attr(spec, "bold") then flags = flags + FACE.BOLD end
   if attr(spec, "italic") then flags = flags + FACE.ITALIC end
+  if attr(spec, "pill") then flags = flags + FACE.PILL end
   local family = attr(spec, "family")
   face_out.fg, face_out.bg, face_out.ul_color, face_out.flags = fg or 0, bg or 0, ul or 0, flags
   if family == "prose" then fonts.prose() end -- loaded on first use
@@ -319,6 +320,22 @@ M.define("diff_hunk", { fg = 0x56b6c2, inherit = "default" }, "Hunk headers of a
 M.define("vcs_added", { fg = 0x98c379, inherit = "default" }, "Added line beside the text.")
 M.define("vcs_changed", { fg = 0xe6b450, inherit = "default" }, "Changed line beside the text.")
 M.define("vcs_removed", { fg = 0xe67878, inherit = "default" }, "Line whose old text was removed.")
+M.define("vcs_id", { fg = 0xc678dd, bold = true }, "Commit or unique change-ID prefix in VCS views.")
+M.define("vcs_id_rest", { inherit = "shadow" }, "Remainder of a jj change ID after its unique prefix.")
+M.define("vcs_ref_head", { fg = 0x111111, bg = 0x98c379, bold = true, pill = true }, "Current branch / HEAD / @ pill in VCS views.")
+M.define("vcs_ref_local", { fg = 0x111111, bg = 0xc678dd, bold = true, pill = true }, "Local branch or bookmark pill in VCS views.")
+M.define("vcs_ref_remote", { fg = 0xffffff, bg = 0x3b5f7a, bold = true, pill = true }, "Remote branch or bookmark pill in VCS views.")
+M.define("vcs_ref_tag", { fg = 0x111111, bg = 0xe6b450, bold = true, pill = true }, "Tag pill in VCS views.")
+M.define("vcs_ref_workspace", { fg = 0x111111, bg = 0x56b6c2, bold = true, pill = true }, "Other jj workspace pill in VCS views.")
+M.define("vcs_conflict", { fg = 0xffffff, bg = 0xe05252, bold = true, pill = true }, "Conflict badge pill in VCS views.")
+M.define("vcs_author", { fg = 0x61afef }, "Commit author in VCS views.")
+M.define("vcs_date", { inherit = "shadow" }, "Commit date in VCS views.")
+M.define("vcs_graph", { inherit = "shadow" }, "Inactive commit graph rails and nodes.")
+M.define("vcs_node_current", { fg = 0x98c379, bold = true }, "Current working copy / HEAD node in the commit graph.")
+M.define("vcs_node_immutable", { fg = 0x56b6c2, bold = true }, "Immutable commit node in the commit graph.")
+M.define("vcs_lineage_active", { fg = 0x98c379, bold = true }, "Selected commit node in the commit graph.")
+M.define("vcs_lineage_desc", { fg = 0x56b6c2, bold = true }, "Descendant branch rails and nodes of the selected commit.")
+M.define("vcs_lineage_anc", { fg = 0xe6b450, bold = true }, "Ancestor branch rails and nodes of the selected commit.")
 M.define("vcs_blame_recent", { fg = 0x98c379, inherit = "default" }, "Blame: a line changed within the last month.")
 M.define("vcs_blame_mid", { fg = 0xe6b450, inherit = "default" }, "Blame: a line changed within the last year.")
 M.define("vcs_blame_old", { fg = 0x61afef, inherit = "default" }, "Blame: an older line.")

@@ -497,6 +497,7 @@ const uint CUB_FACE_INVERSE      = 1 << 5;
 const uint CUB_FACE_EXTEND       = 1 << 6; // bg covering '\n' fills to the right text edge
 const uint CUB_FACE_BOLD         = 1 << 7;
 const uint CUB_FACE_ITALIC       = 1 << 8;
+const uint CUB_FACE_PILL         = 1 << 9; // solid rounded pill background
 
 // The family views draw with.
 const int CUB_FAMILY_DEFAULT = 1;

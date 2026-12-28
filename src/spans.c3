@@ -64,12 +64,15 @@ struct Composed
   bool has_fg;
   bool has_bg;
   bool bg_extend;
+  bool bg_pill;
   bool has_ul_color;
   bool inverse;
   UlStyle underline;
   uint style; // FONT_BOLD | FONT_ITALIC
   int family;
   int bg_priority;
+  long bg_start;
+  long bg_end;
   float scale; // 0 = unset: the highest-priority face that sets one wins
   char[3] fg;
   char[3] bg;
@@ -246,6 +249,7 @@ fn void Composed.overlay(&self, Face* f)
   {
     self.has_bg = true;
     self.bg = rgb_of(f.bg);
+    self.bg_pill = (f.flags & CUB_FACE_PILL) != 0;
   }
   if (self.underline == NONE && (f.flags & (CUB_FACE_UNDERLINE | CUB_FACE_WAVY)) != 0)
   {
@@ -274,6 +278,9 @@ fn void Composed.overlay_composed(&self, Composed* top)
     self.bg = top.bg;
     self.bg_priority = top.bg_priority;
     self.bg_extend = top.bg_extend;
+    self.bg_pill = top.bg_pill;
+    self.bg_start = top.bg_start;
+    self.bg_end = top.bg_end;
   }
   if (top.underline != NONE)
   {
@@ -339,6 +346,9 @@ fn void SpanCursor.advance(&self, long pos)
       c.has_bg = true;
       c.bg_priority = s.priority;
       c.bg_extend = (f.flags & CUB_FACE_EXTEND) != 0;
+      c.bg_pill = (f.flags & CUB_FACE_PILL) != 0;
+      c.bg_start = s.start;
+      c.bg_end = s.end;
       c.bg = rgb_of(f.bg);
     }
     if (!has_ul && (f.flags & (CUB_FACE_UNDERLINE | CUB_FACE_WAVY)))

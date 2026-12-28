@@ -195,6 +195,20 @@ local function derive_faces(c, p)
   local prompt_color = readable_on(c.cursor, on_rows, c.fg)
   -- A severity's color half way back to the background, still read.
   local function quiet(color) return { fg = readable(mix(color, c.bg, 0.3), c.bg, c.fg) } end
+  -- A rich solid rounded pill with guaranteed high-contrast bold text on any theme.
+  local function pill(bg_color)
+    local bg = bg_color
+    local dark_c = contrast(0x111111, bg)
+    local light_c = contrast(0xffffff, bg)
+    local fg = dark_c >= light_c and c.bg or 0xffffff
+    if contrast(fg, bg) < 4.5 then
+      fg = dark_c >= light_c and 0x111111 or 0xffffff
+    end
+    if contrast(fg, bg) < 4.5 then
+      bg = mix(bg, fg == 0x111111 and 0xffffff or 0x000000, 0.25)
+    end
+    return { fg = fg, bg = bg, bold = true, pill = true }
+  end
   return {
     mode_line = { fg = c.mode_line_fg, bg = c.mode_line_bg },
     mode_line_inactive = { fg = c.gutter_fg, bg = c.current_line_bg },
@@ -285,6 +299,22 @@ local function derive_faces(c, p)
     vcs_added = on_default(green),
     vcs_changed = on_default(text(p.yellow)),
     vcs_removed = on_default(red),
+    vcs_id = { fg = magenta, bold = true },
+    vcs_id_rest = { inherit = "shadow" },
+    vcs_ref_head = pill(p.green),
+    vcs_ref_local = pill(p.magenta),
+    vcs_ref_remote = pill(mix(p.blue, c.bg, 0.3)),
+    vcs_ref_tag = pill(p.yellow),
+    vcs_ref_workspace = pill(p.cyan),
+    vcs_conflict = pill(p.red),
+    vcs_author = { fg = blue },
+    vcs_date = { inherit = "shadow" },
+    vcs_graph = { inherit = "shadow" },
+    vcs_node_current = { fg = green, bold = true },
+    vcs_node_immutable = { fg = cyan, bold = true },
+    vcs_lineage_active = { fg = c.cursor, bold = true },
+    vcs_lineage_desc = { fg = cyan, bold = true },
+    vcs_lineage_anc = { fg = yellow, bold = true },
     vcs_blame_recent = on_default(green),
     vcs_blame_mid = on_default(text(p.yellow)),
     vcs_blame_old = on_default(blue),
@@ -609,8 +639,8 @@ end
 
 local ATTRIBUTES = {
   fg = "color", bg = "color", ul_color = "color", underline = "underline", inverse = "boolean",
-  extend = "boolean", bold = "boolean", italic = "boolean", family = "family", inherit = "face",
-  scale = "number",
+  extend = "boolean", bold = "boolean", italic = "boolean", pill = "boolean",
+  family = "family", inherit = "face", scale = "number",
 }
 
 -- A syntax or face value as a faces.define spec; a bad attribute is left out.
