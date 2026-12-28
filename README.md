@@ -15,7 +15,7 @@ See [DESIGN.md](DESIGN.md) for architecture and internals.
 - **Files & safety:** Native Dired & inline batch renaming (`wdired`), atomic temp-file saves, autosave recovery, `.editorconfig` and `.dir-locals.lua`, and automatic 3-way merging when files change on disk.
 - **Org, Markdown & notes:** Outlining, folding, auto-aligning tables, checkboxes, inline images, hidden markup, prose/variable-pitch mode, Org todos & repeating dates, agenda (`C-c a`), and notes/journal (`C-c n`).
 - **Display & input:** Native Wayland and X11 with live fractional scaling, proportional + monospace font families with bold/italic/fallback fonts, full Unicode grapheme movement, smooth scrolling, soft wrap, tabs, built-in themes (Gruber Darker, Doom One, Catppuccin, Gruvbox), and mouse + file-drop support.
-- **Packages (`cub.use` / `M-x load_package`):** Seven bundled packages (off until loaded):
+- **Packages (`cub.use` / `M-x load_package`):** Eight bundled packages (off until loaded):
   - **`meow`** — modal editing (`NORMAL`/`INSERT`/`MOTION`/`BEACON`, `SPC` keypad)
   - **`projectile`** — project switching, per-project workspace sessions, project-grouped buffers, Harpoon-style bookmarks (`C-c p`)
   - **`avy`** — jump to any visible text by label (`M-g c` / `C` / `w` / `l`)
@@ -23,6 +23,7 @@ See [DESIGN.md](DESIGN.md) for architecture and internals.
   - **`diff-hl`** — background Git/jj diff marks (`C-x v`)
   - **`apheleia`** — background formatters on save or idle (`M-x format_buffer`)
   - **`indent-outline`** — indentation guides (`M-x indent_outline_mode`)
+  - **`treesit`** — installs more Tree-sitter grammars (see [Configuration](#configuration))
 
 ## Install
 
@@ -51,7 +52,7 @@ Requires the [C3 compiler](https://c3-lang.org/) (`c3c`), a C compiler, `make`, 
 
 ```sh
 scripts/build_luajit.sh     # once: builds vendor/luajit/src/libluajit.a
-scripts/build_grammars.sh   # optional: builds extra Tree-sitter grammars
+scripts/build_grammars.sh   # once: builds the Tree-sitter grammars in vendor/grammars
 c3c build                   # -> build/cub
 scripts/test.sh             # fast parallel C3 + Lua test suite
 c3c test                    # full suite with leak checks
@@ -92,6 +93,21 @@ cub.command("insert_date", function()
   cub.edit.insert(v.buf, v:point(), os.date("%Y-%m-%d"))
 end, "Insert today's date")
 cub.bind("C-c d", "insert_date")
+```
+
+Lua, Markdown, JSON, TOML and YAML have syntax highlighting built in. More grammars are fetched and compiled once, in the background, which needs `git` and a C compiler:
+
+```lua
+cub.use("treesit", {
+  grammars = {
+    "c", "c3", "go", "python", "rust", -- cub knows these
+    bash = {                           -- any other one
+      url = "https://github.com/tree-sitter/tree-sitter-bash",
+      rev = "v0.25.0",
+      mode = { auto_mode = { "%.sh$" }, comment_start = "#" },
+    },
+  },
+})
 ```
 
 Run `C-h t` inside cub for the interactive tutorial, or `M-x` / `C-h k` / `C-h v` to explore commands, keybindings, and settings.

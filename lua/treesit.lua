@@ -120,7 +120,8 @@ function M.attach(buf, lang)
       elseif status == "symbol" then
         echo.show("treesit: grammar '" .. lang .. "' is missing tree_sitter_" .. lang)
       else
-        echo.show("treesit: grammar '" .. lang .. "' not found (install with: scripts/build_grammars.sh " .. lang:gsub("_", "-") .. ")")
+        echo.show("treesit: grammar '" .. lang .. "' not found; in init.lua: cub.use(\"treesit\", { grammars = { \""
+          .. lang .. "\" } })")
       end
     end
     drain_messages(buf)

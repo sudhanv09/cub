@@ -4,8 +4,8 @@ import std::core::dstring;
 import libc;
 
 // Bindings check for the vendored tree-sitter runtime and the queries under
-// queries/. Grammars are loaded from CUB_GRAMMAR_DIR, $XDG_DATA_HOME/cub/grammars,
-// $HOME/.local/share/cub/grammars, and finally /usr/lib64; a missing grammar is
+// queries/. Grammars are the ones compiled into cub, else loaded from CUB_GRAMMAR_DIR,
+// $XDG_DATA_HOME/cub/grammars, $HOME/.local/share/cub/grammars, and /usr/lib64; a missing one is
 // reported and skipped so a partial system installation is still useful.
 
 fn void test_treesit_binding_sizes() @test
@@ -85,6 +85,12 @@ alias TreesitLanguageFn = fn TSLanguage*();
 
 fn bool ts_test_load_grammar(String query_name, String file_name, void** handle_out, TSLanguage** lang_out)
 {
+  *lang_out = ts_builtin_language(query_name);
+  if (*lang_out != null)
+  {
+    *handle_out = libc::dlopen(null, libc::RTLD_NOW); // cub itself: callers close a handle
+    return true;
+  }
   @pool()
   {
     String[4] dirs;

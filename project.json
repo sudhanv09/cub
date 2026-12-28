@@ -34,10 +34,12 @@
     "WAYLAND"
   ],
   "linker-search-paths": [
-    "vendor/luajit/src"
+    "vendor/luajit/src",
+    "vendor/grammars"
   ],
   "linked-libraries": [
     "luajit",
+    "grammars",
     "m",
     "dl"
   ],

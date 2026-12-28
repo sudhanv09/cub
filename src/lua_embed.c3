@@ -176,4 +176,6 @@ const LuaModule[*] LUA_MODULES = {
   { "pkgs.projectile.needs", $embed("../pkgs/projectile/needs.lua") },
   { "pkgs.projectile.session", $embed("../pkgs/projectile/session.lua") },
   { "pkgs.projectile.bookmarks", $embed("../pkgs/projectile/bookmarks.lua") },
+  { "pkgs.treesit", $embed("../pkgs/treesit/init.lua") },
+  { "pkgs.treesit.needs", $embed("../pkgs/treesit/needs.lua") },
 };

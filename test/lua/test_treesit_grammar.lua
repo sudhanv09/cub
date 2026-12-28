@@ -24,9 +24,8 @@ local orig_extra = os.getenv("CUB_GRAMMAR_DIR")
 local src_dir = (orig_extra and orig_extra ~= "") and orig_extra
   or ((orig_home or "") .. "/.local/share/cub/grammars")
 local src_c3 = src_dir .. "/libtree-sitter-c3.so"
-local src_md = src_dir .. "/libtree-sitter-markdown.so"
-if not exists(src_c3) or not exists(src_md) then
-  print("SKIP test_treesit_grammar: c3/markdown grammars not found in " .. src_dir)
+if not exists(src_c3) then
+  print("SKIP test_treesit_grammar: c3 grammar not found in " .. src_dir)
   return
 end
 
@@ -88,13 +87,13 @@ setenv("HOME", tmp .. "/home2")
 setenv("XDG_DATA_HOME", tmp .. "/xdg2")
 vars.set("treesit_extra_load_path", "")
 treesit.reset_warnings()
-local ok_before = treesit.attach(buf, "markdown")
-H.eq(ok_before, nil, "markdown grammar is missing before install")
-assert(os.execute("cp '" .. src_md .. "' '" .. tmp .. "/xdg2/cub/grammars/libtree-sitter-markdown.so'") == 0)
+H.eq(treesit.attach(buf, "later"), nil, "grammar is missing before install")
+assert(os.execute("printf 'const void *tree_sitter_c3(void); const void *tree_sitter_later(void) { return tree_sitter_c3(); }' "
+  .. "| cc -shared -fPIC -x c - -o '" .. tmp .. "/xdg2/cub/grammars/libtree-sitter-later.so' -Wl,-rpath,'" .. tmp
+  .. "/home/special' -L'" .. tmp .. "/home/special' -ltree-sitter-c3") == 0)
 treesit.reset_warnings()
-local ok_after = treesit.attach(buf, "markdown")
-H.ok(ok_after, "grammar installed while cub runs is found on attach")
-H.eq(buf.treesit_lang, "markdown", "attached to newly installed grammar")
-H.eq(core.ts.grammar_status("markdown"), "ok", "newly installed grammar status is ok")
+H.ok(treesit.attach(buf, "later"), "grammar installed while cub runs is found on attach")
+H.eq(buf.treesit_lang, "later", "attached to newly installed grammar")
+H.eq(core.ts.grammar_status("later"), "ok", "newly installed grammar status is ok")
 
 cleanup()

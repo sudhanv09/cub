@@ -48,6 +48,38 @@ const TsEmbeddedQuery[*] TS_INJECTION_QUERIES = {
   { "markdown",        $embed("../queries/markdown/injections.scm") },
 };
 
+// Grammars compiled into cub (vendor/grammars, scripts/build_grammars.sh).
+extern fn TSLanguage* tree_sitter_json();
+extern fn TSLanguage* tree_sitter_lua();
+extern fn TSLanguage* tree_sitter_markdown();
+extern fn TSLanguage* tree_sitter_markdown_inline();
+extern fn TSLanguage* tree_sitter_toml();
+extern fn TSLanguage* tree_sitter_yaml();
+
+struct TsBuiltinGrammar
+{
+  String lang;
+  TsLangFn get;
+}
+
+const TsBuiltinGrammar[*] TS_BUILTIN_GRAMMARS = {
+  { "json",            &tree_sitter_json },
+  { "lua",             &tree_sitter_lua },
+  { "markdown",        &tree_sitter_markdown },
+  { "markdown_inline", &tree_sitter_markdown_inline },
+  { "toml",            &tree_sitter_toml },
+  { "yaml",            &tree_sitter_yaml },
+};
+
+fn TSLanguage* ts_builtin_language(String lang)
+{
+  foreach (g : TS_BUILTIN_GRAMMARS)
+  {
+    if (g.lang == lang) return g.get();
+  }
+  return null;
+}
+
 struct TsLangAlias
 {
   String name;
@@ -84,9 +116,9 @@ struct TsGrammar
   String name;
   bool failed;
   String fail_reason;      // "missing", "abi", "symbol", "parse"
-  String path;             // loaded .so path
+  String path;             // loaded .so path, or "built in"
   String extra_path_used;  // extra path at time of lookup (for negative cache invalidation)
-  void* handle;
+  void* handle;            // null when built in
   TSLanguage* lang;
   uint abi;
   TSQuery* hl_query;
@@ -765,8 +797,9 @@ fn int ts_grammar_dirs(TsState* st, bool strict, String[] dirs)
 
 // Loads a grammar (cached). Search order:
 //   1. treesit_extra_load_path (g_ts.extra_path)
-//   2. $XDG_DATA_HOME/cub/grammars (or $HOME/.local/share/cub/grammars)
-//   3. /usr/lib64
+//   2. $XDG_DATA_HOME/cub/grammars, $HOME/.local/share/cub/grammars
+//   3. the ones compiled into cub
+//   4. /usr/lib64
 fn TsGrammar* ts_load_grammar_impl(String raw_name, bool retry_failed, bool fence)
 {
   if (raw_name.len == 0) return null;
@@ -813,8 +846,18 @@ fn TsGrammar* ts_load_grammar_impl(String raw_name, bool retry_failed, bool fenc
     void* handle = null;
     TSLanguage* lang = null;
     bool ok = false;
-    foreach (dir : dirs[:nd])
+    foreach (i, dir : dirs[:nd])
     {
+      if ((int)i == nd - 1) // the system's, whose version may not fit the queries
+      {
+        lang = ts_builtin_language(name);
+        ok = lang != null;
+        if (ok)
+        {
+          found_path = "built in".copy(mem);
+          break;
+        }
+      }
       ok = ts_try_open_grammar(dir, file_name, name, &handle, &lang, &found_path, &fail_reason);
       if (!ok && alt_name.len > 0 && fail_reason == "missing")
       {
@@ -843,6 +886,12 @@ fn TsGrammar* ts_load_grammar_impl(String raw_name, bool retry_failed, bool fenc
     g.abi = ts_language_abi_version(lang);
 
     String hl_src = ts_find_embedded_query(name, false);
+    if (hl_src.len == 0 && handle != null)
+    {
+      // One of a language cub does not know: LANG.scm beside the library (pkgs/treesit).
+      String dir = found_path[:found_path.rindex_of_char('/')!!];
+      hl_src = (String)(file::load_temp(string::tformat("%s/%s.scm", dir, name)) ?? {});
+    }
     if (hl_src.len > 0)
     {
       List{TsBadPattern} bad;
@@ -1830,7 +1879,13 @@ fn bool ts_predicates_pass(TSQuery* q, uint pattern, TSQueryMatch* match, TextBu
       bool ok = ts_lua_match(val, pat);
       if (ok == neg) return false;
     }
-    // Unknown predicates (including #set!) are ignored for highlight matching.
+    else if (name == "match?" || name == "not-match?")
+    {
+      // A regular expression, in queries not written for cub. Without its test the pattern
+      // would colour every node of its kind.
+      return false;
+    }
+    // Other unknown predicates (including #set!) are ignored for highlight matching.
     i = end + 1;
   }
   return true;
@@ -2569,7 +2624,7 @@ fn long cub_ts_grammar_status(char* lang_ptr, long lang_len, char* out, long cap
 {
   if (!api_path_valid(lang_ptr, lang_len) || cap < 0) return CUB_E_INVALID;
   String lang = (String)api_bytes(lang_ptr, lang_len);
-  TsGrammar* g = ts_load_grammar(lang, false);
+  TsGrammar* g = ts_load_grammar(lang, true); // it may have been installed since the last look
   String status = (g == null) ? "missing" : (g.failed ? g.fail_reason : "ok");
   return ts_copy_out(status, out, cap);
 }
