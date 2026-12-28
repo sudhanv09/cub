@@ -8,6 +8,7 @@ local M = {}
 
 local STATE_KEY = "projectile_sessions"
 local merge_registered = false
+-- Since the last save:
 local forgotten = {}
 local cleared_last = false
 
@@ -31,7 +32,7 @@ local function store()
         end
       end
       return out
-    end)
+    end, function() forgotten, cleared_last = {}, false end)
   end
   local tbl = N.state.get(STATE_KEY)
   if type(tbl.sessions) ~= "table" then tbl.sessions = {} end

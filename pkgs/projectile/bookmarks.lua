@@ -10,7 +10,7 @@ local M = {}
 local STATE_KEY = "projectile_bookmarks"
 local CTX_LEN = 16
 local merge_registered = false
-local forgotten = {}
+local forgotten = {} -- removed since the last save
 
 local function store()
   if not merge_registered then
@@ -26,7 +26,7 @@ local function store()
         if not forgotten[k] then out[k] = v end
       end
       return out
-    end)
+    end, function() forgotten = {} end)
   end
   return N.state.get(STATE_KEY)
 end

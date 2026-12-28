@@ -218,6 +218,48 @@ do
   H.ok(Session.has(proj_a), "re-saved alpha session persists across save/reset")
   H.eq(#Bookmarks.list(proj_a), 1, "re-added alpha bookmark persists across save/reset")
 
+  -- A removal is applied once: what another cub saves for the project afterwards stays.
+  local function other_cub(code)
+    write(root_tmp .. "/other.lua", string.format([[
+      local state, project = require "state", require "project"
+      cub.use("projectile", {})
+      local Session, Bookmarks = require "projectile.session", require "projectile.bookmarks"
+      state.enable(%q)
+      local a, b = %q, %q
+      local function known(root)
+        for _, r in ipairs(project.list()) do if r == root then return true end end
+        return false
+      end
+      local function buf(path) return require("cmd.files").visit(path) end
+      %s
+    ]], state_dir, proj_a, proj_b, code))
+    local exe = require("core").file.readlink("/proc/self/exe")
+    local p = assert(io.popen("'" .. exe .. "' --batch '" .. root_tmp .. "/other.lua' 2>&1"))
+    local out = p:read("*a")
+    p:close()
+    return out
+  end
+  proj_mod.forget(proj_a)
+  Session.forget(proj_a)
+  Bookmarks.forget(proj_a)
+  Bookmarks.remove(proj_b, 1)
+  state.save_all()
+  local show = [[print("RESULT", known(a), Session.has(a), #Bookmarks.list(a), #Bookmarks.list(b))]]
+  H.ok(other_cub(show):find("RESULT\tfalse\tfalse\t0\t0", 1, true), "removed for a new cub")
+  other_cub([[
+    project.remember(a)
+    Session.save(a)
+    Bookmarks.add(a, buf(a .. "/src/one.lua"), 0)
+    Bookmarks.add(b, buf(b .. "/lib/main.lua"), 0)
+    state.save_all()
+  ]])
+  proj_mod.remember(proj_c)
+  Session.save(proj_c)
+  Bookmarks.add(proj_c, b1, 0)
+  state.save_all()
+  local seen = other_cub(show)
+  H.ok(seen:find("RESULT\ttrue\ttrue\t1\t1", 1, true), "the other cub's work is kept: " .. seen)
+
   state.disable()
 end
 

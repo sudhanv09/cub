@@ -11,8 +11,9 @@
 --   state.disable()                 disables and resets the cache
 --   state.set_dir(dir)              overrides the directory and resets the cache
 --   state.reset()                   forgets loaded tables (simulates a new process)
---   state.set_merge(name, fn)       fn(local, disk) -> merged, mutating local in place;
---                                   fn merges a changed table with the current file on disk
+--   state.set_merge(name, fn, saved?)  fn(local, disk) -> merged, mutating local in place;
+--                                   fn merges a changed table with the current file on disk;
+--                                   saved() runs once the merged table is on disk
 --   state.on_save(fn)               registers a capture run at the start of save_all
 --   state.attach()                  installs the quit/periodic flush hook (main.lua)
 --
@@ -38,6 +39,7 @@ local FLUSH_TIMER_MS = 120000
 local loaded = {}
 local dirty = {}
 local merges = {}
+local saved_hooks = {}
 local save_hooks = {}
 local override_dir = nil
 local attached = false
@@ -522,10 +524,11 @@ local function merge_generic(local_t, disk_t, depth)
   return local_t
 end
 
-function M.set_merge(name, fn)
+function M.set_merge(name, fn, saved)
   check_name(name)
   if type(fn) ~= "function" then error("state.set_merge: fn must be a function", 2) end
   merges[name] = fn
+  saved_hooks[name] = saved
 end
 
 function M.on_save(fn)
@@ -603,6 +606,7 @@ function M.save_all()
       local ok, err = flush_name(name, path)
       if ok then
         dirty[name] = nil
+        if saved_hooks[name] then saved_hooks[name]() end
       else
         echo.error("state: " .. tostring(err))
       end

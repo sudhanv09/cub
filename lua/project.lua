@@ -177,6 +177,7 @@ local function state_table()
   return data
 end
 
+-- Removed since the last save. Kept no longer: another cub may use the project again.
 local forgotten = {}
 
 state.set_merge(STATE_NAME, function(loc, disk)
@@ -202,7 +203,7 @@ state.set_merge(STATE_NAME, function(loc, disk)
   end
   loc.list = out
   return loc
-end)
+end, function() forgotten = {} end)
 
 function M.remember(root)
   if type(root) ~= "string" or root == "" then return end
