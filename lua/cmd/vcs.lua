@@ -499,6 +499,13 @@ local function status_buffer(repo)
   return buf
 end
 
+-- The status view of a repository, read anew but not shown (session restore).
+function M.status_view(kind, root)
+  local buf = status_buffer(vcs.repo(kind, root))
+  refresh(buf, true)
+  return buf
+end
+
 ---------------------------------------------------------------------------
 -- The log
 ---------------------------------------------------------------------------

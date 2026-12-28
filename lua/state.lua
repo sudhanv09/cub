@@ -15,6 +15,13 @@
 --                                   fn merges a changed table with the current file on disk;
 --                                   saved() runs once the merged table is on disk
 --   state.on_save(fn)               registers a capture run at the start of save_all
+--   state.read(name) -> table|nil, err   the file as it is now, not cached
+--   state.flush(name) -> ok, err    writes one loaded table now
+--   state.drop(name)                forgets the loaded table; the next get reads the file
+--   state.delete(name)              drops the table and removes its file
+--   state.lock(name) -> release | nil, "busy"|message   exclusive lock on NAME.lock that
+--                                   the kernel drops when the process ends and that child
+--                                   processes do not inherit
 --   state.attach()                  installs the quit/periodic flush hook (main.lua)
 --
 -- Format: a small table literal ( { ... }, [key]=value, strings/numbers/booleans/tables)
@@ -31,6 +38,16 @@ local hooks = require "hooks"
 local fileops = require "fileops"
 
 local M = {}
+
+local ffi = core.ffi
+ffi.cdef [[
+int open(const char* path, int flags, ...);
+int flock(int fd, int operation);
+int close(int fd);
+]]
+local LOCK_FLAGS = 0x80042 -- O_RDWR | O_CREAT | O_CLOEXEC
+local LOCK_EX_NB = 6
+local EWOULDBLOCK = 11
 
 local FLUSH_INTERVAL_MS = 120000 -- changed tables hit the disk at most every two minutes
 local MAX_FILE_BYTES = 4 * 1024 * 1024
@@ -588,6 +605,56 @@ local function flush_name(name, path)
   return write_table(path, merged)
 end
 
+function M.flush(name)
+  check_name(name)
+  local dir = resolve_dir()
+  if not enabled or not dir then return nil, "cannot save " .. name .. ": state is unavailable" end
+  local ok, err = flush_name(name, dir .. "/" .. name)
+  if ok then
+    dirty[name] = nil
+    if saved_hooks[name] then saved_hooks[name]() end
+  end
+  return ok, err
+end
+
+function M.read(name)
+  check_name(name)
+  local dir = resolve_dir()
+  if not enabled or not dir then return nil, "state is unavailable" end
+  return read_table(dir .. "/" .. name)
+end
+
+function M.drop(name)
+  loaded[name] = nil
+  dirty[name] = nil
+end
+
+function M.delete(name)
+  check_name(name)
+  M.drop(name)
+  local dir = resolve_dir()
+  if not enabled or not dir then return nil, "state is unavailable" end
+  return os.remove(dir .. "/" .. name)
+end
+
+function M.lock(name)
+  check_name(name)
+  local dir = resolve_dir()
+  if not enabled or not dir then return nil, "state is unavailable" end
+  local mok, merr = fileops.mkdir_p(dir)
+  if not mok then return nil, tostring(merr) end
+  local path = dir .. "/" .. name .. ".lock"
+  local fd = ffi.C.open(path, LOCK_FLAGS, ffi.new("int", 384)) -- 0600
+  if fd < 0 then return nil, "cannot open " .. path end
+  if ffi.C.flock(fd, LOCK_EX_NB) ~= 0 then
+    local errno = ffi.errno()
+    ffi.C.close(fd)
+    return nil, errno == EWOULDBLOCK and "busy" or "cannot lock " .. path
+  end
+  -- The file stays: removing it would let a second cub lock a new file of the same name.
+  return function() ffi.C.close(fd) end
+end
+
 function M.save_all()
   if not enabled then return end
   for i = 1, #save_hooks do
@@ -597,20 +664,9 @@ function M.save_all()
   local names = {}
   for name in pairs(dirty) do names[#names + 1] = name end
   table.sort(names)
-  local dir = resolve_dir()
   for _, name in ipairs(names) do
-    if not dir then
-      echo.error("state: cannot save " .. name .. ": state directory unavailable")
-    else
-      local path = dir .. "/" .. name
-      local ok, err = flush_name(name, path)
-      if ok then
-        dirty[name] = nil
-        if saved_hooks[name] then saved_hooks[name]() end
-      else
-        echo.error("state: " .. tostring(err))
-      end
-    end
+    local ok, err = M.flush(name)
+    if not ok then echo.error("state: " .. tostring(err)) end
   end
   last_flush = core.sys.now()
 end

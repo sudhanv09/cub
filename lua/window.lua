@@ -69,7 +69,8 @@
 --                                      metrics, ids) and panel.sync()
 --
 --   Snapshots (winner.lua), of the frame on screen:
---   window.snapshot() -> snap          tree shape, ratios, buffers, points, scroll, selection
+--   window.snapshot(frame?) -> snap    tree shape, ratios, buffers, points, scroll, selection
+--                                      (of the frame on screen unless one is given)
 --   window.same_layout(snap) -> bool   same shape, ratios and buffers
 --   window.update_snapshot(snap)       refreshes points, scroll and selection of a snap with the
 --                                      same layout (no allocation)
@@ -891,18 +892,21 @@ end
 -- Snapshots
 ---------------------------------------------------------------------------
 
-local function snapshot(node)
+local function snapshot(node, selected)
   if node.view then
     local v = node.view
     return {
       buf = v.buf, point = v:point(), scroll_line = v.scroll_line, scroll_x = v.scroll_x,
-      follow = v.follow, selected = node == frame.selected,
+      follow = v.follow, selected = node == selected,
     }
   end
-  return { dir = node.dir, ratio = node.ratio, a = snapshot(node.a), b = snapshot(node.b) }
+  return { dir = node.dir, ratio = node.ratio, a = snapshot(node.a, selected), b = snapshot(node.b, selected) }
 end
 
-function M.snapshot() return snapshot(frame.root) end
+function M.snapshot(f)
+  f = f or frame
+  return snapshot(f.root, f.selected)
+end
 
 local function same_layout(node, s)
   if node.view then return s.buf == node.view.buf end

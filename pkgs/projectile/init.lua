@@ -1,27 +1,29 @@
 -- projectile: cohesive project switching, buffer grouping/isolation, Harpoon-style
--- per-project bookmarks, and easysession-style workspace persistence.
+-- per-project bookmarks, and named workspace sessions.
 --
 -- Options (passed to cub.use("projectile", opts)):
 --   prefix           string | false  Keymap prefix (default "C-c p"; false skips bindings)
 --   group_buffers    boolean         Group global C-x b buffers by project (default true)
---   restore_on_start boolean         Restore last project session on startup when no files
---                                    were passed (default false)
---   auto_save        boolean         Auto-save session on project switch and exit (default true)
---   switch_action    string          "session" (restore or find-file, default), "find_file",
---                                    or "dired"
+--   restore_on_start boolean         Open the most recently used session on startup when no
+--                                    files were passed (default false)
+--   auto_save        boolean         Save the open session periodically and on exit; leaving
+--                                    a session always saves it (default true)
+--   switch_action    string          "buffer" (the project's last used buffer, else
+--                                    find-file; default), "find_file", or "dired"
 --   search_paths     table           Directories (or { path, depth }) for projectile_discover
 --   global_buffers   table           Buffer names always included in project buffer list
 --                                    (default { "*scratch*", "*Messages*" })
 local N = require "projectile.needs"
 local Session = require "projectile.session"
 local Bookmarks = require "projectile.bookmarks"
+local Unsaved = require "projectile.unsaved"
 
 local opts = {
   prefix = "C-c p",
   group_buffers = true,
   restore_on_start = false,
   auto_save = true,
-  switch_action = "session",
+  switch_action = "buffer",
   search_paths = {},
   global_buffers = { "*scratch*", "*Messages*" },
 }
@@ -318,7 +320,7 @@ end
 -- ---- Project switching & action dispatcher
 
 local function dispatch_action(root)
-  cub.echo.show("Project (" .. project_name(root) .. "): [f]ile [g]rep [b]uffer [d]ired [c]ompile [s]ession")
+  cub.echo.show("Project (" .. project_name(root) .. "): [f]ile [g]rep [b]uffer [d]ired [c]ompile")
   local key = cub.keymap.read_key()
   cub.echo.show("")
   if not key or key == "escape" then return end
@@ -327,24 +329,16 @@ local function dispatch_action(root)
   elseif key == "b" then switch_project_buffer(root)
   elseif key == "d" then open_dired(root)
   elseif key == "c" then compile_in(root)
-  elseif key == "s" then
-    if not Session.restore(root) then find_file_in(root) end
   end
 end
 
 local function switch_project()
   local use_dispatch = cub.commands.prefix_arg ~= nil
-  local prev = current_root()
   local root = ask_root(true)
   if not root then return end
 
-  if opts.auto_save and prev and prev ~= root then
-    Session.save(prev)
-  end
-
   active_root = root
   N.project.remember(root)
-  Session.set_last_project(root)
 
   if use_dispatch then
     return dispatch_action(root)
@@ -355,47 +349,12 @@ local function switch_project()
   elseif opts.switch_action == "find_file" then
     find_file_in(root)
   else
-    -- Default "session": restore saved workspace, else fall back to find-file.
-    if Session.restore(root) then
-      cub.echo.show("Switched to project " .. project_name(root))
-    else
-      find_file_in(root)
-    end
+    local buf = project_buffers(root, false)[1]
+    if buf then switch_current(buf) else find_file_in(root) end
   end
 end
 
 -- ---- Project closing, discovery & removal
-
--- Whether closing `buf` would lose text: a modified file, or a commit message being written.
-local function unsaved(buf)
-  if buf.vcs_commit then return buf:text() ~= buf.vcs_commit.initial end
-  return not buf.special and buf:is_dirty()
-end
-
--- "save" | "discard" | "keep", or nil when cancelled.
-local function ask_unsaved(names)
-  local answer
-  local function reply(value)
-    return function(state)
-      answer = value
-      state.accept()
-    end
-  end
-  local save, discard, keep = reply("save"), reply("discard"), reply("keep")
-  local what = #names <= 3 and table.concat(names, ", ") or (#names .. " files")
-  cub.prompt.read("Unsaved: " .. what .. ". (s)ave, (d)iscard or (k)eep open?", {
-    exclusive = true,
-    keys = { s = save, ["S-s"] = save, d = discard, ["S-d"] = discard, k = keep, ["S-k"] = keep },
-  })
-  return answer
-end
-
--- Saves `buf` as C-x C-s does. Returns why it is still unsaved, or nil.
-local function try_save(buf)
-  if buf.vcs_commit then return "not committed" end
-  cub.commands.run("save", buf)
-  if buf:is_dirty() then return cub.echo.last end
-end
 
 -- What windows show instead of a closed buffer of `root`.
 local function replacement(root)
@@ -413,7 +372,7 @@ local function close_project()
   for _, b in ipairs(project_buffers(root, false)) do
     if not global_set[b.name] then
       bufs[#bufs + 1] = b
-      if unsaved(b) then
+      if Unsaved.is(b) then
         dirty[#dirty + 1] = b
         names[#names + 1] = b.path and rel_path(root, b.path) or b.name
       end
@@ -426,10 +385,10 @@ local function close_project()
 
   local kept, failure = {}, nil
   if #dirty > 0 then
-    local answer = ask_unsaved(names)
+    local answer = Unsaved.ask(names, true)
     if not answer then return end
     for i, b in ipairs(dirty) do
-      local why = answer == "save" and try_save(b)
+      local why = answer == "save" and Unsaved.save(b)
       if why then failure = names[i] .. ": " .. why end
       if why or answer == "keep" then
         kept[b] = true
@@ -528,7 +487,6 @@ local function remove_project()
   })
   if not root or root == "" then return end
   N.project.forget(root)
-  Session.forget(root)
   Bookmarks.forget(root)
   if active_root == root then active_root = nil end
   cub.echo.show("Removed project " .. root)
@@ -554,9 +512,17 @@ end
 
 -- ---- Commands & setup
 
+-- A session command may have replaced every buffer: the active project follows what is shown.
+local function session_command(fn)
+  return function()
+    fn()
+    active_root = buffer_root(cub.buffer.current())
+  end
+end
+
 local function register_commands()
   cub.command("projectile_switch_project", switch_project,
-    "Switch project, auto-saving and restoring its session (C-u for action menu)")
+    "Switch to a project's last used buffer, or find a file in it (C-u for action menu)")
   cub.command("projectile_find_file", function()
     local root = ask_root(false)
     if root then find_file_in(root) end
@@ -582,25 +548,18 @@ local function register_commands()
   end, "Open Dired at the current project root")
   cub.command("projectile_close_project", close_project,
     "Close every buffer of the current project, asking about unsaved files")
-  cub.command("projectile_save_session", function()
-    local root = ask_root(false)
-    if root and Session.save(root) then
-      cub.echo.show("Saved session for " .. project_name(root))
-    end
-  end, "Save the current project's workspace session")
-  cub.command("projectile_restore_session", function()
-    local root = ask_root(false)
-    if not root then return end
-    if Session.restore(root) then
-      cub.echo.show("Restored session for " .. project_name(root))
-    else
-      cub.echo.show("No saved session for " .. project_name(root))
-    end
-  end, "Restore the current project's saved workspace session")
+  cub.command("projectile_new_session", session_command(Session.new_session),
+    "Start a named session; without one open, the open buffers become part of it")
+  cub.command("projectile_open_session", session_command(Session.open_session),
+    "Open a saved session, saving and closing the open one first")
+  cub.command("projectile_save_session", Session.save_session, "Save the open session now")
+  cub.command("projectile_close_session", session_command(Session.close_session),
+    "Save the open session, close its buffers and continue without one")
+  cub.command("projectile_delete_session", Session.delete_session, "Delete a saved session")
   cub.command("projectile_discover", discover_projects,
     "Scan search_paths for projects and add them to the known-projects list")
   cub.command("projectile_remove_project", remove_project,
-    "Remove a project from the known list and clear its saved session and bookmarks")
+    "Remove a project from the known list and delete its bookmarks")
   cub.command("projectile_add_project", add_project,
     "Add a directory to the known projects, with or without a .git, .jj or .hg marker")
 
@@ -656,8 +615,9 @@ local function bind_keys()
     cub.bind(p .. "c", "projectile_compile")
     cub.bind(p .. "d", "projectile_dired")
     cub.bind(p .. "k", "projectile_close_project")
+    cub.bind(p .. "n", "projectile_new_session")
+    cub.bind(p .. "o", "projectile_open_session")
     cub.bind(p .. "s", "projectile_save_session")
-    cub.bind(p .. "S-s", "projectile_restore_session")
     cub.bind(p .. "m", "projectile_bookmark_add")
     cub.bind(p .. "j", "projectile_bookmark_jump")
     cub.bind(p .. "S-m", "projectile_bookmark_remove")
@@ -674,6 +634,7 @@ end
 
 local function install_hooks()
   cub.hook("buffer_opened", function(buf)
+    Session.opened(buf)
     local r = buffer_root(buf)
     if r then
       active_root = r
@@ -687,30 +648,24 @@ local function install_hooks()
     if r then active_root = r end
   end)
 
-  N.state.on_save(function()
-    if opts.auto_save and active_root and cub.window.current() then
-      Session.save(active_root)
-    end
-  end)
+  Session.auto_save = opts.auto_save
+  N.state.on_save(Session.autosave)
 end
 
 local function maybe_restore_on_start()
   if not opts.restore_on_start then return end
   cub.timer.after(0, function()
-    -- Only auto-restore when cub started without explicit files.
+    -- Only when cub started without explicit files or directories.
     for _, b in ipairs(cub.buffer.list()) do
-      if b.alive and b.path and b.path ~= "" then return end
+      if b.alive and (b.dired or (b.path and b.path ~= "")) then return end
     end
-    local last = Session.last_project()
-    if last and Session.has(last) then
-      active_root = last
-      Session.restore(last)
-    end
+    -- In a command, so that reopening a file may ask its questions.
+    cub.commands.run(session_command(Session.open_last))
   end)
 end
 
 return {
-  doc = "Project switching, project-grouped buffers, Harpoon-style bookmarks, and workspace sessions",
+  doc = "Project switching, project-grouped buffers, Harpoon-style bookmarks, and named sessions",
   setup = function(_, user_opts)
     if type(user_opts) == "table" then
       for k, v in pairs(user_opts) do opts[k] = v end
@@ -719,6 +674,7 @@ return {
     register_commands()
     bind_keys()
     install_hooks()
+    Session.import()
     maybe_restore_on_start()
   end,
   -- Exposed for tests and user scripts.

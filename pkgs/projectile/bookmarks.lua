@@ -1,35 +1,19 @@
 -- projectile.bookmarks: Harpoon-style per-project pinned files and locations.
 --
--- Each project keeps an ordered list of bookmarks in cub's state store.
+-- Each project keeps an ordered list of bookmarks. They belong to the open session, which
+-- saves them; without one they live in memory only.
 -- Slots 1..9 can be jumped to with a single key (C-c p 1 .. C-c p 9), or picked
 -- from a completion list with live preview (C-c p j).
 local N = require "projectile.needs"
 
 local M = {}
 
-local STATE_KEY = "projectile_bookmarks"
 local CTX_LEN = 16
-local merge_registered = false
-local forgotten = {} -- removed since the last save
+local lists = {} -- project root -> entries
 
-local function store()
-  if not merge_registered then
-    merge_registered = true
-    N.state.set_merge(STATE_KEY, function(loc, disk)
-      if type(loc) ~= "table" then loc = {} end
-      if type(disk) ~= "table" then return loc end
-      local out = {}
-      for k, v in pairs(disk) do
-        if not forgotten[k] then out[k] = v end
-      end
-      for k, v in pairs(loc) do
-        if not forgotten[k] then out[k] = v end
-      end
-      return out
-    end, function() forgotten = {} end)
-  end
-  return N.state.get(STATE_KEY)
-end
+-- The lists in use, and replacing them (the session module's storage).
+function M.all() return lists end
+function M.use(t) lists = t end
 
 local function rel_path(root, path)
   local prefix = root:sub(-1) == "/" and root or (root .. "/")
@@ -76,27 +60,20 @@ end
 
 function M.list(root)
   if not root then return {} end
-  local tbl = store()
-  local list = tbl[root]
+  local list = lists[root]
   return type(list) == "table" and list or {}
 end
 
 function M.forget(root)
   if not root or root == "" then return end
-  local tbl = store()
-  forgotten[root] = true
-  local had = tbl[root] ~= nil
-  tbl[root] = nil
-  if had or N.state.is_enabled() then N.state.touch(STATE_KEY) end
+  lists[root] = nil
 end
 
 -- Pins the current buffer + point into `root`'s bookmark list (updates slot if file is already pinned).
 -- Returns slot index and whether it was updated (true) or newly added (false).
 function M.add(root, buf, point)
   if not root or not buf or not buf.path or buf.path == "" then return nil, "Buffer has no file" end
-  local tbl = store()
-  forgotten[root] = nil
-  local list = type(tbl[root]) == "table" and tbl[root] or {}
+  local list = M.list(root)
   local pos = point or 0
   local before, after = context_at(buf, pos)
   local entry = {
@@ -107,30 +84,22 @@ function M.add(root, buf, point)
     before = before,
     after = after,
   }
+  lists[root] = list
   for i = 1, #list do
     if list[i].path == buf.path then
       list[i] = entry
-      tbl[root] = list
-      N.state.touch(STATE_KEY)
       return i, true
     end
   end
   list[#list + 1] = entry
-  tbl[root] = list
-  N.state.touch(STATE_KEY)
   return #list, false
 end
 
 function M.remove(root, index)
-  local tbl = store()
-  local list = tbl[root]
+  local list = lists[root]
   if type(list) ~= "table" or not list[index] then return nil end
   local removed = table.remove(list, index)
-  if #list == 0 then
-    tbl[root] = nil
-    forgotten[root] = true
-  end
-  N.state.touch(STATE_KEY)
+  if #list == 0 then lists[root] = nil end
   return removed
 end
 

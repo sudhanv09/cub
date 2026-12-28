@@ -1,5 +1,6 @@
--- Tests for pkgs/projectile: discovery, bookmarks (Harpoon-style), session save/restore,
+-- Tests for pkgs/projectile: discovery, bookmarks (Harpoon-style), project switching,
 -- project-grouped global buffer switcher, project-scoped buffer list, and close project.
+-- Sessions are in test_projectile_session.lua.
 local H = dofile("test/lua/helpers.lua")
 
 local root_tmp = cub.buffer.normalize_path("build/test_projectile_tmp")
@@ -35,6 +36,10 @@ H.eq(cub.keymap.lookup("C-c p b"), "projectile_switch_buffer", "C-c p b bound")
 H.eq(cub.keymap.lookup("C-c p c"), "projectile_compile", "C-c p c bound")
 H.eq(cub.keymap.lookup("C-c p m"), "projectile_bookmark_add", "C-c p m bound")
 H.eq(cub.keymap.lookup("C-c p 1"), "projectile_bookmark_1", "C-c p 1 bound")
+H.eq(cub.keymap.lookup("C-c p n"), "projectile_new_session", "C-c p n bound")
+H.eq(cub.keymap.lookup("C-c p o"), "projectile_open_session", "C-c p o bound")
+H.eq(cub.keymap.lookup("C-c p s"), "projectile_save_session", "C-c p s bound")
+H.eq(cub.keymap.lookup("C-c p S-s"), nil, "no separate restore")
 H.eq(cub.keymap.lookup("C-x b"), "projectile_switch_to_buffer_grouped", "C-x b bound to grouped switcher")
 
 -- Discovery
@@ -46,9 +51,7 @@ H.ok(known[proj_a], "discovered alpha")
 H.ok(known[proj_b], "discovered beta")
 
 local files = require "cmd.files"
-local Session = require "projectile.session"
 local Bookmarks = require "projectile.bookmarks"
-local tabs = require "tabs"
 
 -- Open files in alpha and beta
 local a1 = files.visit(proj_a .. "/src/one.lua")
@@ -88,51 +91,25 @@ local rem = Bookmarks.remove(proj_a, 2)
 H.ok(rem ~= nil and rem.path == a2.path, "removed bookmark 2")
 H.eq(#Bookmarks.list(proj_a), 1, "1 bookmark remaining in alpha")
 
--- ---- Session persistence (multi-split + multi-tab)
--- Build a 2-split tab 1 + a 2nd tab for alpha
-cub.window.delete_others()
-cub.view.current():set_buffer(a1)
-cub.buffer.set_current(a1)
-cub.view.current():set_point(12)
-local w2 = cub.window.split("right")
-cub.window.set_buffer(w2, a2)
-w2.view:set_point(4)
-
-tabs.new()
-cub.view.current():set_buffer(a2)
-cub.buffer.set_current(a2)
-tabs.rename("alpha-tab-2")
-tabs.select(1)
-
-H.ok(Session.save(proj_a), "saved alpha session")
-H.ok(Session.has(proj_a), "alpha session exists")
-
--- Switch to beta with a single window on b1
-tabs.close_others()
-cub.window.delete_others()
-cub.view.current():set_buffer(b1)
-cub.buffer.set_current(b1)
-cub.view.current():set_point(5)
-H.ok(Session.save(proj_b), "saved beta session")
-
--- Restore alpha session and verify tabs, splits, buffers, and points
-H.ok(Session.restore(proj_a), "restored alpha session")
-H.eq(tabs.count(), 2, "alpha 2 tabs restored")
-H.eq(tabs.index(), 1, "alpha active tab 1 restored")
-H.eq(#cub.window.list(), 2, "alpha 2 splits in tab 1 restored")
-local paths = {}
-for _, w in ipairs(cub.window.list()) do
-  paths[w.view.buf.path] = w.view:point()
+-- ---- Switching projects shows the most recently used open buffer, or asks for a file
+local function switch_to(root)
+  H.keys("C-c p p")
+  H.type(root)
+  H.keys("enter")
 end
-H.eq(paths[a1.path], 12, "alpha a1 point restored")
-H.eq(paths[a2.path], 4, "alpha a2 point restored")
-
--- Restore beta session and verify single tab / single window
-H.ok(Session.restore(proj_b), "restored beta session")
-H.eq(tabs.count(), 1, "beta 1 tab restored")
-H.eq(#cub.window.list(), 1, "beta 1 window restored")
-H.eq(cub.buffer.current().path, b1.path, "beta b1 buffer restored")
-H.eq(cub.view.current():point(), 5, "beta b1 point restored")
+files.visit(a2.path)
+files.visit(b1.path)
+switch_to(proj_a)
+H.eq(cub.buffer.current(), a2, "alpha's last used buffer")
+H.ok(not H.minibuffer(), "nothing more to ask")
+switch_to(proj_b)
+H.eq(cub.buffer.current(), b1, "beta's last used buffer")
+local proj_empty = root_tmp .. "/empty"
+os.execute("mkdir -p " .. proj_empty .. "/.git")
+write(proj_empty .. "/f.txt", "x\n")
+switch_to(proj_empty)
+H.ok((H.minibuffer() or ""):find("Find file (empty)", 1, true), "asks for a file: " .. tostring(H.minibuffer()))
+H.keys("C-g")
 
 -- ---- Project-grouped global buffer switcher (C-x b) & project buffer switcher (C-c p b)
 -- Open C-x b and press Enter immediately -> switches to 2nd MRU buffer (grouped, active project first)
@@ -158,8 +135,8 @@ cub.commands.run("projectile_close_project")
 H.ok(not a1.alive and not a2.alive, "alpha buffers killed")
 H.ok(b1.alive and b2.alive, "beta buffers untouched")
 
--- ---- Remove project persists across state.save_all() and next session (state.reset()),
--- along with forgotten sessions, last_project, and bookmarks (including last-bookmark removal).
+-- ---- Remove project persists across state.save_all() and the next run (state.reset()),
+-- and deletes the project's bookmarks.
 do
   local state = require "state"
   local state_dir = root_tmp .. "/state"
@@ -167,12 +144,9 @@ do
   local proj_c = root_tmp .. "/gamma"
   assert(os.execute("mkdir -p '" .. proj_c .. "/.git'") == 0)
 
-  -- Seed projects, sessions (with proj_a as last_project), and bookmarks on disk.
+  -- Seed projects on disk, and bookmarks.
   proj_mod.remember(proj_b)
   proj_mod.remember(proj_a)
-  H.ok(Session.save(proj_b), "saved beta session to state")
-  H.ok(Session.save(proj_a), "saved alpha session to state")
-  H.eq(Session.last_project(), proj_a, "alpha is last_project before removal")
   Bookmarks.add(proj_a, b1, 0)
   Bookmarks.add(proj_b, b1, 0)
   state.save_all()
@@ -186,7 +160,8 @@ do
   local ok_rm, err_rm = pcall(cub.commands.run, "projectile_remove_project")
   cub.prompt.read = orig_read
   assert(ok_rm, err_rm)
-  H.ok(Bookmarks.remove(proj_b, 1) ~= nil, "removed beta's last bookmark")
+  H.eq(#Bookmarks.list(proj_a), 0, "alpha bookmarks deleted")
+  H.eq(#Bookmarks.list(proj_b), 1, "beta bookmarks kept")
 
   -- Save and verify in-memory AND after a simulated restart (state.reset()).
   state.save_all()
@@ -196,43 +171,31 @@ do
     H.eq(set[proj_a], nil, label .. ": alpha stayed removed from project.list()")
     H.ok(set[proj_b], label .. ": beta preserved in project.list()")
     H.ok(set[proj_c], label .. ": gamma from disk preserved in project.list()")
-    H.eq(Session.has(proj_a), false, label .. ": alpha session stayed removed")
-    H.ok(Session.has(proj_b), label .. ": beta session preserved")
-    H.ok(Session.last_project() ~= proj_a, label .. ": alpha not restored as last_project")
-    H.eq(#Bookmarks.list(proj_a), 0, label .. ": alpha bookmarks stayed removed")
-    H.eq(#Bookmarks.list(proj_b), 0, label .. ": beta's removed last bookmark stayed removed")
   end
   check_after_remove("after save_all")
   state.reset()
   check_after_remove("after reset (next session)")
 
-  -- Re-adding a previously removed project/session/bookmark works and persists.
+  -- Re-adding a previously removed project works and persists.
   proj_mod.remember(proj_a)
-  H.ok(Session.save(proj_a), "re-saved alpha session")
-  Bookmarks.add(proj_a, b1, 0)
   state.save_all()
   state.reset()
   local set2 = {}
   for _, r in ipairs(proj_mod.list()) do set2[r] = true end
   H.ok(set2[proj_a], "re-remembered alpha persists across save/reset")
-  H.ok(Session.has(proj_a), "re-saved alpha session persists across save/reset")
-  H.eq(#Bookmarks.list(proj_a), 1, "re-added alpha bookmark persists across save/reset")
 
   -- A removal is applied once: what another cub saves for the project afterwards stays.
   local function other_cub(code)
     write(root_tmp .. "/other.lua", string.format([[
       local state, project = require "state", require "project"
-      cub.use("projectile", {})
-      local Session, Bookmarks = require "projectile.session", require "projectile.bookmarks"
       state.enable(%q)
-      local a, b = %q, %q
+      local a = %q
       local function known(root)
         for _, r in ipairs(project.list()) do if r == root then return true end end
         return false
       end
-      local function buf(path) return require("cmd.files").visit(path) end
       %s
-    ]], state_dir, proj_a, proj_b, code))
+    ]], state_dir, proj_a, code))
     local exe = require("core").file.readlink("/proc/self/exe")
     local p = assert(io.popen("'" .. exe .. "' --batch '" .. root_tmp .. "/other.lua' 2>&1"))
     local out = p:read("*a")
@@ -240,33 +203,21 @@ do
     return out
   end
   proj_mod.forget(proj_a)
-  Session.forget(proj_a)
-  Bookmarks.forget(proj_a)
-  Bookmarks.remove(proj_b, 1)
   state.save_all()
-  local show = [[print("RESULT", known(a), Session.has(a), #Bookmarks.list(a), #Bookmarks.list(b))]]
-  H.ok(other_cub(show):find("RESULT\tfalse\tfalse\t0\t0", 1, true), "removed for a new cub")
+  local show = [[print("RESULT", known(a))]]
+  H.ok(other_cub(show):find("RESULT\tfalse", 1, true), "removed for a new cub")
   other_cub([[
     project.remember(a)
-    Session.save(a)
-    Bookmarks.add(a, buf(a .. "/src/one.lua"), 0)
-    Bookmarks.add(b, buf(b .. "/lib/main.lua"), 0)
     state.save_all()
   ]])
   proj_mod.remember(proj_c)
-  Session.save(proj_c)
-  Bookmarks.add(proj_c, b1, 0)
   state.save_all()
   local seen = other_cub(show)
-  H.ok(seen:find("RESULT\ttrue\ttrue\t1\t1", 1, true), "the other cub's work is kept: " .. seen)
+  H.ok(seen:find("RESULT\ttrue", 1, true), "the other cub's work is kept: " .. seen)
 
   state.disable()
 end
 
 -- Cleanup
-Session.forget(proj_a)
-Session.forget(proj_b)
-Bookmarks.forget(proj_a)
-Bookmarks.forget(proj_b)
 os.execute("rm -rf " .. root_tmp)
 print("test_projectile OK")

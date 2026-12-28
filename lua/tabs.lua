@@ -11,6 +11,8 @@
 --                                   recently used other one; error on the last tab
 --   tabs.close_others()
 --   tabs.rename(name)               names the current tab; "" returns to the buffer name
+--   tabs.snapshots() -> { { name?, tree } }   every tab's given name and window snapshot,
+--                                   without putting any on screen
 --   tabs.at(x, y) -> i | nil        the tab whose label is at pixel (x, y) of the tab bar
 --
 -- A tab is a window frame (window.new_frame) plus a label, so tabs that are not on screen
@@ -266,6 +268,14 @@ end
 
 function M.rename(name)
   entries()[current].name = name ~= "" and name or nil
+end
+
+function M.snapshots()
+  local out = {}
+  for i, tab in ipairs(entries()) do
+    out[i] = { name = tab.name, tree = window.snapshot(tab.frame) }
+  end
+  return out
 end
 
 ---------------------------------------------------------------------------

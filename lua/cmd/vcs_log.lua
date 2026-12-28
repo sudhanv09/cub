@@ -1054,6 +1054,13 @@ local function move_commit(buf, st, step)
   end
 end
 
+-- A new history view, loading but not shown (session restore). `path` limits it to a file.
+function M.history_view(kind, root, path)
+  local buf = new_history(vcs.repo(kind, root), path)
+  load_page(buf)
+  return buf
+end
+
 commands.define("vcs_history", function()
   local repo = repo_for_command()
   local buf = new_history(repo, nil)
