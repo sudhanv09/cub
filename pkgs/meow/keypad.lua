@@ -1,8 +1,8 @@
 -- meow.keypad: SPC types key sequences without holding Ctrl or Alt.
 --
 --   SPC x s      C-x C-s      x, c and h start C-x, C-c and C-h; later keys get C- too,
---   SPC x b      C-x b        unless only the plain key is bound
---   SPC x SPC s  C-x s        SPC: the next key is taken as it is
+--   SPC x h      C-x h        unless only the plain key is bound
+--   SPC x SPC b  C-x b        SPC: the next key is taken as it is
 --   SPC m x      M-x          m: the next key with Alt
 --   SPC g f      C-M-f        g: with Ctrl and Alt
 --   SPC f                     any other key: the leader keys, else C-c f
@@ -36,8 +36,12 @@ end
 
 local function shown(keys, modifier)
   local text = table.concat(keys, " ")
-  if modifier then text = text .. (text == "" and "" or " ") .. (MODIFIER[modifier] == "" and "SPC " or MODIFIER[modifier]) end
-  return "Keypad: " .. text .. (modifier and "" or text == "" and "" or "-")
+  if modifier then
+    local mod = MODIFIER[modifier] == "" and "SPC " or MODIFIER[modifier]
+    return "Keypad: " .. (text == "" and "" or text .. " ") .. mod
+  end
+  if text == "" then return "Keypad: " end
+  return "Keypad: " .. text .. " C-"
 end
 
 local function name_of(node)
@@ -45,9 +49,10 @@ local function name_of(node)
   return type(node) == "table" and "+keys" or "function"
 end
 
-local function show_help(keys)
+local function show_help(keys, modifier)
   local cells = {}
   if #keys == 0 then
+    if modifier then return end
     cells = { { key = "x", cmd = "C-x" }, { key = "c", cmd = "C-c" }, { key = "h", cmd = "C-h" },
       { key = "m", cmd = "M-" }, { key = "g", cmd = "C-M-" }, { key = "0-9", cmd = "count" },
       { key = "/", cmd = "describe_key" }, { key = "?", cmd = "describe_bindings" } }
@@ -57,10 +62,34 @@ local function show_help(keys)
   else
     local node = lookup(keys)
     if type(node) ~= "table" then return end
-    for key, command in pairs(node.keys) do cells[#cells + 1] = { key = key, cmd = name_of(command) } end
+    local meta = has_meta(keys)
+    for key, command in pairs(node.keys) do
+      local label
+      if modifier == "literal" then
+        if not key:match("^[CM]%-") then label = key end
+      elseif modifier == "meta" then
+        label = key:match("^M%-(.+)$")
+      elseif modifier == "both" then
+        label = key:match("^C%-M%-(.+)$")
+      else
+        local ctrl = key:match("^C%-(.+)$")
+        if ctrl and not ctrl:match("^M%-") then
+          label = ctrl
+        elseif meta and key:match("^M%-(.+)$") then
+          label = "m " .. key:sub(3)
+        elseif meta and key:match("^C%-M%-(.+)$") then
+          label = "g " .. key:sub(5)
+        elseif not key:match("^[CM]%-") then
+          label = node.keys["C-" .. key] and ("SPC " .. key) or key
+        else
+          label = key
+        end
+      end
+      if label then cells[#cells + 1] = { key = label, cmd = name_of(command) } end
+    end
   end
   table.sort(cells, function(a, b) return a.key < b.key end)
-  cub.which_key.show_list((shown(keys):gsub(":? *$", "")), cells, { sticky = true })
+  cub.which_key.show_list((shown(keys, modifier):gsub(":? *$", "")), cells, { sticky = true })
 end
 
 -- What a key does without MOTION's own keys: SPC j is Dired's j.
@@ -89,7 +118,7 @@ function M.run()
   while true do
     cub.echo.show(shown(keys, modifier))
     if timer then cub.timer.cancel(timer) end
-    timer = cub.timer.after(HELP_MS, function() show_help(keys) end)
+    timer = cub.timer.after(HELP_MS, function() show_help(keys, modifier) end)
     local key = keymap.read_key()
     if not key or key == "escape" then return finish() end
     cub.which_key.hide()

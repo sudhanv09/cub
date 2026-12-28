@@ -109,6 +109,9 @@ H.keys("C-g")
 start("a b c d", 0, " 3mf")
 H.eq(H.point(), 5, "a count: M-f three times")
 start("abc", 0, " x")
+H.eq(H.echo(), "Keypad: C-x C-", "SPC x shows C-x C-")
+H.type(" ")
+H.eq(H.echo(), "Keypad: C-x SPC ", "SPC x SPC shows literal")
 H.keys("escape")
 H.type("l")
 H.eq(H.point(), 1, "escape leaves the keypad")
@@ -282,3 +285,14 @@ H.type("2")
 H.eq(H.point(), 13, "and they do")
 H.type("g")
 H.eq(#(cub.inline.items(v, "meow_hints") or {}), 0, "gone with the next command")
+
+-- Line hints stay at the start of each line, not at its end.
+start("aa\nbbbb\ncccccc\nd", 0, "x")
+local line_items = cub.inline.items(v, "meow_hints")
+local line_shown = {}
+for _, i in ipairs(line_items) do
+  if i.text then line_shown[#line_shown + 1] = i.text .. "@" .. i.pos end
+end
+H.eq(table.concat(line_shown, " "), "1@3 2@8 3@15", "line hints at column 0 of each following line")
+H.type("2")
+H.eq(selected(), "aa\nbbbb\ncccccc", "and 2 still extends to the end of line 3")

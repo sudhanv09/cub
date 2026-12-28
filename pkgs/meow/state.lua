@@ -98,11 +98,12 @@ function S.show_hints()
     pos = nxt
     local line = buf:byte_to_line(pos)
     if line < top or line > bottom then break end
-    local ch = pos < buf:len() and buf:read(pos, buf:next_char(pos) - pos)
+    local at = st.kind == "line" and buf:line_to_byte(line) or pos
+    local ch = at < buf:len() and buf:read(at, buf:next_char(at) - at)
     if ch and ch ~= "\n" and ch ~= "\t" then
-      items[#items + 1] = { pos = pos, finish = pos + #ch, kind = "hide" }
+      items[#items + 1] = { pos = at, finish = at + #ch, kind = "hide" }
     end
-    items[#items + 1] = { pos = pos, text = tostring(i % 10), face = "meow_hint" }
+    items[#items + 1] = { pos = at, text = tostring(i % 10), face = "meow_hint" }
   end
   if #items == 0 then return end
   cub.inline.set(v, "meow_hints", items)
