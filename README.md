@@ -17,7 +17,7 @@ See [DESIGN.md](DESIGN.md) for architecture and internals.
 - **Display & input:** Native Wayland and X11 with live fractional scaling, proportional + monospace font families with bold/italic/fallback fonts, full Unicode grapheme movement, smooth scrolling, soft wrap, tabs, built-in themes (Gruber Darker, Doom One, Catppuccin, Gruvbox), and mouse + file-drop support.
 - **Packages (`cub.use` / `M-x load_package`):** Eight bundled packages (off until loaded):
   - **`meow`** — modal editing (`NORMAL`/`INSERT`/`MOTION`/`BEACON`, `SPC` keypad)
-  - **`projectile`** — project switching, per-project workspace sessions, project-grouped buffers, Harpoon-style bookmarks (`C-c p`)
+  - **`projectile`** — project switching, project-grouped buffers, Harpoon-style bookmarks and named sessions (`C-c p`). `C-c p a` adds any folder as a project and `C-c p k` closes one. `C-c p n` starts a session and `C-c p o` reopens one with its buffers, splits, Magit views and bookmarks; without a session nothing of that is saved.
   - **`avy`** — jump to any visible text by label (`M-g c` / `C` / `w` / `l`)
   - **`ace-window`** — jump/swap/close windows by label (`M-o`)
   - **`diff-hl`** — background Git/jj diff marks (`C-x v`)
