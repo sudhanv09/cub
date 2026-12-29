@@ -67,6 +67,15 @@ vars.define("project_markers", {
   doc = "Extra marker file or directory names that mark a project root, besides .jj, .git and .hg.",
 })
 
+vars.define("project_auto_remember", {
+  default = true,
+  validate = function(v)
+    if type(v) == "boolean" then return true end
+    return nil, "expected true or false"
+  end,
+  doc = "Remember a project when one of its files is opened; false lists only the folders you added.",
+})
+
 local function parent_dir(path)
   if path == "/" or path == "" then return "/" end
   local q = path:gsub("/+$", "")
@@ -235,8 +244,9 @@ function M.remember(root)
   if type(root) ~= "string" or root == "" then return end
   root = canonical(root)
   if not root or not is_root(root) then return end
-  forgotten[root] = nil
   local data = state_table()
+  if not vars.get("project_auto_remember") and not data.added[root] then return end
+  forgotten[root] = nil
   local out = { root }
   for i = 1, #data.list do
     local v = data.list[i]
@@ -307,6 +317,7 @@ end
 
 function M.list()
   local data = state_table()
+  local all = vars.get("project_auto_remember")
   local out, kept, seen = {}, {}, {}
   for i = 1, #data.list do
     local root = data.list[i]
@@ -316,7 +327,7 @@ function M.list()
         kept[#kept + 1] = root
       elseif is_root(root) then
         kept[#kept + 1] = root
-        out[#out + 1] = root
+        if all or data.added[root] then out[#out + 1] = root end
       else
         forgotten[root] = true
       end

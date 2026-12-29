@@ -8,7 +8,8 @@
 --   project_find_file    C-x p f   find a file by name in the project
 -- Outside a project these commands ask for one ("Project root": known projects first when
 -- there are any, otherwise file completion over directories). A chosen folder that is in no
--- project is added after a y/n question; home and / are refused.
+-- project is added after a y/n question; home and / are refused. With project_auto_remember
+-- false the known projects are all that is offered, once there is one.
 --
 -- API
 --   M.ask_root(current?, label?) -> dir | nil   `current`, or the project of the folder picked
@@ -24,6 +25,7 @@ local project = require "project"
 local prompt = require "prompt"
 local sources = require "completion_sources"
 local view = require "view"
+local vars = require "vars"
 
 local M = {}
 
@@ -50,6 +52,10 @@ function M.ask_root(current, label)
       return files.candidates(prefix, field, match)
     end,
   }
+  if #known > 0 and not vars.get("project_auto_remember") then
+    source = sources.names(function() return known end, "none")
+    source.preselect = "first"
+  end
   local text = prompt.read(label or "Project root", { source = source })
   if text == nil or text == "" then return nil end
   local path = sources.expand(text)

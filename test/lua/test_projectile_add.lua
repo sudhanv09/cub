@@ -142,6 +142,37 @@ do
   H.eq(project.root(all .. "/plain/x"), all, "the rest to the added folder")
 end
 
+-- Picked projects only: nothing is listed for having been visited.
+do
+  local picked, visited = tmp .. "/picked", tmp .. "/visited"
+  assert(os.execute("mkdir -p " .. picked .. "/.git " .. visited .. "/.git") == 0)
+  project.remember(visited)
+  cub.vars.set("project_auto_remember", false)
+  local function listed(dir)
+    for _, root in ipairs(project.list()) do
+      if root == dir then return true end
+    end
+    return false
+  end
+  H.ok(not listed(visited), "one remembered before is not listed")
+  H.ok(listed(project.add(picked)), "an added one is")
+  project.remember(visited)
+  H.ok(not listed(visited), "visiting does not add")
+  H.eq(project.root(visited .. "/x"), visited, "it is still a project")
+  -- The prompt offers the picked ones, not the folders around.
+  show(scratch)
+  local text = require("cmd.project").ask_root
+  local read, source = require("prompt").read, nil
+  require("prompt").read = function(_, opts) source = opts.source end
+  text(nil)
+  require("prompt").read = read
+  local offered = {}
+  for _, c in ipairs(source.candidates("", "", "")) do offered[#offered + 1] = c.text end
+  H.eq(table.concat(offered, "\n"), table.concat(project.list(), "\n"), "only picked projects offered")
+  cub.vars.set("project_auto_remember", true)
+  H.ok(listed(visited), "and the rest is back when the setting is")
+end
+
 state.disable()
 os.execute("rm -rf '" .. tmp .. "'")
 print("test_projectile_add OK")

@@ -448,7 +448,8 @@ local function discover_in(dir, depth, found)
   local st = N.stat(dir)
   if not st or not st.is_dir then return end
   if N.project.root(dir) == dir then
-    N.project.remember(dir)
+    -- Asking for a scan picks what it finds.
+    if cub.vars.get("project_auto_remember") then N.project.remember(dir) else N.project.add(dir) end
     found[#found + 1] = dir
     -- A folder the user added may hold repositories of its own.
     if N.project.has_marker(dir) then return end
