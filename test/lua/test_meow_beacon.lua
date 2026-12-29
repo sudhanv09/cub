@@ -123,6 +123,45 @@ H.keys("backspace")
 H.type("f")
 H.eq(leader_ran, 2, "backspace takes a key back")
 
+-- Leader keys are the global C-c map's, whatever a mode puts on C-c.
+do
+  local global_ran, mode_ran = 0, 0
+  cub.command("meow_test_global", function() global_ran = global_ran + 1 end)
+  cub.bind("C-c t t", "meow_test_global")
+  cub.bind("C-c .", "meow_test_global")
+  cub.which_key.name("C-c t", "terminals")
+  local map = cub.keymap.new()
+  cub.keymap.bind(map, "C-c .", function() mode_ran = mode_ran + 1 end)
+  cub.modes.define_minor("meow_test_mode", { keymap = map })
+  start("abc", 0, "")
+  cub.modes.enable_minor(cub.buffer.current(), "meow_test_mode")
+  H.type(" .")
+  H.eq(global_ran, 1, "SPC . is the global C-c .")
+  H.type(" c.")
+  H.eq(mode_ran, 1, "SPC c . is the mode's")
+  H.type(" tt")
+  H.eq(global_ran, 2, "SPC t t: the plain key in a leader map")
+  H.type(" t")
+  H.keys("backspace")
+  H.type(".")
+  H.eq(global_ran, 3, "backspace leaves a leader map for the start")
+  cub.modes.disable_minor(cub.buffer.current(), "meow_test_mode")
+
+  -- The keypad's list offers the leader keys, a named prefix by its name.
+  local listed, show_list = {}, cub.which_key.show_list
+  cub.which_key.show_list = function(_, cells)
+    for _, cell in ipairs(cells) do listed[cell.key] = cell.cmd end
+  end
+  local after = cub.timer.after
+  cub.timer.after = function(_, fn) fn() return after(60000, function() end) end
+  H.type(" ")
+  H.keys("escape")
+  cub.which_key.show_list, cub.timer.after = show_list, after
+  H.eq(listed.t, "+terminals", "a named leader map")
+  H.eq(listed["."], "meow_test_global", "a leader command")
+  H.eq(listed.c, "C-c", "the keypad's own c stays")
+end
+
 -- MOTION
 do
   local list = cub.buffer.new("*list*", { read_only = true, special = true })

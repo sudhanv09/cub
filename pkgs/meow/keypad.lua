@@ -5,7 +5,8 @@
 --   SPC x SPC b  C-x b        SPC: the next key is taken as it is
 --   SPC m x      M-x          m: the next key with Alt
 --   SPC g f      C-M-f        g: with Ctrl and Alt
---   SPC f                     any other key: the leader keys, else C-c f
+--   SPC f                     any other key: the leader keys, else C-c f of the global maps, so
+--                             a major mode's C-c keys (SPC c ...) never shadow them
 --   SPC 3 ...                 a count for the command that follows
 -- Backspace takes back a key, Escape and C-g leave.
 local S = require "meow.state"
@@ -23,10 +24,29 @@ local function lookup(keys)
   return ok and node or nil
 end
 
+-- The same in the global maps alone, a prefix merged from both.
+local function global_lookup(keys)
+  local merged
+  for _, node in ipairs { keymap.global, keymap.preset } do
+    for _, key in ipairs(keys) do
+      node = type(node) == "table" and node.keys[key] or nil
+    end
+    if type(node) == "table" then
+      merged = merged or { keys = {} }
+      for key, child in pairs(node.keys) do
+        if merged.keys[key] == nil then merged.keys[key] = child end
+      end
+    elseif node and not merged then
+      return node
+    end
+  end
+  return merged
+end
+
 -- Whether a key with Alt can follow.
-local function has_meta(keys)
+local function has_meta(keys, find)
   if #keys == 0 then return true end
-  local node = lookup(keys)
+  local node = find(keys)
   if type(node) ~= "table" then return false end
   for key in pairs(node.keys) do
     if key:match("^C?%-?M%-") then return true end
@@ -44,12 +64,19 @@ local function shown(keys, modifier)
   return "Keypad: " .. text .. " C-"
 end
 
-local function name_of(node)
+local function name_of(node, keys)
   if type(node) == "string" then return node end
-  return type(node) == "table" and "+keys" or "function"
+  if type(node) ~= "table" then return "function" end
+  return "+" .. (cub.which_key.name_of(keys) or "keys")
 end
 
-local function show_help(keys, modifier)
+-- Whether SPC means something else by this key than C-c key.
+local function reserved(key)
+  return START[key] or key == "m" or key == "g" or key == "/" or key == "?"
+    or key:match("^%d$") or key:match("^[CM]%-")
+end
+
+local function show_help(keys, modifier, find)
   local cells = {}
   if #keys == 0 then
     if modifier then return end
@@ -57,12 +84,19 @@ local function show_help(keys, modifier)
       { key = "m", cmd = "M-" }, { key = "g", cmd = "C-M-" }, { key = "0-9", cmd = "count" },
       { key = "/", cmd = "describe_key" }, { key = "?", cmd = "describe_bindings" } }
     for key, command in pairs(M.leader) do
-      if command then cells[#cells + 1] = { key = key, cmd = name_of(command) } end
+      if command then cells[#cells + 1] = { key = key, cmd = name_of(command, "C-c " .. key) } end
+    end
+    local node = global_lookup { "C-c" }
+    for key, command in pairs(node and node.keys or {}) do
+      if not reserved(key) and not M.leader[key] then
+        cells[#cells + 1] = { key = key, cmd = name_of(command, "C-c " .. key) }
+      end
     end
   else
-    local node = lookup(keys)
+    local node = find(keys)
     if type(node) ~= "table" then return end
-    local meta = has_meta(keys)
+    local meta = has_meta(keys, find)
+    local path = table.concat(keys, " ") .. " "
     for key, command in pairs(node.keys) do
       local label
       if modifier == "literal" then
@@ -85,7 +119,7 @@ local function show_help(keys, modifier)
           label = key
         end
       end
-      if label then cells[#cells + 1] = { key = label, cmd = name_of(command) } end
+      if label then cells[#cells + 1] = { key = label, cmd = name_of(command, path .. key) } end
     end
   end
   table.sort(cells, function(a, b) return a.key < b.key end)
@@ -103,6 +137,7 @@ end
 function M.run()
   local buf = cub.buffer.current()
   local keys, modifier, arg = {}, nil, commands.prefix_arg
+  local find = lookup -- global_lookup under a leader key
   local timer
 
   local function finish()
@@ -118,32 +153,34 @@ function M.run()
   while true do
     cub.echo.show(shown(keys, modifier))
     if timer then cub.timer.cancel(timer) end
-    timer = cub.timer.after(HELP_MS, function() show_help(keys, modifier) end)
+    timer = cub.timer.after(HELP_MS, function() show_help(keys, modifier, find) end)
     local key = keymap.read_key()
     if not key or key == "escape" then return finish() end
     cub.which_key.hide()
 
     if key == "backspace" then
       if modifier then modifier = nil else keys[#keys] = nil end
+      -- C-c alone was not typed after a leader key: back to the start.
+      if find == global_lookup and #keys == 1 then keys = {} end
     elseif modifier then
       keys[#keys + 1] = MODIFIER[modifier] .. key
       modifier = nil
-    elseif key == "m" and has_meta(keys) then
+    elseif key == "m" and has_meta(keys, find) then
       modifier = "meta"
-    elseif key == "g" and has_meta(keys) then
+    elseif key == "g" and has_meta(keys, find) then
       modifier = "both"
     elseif key == "space" and #keys > 0 then
       modifier = "literal"
     elseif #keys > 0 then
       keys[#keys + 1] = "C-" .. key
       -- The plain key counts when nothing is bound with Ctrl.
-      if lookup(keys) == nil then
+      if find(keys) == nil then
         local plain = { unpack(keys) }
         plain[#plain] = key
-        if lookup(plain) ~= nil then keys = plain end
+        if find(plain) ~= nil then keys = plain end
       end
     elseif START[key] then
-      keys[1] = START[key]
+      keys[1], find = START[key], lookup
     elseif key:match("^%d$") then
       arg = (type(arg) == "number" and arg * 10 or 0) + tonumber(key)
     elseif M.leader[key] then
@@ -155,11 +192,11 @@ function M.run()
     elseif key == "?" then
       return start("describe_bindings")
     else
-      keys = { "C-c", key }
+      keys, find = { "C-c", key }, global_lookup
     end
 
     if #keys > 0 and not modifier then
-      local node = lookup(keys)
+      local node = find(keys)
       if node == nil then
         finish()
         cub.echo.show(table.concat(keys, " ") .. " is undefined")

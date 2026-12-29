@@ -17,6 +17,8 @@
 --
 -- API
 --   which_key.visible() -> bool
+--   which_key.name(prefix, label)  name the keys behind a prefix, shown as "+label"
+--   which_key.name_of(prefix) -> label or nil
 --   which_key.hide()
 --   which_key.show_list(title, cells, opts?)  show a list of { key, cmd } cells at once,
 --                                      without waiting for a prefix; opts.sticky = true keeps it
@@ -31,6 +33,11 @@ local vars = require "vars"
 local window = require "window"
 
 local M = {}
+local names = {} -- normalized prefix -> what its keys are about
+
+-- Name the keys behind a prefix: name("C-c f", "files").
+function M.name(prefix, label) names[keymap.normalize(prefix)] = label end
+function M.name_of(prefix) return names[keymap.normalize(prefix)] end
 
 local NAME = "*which-key*"
 local FIRST_LINE = 2 -- buffer line of the first binding row
@@ -81,7 +88,8 @@ function M.hide()
 end
 
 -- Cells { key, cmd } for the keys that can follow the prefix, in binding order. Keys behind a
--- further prefix are one cell "4  +3 keys"; a further prefix with a single key is spelled out.
+-- further prefix are one cell "4  +3 keys", or "4  +files" if it has a name; an unnamed further
+-- prefix with a single key is spelled out.
 local function child_cells(prefix)
   local head = prefix .. " "
   local cells, groups = {}, {}
@@ -91,11 +99,12 @@ local function child_cells(prefix)
       local cmd = type(b.cmd) == "string" and b.cmd or "<function>"
       local first = rest:match("^(%S+) ")
       local group = first and groups[first]
+      local name = first and names[head .. first]
       if group then
         group.count = group.count + 1
-        group.key, group.cmd = first, "+" .. group.count .. " keys"
+        group.key, group.cmd = first, "+" .. (name or group.count .. " keys")
       else
-        local cell = { key = rest, cmd = cmd, count = 1 }
+        local cell = { key = name and first or rest, cmd = name and "+" .. name or cmd, count = 1 }
         if first then groups[first] = cell end
         cells[#cells + 1] = cell
       end
