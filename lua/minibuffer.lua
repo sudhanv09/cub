@@ -74,6 +74,8 @@
 --   M-< / M->         first, last candidate
 --   M-p / M-n         history
 --   M-backspace / C-backspace   category "file" only: delete back to the previous "/"
+--   backspace         category "file" only, right after a "/": deletes that directory too
+--                     ("~/" goes to the folder above home); elsewhere its ordinary command
 -- Streamed sources (source.start, lua/completion.lua): candidates arrive through sink.add
 -- while the prompt stays responsive. The list is updated at most once per event; new
 -- candidates are appended (selection and rows above do not move). While the source runs
@@ -849,14 +851,18 @@ local function bind_completion(s, bind)
     if value ~= state.text then set_text(s, value) end
   end)
 
+  -- The command the key has below this map.
+  local function ordinary(key)
+    keymap.pop(s.map)
+    local cmd = keymap.lookup(key)
+    keymap.push(s.map)
+    if cmd and type(cmd) ~= "table" then commands.run(cmd) end
+  end
+
   local function page(dir)
     return function(key)
       if listed() then return completion_list.page(dir) end
-      -- Otherwise the key keeps the command it has below this map.
-      keymap.pop(s.map)
-      local cmd = keymap.lookup(key)
-      keymap.push(s.map)
-      if cmd and type(cmd) ~= "table" then commands.run(cmd) end
+      ordinary(key)
     end
   end
   bind("M-v", page(-1))
@@ -888,6 +894,19 @@ local function bind_completion(s, bind)
     end
     bind("M-backspace", delete_component)
     bind("C-backspace", delete_component)
+    bind("backspace", function(key)
+      local head = s.buf:text():sub(1, s.view:point())
+      if head:sub(-1) ~= "/" or s.view.mark_active or commands.prefix_arg ~= nil then
+        return ordinary(key)
+      end
+      local home = head == "~/" and os.getenv("HOME")
+      if not home then return delete_component() end
+      local parent = home:match("^(.*/)[^/]+/?$") or "/"
+      undo.boundary(s.buf)
+      edit.replace(s.buf, 0, #head, parent)
+      s.view:set_point(#parent)
+      undo.boundary(s.buf)
+    end)
   end
 end
 
