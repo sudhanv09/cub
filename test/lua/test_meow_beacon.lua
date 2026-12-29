@@ -162,6 +162,35 @@ do
   H.eq(listed.c, "C-c", "the keypad's own c stays")
 end
 
+-- The list under C-x and after SPC m: every map's keys, open from key to key.
+do
+  local listed, show_list = nil, cub.which_key.show_list
+  cub.which_key.show_list = function(title, cells, opts)
+    listed = {}
+    for _, cell in ipairs(cells) do listed[cell.key] = cell.cmd end
+    show_list(title, cells, opts)
+  end
+  local after = cub.timer.after
+  local waits = 0
+  cub.timer.after = function(ms, fn)
+    if ms ~= 500 then return after(ms, fn) end
+    waits = waits + 1
+    fn()
+    return after(60000, function() end)
+  end
+  start("abc", 0, " x")
+  H.eq(listed["s"], "save", "C-x s from the global map")
+  H.eq(listed[")"], "meow_end_or_call_macro", "beside NORMAL's C-x )")
+  H.keys("backspace")
+  H.type("m")
+  H.eq(listed["x"], "execute_extended_command", "SPC m lists the Alt keys")
+  H.eq(cub.which_key.visible(), true, "still open")
+  H.eq(waits, 1, "and no second wait for it")
+  H.keys("escape")
+  H.eq(cub.which_key.visible(), false, "escape closes it")
+  cub.which_key.show_list, cub.timer.after = show_list, after
+end
+
 -- MOTION
 do
   local list = cub.buffer.new("*list*", { read_only = true, special = true })

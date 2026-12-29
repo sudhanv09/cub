@@ -19,9 +19,28 @@ local HELP_MS = 500
 
 local M = { leader = {} } -- leader: key -> command name or function
 
+-- What a key sequence runs. A prefix holds the keys of every active map, not only of the first
+-- that has it: NORMAL's C-x ) must not hide the rest of C-x. No keys: all of them.
 local function lookup(keys)
-  local ok, node = pcall(keymap.lookup, table.concat(keys, " "))
-  return ok and node or nil
+  local head = table.concat(keys, " ")
+  if head ~= "" then
+    local ok, node = pcall(keymap.lookup, head)
+    if not ok or type(node) ~= "table" then return ok and node or nil end
+    head = head .. " "
+  end
+  local merged = { keys = {} }
+  for _, b in ipairs(keymap.active_bindings()) do
+    if b.keys:sub(1, #head) == head then
+      local node, path = merged, {}
+      for key in b.keys:sub(#head + 1):gmatch("%S+") do path[#path + 1] = key end
+      for i = 1, #path - 1 do
+        node.keys[path[i]] = node.keys[path[i]] or { keys = {} }
+        node = node.keys[path[i]]
+      end
+      node.keys[path[#path]] = b.cmd
+    end
+  end
+  return merged
 end
 
 -- The same in the global maps alone, a prefix merged from both.
@@ -78,8 +97,7 @@ end
 
 local function show_help(keys, modifier, find)
   local cells = {}
-  if #keys == 0 then
-    if modifier then return end
+  if #keys == 0 and not modifier then
     cells = { { key = "x", cmd = "C-x" }, { key = "c", cmd = "C-c" }, { key = "h", cmd = "C-h" },
       { key = "m", cmd = "M-" }, { key = "g", cmd = "C-M-" }, { key = "0-9", cmd = "count" },
       { key = "/", cmd = "describe_key" }, { key = "?", cmd = "describe_bindings" } }
@@ -94,9 +112,9 @@ local function show_help(keys, modifier, find)
     end
   else
     local node = find(keys)
-    if type(node) ~= "table" then return end
+    if type(node) ~= "table" then return cub.which_key.hide() end
     local meta = has_meta(keys, find)
-    local path = table.concat(keys, " ") .. " "
+    local path = #keys > 0 and table.concat(keys, " ") .. " " or ""
     for key, command in pairs(node.keys) do
       local label
       if modifier == "literal" then
@@ -122,7 +140,12 @@ local function show_help(keys, modifier, find)
       if label then cells[#cells + 1] = { key = label, cmd = name_of(command, path .. key) } end
     end
   end
-  table.sort(cells, function(a, b) return a.key < b.key end)
+  -- By the letter: "b" (C-x C-b) and "SPC b" (C-x b) side by side.
+  table.sort(cells, function(a, b)
+    local x, y = a.key:gsub("^SPC ", ""), b.key:gsub("^SPC ", "")
+    if x == y then return #a.key < #b.key end
+    return x < y
+  end)
   cub.which_key.show_list((shown(keys, modifier):gsub(":? *$", "")), cells, { sticky = true })
 end
 
@@ -153,10 +176,14 @@ function M.run()
   while true do
     cub.echo.show(shown(keys, modifier))
     if timer then cub.timer.cancel(timer) end
-    timer = cub.timer.after(HELP_MS, function() show_help(keys, modifier, find) end)
+    -- Once the list is up it follows each key at once.
+    if cub.which_key.visible() then
+      show_help(keys, modifier, find)
+    else
+      timer = cub.timer.after(HELP_MS, function() show_help(keys, modifier, find) end)
+    end
     local key = keymap.read_key()
     if not key or key == "escape" then return finish() end
-    cub.which_key.hide()
 
     if key == "backspace" then
       if modifier then modifier = nil else keys[#keys] = nil end
