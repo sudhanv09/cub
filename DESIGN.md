@@ -163,6 +163,7 @@ Measured for `0.4` (10 MB document, JIT on): `Right` **1.5 µs/op**, `Down` **2.
 - **`0.7.7` (`v0.7.7`):** small extensions and the pieces they share: `lua/things.lua` finds words, symbols, strings and brackets, `buf:bounds()` gives the narrowed part, `lua/view_spans.lua` highlights the visible lines, `lua/places.lua` is the list of places behind `*Grep*`, `*Occur*` and `*Compile*`.
 - **`0.8.0` (`v0.8.0`):** packages: `cub.use` loads one from `~/.config/cub/pkgs/` or from those compiled in (`pkgs/`), and what one needs beyond `cub.*` is listed in its `needs.lua`. Five Tree-sitter grammars are linked in; `pkgs/treesit` installs others at a pinned revision. Projects can be plain folders (`project.add`), and `pkgs/projectile` has named sessions (§10). Git's repository variables are cleared at startup, so cub never acts on the repository of the program that started it.
 - **`0.8.1` (`v0.8.1`):** `SPC` of `meow` shows and runs the global `C-c` keys, lists every key under a prefix and stays open; `which_key.name` names a prefix. With `project_auto_remember` false only added projects are listed. Backspace after a `/` in a file prompt goes up a directory.
+- **`0.9.0` (`v0.9.0`):** terminals (§20): shells, REPLs and full-screen programs in a buffer, on libghostty-vt, whose built library is in the repository. `scripts/build.sh` builds everything cub links statically.
 
 ---
 
