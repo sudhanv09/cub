@@ -381,7 +381,7 @@ end
 -- true when the pushed state is current.
 function View:ensure_visible(_line, already_pushed)
   if not already_pushed then self:push() end
-  local margin = vars.get("scroll_margin") or 0
+  local margin = vars.get("scroll_margin", self.buf) or 0
   local conservative = vars.get("scroll_conservatively") or 10000
   local a = core.ui.ensure_visible(self.id, self._point.pos, margin, conservative)
   local line = a.line or 0

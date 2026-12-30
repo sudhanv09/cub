@@ -911,6 +911,11 @@ local function quit()
     echo.show("Quit cancelled")
     return
   end
+  local busy = require("terminal").busy()
+  if busy and not prompt.yes_no("A program is running in " .. busy.name .. "; exit anyway?") then
+    echo.show("Quit cancelled")
+    return
+  end
   hooks.run("quit")
   core.sys.quit()
 end

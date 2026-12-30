@@ -74,6 +74,12 @@ function M.kill(text, prepend)
   end
 end
 
+-- What copying [from, to) of buf gives; a terminal leaves out the newlines that only wrap a line.
+local function text_of(buf, from, to)
+  if buf.copy_text then return buf.copy_text(buf, from, to) end
+  return buf:read(from, to - from)
+end
+
 function M.newest()
   local clip = core.sys.clip_get()
   if clip and clip ~= "" and clip ~= clip_text then return clip end
@@ -100,7 +106,7 @@ local function copy_selection(killing)
     push(text, lines)
     return #text
   end
-  local text = buf:read(s, e - s)
+  local text = text_of(buf, s, e)
   if killing or appending then M.kill(text, v:point() == s) else push(text) end
   return e - s
 end
@@ -143,6 +149,7 @@ local function place(record, flipped, set_mark)
 end
 
 commands.define("paste", function()
+  if buffer.current().terminal then return commands.run("terminal_paste") end
   local clip = core.sys.clip_get()
   if clip ~= "" and clip ~= clip_text then push(clip) end
   local entry = ring[1]

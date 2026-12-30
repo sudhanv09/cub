@@ -122,6 +122,9 @@ return {
       B.update()
     end)
     cub.hook("buffer_opened", S.ensure)
+    cub.hook("terminal_state", S.ensure)
+    -- Every key can go to the program: S-escape and SPC lead to all of cub's.
+    if cub.vars.get("terminal.cub_keys") == "C-x M-x" then cub.vars.set("terminal.cub_keys", "") end
     S.ensure(cub.buffer.current())
   end,
 }

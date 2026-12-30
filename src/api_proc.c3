@@ -31,14 +31,25 @@ extern fn void cub_os_close(int fd);
 extern fn int cub_os_wake_pipe(int* fds);
 extern fn void cub_os_signals();
 extern fn int cub_os_spawn(char* args, long args_len, char* env, long env_len, char* cwd, int want_stdin,
-                           CubChild* child, char* err, long errcap);
+                           CubPtySize* pty, CubChild* child, char* err, long errcap);
+extern fn int cub_os_pty_resize(int fd, CubPtySize* size);
+extern fn int cub_os_pty_busy(int fd, int pid);
 extern fn long cub_os_read(int fd, char* buf, long len);
 extern fn long cub_os_write(int fd, char* buf, long len);
 extern fn long cub_os_readable(int fd);
 extern fn int cub_os_reap(int pid, int block, int* code, int* sig);
-extern fn int cub_os_term_group(int pgrp);
+extern fn int cub_os_term_group(int pgrp, int pty);
 extern fn void cub_os_kill_group(int pgrp);
 extern fn int cub_os_group_alive(int pgrp);
+
+// The size of a pseudo-terminal, in cells and in pixels.
+struct CubPtySize
+{
+  int cols;
+  int rows;
+  int width;
+  int height;
+}
 
 struct ProcRing
 {
@@ -66,6 +77,8 @@ struct Proc
   int sig;
   double drain_at;    // after the end, open pipes are closed from this time on
   int turn;           // stream to deliver next
+  bool pty;           // stdin and stdout are a terminal; there is no stderr
+  Term* term;         // takes the output (api_term.c3); main thread only
 }
 
 // A killed group that gets KILL at `kill_at`, whether or not its handle is still in use.
@@ -492,7 +505,7 @@ fn void proc_shutdown()
   // Alone from here on. TERM, a short wait for the programs, then KILL.
   foreach (&p : g_procs)
   {
-    if (p.used && !p.finished()) cub_os_term_group(p.pid);
+    if (p.used && !p.finished()) cub_os_term_group(p.pid, p.pty ? 1 : 0);
   }
   double deadline = proc_now() + PROC_QUIT_MS;
   foreach (&p : g_procs)
@@ -554,6 +567,13 @@ fn bool proc_take_due()
 fn long cub_proc_start(char* args, long args_len, char* env, long env_len, char* cwd, int want_stdin,
                        char* err, long errcap) @export("cub_proc_start")
 {
+  return proc_launch(args, args_len, env, env_len, cwd, want_stdin, null, null, err, errcap);
+}
+
+// With `pty` the program runs on a terminal of that size and `term` takes its output.
+fn long proc_launch(char* args, long args_len, char* env, long env_len, char* cwd, int want_stdin,
+                    CubPtySize* pty, Term* term, char* err, long errcap)
+{
   if (args_len <= 0 || args == null || args[args_len - 1] != 0 || !valid_text(env, env_len)) return CUB_E_INVALID;
   if (env_len > 0 && env[env_len - 1] != 0) return CUB_E_INVALID;
   if (err == null || errcap <= 0) return CUB_E_INVALID;
@@ -571,10 +591,10 @@ fn long cub_proc_start(char* args, long args_len, char* env, long env_len, char*
   }
 
   CubChild child;
-  if (cub_os_spawn(args, args_len, env, env_len, cwd, want_stdin, &child, err, errcap) != 0) return CUB_E_IO;
+  if (cub_os_spawn(args, args_len, env, env_len, cwd, want_stdin, pty, &child, err, errcap) != 0) return CUB_E_IO;
 
   g_proc_mu.lock();
-  g_procs[slot] = { .used = true, .pid = child.pid, .pidfd = child.pidfd, .fd = child.fd };
+  g_procs[slot] = { .used = true, .pid = child.pid, .pidfd = child.pidfd, .fd = child.fd, .pty = pty != null, .term = term };
   proc_wake_pipe(g_proc_ctl[1]);
   g_proc_mu.unlock();
   return handle_encode(&g_proc_gens, slot);
@@ -649,7 +669,7 @@ fn int cub_proc_kill(long handle) @export("cub_proc_kill")
   p.killed = true;
   p.drop_output();
   p.drop_input();
-  if (cub_os_term_group(p.pid) != 0)
+  if (cub_os_term_group(p.pid, p.pty ? 1 : 0) == 0)
   {
     if (g_doomed_len == MAX_PROCS)
     {
@@ -663,11 +683,30 @@ fn int cub_proc_kill(long handle) @export("cub_proc_kill")
 }
 
 // Takes the next piece of output (copied to `out`, at most `cap` bytes) or the
-// next exit, going round the programs. 0 when nothing is waiting.
+// next exit, going round the programs. 0 when nothing is waiting. The output of a
+// program on a terminal goes there.
 fn int cub_proc_next(CubProcEvent* ev, char* out, long cap) @export("cub_proc_next")
 {
   if (ev == null || out == null || cap <= 0) return CUB_E_INVALID;
   if (!g_proc_running) return 0;
+  Term* term;
+  int rc = proc_next(ev, out, cap, &term);
+  if (term == null) return rc;
+  if (ev.kind == CUB_PROC_EXIT)
+  {
+    term.proc = 0;
+    return rc;
+  }
+  // Not under the lock: the terminal answers the program (cub_proc_write).
+  term.feed(out[:(sz)ev.len]);
+  ev.kind = CUB_PROC_TERM;
+  double next = proc_now() + TERM_FRAME_MS;
+  if (next > g_proc_next_frame) g_proc_next_frame = next;
+  return rc;
+}
+
+fn int proc_next(CubProcEvent* ev, char* out, long cap, Term** term)
+{
   g_proc_mu.lock();
   defer g_proc_mu.unlock();
   for (int k = 1; k <= MAX_PROCS; k++)
@@ -690,11 +729,13 @@ fn int cub_proc_next(CubProcEvent* ev, char* out, long cap) @export("cub_proc_ne
       p.turn = s ^ 1;
       g_proc_cursor = slot;
       *ev = { .handle = handle_encode(&g_proc_gens, slot), .kind = s == 0 ? CUB_PROC_STDOUT : CUB_PROC_STDERR, .len = (long)n };
+      *term = p.term;
       return 1;
     }
     if (p.finished())
     {
       *ev = { .handle = handle_encode(&g_proc_gens, slot), .kind = CUB_PROC_EXIT, .code = p.code, .signal = p.sig };
+      *term = p.term;
       proc_release(slot);
       g_proc_cursor = slot;
       return 1;
@@ -708,6 +749,33 @@ fn int cub_proc_next(CubProcEvent* ev, char* out, long cap) @export("cub_proc_ne
 fn double cub_proc_now() @export("cub_proc_now")
 {
   return proc_now();
+}
+
+// The terminal is going away: its program is told to end, and nothing of it is delivered but the exit.
+fn void proc_drop_term(long handle)
+{
+  Proc* p = proc_get(handle);
+  if (p == null) return;
+  p.term = null;
+  cub_proc_kill(handle);
+}
+
+fn void proc_resize_pty(long handle, CubPtySize* size)
+{
+  Proc* p = proc_get(handle);
+  if (p == null) return;
+  g_proc_mu.lock();
+  if (p.fd[1] >= 0) cub_os_pty_resize(p.fd[1], size);
+  g_proc_mu.unlock();
+}
+
+fn bool proc_pty_busy(long handle)
+{
+  Proc* p = proc_get(handle);
+  if (p == null) return false;
+  g_proc_mu.lock();
+  defer g_proc_mu.unlock();
+  return !p.exited && p.fd[1] >= 0 && cub_os_pty_busy(p.fd[1], p.pid) != 0;
 }
 
 // For runs without a window: sleeps until something is waiting (1), or until

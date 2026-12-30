@@ -288,6 +288,7 @@ const int CUB_EV_PROC       = 12; // programs have output or ended; cub_proc_nex
 const int CUB_PROC_STDOUT = 1;
 const int CUB_PROC_STDERR = 2;
 const int CUB_PROC_EXIT   = 3;
+const int CUB_PROC_TERM   = 4; // output that went to the program's terminal (api_term.c3)
 
 struct CubProcEvent
 {
@@ -296,7 +297,7 @@ struct CubProcEvent
   int code;    // EXIT: exit status, or 128 + signal
   int signal;  // EXIT: the signal that ended the program, else 0
   int reserved;
-  long len;    // STDOUT/STDERR: bytes copied
+  long len;    // STDOUT, STDERR: bytes copied; TERM: bytes there were
 }
 
 // Modifier bits.

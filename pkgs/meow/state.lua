@@ -35,12 +35,19 @@ function S.switch(buf, to)
     end
   end
   if to ~= S.NORMAL then modes.disable_minor(buf, S.BEACON) end
+  if buf.terminal and buf.terminal.typing ~= (to == S.INSERT) then cub.terminal.set_typing(buf, to == S.INSERT) end
 end
 
--- Gives a buffer the state it should have. Lists (Dired, help ...) get MOTION, all else NORMAL.
+-- Gives a buffer the state it should have. Lists (Dired, help ...) get MOTION, all else NORMAL;
+-- a terminal INSERT while its program has the keys.
 function S.ensure(buf)
   -- In a prompt the current buffer is the prompt's own, where keys must type.
   if not buf or cub.prompt.active() then return end
+  if buf.terminal then
+    local want = buf.terminal.typing and S.INSERT or S.NORMAL
+    if not S.is(buf, want) then S.switch(buf, want) end
+    return
+  end
   local list = buf.special and buf.read_only
   if list and not S.options.motion then return end
   if list then

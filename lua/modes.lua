@@ -426,9 +426,19 @@ end)
 M.define_segment("buffer_name", "left", 20, function(v)
   return (v.buf.name:gsub("%%", "%%%%"))
 end)
-M.define_segment("line_column", "right", 10, function() return "Ln %l, Col %c" end)
-M.define_segment("position", "right", 20, function() return "%p" end)
-M.define_segment("line_count", "right", 30, function() return "%L lines" end)
+-- While the keys go to the program of a terminal there is no point; its title is shown instead.
+local function typing(v)
+  local t = v.buf.terminal
+  return t and t.typing and t or nil
+end
+
+M.define_segment("line_column", "right", 10, function(v)
+  local t = typing(v)
+  if t then return t.title and t.title ~= "" and t.title:gsub("%c", " "):gsub("%%", "%%%%") or nil end
+  return "Ln %l, Col %c"
+end)
+M.define_segment("position", "right", 20, function(v) return not typing(v) and "%p" or nil end)
+M.define_segment("line_count", "right", 30, function(v) return not typing(v) and "%L lines" or nil end)
 M.define_segment("region_size", "right", 40, function(v)
   local s, e = v:selection()
   if not s then return nil end

@@ -67,6 +67,7 @@ struct Composed
   bool bg_pill;
   bool has_ul_color;
   bool inverse;
+  bool strike; // only terminals have it (TERM_STRIKE)
   UlStyle underline;
   uint style; // FONT_BOLD | FONT_ITALIC
   int family;
@@ -110,7 +111,8 @@ fn void faces_reset()
 
 fn Face* face_get(int id)
 {
-  if (id <= 0 || id >= MAX_FACES) return null;
+  if (id >= MAX_FACES) return term_face(id - MAX_FACES);
+  if (id <= 0) return null;
   Face* f = &g_faces[id];
   return f.set ? f : null;
 }
@@ -289,6 +291,7 @@ fn void Composed.overlay_composed(&self, Composed* top)
     self.ul_color = top.ul_color;
   }
   if (top.inverse) self.inverse = true;
+  if (top.strike) self.strike = true;
   if (top.family != 0) self.family = top.family;
   if (top.scale != 0.0f) self.scale = top.scale;
   self.style |= top.style;
@@ -331,6 +334,7 @@ fn void SpanCursor.advance(&self, long pos)
     Face* f = face_get(s.face);
     if (!f) continue;
     if (f.flags & CUB_FACE_INVERSE) c.inverse = true;
+    if (f.flags & TERM_STRIKE) c.strike = true;
     // Bold and italic have no "off" value, so the highest span setting each wins
     // and the others add nothing.
     c.style |= face_style(f.flags);

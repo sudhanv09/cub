@@ -11,6 +11,7 @@ See [DESIGN.md](DESIGN.md) for architecture and internals.
 - **Emacs-first editing (with optional CUA & modal):** Default Emacs keybindings (`cub.config.keys = "cua"` for CUA), structural pair/expression editing (`C-c s`), undo/redo with region undo & goto-last-change, kill ring, macros, registers, rectangles, narrowing, code folding, and interruptible Lua (`C-g` stops stuck scripts/hooks cleanly).
 - **Completion & discovery:** Orderless fuzzy matching with live annotations and previews across prompts, buffers, lines, files, and symbols; in-buffer completion while typing; contextual actions (`C-.`); which-key; and full `C-h` introspection (`C-h t` tutorial, `C-h f`, `C-h v`, `C-h k`).
 - **Code & IDE:** Tree-sitter syntax highlighting, folding, and structural selection (Lua, C3, C, JSON, TOML, YAML, Markdown, Python, Rust, Go); multi-server LSP (completion, diagnostics, hover, definitions, references, rename, formatting); project search (`rg` / `fd`), compile (`C-c c`), occur, and merge-conflict resolution (`C-c ^`).
+- **Terminal (`C-c t`):** Shells, REPLs, `lazygit` and coding agents in a buffer, on Ghostty's terminal emulation, one per project (`C-u C-c t` for more). Every key goes to the program, `Escape` too, but `C-x` and `M-x` (`terminal.cub_keys`). `S-escape` gives the keys back to cub: the output with its scrollback is then text to search, select and copy, and `RET` opens the `file:line` at point. `M-x terminal_type` goes back. With `meow` these are `NORMAL` and `INSERT`, `i` goes back, and `C-x` and `M-x` are the program's as well. `C-S-v` pastes.
 - **Git & jj (`C-x g`, `C-x v`):** Status, hunk/line staging, commit, pull/push, log, branches/bookmarks, blame, and gutter diff marks.
 - **Files & safety:** Native Dired & inline batch renaming (`wdired`), atomic temp-file saves, autosave recovery, `.editorconfig` and `.dir-locals.lua`, and automatic 3-way merging when files change on disk.
 - **Org, Markdown & notes:** Outlining, folding, auto-aligning tables, checkboxes, inline images, hidden markup, prose/variable-pitch mode, Org todos & repeating dates, agenda (`C-c a`), and notes/journal (`C-c n`).
@@ -48,11 +49,10 @@ From a source checkout: `cp -r share ~/.local/`. The entry starts `cub` from you
 
 ## Build & Test
 
-Requires the [C3 compiler](https://c3-lang.org/) (`c3c`), a C compiler, `make`, and Wayland/X11 dev libraries (`wayland-client`, `wayland-cursor`, `wayland-egl`, `xkbcommon`, `X11`). LuaJIT is vendored in `vendor/luajit` and linked statically.
+Requires the [C3 compiler](https://c3-lang.org/) (`c3c`), a C compiler, `make`, and Wayland/X11 dev libraries (`wayland-client`, `wayland-cursor`, `wayland-egl`, `xkbcommon`, `X11`). LuaJIT is vendored in `vendor/luajit` and linked statically. So is libghostty-vt, which `scripts/build.sh` downloads (`curl`): prebuilt for 64-bit Linux where there is such a build of the version, else as source that is built with [Zig](https://ziglang.org/download/) 0.17 (in `PATH`, or `ZIG=/path/to/zig`).
 
 ```sh
-scripts/build_luajit.sh     # once: builds vendor/luajit/src/libluajit.a
-scripts/build_grammars.sh   # once: builds the Tree-sitter grammars in vendor/grammars
+scripts/build.sh            # once: builds LuaJIT, the Tree-sitter grammars and libghostty-vt
 c3c build                   # -> build/cub
 scripts/test.sh             # fast parallel C3 + Lua test suite
 c3c test                    # full suite with leak checks

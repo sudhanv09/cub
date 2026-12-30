@@ -25,6 +25,8 @@ eq(ffi.sizeof("CubFamily"), 32, "CubFamily size")
 eq(ffi.sizeof("CubSpan"), 24, "CubSpan size")
 eq(ffi.sizeof("CubInline"), 32, "CubInline size")
 eq(ffi.sizeof("CubLineMark"), 16, "CubLineMark size")
+eq(ffi.sizeof("CubTermInfo"), 40, "CubTermInfo size")
+eq(ffi.sizeof("CubTermText"), 56, "CubTermText size")
 eq(ffi.offsetof("CubLineMark", "line"), 0)
 eq(ffi.offsetof("CubLineMark", "face"), 8)
 eq(ffi.offsetof("CubInline", "text"), 8)
@@ -39,6 +41,7 @@ local proc_h
 os.execute("rm -rf " .. tmp .. " && mkdir -p " .. tmp)
 
 local b, view, watch
+local term, term_buf, term_view
 local text = "alpha\n\tbéta\ngamma"
 
 local checks = {
@@ -766,6 +769,134 @@ local checks = {
   cub_proc_kill = function()
     eq(C.cub_proc_kill(proc_h), -1, "the handle ended with its exit")
   end,
+  -- A terminal whose program waits; what it "writes" comes from cub_term_print.
+  cub_term_open = function()
+    local err, p = ffi.new("char[256]"), ffi.new("int64_t[1]")
+    local args = "cat\0"
+    term = C.cub_term_open(args, #args, "", 0, nil, 20, 5, 100, p, err, 256)
+    assert(n(term) > 0 and n(p[0]) > 0, ffi.string(err))
+    eq(n(C.cub_term_open(args, #args, "", 0, nil, 0, 5, 100, p, err, 256)), -7)
+    eq(n(C.cub_term_open(args, #args, "", 0, nil, 20, 5, 100, nil, err, 256)), -7)
+    args = "cub-no-such-program\0"
+    eq(n(C.cub_term_open(args, #args, "", 0, nil, 20, 5, 100, p, err, 256)), -3)
+    term_buf = C.cub_buf_new()
+    term_view = C.cub_view_new(term_buf)
+  end,
+  cub_term_print = function()
+    local s = "\27]2;title\7\7one two\r\n" .. ("x"):rep(25)
+    eq(C.cub_term_print(term, s, #s), 0)
+    eq(C.cub_term_print(term, nil, 2), -7)
+    eq(C.cub_term_print(0, s, #s), -1)
+  end,
+  cub_term_news = function()
+    eq(C.cub_term_news(term), 3, "bell and title")
+    eq(C.cub_term_news(term), 0, "taken")
+    eq(C.cub_term_news(0), -1)
+  end,
+  cub_term_string = function()
+    local out = ffi.new("const char*[1]")
+    eq(n(C.cub_term_string(term, 2, out)), 5)
+    eq(ffi.string(out[0], 5), "title")
+    eq(n(C.cub_term_string(term, 1, out)), -7)
+    eq(n(C.cub_term_string(term, 2, nil)), -7)
+    eq(n(C.cub_term_string(0, 2, out)), -1)
+  end,
+  cub_term_text = function()
+    local t = ffi.new("CubTermText")
+    eq(C.cub_term_text(term, 0, t), 0)
+    eq(ffi.string(t.text, n(t.len)), "one two\n" .. ("x"):rep(20) .. "\n" .. ("x"):rep(5))
+    eq(n(t.dropped), 0)
+    eq(n(t.kept), 0)
+    eq(n(t.top), 0)
+    eq(n(t.cursor_row), 2)
+    eq(n(t.cursor_col), 5)
+    eq(C.cub_term_text(term, 1, nil), -7)
+    eq(C.cub_term_text(0, 0, t), -1)
+  end,
+  cub_term_row_wrapped = function()
+    eq(C.cub_term_row_wrapped(term, 0), 0)
+    eq(C.cub_term_row_wrapped(term, 1), 1)
+    eq(C.cub_term_row_wrapped(term, 99), 0)
+    eq(C.cub_term_row_wrapped(term, -1), 0)
+    eq(C.cub_term_row_wrapped(0, 0), 0)
+  end,
+  cub_term_resize = function()
+    eq(C.cub_term_resize(term, 30, 4), 0)
+    eq(C.cub_term_resize(term, 0, 4), -7)
+    eq(C.cub_term_resize(0, 30, 4), -1)
+  end,
+  cub_term_info = function()
+    local i = ffi.new("CubTermInfo")
+    eq(C.cub_term_info(term, i), 0)
+    eq(i.cols, 30)
+    eq(i.rows, 4)
+    eq(i.alt + i.mouse + i.held, 0)
+    eq(C.cub_term_info(term, nil), -7)
+    eq(C.cub_term_info(0, i), -1)
+  end,
+  cub_term_colors = function()
+    eq(C.cub_term_colors(term, 0xffffff, 0, 0xff0000, nil), 0)
+    eq(C.cub_term_colors(term, 0xffffff, 0, 0xff0000, ffi.new("unsigned int[16]")), 0)
+    eq(C.cub_term_colors(0, 0, 0, 0, nil), -1)
+  end,
+  cub_term_scroll = function()
+    eq(C.cub_term_scroll(term, 0), 0)
+    eq(C.cub_term_scroll(term, 1000000), 0)
+    eq(C.cub_term_scroll(term, -1), 0)
+    eq(C.cub_term_scroll(0, 0), -1)
+  end,
+  cub_term_busy = function()
+    eq(C.cub_term_busy(term), 0)
+    eq(C.cub_term_busy(0), 0)
+  end,
+  cub_term_key = function()
+    eq(C.cub_term_key(term, "up", 2, 0), 1)
+    eq(C.cub_term_key(term, "f12", 3, 0), 1)
+    eq(C.cub_term_key(term, "nokey", 5, 0), 0)
+    eq(C.cub_term_key(term, "foo", 3, 0), 0)
+    eq(C.cub_term_key(term, "", 0, 0), -7)
+    eq(C.cub_term_key(0, "up", 2, 0), -1)
+  end,
+  cub_term_type = function()
+    eq(C.cub_term_type(term, "a", 1), 0)
+    eq(C.cub_term_type(term, "", 0), 0)
+    eq(C.cub_term_type(term, nil, 1), -7)
+    eq(C.cub_term_type(0, "a", 1), -1)
+  end,
+  cub_term_paste = function()
+    eq(C.cub_term_paste(term, "a b", 3), 0)
+    eq(C.cub_term_paste(term, nil, 1), -7)
+    eq(C.cub_term_paste(0, "a", 1), -1)
+  end,
+  cub_term_mouse = function()
+    eq(C.cub_term_mouse(term, term_view, 0, 1, 0, 5, 5, 1), 0)
+    eq(C.cub_term_mouse(term, term_view, 0, 6, 0, 5, 5, 1), -7)
+    eq(C.cub_term_mouse(term, term_view, 3, 1, 0, 5, 5, 1), -7)
+    eq(C.cub_term_mouse(term, 0, 0, 1, 0, 5, 5, 1), -1)
+  end,
+  cub_term_focus = function()
+    eq(C.cub_term_focus(term, 1), 0)
+    eq(C.cub_term_focus(0, 1), -1)
+  end,
+  cub_view_grid = function()
+    local cols, rows = ffi.new("int[1]"), ffi.new("int[1]")
+    eq(C.cub_view_grid(term_view, cols, rows), 0)
+    eq(C.cub_view_grid(term_view, nil, rows), -7)
+    eq(C.cub_view_grid(0, cols, rows), -1)
+  end,
+  cub_view_set_term = function()
+    eq(C.cub_view_set_term(term_view, term, 1), 0)
+    eq(C.cub_view_set_term(term_view, term, 3), -7)
+    eq(C.cub_view_set_term(term_view, 0, 1), -1)
+    eq(C.cub_view_set_term(0, term, 1), -1)
+  end,
+  cub_term_free = function()
+    eq(C.cub_term_free(term), 0)
+    eq(C.cub_term_free(term), -1, "double free")
+    C.cub_ui_redraw() -- the view still names it
+    eq(C.cub_view_free(term_view), 0)
+    eq(C.cub_buf_free(term_buf), 0)
+  end,
   cub_sys_display_scale = function()
     assert(math.abs(C.cub_sys_display_scale() - 1.0) < 1e-6, "headless scale is 1")
   end,
@@ -961,6 +1092,10 @@ local run_order = {
   "cub_buf_free", "cub_sys_quit",
   "cub_proc_start", "cub_proc_pid", "cub_proc_write", "cub_proc_pending", "cub_proc_close_stdin", "cub_proc_now",
   "cub_proc_wait", "cub_proc_next", "cub_proc_kill",
+  "cub_term_open", "cub_term_print", "cub_term_news", "cub_term_string", "cub_term_text", "cub_term_row_wrapped",
+  "cub_term_resize", "cub_term_info", "cub_term_colors", "cub_term_scroll", "cub_term_busy", "cub_term_key",
+  "cub_term_type", "cub_term_paste", "cub_term_mouse", "cub_term_focus", "cub_view_grid", "cub_view_set_term",
+  "cub_term_free",
 }
 eq(#run_order, #order, "run order covers every declared function")
 for _, name in ipairs(run_order) do checks[name]() end

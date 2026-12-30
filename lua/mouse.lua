@@ -65,6 +65,7 @@ local completion_list = require "completion_list"
 local completion_popup = require "completion_popup"
 local minibuffer = require "minibuffer"
 local smooth_scroll = require "smooth_scroll"
+local terminal = require "terminal"
 
 local M = {}
 
@@ -222,7 +223,7 @@ local function publish(v, always)
     return
   end
   published.view, published.a, published.b, published.gen = v.id, a, b, buf.gen
-  core.sys.primary_set(buf:read(a, b - a))
+  core.sys.primary_set(buf.copy_text and buf.copy_text(buf, a, b) or buf:read(a, b - a))
 end
 
 hooks.add("post_command", function()
@@ -299,6 +300,15 @@ local function select_units(v, mark, point, unit)
   if unit == 3 then v.follow = false end
 end
 
+-- A press on a terminal that is typed into only selects its window. Once the pointer moves, or at
+-- a double click, there is something to select: cub takes over, on the text that was on screen.
+local waiting = nil -- { win, ev } of such a press
+
+local function read_terminal(win)
+  terminal.set_typing(win.view.buf, false)
+  win.view:sync()
+end
+
 -- Places point (and the region) for a left press in v and begins the drag.
 local function press_text(v, win, ev)
   local pos = core.ui.pos_at(v.id, ev.x, ev.y)
@@ -371,6 +381,16 @@ local function press_left(ev)
       return
     end
     window.select(a)
+    local t = a.view.buf.terminal
+    if t and t.typing then
+      local again = click.view == a.view.id and ev.time_ms - click.time <= vars.get("double_click_time")
+      if not again then
+        click.count, click.time, click.x, click.y, click.view, click.buf = 1, ev.time_ms, ev.x, ev.y, a.view.id, a.view.buf
+        waiting = { win = a, x = ev.x, y = ev.y, mods = ev.mods, time_ms = ev.time_ms }
+        return
+      end
+      read_terminal(a)
+    end
     press_text(a.view, a, ev)
     drag.link = link
   end
@@ -392,6 +412,11 @@ local function press_middle(ev)
     window.select(a)
     v = a.view
   else
+    return
+  end
+  if v.buf.terminal then
+    local text = core.sys.primary_get()
+    if text ~= "" then terminal.paste(v.buf, text) end
     return
   end
   commands.run("mouse_yank_primary", v, core.ui.pos_at(v.id, ev.x, ev.y))
@@ -506,6 +531,15 @@ local function move_divider(ev)
 end
 
 local function move(ev)
+  if waiting then
+    local w = waiting
+    if math.abs(ev.x - w.x) <= core.ui.scale_px(CLICK_SLOP) and math.abs(ev.y - w.y) <= core.ui.scale_px(CLICK_SLOP) then return end
+    waiting = nil
+    if w.win.deleted or not w.win.view.buf.terminal then return end
+    read_terminal(w.win)
+    click.time = -math.huge
+    press_text(w.win.view, w.win, w)
+  end
   if not drag_alive() then return end
   if math.abs(ev.x - drag.x) > core.ui.scale_px(CLICK_SLOP) or math.abs(ev.y - drag.y) > core.ui.scale_px(CLICK_SLOP) then
     drag.moved = true
@@ -532,6 +566,7 @@ local function finish(released)
 end
 
 local function release(ev)
+  waiting = nil
   if not drag then return end
   -- The release may be elsewhere than the last motion seen; a click that stayed put must
   -- not select anything, even if the view scrolled under it.
@@ -578,6 +613,7 @@ local function scroll(ev)
   if not v then return end
   local per_step = vars.get("mouse_wheel_scroll_lines")
   local lines, cols = scroll_steps(ev.dy, per_step), scroll_steps(ev.dx, per_step)
+  if terminal.mouse_wheel(target, lines, ev) then return end
   if band(ev.mods, MOD_SHIFT) ~= 0 and cols == 0 then
     lines, cols = 0, lines
   elseif ev.dy ~= 0 then
@@ -597,8 +633,24 @@ function M.hover(ev)
   update_pointer(ev.x, ev.y)
 end
 
+-- Whether the program in the terminal under the pointer takes the event.
+local function for_terminal(ev)
+  local kind = ev.kind
+  if kind == EV.MOUSE_DOWN then
+    if minibuffer.active() then return false end
+    local what, win = hit(ev.x, ev.y)
+    return what == "text" and terminal.mouse_press(win, ev)
+  elseif kind == EV.MOUSE_MOVE then
+    return terminal.mouse_move(ev)
+  elseif kind == EV.MOUSE_UP then
+    return terminal.mouse_release(ev)
+  end
+  return false
+end
+
 function M.handle(ev)
   local kind = ev.kind
+  if for_terminal(ev) then return end
   if kind == EV.MOUSE_DOWN then
     if ev.button == 1 then
       finish(false)
@@ -621,6 +673,7 @@ function M.handle(ev)
     scroll(ev)
   elseif kind == EV.FOCUS then
     if ev.button == 0 then finish(false) end
+    terminal.focus(ev.button == 1)
   end
 end
 

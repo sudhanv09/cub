@@ -35,16 +35,20 @@
   ],
   "linker-search-paths": [
     "vendor/luajit/src",
-    "vendor/grammars"
+    "vendor/grammars",
+    "vendor/ghostty/lib"
   ],
   "linked-libraries": [
     "luajit",
     "grammars",
+    "ghostty-vt",
     "m",
     "dl"
   ],
   "link-args": [
-    "-Wl,--export-dynamic"
+    "-Wl,--export-dynamic",
+    "-Wl,--gc-sections",
+    "-Wl,--exclude-libs,libghostty-vt.a"
   ],
   "c-include-dirs": [
     "vendor/tree-sitter/lib/include",

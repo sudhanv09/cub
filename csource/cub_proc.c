@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <unistd.h>
 
 extern char** environ;
@@ -23,6 +24,15 @@ typedef struct
   int pidfd;
   int fd[3]; // our ends of stdin, stdout, stderr; -1 when there is none
 } CubChild;
+
+// The size of a pseudo-terminal, in cells and in pixels.
+typedef struct
+{
+  int cols;
+  int rows;
+  int width;
+  int height;
+} CubPtySize;
 
 void cub_os_close(int fd)
 {
@@ -117,11 +127,47 @@ static char** merge_env(const char* over, int64_t len)
   return envp;
 }
 
-// Starts argv[0] (looked up in PATH) in its own process group. Returns 0, or -1
-// with the reason in `err`.
-int cub_os_spawn(const char* args, int64_t args_len, const char* env, int64_t env_len,
-                 const char* cwd, int want_stdin, CubChild* child, char* err, int64_t errcap)
+int cub_os_pty_resize(int fd, const CubPtySize* size)
 {
+  struct winsize ws = { .ws_row = (unsigned short)size->rows, .ws_col = (unsigned short)size->cols,
+                        .ws_xpixel = (unsigned short)size->width, .ws_ypixel = (unsigned short)size->height };
+  return ioctl(fd, TIOCSWINSZ, &ws);
+}
+
+// Opens a pseudo-terminal: our end twice, for writing and for reading, as if it were two
+// pipes, and the name of the program's end. Returns 0 or an errno.
+static int open_pty(const CubPtySize* size, int* in, int* out, char* name, size_t cap)
+{
+  int fd = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+  if (fd < 0) return errno;
+  *out = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+  *in = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+  int rc = *out < 0 || *in < 0 || grantpt(fd) != 0 || unlockpt(fd) != 0 ? errno : ptsname_r(fd, name, cap);
+  struct termios tio;
+  if (!rc && tcgetattr(fd, &tio) == 0)
+  {
+    tio.c_iflag |= IUTF8; // so that the line editing of the kernel erases whole characters
+    tcsetattr(fd, TCSANOW, &tio);
+  }
+  if (!rc && cub_os_pty_resize(fd, size) != 0) rc = errno;
+  close(fd);
+  return rc;
+}
+
+// The program in the foreground of the terminal is not the one it was started with.
+int cub_os_pty_busy(int fd, int pid)
+{
+  pid_t front = tcgetpgrp(fd);
+  return front > 0 && front != pid;
+}
+
+// Starts argv[0] (looked up in PATH) in its own process group; with `pty` in a session of its
+// own on a new terminal of that size, which is then all three of its streams. Returns 0, or -1
+// with the reason in `err`.
+int cub_os_spawn(const char* args, int64_t args_len, const char* env, int64_t env_len, const char* cwd,
+                 int want_stdin, const CubPtySize* pty, CubChild* child, char* err, int64_t errcap)
+{
+  char tty[64];
   size_t argc = 0;
   char** argv = split(args, args_len, 0, &argc);
   char** envp = merge_env(env, env_len);
@@ -144,7 +190,11 @@ int cub_os_spawn(const char* args, int64_t args_len, const char* env, int64_t en
       goto done;
     }
   }
-  if (!rc && ((want_stdin && cloexec_pipe(in) != 0) || cloexec_pipe(out) != 0 || cloexec_pipe(errp) != 0))
+  if (!rc && pty)
+  {
+    rc = open_pty(pty, &in[1], &out[0], tty, sizeof tty);
+  }
+  else if (!rc && ((want_stdin && cloexec_pipe(in) != 0) || cloexec_pipe(out) != 0 || cloexec_pipe(errp) != 0))
   {
     rc = errno;
   }
@@ -155,10 +205,12 @@ int cub_os_spawn(const char* args, int64_t args_len, const char* env, int64_t en
     posix_spawn_file_actions_init(&actions);
     posix_spawnattr_init(&attr);
 
-    if (want_stdin) rc = posix_spawn_file_actions_adddup2(&actions, in[0], 0);
+    // Opened after setsid, the terminal becomes the controlling one.
+    if (pty) rc = posix_spawn_file_actions_addopen(&actions, 0, tty, O_RDWR, 0);
+    else if (want_stdin) rc = posix_spawn_file_actions_adddup2(&actions, in[0], 0);
     else rc = posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
-    if (!rc) rc = posix_spawn_file_actions_adddup2(&actions, out[1], 1);
-    if (!rc) rc = posix_spawn_file_actions_adddup2(&actions, errp[1], 2);
+    if (!rc) rc = posix_spawn_file_actions_adddup2(&actions, pty ? 0 : out[1], 1);
+    if (!rc) rc = posix_spawn_file_actions_adddup2(&actions, pty ? 0 : errp[1], 2);
     if (!rc && cwd) rc = posix_spawn_file_actions_addchdir_np(&actions, cwd);
     if (!rc) rc = posix_spawn_file_actions_addclosefrom_np(&actions, 3);
 
@@ -168,7 +220,7 @@ int cub_os_spawn(const char* args, int64_t args_len, const char* env, int64_t en
     posix_spawnattr_setsigdefault(&attr, &all);
     posix_spawnattr_setsigmask(&attr, &none);
     posix_spawnattr_setpgroup(&attr, 0);
-    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
+    posix_spawnattr_setflags(&attr, (short)((pty ? POSIX_SPAWN_SETSID : POSIX_SPAWN_SETPGROUP) | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK));
 
     // Reports the failure of exec and of the file actions as its result.
     if (!rc) rc = posix_spawnp(&pid, argv[0], &actions, &attr, argv, envp);
@@ -257,7 +309,8 @@ int cub_os_reap(int pid, int block, int* code, int* sig)
   return 1;
 }
 
-// 1 when the group still had a member.
-int cub_os_term_group(int pgrp) { return kill(-pgrp, SIGTERM) == 0; }
+// Asks the group to end; an interactive shell ignores TERM, but not that its terminal hung up.
+// 0 when the group had a member.
+int cub_os_term_group(int pgrp, int pty) { return kill(-pgrp, pty ? SIGHUP : SIGTERM); }
 void cub_os_kill_group(int pgrp) { kill(-pgrp, SIGKILL); }
 int cub_os_group_alive(int pgrp) { return kill(-pgrp, 0) == 0; }

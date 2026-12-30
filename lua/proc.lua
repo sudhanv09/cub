@@ -22,6 +22,9 @@
 --                     callback runs afterwards, on_exit does
 --   p.running         false from the moment on_exit is called
 --   p.pid
+--   proc.start_terminal{ cmd, cwd, env, cols, rows, scrollback, on_output, on_exit }
+--                     -> p, terminal | nil, message    the program's streams are a terminal
+--     (lua/terminal.lua); on_output() after some of its output went there
 --   proc.run{ cmd, cwd, env, stdin } -> { code, signal, out, err } | nil, message
 --     Only inside a command: yields until the program has ended. Meanwhile keys and
 --     clicks are held and handled afterwards; C-g (or Escape) kills the program and
@@ -87,12 +90,10 @@ local function packed(what, s)
   return s .. "\0"
 end
 
-function M.start(opts)
-  local cmd, stdin = opts.cmd, opts.stdin
-  if type(cmd) ~= "table" or cmd[1] == nil then error("proc.start: cmd must be an argv array", 2) end
-  if stdin ~= nil and stdin ~= true and type(stdin) ~= "string" then
-    error("proc.start: stdin must be a string, true or nil", 2)
-  end
+-- cmd and env as C takes them.
+local function pack(opts)
+  local cmd = opts.cmd
+  if type(cmd) ~= "table" or cmd[1] == nil then error("proc.start: cmd must be an argv array", 3) end
   local args, env = {}, {}
   for i = 1, #cmd do args[i] = packed("cmd[" .. i .. "]", cmd[i]) end
   for name, value in pairs(opts.env or {}) do
@@ -102,8 +103,28 @@ function M.start(opts)
     env[#env + 1] = packed("env name", name):sub(1, -2) .. "=" .. packed("env." .. name, value)
   end
   if opts.cwd ~= nil then packed("cwd", opts.cwd) end
+  return table.concat(args), table.concat(env)
+end
 
-  local handle, message = C.start(table.concat(args), table.concat(env), opts.cwd, stdin ~= nil)
+function M.start_terminal(opts)
+  local args, env = pack(opts)
+  local id, handle = core.term.open(args, env, opts.cwd, opts.cols, opts.rows, opts.scrollback)
+  if not id then return nil, handle end
+  local p = setmetatable({
+    handle = handle, name = opts.cmd[1], pid = C.pid(handle), running = true, killed = false, partial = {},
+    on_output = opts.on_output, on_exit = opts.on_exit,
+  }, Process)
+  jobs[handle] = p
+  return p, id
+end
+
+function M.start(opts)
+  local cmd, stdin = opts.cmd, opts.stdin
+  if stdin ~= nil and stdin ~= true and type(stdin) ~= "string" then
+    error("proc.start: stdin must be a string, true or nil", 2)
+  end
+  local args, env = pack(opts)
+  local handle, message = C.start(args, env, opts.cwd, stdin ~= nil)
   if not handle then return nil, message end
   local p = setmetatable({
     handle = handle,
@@ -190,6 +211,9 @@ function M.pump()
     if kind == C.EXIT then
       jobs[handle] = nil
       ended(p, a, b)
+    elseif kind == C.TERM then
+      bytes = bytes + a
+      call(p, p.on_output)
     else
       bytes = bytes + #a
       output(p, kind, a)

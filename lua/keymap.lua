@@ -613,6 +613,21 @@ local function feed(key)
   end
 end
 
+-- keymap.capture(ev, key, char) -> taken: set by lua/terminal.lua, asked about every KEY and TEXT
+-- event before the maps are, unless a prompt, a popup or a started key sequence is waiting for it.
+-- char: the character a KEY event is going to send as TEXT, too.
+M.capture = nil
+
+local function captured(ev, key, ch)
+  if not M.capture or rks or #pending > 0 then return false end
+  for i = 1, #stack do
+    if stack[i] ~= transient then return false end
+  end
+  if not M.capture(ev, key, ch) then return false end
+  end_transient()
+  return true
+end
+
 local function handle_key(ev, expect)
   local key = M.key_of(ev)
   local name = ffi.string(ev.key, ev.key_len)
@@ -624,6 +639,8 @@ local function handle_key(ev, expect)
     M.swallowed = true
     return
   end
+
+  if captured(ev, key, ch) then return end
 
   if rks then
     if key == "C-g" then
@@ -674,6 +691,8 @@ local function handle_text(ev, expect)
     M.swallowed = true
     return
   end
+
+  if captured(ev) then return end
 
   if rks then
     rks_feed(single and key_of_char(text) or text)

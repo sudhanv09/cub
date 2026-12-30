@@ -1166,6 +1166,88 @@ fn void Renderer.blit_glyph_run(&self, CInt cp, int cursor_x, int baseline, char
   }
 }
 
+// Lines and blocks that go on in the row above (1) or below (2): the bits for cp.
+fn int box_reach(uint cp)
+{
+  switch (cp)
+  {
+    case 0x2502..0x2503:
+    case 0x251C..0x252B:
+    case 0x253C..0x254B:
+    case 0x2551:
+    case 0x255E..0x2563:
+    case 0x256A..0x256C:
+    case 0x257D:
+    case 0x257F:
+    case 0x2588..0x2590:
+    case 0x2595:
+    case 0x2599..0x259C:
+    case 0x259E..0x259F:
+      return 3;
+    case 0x250C..0x2513:
+    case 0x252C..0x2533:
+    case 0x2552..0x2557:
+    case 0x2564..0x2566:
+    case 0x256D..0x256E:
+    case 0x2577:
+    case 0x257B:
+    case 0x2581..0x2587:
+    case 0x2596..0x2597:
+      return 2;
+    case 0x2514..0x251B:
+    case 0x2534..0x253B:
+    case 0x2558..0x255D:
+    case 0x2567..0x2569:
+    case 0x256F..0x2570:
+    case 0x2575:
+    case 0x2579:
+    case 0x2580:
+    case 0x2594:
+    case 0x2598:
+    case 0x259D:
+      return 1;
+  }
+  return 0;
+}
+
+// After the glyph of a line or block: carries its ends on to the edges of the row, which a font
+// leaves free, so that the lines of a terminal's rows meet.
+fn void Renderer.stretch_box(&self, uint cp, int cursor_x, int baseline, int y_top, int row_h, char[3] fg_rgb, Clip clip, RunFont* run)
+{
+  int reach = box_reach(cp);
+  if (reach == 0) return;
+  CachedGlyph* g = self.get_glyph(font_source(run.family, run.style, (CInt)cp), (CInt)cp, run.size, run.natural);
+  if (g.w <= 0 || g.h <= 2) return;
+  int gx0 = cursor_x + g.x0;
+  int gy0 = baseline + g.y0;
+  uint fg = 0xFF000000 | ((uint)fg_rgb[0] << 16) | ((uint)fg_rgb[1] << 8) | (uint)fg_rgb[2];
+  Clip c = self.bound(clip).meet({ gx0, y_top, gx0 + g.w, y_top + row_h });
+  for (int y = c.y0; y < c.y1; y++)
+  {
+    // The outermost rows of the glyph may be half covered: those next to them are the line.
+    int from;
+    if (y <= gy0 && (reach & 1) != 0)
+    {
+      from = 1;
+    }
+    else if (y >= gy0 + g.h - 1 && (reach & 2) != 0)
+    {
+      from = g.h - 2;
+    }
+    else
+    {
+      continue;
+    }
+    char* cover = g.bitmap.ptr + from * g.w;
+    uint* out = (uint*)self.pixels.ptr + (sz)y * self.fb_w;
+    for (int x = c.x0; x < c.x1; x++)
+    {
+      uint alpha = cover[x - gx0];
+      if (alpha != 0) out[x] = blend_pixel(fg, out[x], alpha, self.raw_blend);
+    }
+  }
+}
+
 // Draws a glyph leaning right by a fifth of the height over `pivot`, the row that stays in
 // place. Each row moves by a fraction of a pixel, spread over two.
 fn void Renderer.blit_slanted(&self, CachedGlyph* g, int gx0, int gy0, int pivot, uint fg, Clip clip)
@@ -1525,6 +1607,11 @@ fn void Renderer.draw_cursor(&self, int x, int y_top, int cell_w, UiConfig* cfg,
     return;
   }
   self.draw_text_rect_h(x, cy, cfg.cursor_style == BLOCK ? cell : bar, box_h, cfg.cursor, layout);
+}
+
+fn void Renderer.draw_strike(&self, int x, int w, int baseline, char[3] rgb, Clip clip)
+{
+  self.draw_rect(x, baseline - self.ascent_px * 3 / 10, w, scale_px(1, g_display_scale), rgb, clip);
 }
 
 // Underline under one cell, kept inside the row. In logical pixels: LINE is a
@@ -2836,6 +2923,7 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
     {
       self.draw_underline(c.underline, cell_x, w, y_top, c.has_ul_color ? c.ul_color : fg, layout, row_h, row_baseline);
     }
+    if (c != null && c.strike) self.draw_strike(cell_x, w, row_baseline, fg, layout.clip_text);
     // The run's font box for the cursor: the layout run when one is live,
     // the paint face's otherwise (mono views), else the row.
     RunFont* run_ptr = &it.run;
@@ -2889,6 +2977,7 @@ fn void Renderer.draw_view(&self, VisualRow[] rows, CubViewState* st, TextBuf* t
           if (w > 0)
           {
             self.blit_glyph_run((CInt)cp, cell_x, row_baseline, draw_fg, layout.clip_text, &draw_run);
+            if (cfg.terminal) self.stretch_box(cp, cell_x, row_baseline, y_top, row_h, draw_fg, layout.clip_text, &draw_run);
           }
           else
           {

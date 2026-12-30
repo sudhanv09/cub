@@ -224,6 +224,7 @@ cub = {
   inline = require "inline",
   macro = require "cmd.macro",
   kill = require "cmd.kill",
+  terminal = require "terminal",
   sexp = require "cmd.sexp",
   which_key = require "which_key",
   sources = require "completion_sources",

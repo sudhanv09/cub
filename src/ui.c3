@@ -25,6 +25,7 @@ struct UiConfig
   bool show_scrollbar;
   int tab_width; // columns per tab stop, measured from the line origin
   int family;    // base font family of the view (0 = CUB_FAMILY_DEFAULT)
+  bool terminal; // the text of a terminal: lines and blocks fill their rows
   SpanSet* layout_spans; // scaled faces over the buffer; null = none, so the
                          // monospace fast path never walks a span set
   InlineSet* inl;        // the view's inline text; null = none

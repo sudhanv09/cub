@@ -99,6 +99,7 @@ The ABI types and the full function list live in [src/api_types.c3](src/api_type
 | `api_text.c3`, `api_sys.c3`, `api_ui.c3` | The `cub_*` exports: text and filesystem operations, platform, pixels/views/faces/spans |
 | `csource/cub_fs.c` | Portable POSIX filesystem helpers (`lstat`, `readlink`, `renameat2`/no-overwrite rename, streamed copy, `mkdir`/`rmdir`, `chmod`, `symlink`, `touch`, `getpwuid`/`getgrgid`) |
 | `api_proc.c3`, `csource/cub_proc.c` | Background programs (§12): reader thread, bounded output, stdin queue, kills; spawn, pipes, reaping and signals |
+| `api_term.c3`, `ghostty_c.c3` | Terminals (§20): the grid, drawing it, its rows as text, input; bindings to libghostty-vt |
 | `rope.c3`, `utf8.c3`, `grapheme.c3`, `unicode_tables.c3` | `TextBuf` SumTree, UTF-8 helpers, grapheme clusters and display width, generated Unicode tables |
 | `spans.c3` | `SpanSet`, overlap validation (`<= 32`), `SpanCursor` boundary-only face composition |
 | `inline.c3` | `InlineSet`: a view's text that is not in the buffer, hidden ranges, pictures (§19); measured and drawn by `render.c3` |
@@ -283,7 +284,7 @@ family draws text with per-run fonts.
 
 `lua/proc.lua` (API in its header) over `src/api_proc.c3`; grep, Git and LSP build on it.
 
-- **Start** is `posix_spawnp` (never `fork` by hand in a process with threads): argv without a shell, own process group, chosen cwd and environment, default signal handlers and empty mask, `closefrom(3)`, stdin a pipe or `/dev/null`. A missing program or directory is the result of the start, not an exit code. Our ends are close-on-exec and non-blocking; a `pidfd` per program reports its end, so there is no `SIGCHLD` handler.
+- **Start** is `posix_spawnp` (never `fork` by hand in a process with threads): argv without a shell, own process group, chosen cwd and environment, default signal handlers and empty mask, `closefrom(3)`, stdin a pipe or `/dev/null` (or all three a pseudo-terminal, §20). A missing program or directory is the result of the start, not an exit code. Our ends are close-on-exec and non-blocking; a `pidfd` per program reports its end, so there is no `SIGCHLD` handler.
 - **One reader thread**, started with the first program, polls every pipe and pidfd plus a control pipe. It alone closes descriptors after the start. It has no periodic wakeup: the only timeouts are a pending grace or `KILL` deadline, so silent programs cost nothing.
 - **Bounded memory:** each output stream has a 256 KB ring; a full ring is not polled, the pipe fills and the program waits. `EPIPE` closes stdin (`SIGPIPE` is caught in cub and default in programs). Unbounded by design, because nothing may be lost: the queue for stdin (as large as what Lua writes), the output `proc.run` collects, and with `lines = true` a line that has no newline yet.
 - **Delivery:** the thread wakes the loop with `gfx::wake`, repeated until the loop has looked (on Wayland a wake from another thread can be lost). The loop dispatches `CUB_EV_PROC` at most every 8 ms; `proc.pump` takes pieces of at most 64 KB, at most 256 KB per event and none after 2 ms in callbacks, going round the programs, so keys are handled between pieces. When output is already due the loop polls the display instead of waiting. `--batch`, `--screen` and `proc.wait` use `cub_proc_wait` and the same event.
@@ -428,6 +429,22 @@ Text a view shows but the buffer does not have: type hints and messages. Point, 
 - **`HIDE` ranges (0.7.5)**: clusters starting in one take no width and are not drawn; `LineIter` steps over them like any other, so everything that measures agrees. A view with hidden text lays out as if the text were deleted (`test_inline_hidden_like_deleted`), except that the hidden end of a line stays on the row before it and hidden spaces are no place to wrap. An `AT` item inside shows in the text's place (bullets) and is selected with it. Line breaks are never hidden.
 - **`IMAGE` items (0.7.5)**: a picture below the last row of its line; its height is part of that row's `height` and also in `below`, which text, cursor and selection leave out. Fold headers show none.
 - **Lua** (`lua/inline.lua`): named groups per buffer or view, like decoration namespaces. Items of buffer groups stay with their character (an insert at pos moves them, deleting the character removes them; undo does not bring them back). Only the visible lines and a page on either side are pushed. Vertical motion keeps the column seen (`View:visual_column`), except in a rectangle, which is made of buffer columns.
+
+---
+
+## 20. Terminals
+
+`lua/terminal.lua` (API in its header) over `src/api_term.c3`, on §12 for the program and libghostty-vt for what its output means.
+
+- **The library** is linked statically and only its own functions are declared, in `ghostty_c.c3`; a test compares every struct and constant with what the library says about itself. The C ABI is stable for 1.x, the Zig version it is built with is not. `scripts/build.sh` has its version and checksums.
+- **The program** gets a pseudo-terminal as all of its streams, in a session of its own, so it is spawned like any other. Closing means `HUP` instead of `TERM`, which interactive shells ignore. Output goes from the ring into the terminal without passing Lua; Lua hears that there was some, at most every 16 ms.
+- **Two ways to show it.** While typing, a view draws the terminal's cells and the program's cursor. While reading, it draws its buffer like any other view, so point, search, selection and packages work; Lua keeps the text equal to scrollback and screen. Both put every character on the same pixel (tested), so going from one to the other moves nothing.
+- **The text** is brought up to date by the rows below the first one that was on screen last time; those above cannot change. Two tracked references into the library's rows tell how many rows have left the top. While there is a selection nothing is updated. In the background nothing is, either.
+- **Colors** of that text are not faces of the table of 255: the runs of each row are kept with the text, and the rows on screen become spans of faces that live for one frame.
+- **One render state** per terminal: an update takes the changes out of the terminal, so a second one would miss them.
+- **Unfinished frames** (synchronized output) leave the last one on screen, for a second at most.
+- **Keys** are taken before the keymaps, but after prompts, popups and started key sequences (`keymap.capture`). A character comes as `TEXT`; its `KEY` event is dropped.
+- **Lines and blocks** (U+2500 to U+259F) are carried on to the edges of their row, which fonts leave free.
 
 ---
 

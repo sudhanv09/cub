@@ -40,6 +40,7 @@ local MODULES = {
   "cmd.search_lines",
   "cmd.grep",    -- rg and fd (M-s r, M-s f)
   "cmd.compile",  -- shell commands and their places (C-c c)
+  "terminal",    -- programs in a terminal (C-c t)
   "cmd.notes",   -- Denote-style notes (C-c n)
   "cmd.macro",
   "cmd.register",

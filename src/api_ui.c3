@@ -72,7 +72,12 @@ struct UiView
   VisualRow[] rows;
   sz rows_len;
   RowCacheKey row_key;
+  long term;     // the terminal it shows (cub_view_set_term)
+  int term_show; // TERM_CELLS, TERM_TEXT; 0: none
+  uint flags;    // as given with the rect; rect.flags leaves out what a terminal does not have
 }
+
+fn uint UiView.view_flags(&self) => self.term_show != 0 ? self.flags & ~TERM_HIDDEN_PARTS : self.flags;
 
 // What the view's rows depend on: 0 without wrapping, else its column + 1.
 fn int UiView.wrap_key(&self) => self.state.wrap != 0 ? self.state.wrap_column + 1 : 0;
@@ -182,6 +187,7 @@ fn void ui_open_headless()
 
 fn void ui_close()
 {
+  term_free_all(); // their programs have ended (proc_shutdown)
   images_free();
   for (sz i = 0; i < MAX_VIEWS; i++)
   {
@@ -233,6 +239,7 @@ fn UiConfig view_cfg(UiState* u, UiView* v) @inline
   UiConfig cfg = u.cfg;
   cfg.tab_width = view_tab_width(u, v);
   cfg.family = v.state.family;
+  cfg.terminal = v.term_show != 0;
   if (v.styled)
   {
     cfg.pad_x = v.pad_x;
@@ -663,12 +670,24 @@ fn void ui_draw_view(UiState* u, UiView* v, CubViewRect* rect, String mode_left,
     u.r.draw_rect(rect.x, rect.y, rect.w, rect.h, bg);
   }
   TextBuf* text = api_buf(v.state.buf);
-  if (text != null)
+  Term* term = v.term_show != 0 ? term_get(v.term) : null;
+  if (term != null && v.term_show == TERM_CELLS)
+  {
+    UiLayout layout = u.r.view_layout(&vcfg, rect, 1, "");
+    u.r.draw_term(term, &vcfg, &layout);
+    u.r.draw_mode_line(mode_left, mode_right, null, 0, 0, &vcfg, &layout);
+    u.r.draw_dividers(&vcfg, &layout);
+  }
+  else if (text != null)
   {
     NarrowBounds nb = compute_narrow_bounds(text, v.narrowed, v.narrow_start, v.narrow_end);
     UiLayout layout = u.r.view_layout(&vcfg, rect, nb.line_count, v.prompt);
     ensure_rows(u, v, text, rect, &layout, &nb);
-    if (text.ts != null && v.rows_len > 0)
+    if (term != null && v.rows_len > 0)
+    {
+      term.text_colors(text, v.rows[0].line, v.rows[v.rows_len - 1].line, &v.syntax_spans);
+    }
+    else if (text.ts != null && v.rows_len > 0)
     {
       List{TsByteRange} ranges;
       ranges.init(mem);
@@ -742,6 +761,7 @@ fn void ui_draw(GfxWindow* win)
   UiState* u = ui_state();
   if (win != null) u.r.sync_size(win);
 
+  g_term_faces.clear();
   UiLayout window = u.r.layout(&u.cfg, 1);
   u.r.clear(u.cfg.bg);
   bool echo_visible = true;
@@ -1220,6 +1240,8 @@ fn int cub_view_set_rect(long view, CubViewRect* rect) @export("cub_view_set_rec
   if (v == null) return CUB_E_BAD_HANDLE;
   if (rect == null || rect.w < 0 || rect.h < 0) return CUB_E_INVALID;
   v.rect = *rect;
+  v.flags = rect.flags;
+  v.rect.flags = v.view_flags();
   ui_state().redraw = true;
   return CUB_OK;
 }

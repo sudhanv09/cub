@@ -83,6 +83,9 @@ local function confirm_kill(buf)
   if buf:is_dirty() and not buf.special then
     return prompt.yes_no("Kill modified buffer?")
   end
+  if buf.terminal and require("terminal").busy(buf) then
+    return prompt.yes_no("A program is running in " .. buf.name .. "; kill it?")
+  end
   return true
 end
 

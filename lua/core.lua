@@ -286,6 +286,48 @@ int     cub_proc_kill(int64_t proc);
 int     cub_proc_next(CubProcEvent* ev, char* out, int64_t cap);
 double  cub_proc_now(void);
 int     cub_proc_wait(double timeout_ms);
+
+typedef struct {
+  int64_t total;
+  int64_t top;
+  int cols;
+  int rows;
+  int alt;
+  int mouse;
+  int alt_scroll;
+  int held;
+} CubTermInfo;
+
+typedef struct {
+  int64_t dropped;
+  int64_t kept;
+  const char* text;
+  int64_t len;
+  int64_t top;
+  int64_t cursor_row;
+  int64_t cursor_col;
+} CubTermText;
+
+int64_t cub_term_open(const char* args, int64_t args_len, const char* env, int64_t env_len, const char* cwd,
+                      int cols, int rows, int64_t scrollback, int64_t* proc, char* err, int64_t errcap);
+int     cub_term_free(int64_t term);
+int     cub_term_resize(int64_t term, int cols, int rows);
+int     cub_term_colors(int64_t term, unsigned int fg, unsigned int bg, unsigned int cursor, const unsigned int* ansi);
+int     cub_term_info(int64_t term, CubTermInfo* info);
+int     cub_term_news(int64_t term);
+int64_t cub_term_string(int64_t term, int what, const char** out);
+int     cub_term_busy(int64_t term);
+int     cub_term_scroll(int64_t term, int64_t row);
+int     cub_term_text(int64_t term, int all, CubTermText* out);
+int     cub_term_row_wrapped(int64_t term, int64_t row);
+int     cub_term_print(int64_t term, const char* text, int64_t len);
+int     cub_term_key(int64_t term, const char* name, int64_t len, unsigned int mods);
+int     cub_term_type(int64_t term, const char* text, int64_t len);
+int     cub_term_paste(int64_t term, const char* text, int64_t len);
+int     cub_term_mouse(int64_t term, int64_t view, int action, int button, unsigned int mods, int x, int y, int pressed);
+int     cub_term_focus(int64_t term, int focused);
+int     cub_view_set_term(int64_t view, int64_t term, int show);
+int     cub_view_grid(int64_t view, int* cols, int* rows);
 int     cub_key_translate(unsigned int keysym, unsigned int base, unsigned int latin,
                           unsigned int mods, unsigned int composed, CubKeyResult* out);
 float   cub_display_scale_from_wayland(int scale_120);
@@ -723,7 +765,7 @@ end
 -- Background programs (use through lua/proc.lua)
 ---------------------------------------------------------------------------
 
-local proc = { STDOUT = 1, STDERR = 2, EXIT = 3, CHUNK = 64 * 1024 }
+local proc = { STDOUT = 1, STDERR = 2, EXIT = 3, TERM = 4, CHUNK = 64 * 1024 }
 M.proc = proc
 
 local proc_err = ffi.new("char[512]")
@@ -748,16 +790,87 @@ end
 function proc.close_stdin(h) C.cub_proc_close_stdin(h) end
 function proc.kill(h) C.cub_proc_kill(h) end
 
--- -> handle, kind, data  |  handle, EXIT, code, signal  |  nil when nothing waits
+-- -> handle, kind, data  |  handle, EXIT, code, signal  |  handle, TERM, bytes  |  nil when nothing waits
 function proc.next()
   if C.cub_proc_next(proc_event, proc_out, proc.CHUNK) ~= 1 then return nil end
   local h, kind = tonumber(proc_event.handle), proc_event.kind
   if kind == proc.EXIT then return h, kind, proc_event.code, proc_event.signal end
+  if kind == proc.TERM then return h, kind, tonumber(proc_event.len) end
   return h, kind, ffi.string(proc_out, tonumber(proc_event.len))
 end
 
 function proc.now() return C.cub_proc_now() end
 function proc.wait(timeout_ms) return C.cub_proc_wait(timeout_ms) == 1 end
+
+---------------------------------------------------------------------------
+-- Terminals (use through lua/terminal.lua)
+---------------------------------------------------------------------------
+
+-- CELLS, TEXT: what a view shows of its terminal. The others: term.news and term.string.
+local term = { CELLS = 1, TEXT = 2, BELL = 1, TITLE = 2, NOTIFY = 4, CLIPBOARD = 8 }
+M.term = term
+
+local term_proc = ffi.new("int64_t[1]")
+local term_info = ffi.new("CubTermInfo")
+local term_text = ffi.new("CubTermText")
+local term_string = ffi.new("const char*[1]")
+local grid_cols, grid_rows = ffi.new("int[1]"), ffi.new("int[1]")
+
+-- args, env, cwd as for proc.start. -> terminal, program | nil, message
+function term.open(args, env, cwd, cols, rows, scrollback)
+  local t = C.cub_term_open(args, #args, env, #env, cwd, cols, rows, scrollback, term_proc, proc_err, 512)
+  if t > 0 then return tonumber(t), tonumber(term_proc[0]) end
+  if t == -3 then return nil, ffi.string(proc_err) end
+  return nil, err_name(tonumber(t))
+end
+
+function term.free(t) C.cub_term_free(t) end
+function term.resize(t, cols, rows) check(C.cub_term_resize(t, cols, rows), "term.resize") end
+function term.colors(t, fg, bg, cursor) check(C.cub_term_colors(t, fg, bg, cursor, nil), "term.colors") end
+function term.info(t)
+  check(C.cub_term_info(t, term_info), "term.info")
+  local i = term_info
+  return {
+    total = tonumber(i.total), top = tonumber(i.top), cols = i.cols, rows = i.rows,
+    alt = i.alt ~= 0, mouse = i.mouse ~= 0, alt_scroll = i.alt_scroll ~= 0, held = i.held ~= 0,
+  }
+end
+function term.news(t) return check(C.cub_term_news(t), "term.news") end
+function term.string(t, what)
+  local n = tonumber(C.cub_term_string(t, what, term_string))
+  return n > 0 and ffi.string(term_string[0], n) or ""
+end
+function term.busy(t) return C.cub_term_busy(t) == 1 end
+-- Shows the rows from `row` on; the screen when it is negative.
+function term.scroll(t, row) check(C.cub_term_scroll(t, row), "term.scroll") end
+-- What to do to text that was right at the last call: drop the first `dropped` lines, keep the next
+-- `kept`, and put `text` in the place of all others.
+function term.text(t, all)
+  check(C.cub_term_text(t, all and 1 or 0, term_text), "term.text")
+  local d = term_text
+  return {
+    dropped = tonumber(d.dropped), kept = tonumber(d.kept), text = ffi.string(d.text, tonumber(d.len)),
+    top = tonumber(d.top), cursor_row = tonumber(d.cursor_row), cursor_col = tonumber(d.cursor_col),
+  }
+end
+function term.row_wrapped(t, row) return C.cub_term_row_wrapped(t, row) == 1 end
+-- Shows text as if the program had written it.
+function term.print(t, text) check(C.cub_term_print(t, text, #text), "term.print") end
+-- A key that gives no text; false when terminals do not know it.
+function term.key(t, name, mods) return C.cub_term_key(t, name, #name, mods) == 1 end
+function term.type(t, text) check(C.cub_term_type(t, text, #text), "term.type") end
+function term.paste(t, text) C.cub_term_paste(t, text, #text) end
+-- action: 0 press, 1 release, 2 move; button: 1 left, 2 middle, 3 right, 4 and 5 the wheel.
+function term.mouse(t, v, action, button, mods, x, y, pressed)
+  check(C.cub_term_mouse(t, v, action, button, mods, x, y, pressed and 1 or 0), "term.mouse")
+end
+function term.focus(t, on) C.cub_term_focus(t, on and 1 or 0) end
+function term.show(v, t, show) check(C.cub_view_set_term(v, t, show), "term.show") end
+-- -> columns, rows that fit into the view
+function term.grid(v)
+  check(C.cub_view_grid(v, grid_cols, grid_rows), "term.grid")
+  return grid_cols[0], grid_rows[0]
+end
 
 ---------------------------------------------------------------------------
 -- Pixels
