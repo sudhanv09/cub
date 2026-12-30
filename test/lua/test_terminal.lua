@@ -423,6 +423,79 @@ do
   close(buf)
 end
 
+-- ---- new_terminal and project_open_terminal
+
+do
+  local one, two = shots .. "/one", shots .. "/two"
+  for _, dir in ipairs { one, two } do
+    assert(core.file.mkdir(dir, 448))
+    assert(core.file.mkdir(dir .. "/.git", 448))
+    local f = assert(io.open(dir .. "/code.txt", "w"))
+    f:write("code\n")
+    f:close()
+  end
+  one, two = core.file.realpath(one), core.file.realpath(two)
+  local function visit(path)
+    local buf = require("cmd.files").visit(path)
+    window.set_buffer(window.current(), buf)
+    return buf
+  end
+  local code = visit(one .. "/code.txt")
+  local top = window.current()
+
+  S.keys("C-c S-t")
+  local first = buffer.current()
+  H.eq(first.terminal.root, one, "new_terminal starts in the project")
+  H.eq(#window.list(), 2)
+
+  -- From a terminal: another one in its place, the code stays where it is.
+  commands.run("new_terminal")
+  local second = buffer.current()
+  H.ok(second.terminal and second ~= first, "always another one")
+  H.eq(second.terminal.root, one)
+  H.ok(first.alive and first.terminal.running, "the first goes on")
+  H.eq(#window.list(), 2)
+  H.eq(top.view.buf, code, "the code is not covered")
+
+  S.keys("C-x p t")
+  H.eq(buffer.current(), second, "in the project's terminal there is nothing to do")
+  commands.run("terminal")
+  H.eq(#window.list(), 1, "hiding the second closes the window that the first opened")
+  H.eq(buffer.current(), code)
+  S.keys("C-x p t")
+  H.eq(buffer.current(), second, "the one used last comes back")
+  S.keys("C-x p t")
+  H.eq(buffer.current(), second, "and is not hidden by the same key")
+
+  -- One that cannot start leaves the terminal it was asked from.
+  vars.set("terminal.shell", "/no/such/shell")
+  commands.run("new_terminal")
+  H.eq(buffer.current(), second, "a failed start changes nothing")
+  H.eq(#window.list(), 2)
+  vars.set("terminal.shell", "/bin/sh")
+  commands.run("terminal")
+  H.eq(buffer.current(), code, "nor how it is hidden")
+
+  visit(two .. "/code.txt")
+  S.keys("C-x p t")
+  local other = buffer.current()
+  H.eq(other.terminal.root, two, "another project gets its own")
+  H.ok(other ~= first and other ~= second)
+
+  -- Outside of projects it asks which one.
+  commands.run("terminal")
+  view.current():set_buffer(buffer.get("*scratch*"))
+  buffer.set_current(buffer.get("*scratch*"))
+  S.keys("C-x p t")
+  H.ok(require("prompt").active(), "asks for the project")
+  S.keys("C-g")
+  H.eq(buffer.current().name, "*scratch*")
+
+  close(first)
+  close(second)
+  close(other)
+end
+
 -- ---- meow, last as it stays
 
 do

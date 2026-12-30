@@ -4,7 +4,7 @@
 --   project.root(path_or_buf?) -> dir | nil
 --     Nearest parent directory holding .jj, .git, .hg or a name from the variable
 --     project_markers (a table of names, default {}), or added with project.add.
---     path_or_buf: a path, a buffer (file or Dired) or nil for the current buffer. Paths and
+--     path_or_buf: a path, a buffer (file, Dired or terminal) or nil for the current buffer. Paths and
 --     $HOME are canonical (symlinks resolved). The walk stops at $HOME and never looks into its
 --     parent. Results are cached per directory, recomputed when the cached root stopped being
 --     one, and dropped by add and forget.
@@ -148,6 +148,7 @@ local function resolve_input(x)
   if type(x) == "table" then
     if x.path then return x.path, false end
     if x.dired and x.dired.dir then return x.dired.dir, true end
+    if x.terminal then return x.terminal.root, true end
     return nil
   elseif type(x) == "string" then
     if x == "" then return nil end

@@ -19,8 +19,9 @@
 --   window.display_buffer(buf, opts?) -> win
 --       a window already showing buf is reused; otherwise with one window it splits
 --       (opts.split = "below" default | "right"), with several it uses the next window after the
---       selected one. opts.select = true selects it. Records win.quit_restore so quit_window
---       can undo it.
+--       selected one, or the selected one itself with opts.same. opts.select = true selects it.
+--       Records win.quit_restore so quit_window can undo it; with opts.same quit_window undoes
+--       what brought up the buffer that was there.
 --   window.quit_window(win?, opts?)    undoes display_buffer: deletes the window it created, or
 --                                      shows its previous buffer again; opts.kill kills the buffer
 --   window.balance()                   equal sizes along every split
@@ -371,7 +372,12 @@ function M.display_buffer(buf, opts)
     next_other = false
   end
   local win = window_showing(buf, opts.other and frame.selected or nil)
-  if not win then
+  if not win and opts.same and not opts.other then
+    win = frame.selected
+    local qr = win.quit_restore
+    if qr and qr.shown == win.view.buf then qr.shown = buf end
+    raw_set_buffer(win, buf)
+  elseif not win then
     local prev = frame.selected
     if #M.list() == 1 then
       local ok, new = pcall(M.split, opts.split or "below", prev)

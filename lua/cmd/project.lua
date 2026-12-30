@@ -6,6 +6,7 @@
 --   project_dired        C-x p d   Dired at the project root
 --   project_kill_buffers C-x p k   kill the project's buffers; asks once for modified ones
 --   project_find_file    C-x p f   find a file by name in the project
+--   project_open_terminal C-x p t  the project's terminal; starts one when there is none
 -- Outside a project these commands ask for one ("Project root": known projects first when
 -- there are any, otherwise file completion over directories). A chosen folder that is in no
 -- project is added after a y/n question; home and / are refused. With project_auto_remember
@@ -175,6 +176,11 @@ commands.define("project_kill_buffers", function()
   end
   echo.show("Killed " .. n .. (n == 1 and " buffer" or " buffers"))
 end, "Kill the buffers visiting files of this project")
+
+commands.define("project_open_terminal", function()
+  local root = M.ask_root(project.root())
+  if root then require("terminal").show(root) end
+end, "Go to the project's terminal, starting one when there is none")
 
 commands.define("project_find_file", function()
   require("cmd.grep").find_file()

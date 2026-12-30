@@ -9,7 +9,9 @@
 --
 -- Commands
 --   terminal            C-c t  shows the terminal of the project, or hides it when it is the current
---                       buffer; starts one when there is none. With C-u always a new one
+--                       buffer; starts one when there is none. With C-u the same as new_terminal
+--   new_terminal        C-c S-t  always starts another one, in the same folder as `terminal` would
+--   project_open_terminal  C-x p t  in cmd/project.lua
 --   terminal_read       S-escape while typing
 --   terminal_type       back to typing (i and a in NORMAL of meow)
 --   terminal_paste      C-S-v while typing; `paste` does the same while reading
@@ -18,6 +20,8 @@
 -- API
 --   buf.terminal        the terminal of a buffer: { typing, running, title, root, code }
 --   terminal.open{ cmd, root, env } -> buf | nil, message      cmd: argv; default the shell
+--   terminal.show(root)         the running terminal of root used last, else a new one
+--   Both take the selected window when it has a terminal, so that the code beside it stays.
 --   terminal.set_typing(buf, on)
 --   terminal.paste(buf, text)
 --   terminal.busy(buf?) -> a buffer whose program is still doing something, or nil
@@ -313,14 +317,19 @@ local function shell()
   return env and env ~= "" and env or "/bin/sh"
 end
 
+local function display(buf)
+  return window.display_buffer(buf, { select = true, same = buffer.current().terminal ~= nil })
+end
+
 function M.open(opts)
   opts = opts or {}
   local cmd = opts.cmd or { shell() }
   local env = { TERM = "xterm-256color", COLORTERM = "truecolor", TERM_PROGRAM = "cub" }
   for name, value in pairs(opts.env or {}) do env[name] = value end
   local origin = window.current()
+  local before = origin.view.buf
   local buf = buffer.new("*Terminal*", { special = true, read_only = true })
-  local win = window.display_buffer(buf, { select = true })
+  local win = display(buf)
   window.layout()
   local cols, rows = C.grid(win.view.id)
   local t = { buf = buf, root = opts.root, typing = true, running = true, top = 0, cursor = 0, stale = true }
@@ -332,8 +341,13 @@ function M.open(opts)
     on_exit = function(code) if by_id[t.id] then ended(t, code) end end,
   }
   if not process then
-    window.quit_window(win, { kill = true })
-    if not origin.deleted then window.select(origin) end
+    if win == origin then
+      window.display_buffer(before, { same = true })
+      buffer.kill(buf)
+    else
+      window.quit_window(win, { kill = true })
+      if not origin.deleted then window.select(origin) end
+    end
     return nil, id
   end
   t.id, t.process = id, process
@@ -437,22 +451,31 @@ local function root_of(buf)
   return (buffer.normalize_path(dir):gsub("(.)/$", "%1"))
 end
 
-commands.define("terminal", function()
-  local buf = buffer.current()
-  local fresh = commands.prefix_arg ~= nil
-  if buf.terminal and not fresh then return window.quit_window() end
-  local root = root_of(buf)
-  if not fresh then
-    for _, b in ipairs(buffer.list()) do
-      if b.terminal and b.terminal.running and b.terminal.root == root then
-        window.display_buffer(b, { select = true })
-        return
-      end
-    end
-  end
+local function start(root)
   local ok, message = M.open { root = root }
   if not ok then echo.error(message) end
+end
+
+function M.show(root)
+  for _, b in ipairs(buffer.list()) do
+    if b.terminal and b.terminal.running and b.terminal.root == root then
+      display(b)
+      return
+    end
+  end
+  start(root)
+end
+
+commands.define("terminal", function()
+  local buf = buffer.current()
+  if commands.prefix_arg ~= nil then return start(root_of(buf)) end
+  if buf.terminal then return window.quit_window() end
+  M.show(root_of(buf))
 end, "Show or hide the project's terminal; with C-u start another one")
+
+commands.define("new_terminal", function()
+  start(root_of(buffer.current()))
+end, "Start another terminal, whether or not the project has one")
 
 commands.define("terminal_read", function()
   if here() then M.set_typing(buffer.current(), false) end

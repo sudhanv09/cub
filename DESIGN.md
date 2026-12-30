@@ -322,8 +322,8 @@ family draws text with per-run fonts.
   follow symlinked directories. The one growing-source implementation is in the minibuffer.
 - `C-x p` map (`lua/keys/emacs.lua`): `p` project_switch, `b` project_buffer (preview like
   `C-x b`), `d` project_dired, `k` project_kill_buffers (one question when modified ones
-  exist), `f` find_file_in_project (the same command as `M-s f`); outside a project the
-  others prompt for the root (`Project root`).
+  exist), `f` find_file_in_project (the same command as `M-s f`), `t` project_open_terminal;
+  outside a project the others prompt for the root (`Project root`).
 - `minibuffer.refresh(source?)` recomputes the innermost prompt's candidate list keeping its
   input and selection index (used by actions and project.file_source's own listing hook).
 
