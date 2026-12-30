@@ -5,19 +5,15 @@
 #   scripts/build.sh                   all of them
 #   scripts/build.sh luajit            vendor/luajit/src/libluajit.a
 #   scripts/build.sh grammars          vendor/grammars/libgrammars.a
-#   scripts/build.sh ghostty           vendor/ghostty: the prebuilt library from cub's releases, or
-#                                      built here when there is none
-#   scripts/build.sh ghostty --source  always built here; needs Zig 0.17 (in PATH, or ZIG=/path/to/zig)
-#   scripts/build.sh ghostty --pack    built here and packed into build/ for a release (ghostty.yml)
+#   scripts/build.sh ghostty           vendor/ghostty/lib/libghostty-vt.a: in the repository for x86_64;
+#                                      elsewhere it needs Zig 0.17 (in PATH, or ZIG=/path/to/zig)
 #
 # A new version of libghostty-vt: change the version and the two checksums below it (SHA256SUMS next
-# to the tarballs), run the "ghostty" workflow, and put the checksum it prints into prebuilt_sha.
+# to the tarballs), run this on x86_64 and commit vendor/ghostty.
 set -e
 ghostty_version=1.1.0
 source_sha=e6bc7f1299b57c74c61fbf8d8a05cc102974d0a848731dae568bb7a362eee570
 deps_sha=a4165a3ad16193a0740eb77d1b1379d43cfd90f42d42a89bf74ce21794eb5ac8
-prebuilt_sha= # of the x86_64 archive; empty: not published yet
-repository=sudhanv09/cub
 
 cd "$(dirname "$0")/.."
 root=$PWD
@@ -52,26 +48,10 @@ fetch() { # url sha256 file
   echo "$2  $3" | sha256sum -c - > /dev/null
 }
 
-install_ghostty() { # a directory with include, lib and licenses
-  mkdir -p vendor/ghostty
-  rm -rf vendor/ghostty/include vendor/ghostty/lib vendor/ghostty/licenses
-  mv "$1/include" "$1/lib" "$1/licenses" vendor/ghostty/
-}
-
 # libghostty-vt, the terminal emulation, with its headers and licenses.
-build_ghostty() { # "", --source or --pack
+build_ghostty() {
   arch=$(uname -m)
-  name=libghostty-vt-$ghostty_version-$arch-linux
-  if [ -z "$1" ]; then
-    [ "$(cat vendor/ghostty/lib/version 2>/dev/null)" = "$ghostty_version" ] && return
-    if [ "$arch" = x86_64 ] && [ -n "$prebuilt_sha" ]; then
-      fetch "https://github.com/$repository/releases/download/ghostty-vt-$ghostty_version/$name.tar.gz" \
-        "$prebuilt_sha" "$tmp/lib.tar.gz"
-      tar -xzf "$tmp/lib.tar.gz" -C "$tmp"
-      install_ghostty "$tmp/$name"
-      return
-    fi
-  fi
+  [ "$(cat vendor/ghostty/lib/version 2>/dev/null)" = "$ghostty_version $arch" ] && return
 
   zig=${ZIG:-zig}
   case "$("$zig" version 2>/dev/null)" in
@@ -93,11 +73,11 @@ build_ghostty() { # "", --source or --pack
   (cd "$src" && ZIG_GLOBAL_CACHE_DIR="$tmp/cache" "$zig" build --system "$deps" -Doptimize=ReleaseFast -Dcpu=baseline \
     -Dtarget="$arch-linux-gnu.2.34" -Dstrip=true --prefix "$tmp/out")
 
-  out=$tmp/$name
+  out=$tmp/ghostty
   mkdir -p "$out/lib" "$out/licenses"
   mv "$tmp/out/include" "$out/include"
   mv "$tmp/out/lib/libghostty-vt.a" "$out/lib/"
-  echo "$ghostty_version" > "$out/lib/version"
+  echo "$ghostty_version $arch" > "$out/lib/version"
   cp "$src/LICENSE" "$out/licenses/ghostty"
   cp "$src/pkg/simdutf/vendor/LICENSE-MIT" "$out/licenses/simdutf"
   for file in "$deps"/*/LICENSE*; do
@@ -113,19 +93,14 @@ build_ghostty() { # "", --source or --pack
     cat "$file" >> "$out/licenses/$as"
   done
 
-  if [ "$1" = --pack ]; then
-    mkdir -p build
-    tar -C "$tmp" -czf "build/$name.tar.gz" "$name"
-    sha256sum "build/$name.tar.gz"
-  else
-    install_ghostty "$out"
-  fi
+  rm -rf vendor/ghostty
+  mv "$out" vendor/ghostty
 }
 
-case "${1:-all} ${2:-}" in
-  "all ") build_luajit; build_grammars; build_ghostty "" ;;
-  "luajit ") build_luajit ;;
-  "grammars ") build_grammars ;;
-  "ghostty " | "ghostty --source" | "ghostty --pack") build_ghostty "${2:-}" ;;
-  *) sed -n '2,11s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
+case "${1:-all}" in
+  all) build_luajit; build_grammars; build_ghostty ;;
+  luajit) build_luajit ;;
+  grammars) build_grammars ;;
+  ghostty) build_ghostty ;;
+  *) sed -n '2,9s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
 esac

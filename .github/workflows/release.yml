@@ -23,7 +23,7 @@ jobs:
           docker run --rm -v "$PWD:/cub" -v "$RUNNER_TEMP/c3:/c3:ro" -w /cub ubuntu:22.04
           sh -ec 'apt-get update -qq;
           apt-get install -y -qq --no-install-recommends gcc libc6-dev make libwayland-dev libxkbcommon-dev
-          libx11-dev libxext-dev libxrandr-dev libgl-dev libegl-dev curl ca-certificates;
+          libx11-dev libxext-dev libxrandr-dev libgl-dev libegl-dev;
           PATH=/c3:$PATH scripts/package.sh'
       - name: Publish
         env:

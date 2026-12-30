@@ -49,7 +49,7 @@ From a source checkout: `cp -r share ~/.local/`. The entry starts `cub` from you
 
 ## Build & Test
 
-Requires the [C3 compiler](https://c3-lang.org/) (`c3c`), a C compiler, `make`, and Wayland/X11 dev libraries (`wayland-client`, `wayland-cursor`, `wayland-egl`, `xkbcommon`, `X11`). LuaJIT is vendored in `vendor/luajit` and linked statically. So is libghostty-vt, which `scripts/build.sh` downloads (`curl`): prebuilt for 64-bit Linux where there is such a build of the version, else as source that is built with [Zig](https://ziglang.org/download/) 0.17 (in `PATH`, or `ZIG=/path/to/zig`).
+Requires the [C3 compiler](https://c3-lang.org/) (`c3c`), a C compiler, `make`, and Wayland/X11 dev libraries (`wayland-client`, `wayland-cursor`, `wayland-egl`, `xkbcommon`, `X11`). LuaJIT is vendored in `vendor/luajit` and linked statically. So is libghostty-vt, which is in `vendor/ghostty` already built for x86_64; on other processors `scripts/build.sh` downloads its source (`curl`) and builds it with [Zig](https://ziglang.org/download/) 0.17 (in `PATH`, or `ZIG=/path/to/zig`).
 
 ```sh
 scripts/build.sh            # once: builds LuaJIT, the Tree-sitter grammars and libghostty-vt
