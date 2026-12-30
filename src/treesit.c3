@@ -48,7 +48,7 @@ const TsEmbeddedQuery[*] TS_INJECTION_QUERIES = {
   { "markdown",        $embed("../queries/markdown/injections.scm") },
 };
 
-// Grammars compiled into cub (vendor/grammars, scripts/build_grammars.sh).
+// Grammars compiled into cub (vendor/grammars, scripts/build.sh).
 extern fn TSLanguage* tree_sitter_json();
 extern fn TSLanguage* tree_sitter_lua();
 extern fn TSLanguage* tree_sitter_markdown();
